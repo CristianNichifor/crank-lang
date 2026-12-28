@@ -50,7 +50,7 @@ from crank_lang.backends.c.native_freestanding import (build_freestanding_native
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import TOOLS, release_source_name, umask
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent, c_error_data, checked_forms, compiler_process
+from crank_lang.backends.c import c_concurrent, c_error_data, checked_forms, compiler_process, runtime_files
 from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
@@ -144,7 +144,7 @@ def clang_wasm_stack(emitter, *, optimize, memory_limit=None, memory_pages=None)
     return STACK_TOP if recursive.isdisjoint(called) else DEBUG_RECURSION_STACK
 
 def wasm_stack_report():
-    return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
+    return runtime_files.read("c_wasm_stack_report.h")
 def watches_stack(emitter, *, profile, target="native", native_artifact=None, no_trap=False, emit=None):
     """Whether the program carries the stack overflow watch (c_stack_watch.h).
 
@@ -834,7 +834,7 @@ class CBackend(NativeBoundsFacts):
 
     def runtime_text(self, name):
         self.note_runtime(name)
-        return (Path(__file__).parents[3] / "runtime/c" / name).read_text()
+        return runtime_files.read(name)
     def report_traps(self):
         self.trap_reports, self.report_files, self.line_files = True, {}, {}
         self.expr, self.place = self.site_expr, self.site_place
@@ -5438,7 +5438,7 @@ static __attribute__((unused)) int uni_net_serve_write(const uni_u64 *table, uni
 
 
 def stack_watch_source():
-    return (Path(__file__).parents[3] / "runtime/c/c_stack_watch.h").read_text()
+    return runtime_files.read("c_stack_watch.h")
 
 
 FLOAT_FORMATTER_MARKER = "/* UNI_FLOAT_FORMATTER:"
@@ -5450,8 +5450,7 @@ def include_float_formatter(header, prints_floats):
     end = header.index("\n", start) + 1
     if not prints_floats:
         return header[:start] + header[end:]
-    root = Path(__file__).parents[3]
-    formatter = (root / "runtime/c/c_pow5_tables.h").read_text() + (root / "runtime/c/c_float_ryu.h").read_text()
+    formatter = runtime_files.read("c_pow5_tables.h") + runtime_files.read("c_float_ryu.h")
     return header[:start] + formatter + header[end:]
 
 
@@ -6023,7 +6022,7 @@ def _with_build_facts(emitter, output, artifacts, sources):
     from crank_lang.backends.c.native_build import digest_file
     folder, collections = getattr(emitter, "input_roots", (None, ()))
     inputs = input_digests(sources, lambda path: release_source_name(path, folder, collections))
-    runtime = Path(__file__).resolve().parents[3] / "runtime/c"
+    runtime = runtime_files.ROOT
     inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
     selection = getattr(emitter, "borrowed_dispatch", None)
     return [*artifacts, write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=selection,
@@ -6654,7 +6653,7 @@ def with_trap_hook(header):
     start = "#if defined(__wasm__) || defined(UNI_FREESTANDING)\nstatic __attribute__((unused)) void uni_trap(void)"
     silent = "static __attribute__((unused, noreturn)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }"
     if header.count(start) != 1 or header.count(silent) != 1: raise ValueError("c_runtime.h has no place for c_trap_hook.h")
-    hook = (Path(__file__).parents[3] / "runtime/c/c_trap_hook.h").read_text()
+    hook = runtime_files.read("c_trap_hook.h")
     header = header.replace(silent, "static __attribute__((unused, noinline, cold, noreturn)) void uni_trap(void) "
                                     '{ uni_trap_end("error: A check of the Crank runtime failed"); }')
     return "#define UNI_TRAP_HOOK 1\n" + header.replace(start, "#ifndef __wasm__\n" + hook + "#endif\n" + start)

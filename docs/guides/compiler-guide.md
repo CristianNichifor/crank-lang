@@ -174,7 +174,8 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
 - Foreign objects, bitcode, headers and the headers that those include are
   watched too. Native builds also track the selected Clang executable and
   previously selected link libraries, including removal and restoration.
-  Restart after updating system headers or the running Crank compiler.
+  Updating or restoring a C runtime header read by the build also triggers a
+  rebuild. Restart after updating system headers or the running Crank compiler.
 - `--watch-compiler fresh` is the default. Each round checks and lowers the
   whole program in the same process. Clang compiles only the parts of the C
   that changed.

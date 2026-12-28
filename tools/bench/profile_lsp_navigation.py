@@ -15,9 +15,10 @@ The remaining module time includes store selection and assembling the answer.
 After the final edit, five unchanged request pairs isolate warm lookup costs.
 The first pair remains in unchanged, followed by repeated_unchanged. Each
 median and range in unchanged_summary includes all five pairs. Notifications
-for each open are measured separately, including the number and duration of
-whole-program checks and discovery calls. These loader timings are included
-in the totals, including any ordinary workspace analysis on the first query.
+for each open and moving edit are measured separately, including the number
+and duration of whole-program checks and discovery calls. On servers that
+report syntax reuse, counts cover module and index checks only. The totals
+include loader timings and ordinary workspace analysis on the first query.
 Incremental importer discovery remains part of module setup. The CLI ends
 by adding a missing import to the dependency in memory and then removing it.
 These requests follow the warm samples so recovery work cannot warm up
@@ -156,11 +157,15 @@ class NavigationServer(Server):
 
             return patch.object(OverlayLoader, name, measure)
 
+        # This driver also runs unmodified against the base checkout.
+        cache = self.parse_cache
+        counts = {key: getattr(cache, key) for key in ("store_hits", "store_misses") if hasattr(cache, key)}
         with (timed("discover", "discoveries", "discovery_ms"),
               timed("check", "whole_checks", "whole_check_ms")):
             start = perf_counter_ns()
             result = self.handle({"method": method, "params": params})
             total = perf_counter_ns() - start
+        timing["parse_reuse"] = {key: getattr(cache, key) - start_count for key, start_count in counts.items()} or None
         timing["total_ms"] = total / 1e6
         timing["analyses"] = sum(self.analysis_calls.values())
         return result, total, timing
@@ -234,13 +239,13 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_f
         return (definition[0] if definition else None), {"definition": definition_timing, "references": references_timing}
 
     previous, opened = sample()
-    edits = []
+    edits, edit_notifications = [], []
     for edit in range(1, repeated_edits + 2):
         moved = "// Move the declaration in the editor.\n" * edit + original
-        server.handle({"method": "textDocument/didChange", "params": {
+        edit_notifications.append(server.notify("textDocument/didChange", {
             "textDocument": {"uri": edited_uri, "version": edit + 1},
             "contentChanges": [{"text": moved}],
-        }})
+        }))
         definition, timing = sample()
         old_line = previous["range"]["start"]["line"]
         if definition["range"]["start"]["line"] != old_line + 1:
@@ -255,6 +260,7 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_f
                 raise AssertionError(f"{workload.name} unchanged {index}: {request} locations changed without an edit")
         unchanged.append(timing)
     report = {"open": opened, "first_valid_edit": edits[0], "repeated_valid_edits": edits[1:],
+              "edit_notifications": edit_notifications,
               "unchanged": unchanged[0], "repeated_unchanged": unchanged[1:],
               "unchanged_summary": unchanged_summary(unchanged), "notifications": notifications}
     if recovery:
@@ -298,6 +304,20 @@ def markdown(projects):
             lines.append(f"| {name} | {stage} | {timing['total_ms']:.3f} | {timing['analyses']} | "
                          f"{timing['discoveries']} / {timing['discovery_ms']:.3f} | "
                          f"{timing['whole_checks']} / {timing['whole_check_ms']:.3f} |")
+    lines.extend(["", "Moving edits including both navigation requests. Syntax counts cover module and index checks.", "",
+                  "| Project | Edit | Notification ms | Definition ms | References ms | Combined ms | Syntax hits / misses |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    for name, project in projects.items():
+        edits = [project["first_valid_edit"], *project["repeated_valid_edits"]]
+        for number, (notice, edit) in enumerate(zip(project["edit_notifications"], edits, strict=True), 1):
+            requests = [notice, edit["definition"], edit["references"]]
+            times = [row["total_ms"] for row in requests]
+            cells = " | ".join(f"{ms:.3f}" for ms in times)
+            reuse = [row["parse_reuse"] for row in requests]
+            counts = "—"
+            if all(reuse):
+                counts = " / ".join(str(sum(row[key] for row in reuse)) for key in ("store_hits", "store_misses"))
+            lines.append(f"| {name} | {number} | {cells} | {sum(times):.3f} | {counts} |")
     lines.extend(["",
         "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",

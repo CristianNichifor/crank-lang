@@ -49,9 +49,9 @@ from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.lockfile import bytes_digest, check_pinned
-from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache, named_collections, resolve_import
+from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, named_collections, resolve_import
 from crank_lang.frontend.target_files import other_files
-from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, NeedsWhole, Stores, Superseded
+from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, EditorParseCache, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
@@ -787,14 +787,14 @@ class Server:
     def __init__(self, output, *, stores=MAX_STORES):
         self.output = output
         self.documents = {}          # resolved path -> buffer text
-        self.parse_cache = ParseCache()
+        self.parse_cache = EditorParseCache()
         self.published = {}          # entry path -> diagnostics by target path
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
-        self.stores = Stores(stores)
+        self.stores = Stores(stores, parse_cache=self.parse_cache)
         # One repeatedly affected unopened importer, separate from edited entries.
         from crank_lang.tooling.lsp_index import ReferenceStore
-        self.reference_stores = Stores(min(1, stores), ReferenceStore)
+        self.reference_stores = Stores(min(1, stores), ReferenceStore, parse_cache=self.parse_cache)
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
         self.encoding = "utf-16"
@@ -1420,7 +1420,7 @@ class Server:
         from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
-        from .lsp_mut import mut_actions
+        from .lsp_argument import argument_actions
         from .lsp_trait import trait_actions
 
         only = (params.get("context") or {}).get("only")
@@ -1445,7 +1445,7 @@ class Server:
                             "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
         actions.extend(auto_import_actions(self, params))
         actions.extend(match_actions(self, params))
-        actions.extend(mut_actions(self, params))
+        actions.extend(argument_actions(self, params))
         actions.extend(trait_actions(self, params))
         return actions
 

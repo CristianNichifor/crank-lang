@@ -436,9 +436,10 @@ def run_worker(config):
     if not scenarios or any(item not in SCENARIOS for item in scenarios):
         raise ValueError('Unsupported worker scenarios')
     if module:
-        expected_fingerprint = not measured
-        if (scenarios != QUICK_SCENARIOS or fingerprint_ir is not expected_fingerprint
-                or verification_scope != ('preflight-only' if measured else 'full')):
+        quick_timing = measured and scenarios == QUICK_SCENARIOS
+        expected_fingerprint = not quick_timing
+        if (scenarios not in (QUICK_SCENARIOS, SCENARIOS) or fingerprint_ir is not expected_fingerprint
+                or verification_scope != ('preflight-only' if quick_timing else 'full')):
             raise ValueError('Invalid module lowering verification or timing configuration')
         if (module_candidate or measured) and not reference:
             raise ValueError('Module lowering requires a verified reference')
@@ -526,9 +527,10 @@ def run_worker(config):
         if fingerprint is not None:
             sample['ir_sha256'] = fingerprint
         result['samples'].append(sample)
-        if (reference and fingerprint_ir and not module_candidate
+        if (reference and fingerprint_ir and (measured or not module_candidate)
                 and fingerprint != expected['ir_sha256']):
-            raise ValueError('Complete IR differs from fresh checked reference')
+            raise ValueError('Complete IR differs from verified module reference' if module_candidate
+                             else 'Complete IR differs from fresh checked reference')
     runtime.validate()
     result['phase'] = 'measured' if measured else 'verified'
     result['peak_rss'] = _worker_peak_rss(RSS_SCOPE if fingerprint_ir else QUICK_RSS_SCOPE)
@@ -866,7 +868,8 @@ def _validate_worker_identity(record, reference):
 def _validate_module_lowering_reference(record, reference, measured):
     reference_arm = record['arm'] if measured else 'fresh'
     if (reference.get('phase') != 'verified' or reference.get('arm') != reference_arm
-            or reference.get('benchmark_kind') != MODULE_LOWERING_KIND):
+            or reference.get('benchmark_kind') != MODULE_LOWERING_KIND
+            or reference.get('scenario_order') != record.get('scenario_order')):
         raise ValueError('Invalid module lowering reference')
     _validate_worker_identity(record, reference)
 
@@ -875,15 +878,15 @@ def _sha256_digest(value):
     return isinstance(value, str) and len(value) == 64 and all(digit in '0123456789abcdef' for digit in value)
 
 
-def _validate_module_lowering_samples(record, measured, candidate):
+def _validate_module_lowering_samples(record, fingerprint, candidate):
     modules = record['workload']['modules']
     expected_sources = {'generic.crk', 'main.crk', *(f'worker{i}.crk' for i in range(modules))}
     fields = {'scenario', 'duration_ns', 'sources', 'cache_before', 'cache_after'}
-    if not measured:
+    if fingerprint:
         fields.add('ir_sha256')
     if candidate:
         fields.add('module_counters')
-        if not measured:
+        if fingerprint:
             fields.add('ir_oracle')
     for row in record['samples']:
         if set(row) != fields:
@@ -891,16 +894,24 @@ def _validate_module_lowering_samples(record, measured, candidate):
         sources = row['sources']
         if set(sources) != expected_sources or any(not _sha256_digest(digest) for digest in sources.values()):
             raise ValueError('Invalid module lowering source inventory')
-        if not measured and not _sha256_digest(row['ir_sha256']):
+        if fingerprint and not _sha256_digest(row['ir_sha256']):
             raise ValueError('Invalid module lowering IR fingerprint')
         if candidate:
             _validate_module_counters(row)
-            if not measured and row['ir_oracle'] != MODULE_IR_ORACLE:
+            if fingerprint and row['ir_oracle'] != MODULE_IR_ORACLE:
                 raise ValueError('Missing clean-lowering oracle for joined module IR')
 
-    cold, _, edited = [row['sources'] for row in record['samples']]
+    cold, _, edited, *public = [row['sources'] for row in record['samples']]
     if {source for source in cold if cold[source] != edited[source]} != {'worker0.crk'}:
         raise ValueError('Module lowering leaf edit must change only worker0.crk')
+    if public:
+        changed = {source for source in edited if edited[source] != public[0][source]}
+        if changed != {'worker0.crk', 'main.crk'}:
+            raise ValueError('Module lowering interface edit must change worker0.crk and main.crk')
+        if candidate:
+            counts = record['samples'][-1]['module_counters']
+            if counts['checked'] < 2 or not counts['reused']:
+                raise ValueError('Interface edit must recheck both edits and reuse unchanged modules')
 
 
 def _validate_worker(record, reference=None):
@@ -924,8 +935,8 @@ def _validate_worker(record, reference=None):
     measured = record['phase'] == 'measured'
     module_candidate = module and record['arm'] == MODULE_LOWERING_ARMS[0]
     if module and (record.get('format') != MODULE_LOWERING_FORMAT or record.get('max_entries') is not None
-                   or scenarios != QUICK_SCENARIOS
-                   or verification_scope != ('preflight-only' if measured else 'full')):
+                   or scenarios not in (QUICK_SCENARIOS, SCENARIOS)
+                   or verification_scope != ('preflight-only' if measured and scenarios == QUICK_SCENARIOS else 'full')):
         raise ValueError('Invalid module lowering worker format or scope')
     expected_rss_scope = QUICK_RSS_SCOPE if verification_scope == 'preflight-only' and measured else RSS_SCOPE
     if record['peak_rss']['scope'] != expected_rss_scope:
@@ -971,7 +982,7 @@ def _validate_worker(record, reference=None):
     if len(samples) > 3 and samples[2]['sources'] == samples[3]['sources']:
         raise ValueError('Edit scenario did not change sources')
     if module:
-        _validate_module_lowering_samples(record, measured, module_candidate)
+        _validate_module_lowering_samples(record, verification_scope == 'full', module_candidate)
     if reference:
         validate_worker(reference)
         if module:
@@ -981,7 +992,7 @@ def _validate_worker(record, reference=None):
         for row, expected in zip(samples, reference['samples']):
             if row['sources'] != expected['sources']:
                 raise ValueError('Source differs from reference')
-            if (verification_scope != 'preflight-only' and not module_candidate
+            if (verification_scope != 'preflight-only' and (measured or not module_candidate)
                     and row['ir_sha256'] != expected['ir_sha256']):
                 raise ValueError('Source or complete IR differs from reference')
             if module_candidate and measured and row['module_counters'] != expected['module_counters']:
@@ -992,7 +1003,7 @@ def summarize(report):
     module = report.get('benchmark_kind') == MODULE_LOWERING_KIND
     arms = MODULE_LOWERING_ARMS if module else ARMS
     candidate, fresh = arms
-    phases = ('quick-module-lowering',) if module else ('measure', 'quick')
+    phases = ('quick-module-lowering', 'measure-module-lowering') if module else ('measure', 'quick')
     if report.get('phase') not in phases or len(report.get('rounds', [])) < 3:
         raise ValueError('At least three complete paired rounds are required')
     rounds = report['rounds']
@@ -1004,14 +1015,18 @@ def summarize(report):
     verified = {fresh: references, candidate: references}
     scenarios = report.get('scenario_order', SCENARIOS)
     if module:
-        if (len(rounds) != 3 or sizes != ['medium'] or list(scenarios) != list(QUICK_SCENARIOS)
-                or report.get('format') != MODULE_LOWERING_FORMAT):
+        quick = report['phase'] == 'quick-module-lowering'
+        if (not sizes or set(sizes) != set(references) or report.get('format') != MODULE_LOWERING_FORMAT
+                or tuple(scenarios) != (QUICK_SCENARIOS if quick else SCENARIOS)):
             raise ValueError('Invalid module lowering report shape')
+        dest = Path(references[sizes[0]]['work_dir']).parent.parent
+        if quick:
+            if (len(rounds) != 3 or sizes != ['medium']
+                    or not _quick_verification_valid(verification, dest, verification['pins'], module=True)):
+                raise ValueError('Invalid module lowering preflight')
+        else:
+            _validate_full_checks(verification, dest, module=True)
         verified[candidate] = verification['module_checks']
-        reference = references['medium']
-        work = Path(reference['work_dir'])
-        if not _quick_verification_valid(verification, work.parent.parent, verification['pins'], module=True):
-            raise ValueError('Invalid module lowering preflight')
     compile_rows, paired, rebuild = [], [], []
     for index, r in enumerate(rounds):
         if set(r['workloads']) != set(sizes):
@@ -1041,8 +1056,9 @@ def summarize(report):
                                 r['workloads'][size][candidate]['samples'][0]['duration_ns'] for r in rounds])})
     if module:
         return {'compile': compile_rows, 'paired': paired, 'module_rebuild': rebuild,
-                'module_counters': [{'scenario': row['scenario'], **row['module_counters']}
-                                    for row in verified[candidate]['medium']['samples']]}
+                'module_counters': [{**({} if quick else {'size': size}),
+                                     'scenario': row['scenario'], **row['module_counters']}
+                                    for size in sizes for row in verified[candidate][size]['samples']]}
     return {'compile': compile_rows, 'paired': paired, 'session_rebuild': rebuild}
 
 
@@ -1055,12 +1071,15 @@ def render(report):
     def display(s, divisor=1):
         return f'{s["median"]/divisor:.3f} [{s["min"]/divisor:.3f}–{s["max"]/divisor:.3f}]'
     if module:
-        workload = report['verification']['workloads']['medium']['workload']
+        quick = report['phase'] == 'quick-module-lowering'
+        workloads = report['verification']['workloads']
+        requests = ', '.join(f'{size} ({record["workload"]["requested_lines"]:,} requested lines)'
+                             for size, record in workloads.items())
         lines = ['# Module semantic lowering comparison', '',
-            f'Generated arithmetic workload with {workload["requested_lines"]:,} requested lines. '
+            f'Generated arithmetic workloads include {requests}. '
             'Fixed ' + ' → '.join(scenarios) + ' order on the same compiler revision.',
             'The `module-lower` arm uses `ModuleEditSession.lower()`. The `fresh` arm loads, checks, and lowers through the ordinary compiler.',
-            'Timings cover discovery, checking, and lowering, including module cache maintenance. Both arms stop after IR construction. The timer excludes bootstrap, source inventory checks, and preflight IR verification.']
+            'Timings cover discovery, checking, and lowering, including module cache maintenance. Both arms stop after IR construction. The timer excludes bootstrap, source inventory checks, and IR verification.']
     else:
         lines = ['# Persistent semantic session comparison', '',
             'Same compiler revision; fixed ' + ' → '.join(scenarios) + ' order.',
@@ -1081,14 +1100,15 @@ def render(report):
             for arm in arms:
                 lines.append(f'| {r["round"]} | {size} | {arm} | {workers[arm]["peak_rss"]["value"]} |')
     if module:
-        lines += ['', '| Scenario | Modules checked | Modules reused |', '| --- | ---: | ---: |']
+        lines += ['', '| Size | Scenario | Modules checked | Modules reused |', '| --- | --- | ---: | ---: |']
         for row in summary['module_counters']:
-            lines.append(f'| {row["scenario"]} | {row["checked"]} | {row["reused"]} |')
-        lines += ['', QUICK_RSS_SCOPE, '',
-            '`ModuleEditSession.verify_ir()` compares the joined IR with an independent clean lowering in preflight. '
+            lines.append(f'| {row.get("size", "medium")} | {row["scenario"]} | {row["checked"]} | {row["reused"]} |')
+        scope = 'in preflight' if quick else 'after every request, outside the timer'
+        lines += ['', QUICK_RSS_SCOPE if quick else RSS_SCOPE, '',
+            f'`ModuleEditSession.verify_ir()` compares the joined IR with an independent clean lowering {scope}. '
             'Each arm records its own graph fingerprint. The module join and ordinary compiler can assign different identities.',
             'Every timed request used the same generated source contents and the same module counts as its preflight. '
-            'Three paired rounds alternate arm order. The ranges describe the observed samples for this synthetic workload.',
+            'Paired rounds alternate arm order. The ranges describe the observed samples for this synthetic workload.',
             'Source, compiler, and tool pins and each round’s order are retained in `module-lowering-raw.json`.', '']
         return '\n'.join(lines)
     lines += ['', QUICK_RSS_SCOPE if report.get('mode') == 'quick' else RSS_SCOPE, '',
@@ -1169,45 +1189,55 @@ def _launch(destination, config, label, *, deadline=None, clock=time.monotonic):
     return receipt
 
 
-def prepare(dest, sizes=tuple(SIZES), lines=None, modules=None):
+def prepare(dest, sizes=tuple(SIZES), lines=None, modules=None, *, module=False):
     dest = Path(dest).resolve()
     if dest.exists() and any(dest.iterdir()):
         raise ValueError('Verification output must be empty')
     dest.mkdir(parents=True, exist_ok=True)
     before = pins()
-    result = {'format': FORMAT, 'phase': 'incomplete', 'pins': before, 'workloads': {}, 'session_checks': {},
-              'scenario_order': list(SCENARIOS), 'session_max_entries': 1}
-    scaling.write_json(dest / 'verification.json', result)
+    prefix = 'module-lowering-' if module else ''
+    candidate, fresh = MODULE_LOWERING_ARMS if module else ARMS
+    checks = 'module_checks' if module else 'session_checks'
+    result = {'format': MODULE_LOWERING_FORMAT if module else FORMAT, 'phase': 'incomplete',
+              'pins': before, 'workloads': {}, checks: {}, 'scenario_order': list(SCENARIOS)}
+    if module:
+        result['benchmark_kind'] = MODULE_LOWERING_KIND
+    else:
+        result['session_max_entries'] = 1
+    verification_path = dest / f'{prefix}verification.json'
+    scaling.write_json(verification_path, result)
     for size in sizes:
         if size not in SIZES:
             raise ValueError('Unsupported size')
         requested = SIZES[size] if lines is None else lines
-        config = {'mode': 'verify', 'arm': 'fresh', 'work_dir': str(dest / size / 'work'),
+        config = {'mode': 'verify', 'arm': fresh, 'work_dir': str(dest / size / f'{prefix}work'),
                   'workload': {'name': size, 'requested_lines': requested,
                                'modules': max(2, requested // 250) if modules is None else modules}}
-        result['workloads'][size] = _launch(dest, config, 'verify-' + size)
-        session_config = {**config, 'arm': 'session', 'reference': result['workloads'][size]}
-        result['session_checks'][size] = _launch(dest, session_config, 'verify-session-' + size)
-        print(f'Verified {size}: fresh reference and session hit/edit behavior', flush=True)
+        if module:
+            config.update(benchmark_kind=MODULE_LOWERING_KIND, scenarios=list(SCENARIOS))
+        result['workloads'][size] = _launch(dest, config, f'{prefix}verify-{size}')
+        candidate_config = {**config, 'arm': candidate, 'reference': result['workloads'][size]}
+        result[checks][size] = _launch(dest, candidate_config, f'verify-{candidate}-{size}')
+        print(f'Verified {size}: fresh reference and {candidate} hit/edit behavior', flush=True)
     if pins() != before:
         raise ValueError('Source/compiler/tool drift during verification')
-    result['phase'] = 'verify'
-    scaling.write_json(dest / 'verification.json', result)
+    result['phase'] = 'verify-module-lowering' if module else 'verify'
+    if module:
+        _validate_full_checks(result, dest, module=True)
+    scaling.write_json(verification_path, result)
     return result
 
 
-def measure(dest, rounds=3):
-    if type(rounds) is not int or rounds < 3:
-        raise ValueError('At least three paired rounds required')
-    dest = Path(dest).resolve()
-    verification_path = dest / 'verification.json'
-    verification_bytes = verification_path.read_bytes()
-    verification = json.loads(verification_bytes)
-    if verification['phase'] != 'verify' or verification['pins'] != pins():
-        raise ValueError('Source/compiler/tool drift before measurement')
-    _require_clean_checkout()
+def _validate_full_checks(verification, dest, *, module):
+    candidate, fresh = MODULE_LOWERING_ARMS if module else ARMS
+    if module and (verification.get('format') != MODULE_LOWERING_FORMAT
+                   or verification.get('benchmark_kind') != MODULE_LOWERING_KIND
+                   or verification.get('phase') != 'verify-module-lowering'
+                   or verification.get('scenario_order') != list(SCENARIOS)
+                   or verification.get('quick')):
+        raise ValueError('Invalid full module lowering preflight')
     references = verification.get('workloads')
-    session_checks = verification.get('session_checks')
+    session_checks = verification.get('module_checks' if module else 'session_checks')
     if (not isinstance(references, dict) or not references or not isinstance(session_checks, dict)
             or set(session_checks) != set(references)):
         raise ValueError('Missing verified session hit/edit evidence')
@@ -1215,18 +1245,47 @@ def measure(dest, rounds=3):
         session_check = session_checks[size]
         validate_worker(reference)
         validate_worker(session_check, reference)
-        if (reference['phase'] != 'verified' or reference['arm'] != 'fresh'
-                or session_check['phase'] != 'verified' or session_check['arm'] != 'session'):
+        if (reference['phase'] != 'verified' or reference['arm'] != fresh
+                or session_check['phase'] != 'verified' or session_check['arm'] != candidate):
             raise ValueError('Invalid verified reference/session evidence')
-    raw_path = dest / 'raw.json'
-    if raw_path.exists() or (dest / 'report.md').exists():
+        if module:
+            workload = reference['workload']
+            requested = workload.get('requested_lines')
+            modules = workload.get('modules')
+            if (size not in SIZES or workload.get('name') != size
+                    or reference.get('work_dir') != str(dest / size / 'module-lowering-work')
+                    or reference.get('scenario_order') != list(SCENARIOS)
+                    or type(requested) is not int or requested <= 0 or type(modules) is not int or modules <= 0
+                    or workload.get('actual_lines') != expected_workload_lines(requested, modules)):
+                raise ValueError('Module lowering workload, path or scenario mismatch')
+
+
+def measure(dest, rounds=3, *, module=False):
+    if type(rounds) is not int or rounds < 3:
+        raise ValueError('At least three paired rounds required')
+    dest = Path(dest).resolve()
+    prefix = 'module-lowering-' if module else ''
+    arms = MODULE_LOWERING_ARMS if module else ARMS
+    verification_path = dest / f'{prefix}verification.json'
+    verification_bytes = verification_path.read_bytes()
+    verification = json.loads(verification_bytes)
+    expected_phase = 'verify-module-lowering' if module else 'verify'
+    if verification['phase'] != expected_phase or verification['pins'] != pins():
+        raise ValueError('Source/compiler/tool drift before measurement')
+    _require_clean_checkout()
+    _validate_full_checks(verification, dest, module=module)
+    raw_path = dest / f'{prefix}raw.json'
+    report_path = dest / f'{prefix}report.md'
+    if raw_path.exists() or report_path.exists():
         raise ValueError('Measurement evidence already exists')
-    result = {'format': FORMAT, 'phase': 'incomplete', 'verification': verification,
+    result = {'format': MODULE_LOWERING_FORMAT if module else FORMAT, 'phase': 'incomplete', 'verification': verification,
               'verification_sha256': scaling.sha256(verification_bytes), 'rounds': []}
+    if module:
+        result.update(benchmark_kind=MODULE_LOWERING_KIND, scenario_order=list(SCENARIOS))
     scaling.write_json(raw_path, result)
     try:
         for index in range(rounds):
-            row = {'round': index, 'arm_order': list(ARMS if index % 2 == 0 else reversed(ARMS)), 'workloads': {}}
+            row = {'round': index, 'arm_order': list(arms if index % 2 == 0 else reversed(arms)), 'workloads': {}}
             result['rounds'].append(row)
             for size, reference in verification['workloads'].items():
                 workers = row['workloads'][size] = {}
@@ -1234,20 +1293,25 @@ def measure(dest, rounds=3):
                     config = {'mode': 'measure', 'arm': arm, 'work_dir': reference['work_dir'],
                               'workload': {k: reference['workload'][k] for k in ('name', 'requested_lines', 'modules')},
                               'reference': reference}
-                    workers[arm] = _launch(dest, config, f'measure-{index}-{size}-{arm}')
+                    if module:
+                        config.update(benchmark_kind=MODULE_LOWERING_KIND, scenarios=list(SCENARIOS))
+                        if arm == arms[0]:
+                            config['reference'] = verification['module_checks'][size]
+                    workers[arm] = _launch(dest, config, f'{prefix}measure-{index}-{size}-{arm}')
                     scaling.write_json(raw_path, result)
                     print(f'Measured round {index + 1}/{rounds} {size} {arm}', flush=True)
         _require_clean_checkout()
         if verification_path.read_bytes() != verification_bytes or verification['pins'] != pins():
             raise ValueError('Source/compiler/tool/verification drift after measurement')
-        result['phase'] = 'measure'
+        result['phase'] = 'measure-module-lowering' if module else 'measure'
         result['summaries'] = summarize(result)
     except BaseException as error:
+        result['phase'] = 'incomplete'
         result['error'] = {'type': type(error).__name__, 'message': str(error)}
         raise
     finally:
         scaling.write_json(raw_path, result)
-    (dest / 'report.md').write_text(render(result), encoding='utf-8')
+    report_path.write_text(render(result), encoding='utf-8')
     return result
 
 
@@ -2188,10 +2252,10 @@ def main(argv=None):
     parser.add_argument('--workload-profile', choices=tuple(EMITTED_C_WORKLOAD_PROFILES),
                         default='standard-50k')
     parser.add_argument('--scenario', choices=('all', *QUICK_SCENARIOS), default='all')
-    parser.add_argument('--module', action='store_true', help='Use the module candidate in semantic or emitted-C quick phases')
+    parser.add_argument('--module', action='store_true', help='Use the module candidate in semantic or emitted-C phases')
     options = parser.parse_args(args)
-    if options.module and options.phase not in ('quick', 'quick-emitted-c', 'quick-emitted-c-artifact'):
-        parser.error('--module requires a semantic or emitted-C quick phase')
+    if options.module and options.phase == 'quick-function-reuse':
+        parser.error('--module requires a semantic or emitted-C quick phase, verify or measure')
     if options.scenario != 'all' and (options.phase not in ('quick-emitted-c', 'quick-emitted-c-artifact')
                                       or options.workload_profile != 'hosted-100k'):
         parser.error('Single scenarios require an emitted-C quick phase with the hosted-100k workload profile')
@@ -2209,9 +2273,9 @@ def main(argv=None):
             emitted_options['module'] = True
         run(options.output_dir, **emitted_options)
     elif options.phase == 'verify':
-        prepare(options.output_dir, options.sizes, options.lines, options.modules)
+        prepare(options.output_dir, options.sizes, options.lines, options.modules, module=options.module)
     else:
-        measure(options.output_dir, options.rounds)
+        measure(options.output_dir, options.rounds, module=options.module)
 
 
 if __name__ == '__main__':

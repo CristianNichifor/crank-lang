@@ -1,0 +1,116 @@
+"""Private copies of loader syntax for open entries and unopened importers."""
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.frontend.frontend import _TASK_FORMS_PARSED
+from crank_lang.incremental import module_store
+from crank_lang.tooling.lsp_server import Server
+from crank_lang.tooling.lsp_store import BufferStore, EditorParseCache
+
+
+class EditorParseReuseTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.entry = self.root / "main.crk"
+        self.worker = self.root / "worker.crk"
+        self.source = "pub fn answer() -> i32 { return 7 }\n"
+        self.cache = EditorParseCache(max_entries=2)
+        self.buffers = {}
+        self.store = BufferStore(self.entry, self.buffers)
+        self.store.parse_cache = self.cache
+        self.store.sources, self.store.texts, self.store.digests = {}, {}, {}
+        self.addCleanup(_TASK_FORMS_PARSED.__setitem__, 0, _TASK_FORMS_PARSED[0])
+
+    def parse(self, path, source):
+        self.buffers[str(path)] = source
+        self.store._text(path)
+        return self.store._parse(path)
+
+    def test_module_copies_do_not_share_loader_or_checker_mutations(self):
+        original = self.cache.parse(self.worker, self.source)
+        original.children.clear()
+        first = self.parse(self.worker, self.source)
+        first.children[0].attrs["mutated"] = True
+        first.children[0].value = "renamed"
+        for next_tree in (self.parse(self.worker, self.source), self.cache.parse(self.worker, self.source)):
+            self.assertEqual(next_tree.children[0].value, "answer")
+            self.assertNotIn("mutated", next_tree.children[0].attrs)
+        self.assertEqual((self.cache.store_hits, self.cache.store_misses), (2, 0))
+
+    def test_wrong_path_revision_and_eviction_use_the_parser_without_filling(self):
+        self.cache.parse(self.worker, self.source)
+        other = self.parse(self.entry, self.source)
+        self.assertEqual(other.children[0].token.file, str(self.entry))
+        self.assertEqual(self.parse(self.worker, "\n" + self.source).children[0].token.line, 2)
+        self.assertEqual(self.parse(self.worker, self.source).children[0].token.line, 1)
+        self.cache.parse(self.entry, self.source)
+        self.cache.parse(self.root / "third.crk", self.source)
+        self.parse(self.worker, self.source)
+        self.assertEqual((self.cache.store_hits, self.cache.store_misses), (1, 3))
+
+    def test_disk_newline_decoding_does_not_normalize_a_buffer(self):
+        windows = self.source.replace("\n", "\r\n")
+        self.worker.write_bytes(windows.encode())
+        self.cache.parse(self.worker, self.source)
+        self.store._text(self.worker)
+        self.store._parse(self.worker)
+        self.parse(self.worker, windows)
+        self.assertEqual((self.cache.store_hits, self.cache.store_misses), (1, 1))
+
+    def test_task_marker_tracks_each_snapshot_even_if_already_set(self):
+        task = "fn ignore(clock: time.Clock) {}\n"
+        _TASK_FORMS_PARSED[0] = True
+        self.cache.parse(self.entry, task)
+        self.cache.parse(self.worker, self.source)
+        self.assertTrue(_TASK_FORMS_PARSED[0])
+        _TASK_FORMS_PARSED[0] = False
+        self.parse(self.entry, task)
+        self.assertTrue(_TASK_FORMS_PARSED[0])
+        self.parse(self.worker, self.source)
+        self.assertEqual(self.store.tasks, {self.entry})
+        self.cache.parse(self.entry, self.source)
+        self.parse(self.entry, self.source)
+        self.assertFalse(self.store.tasks)
+        self.assertEqual(self.cache.store_hits, 3)
+
+    def test_copy_recursion_falls_back_to_fresh_parse(self):
+        self.cache.parse(self.worker, self.source)
+        with patch.object(self.cache, "_restore", side_effect=RecursionError):
+            self.assertEqual(self.parse(self.worker, self.source).children[0].value, "answer")
+        self.parse(self.worker, self.source)
+        self.assertEqual((self.cache.store_hits, self.cache.store_misses), (0, 2))
+
+    def test_edit_and_both_indexes_reuse_preflight_then_observe_disk_change(self):
+        self.worker.write_text(self.source)
+        extra = self.root / "extra.crk"
+        importer = "import worker.{answer}\nfn main() { print(answer()) }\n"
+        self.entry.write_text(importer)
+        extra.write_text(importer)
+        server = Server(io.BytesIO())
+        for path in (self.entry, self.worker):
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": path.as_uri(), "text": path.read_text()}}})
+        request = {"method": "textDocument/references", "params": {
+            "textDocument": {"uri": self.entry.as_uri()}, "position": {"line": 1, "character": 20}}}
+        self.assertEqual(len(server.handle(request)), 5)
+
+        with patch.object(module_store, "_parse_module", wraps=module_store._parse_module) as parse:
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": "\n" + self.source}]}})
+            after = server.handle(request)
+            self.assertEqual(len(after), 5)
+            self.assertEqual([item["range"]["start"]["line"] for item in after if item["uri"] == self.worker.as_uri()], [1])
+            self.assertIn(str(extra), server.reference_stores.held)
+            self.assertIn(str(self.entry), server.stores.held)
+            self.assertGreater(server.parse_cache.store_hits, 0)
+            paths = [call.args[0] for call in parse.call_args_list]
+            self.assertTrue({self.entry, self.worker, extra}.isdisjoint(paths))
+            extra.write_text("\n" + importer)
+            refreshed = server.handle(request)
+            self.assertIn(extra, [call.args[0] for call in parse.call_args_list])
+            self.assertEqual([item["range"]["start"]["line"] for item in refreshed if item["uri"] == extra.as_uri()], [1, 2])

@@ -7,14 +7,18 @@ and lowered modules and can also keep emitted function text. Both use the native
 The files of a build appear in the output folder together, when all of them are made from files that are still
 as they were read. Until then, and after a build that fails, those of the last good one stay.
 """
+from hashlib import sha256
+from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
+from crank_lang.backends.c import runtime_files
 from crank_lang.frontend.target_files import asked
-from crank_lang.tooling.check_watch import Files, Watch, captured, output_closed, publish_text, stamp, stay
+from crank_lang.tooling import check_watch
+from crank_lang.tooling.check_watch import Files, UNKNOWN_STAMP, Watch, captured, content, output_closed, publish_text, stamp, stay
 
 
 def refusal(args):
@@ -43,13 +47,45 @@ class BuildFiles(Files):
     """The driver is a search result, separate from the source files."""
 
     compiler = None
+    runtime = ()
 
     def __enter__(self):
         self.compiler = _compiler()
+        self.runtime = set()
+        self.token = runtime_files.reader.set(self.read_runtime)
         return super().__enter__()
 
-    def changed(self, read=False):
-        found = super().changed(read)
+    def __exit__(self, *errors):
+        runtime_files.reader.reset(self.token)
+        super().__exit__(*errors)
+
+    def read_runtime(self, path):
+        # Record the exact bytes that go into the program. A second read
+        # before or after emission can miss a temporary replacement.
+        key = str(path)
+        self.runtime.add(key)
+        seen = check_watch.stamp(path)
+        try:
+            raw = path.read_bytes()
+        except OSError as error:
+            # Use the same state as polling for absent paths and directories.
+            # A regular file that became readable again must trigger a retry.
+            state = content(key, seen)
+            if state is not None and state[0] == "file": state = "unreadable", error.errno
+            self.held[key] = seen, state
+            raise
+        if seen is None: seen = UNKNOWN_STAMP
+        state = "file", os.path.realpath(key), sha256(raw).digest()
+        if key in self.held and self.held[key][1] != state:
+            # One build consumed two versions. Neither can certify it.
+            self.held[key] = UNKNOWN_STAMP, ("unknown",)
+        else:
+            self.held[key] = seen, state
+        with TextIOWrapper(BytesIO(raw)) as stream:
+            return stream.read()
+
+    def changed(self, read=False, *, verify=()):
+        found = super().changed(read, verify=verify)
         current = _compiler()
         if current != self.compiler:
             path = (current or self.compiler)[0]
@@ -125,7 +161,8 @@ class Rounds(Watch):
     def changed_during_round(self):
         # Foreign inputs force ordinary lowering. An equal stamp can still
         # hide a replacement between staging a link input and publication.
-        return super().changed_during_round(read=self.used_incremental or self.foreign_inputs)
+        self.files.doubt()
+        return self.files.changed(read=self.used_incremental or self.foreign_inputs, verify=self.files.runtime)
 
     def _included(self, headers):
         """What the headers include, system headers left out. While Clang cannot tell, what it said last."""

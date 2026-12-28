@@ -6,6 +6,8 @@ checked, never of an older one.
 """
 from hashlib import sha256
 
+from crank_lang.frontend.frontend import _TASK_FORMS_PARSED, clone_ast
+from crank_lang.frontend.modules import ParseCache
 from crank_lang.incremental.module_faults import FaultStore, Refused
 from crank_lang.incremental.module_store import WORDS, WholeProgram
 
@@ -22,6 +24,53 @@ class NeedsWhole(Exception):
     def __init__(self, later=None):
         super().__init__("the ordinary analysis")
         self.later = later
+
+
+class EditorParseCache(ParseCache):
+    """Offer the ordinary loader's pristine syntax to the module and index passes.
+
+    A module check needs to know whether *this* source used a task or time
+    form, even when a previous source already set the process-wide flag.
+    Retain that bit with the tree so it shares its revision and eviction.
+    """
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.store_hits = self.store_misses = 0
+
+    def _parse(self, path, source, **options):
+        before, _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0], False
+        try:
+            return super()._parse(path, source, **options)
+        finally:
+            _TASK_FORMS_PARSED[0] |= before
+
+    def _retain(self, key, result):
+        return clone_ast(result), _TASK_FORMS_PARSED[0]
+
+    def _restore(self, key, held):
+        tree, tasks = held
+        result = clone_ast(tree)
+        _TASK_FORMS_PARSED[0] |= tasks
+        return result
+
+    def for_store(self, path, text_digest):
+        # The store already hashed its decoded text. Its disk byte digest
+        # can differ after newline conversion. Never populate the cache on
+        # a miss here, or each keystroke would evict a loader snapshot.
+        key = str(path), bytes.fromhex(text_digest)
+        held = self._entries.get(key)
+        if held is not None:
+            try:
+                result = self._restore(key, held)
+            except RecursionError:
+                # A deep tree can be parsed even when it cannot be copied.
+                self._discard(key)
+            else:
+                self.store_hits += 1
+                return result
+        self.store_misses += 1
+        return None
 
 
 class BufferStore(FaultStore):
@@ -54,7 +103,8 @@ class BufferStore(FaultStore):
 class Stores:
     """The stores of the entries under edit."""
 
-    def __init__(self, limit, factory=BufferStore):
+    def __init__(self, limit, factory=BufferStore, *, parse_cache=None):
+        self.parse_cache = parse_cache
         self.factory = factory
         self.limit, self.held, self.refresh = limit, {}, 0  # entry -> [store, the refresh that used it last]
 
@@ -72,6 +122,7 @@ class Stores:
             held = self.held[entry] = [self.factory(entry, buffers), self.refresh]
         held[1] = self.refresh
         if held[0].crowded(): held[0] = self.factory(entry, buffers)
+        held[0].parse_cache = self.parse_cache
         held[0].ownership, held[0].stop = ownership, stop
         try: return held[0].check_resident(), held[0]
         except Superseded:
