@@ -561,12 +561,18 @@ def sort_workload():
         # Half spread over u32, half from a narrow range, so dedup matters.
         cases.append(sort_case(name, [rng.getrandbits(32) if rng.random() < 0.5 else rng.randrange(count // 2)
                                       for _ in range(count)]))
+    # Exercise full and empty buckets, including a common low byte,
+    # duplicate extremes, and values separated only by the highest byte.
     cases += [sort_case('empty', []), sort_case('one', [7]), sort_case('bounds', [4294967295, 0, 4294967295, 0]),
+              sort_case('one-bucket', [4294967295] * 16),
+              sort_case('shared-low-byte', [0xffffffff, 0xff, 0x10000ff, 0x100ff, 0x1ff, 0xff, 0x800000ff]),
               Case('no-final-newline', b'3\n1\n2', sort_case('', [3, 1, 2]).stdout),
               Case('leading-zeros', b'0000000010\n', sort_case('', [10]).stdout)]
     for name, wire in {'blank-line': b'1\n\n2\n', 'only-newline': b'\n', 'carriage-return': b'1\r\n',
                        'sign': b'+1\n', 'space': b'1 \n', 'too-large': b'4294967296\n',
-                       'too-many-digits': b'00000000001\n', 'letter': b'12a\n'}.items():
+                       'too-many-digits': b'00000000001\n', 'letter': b'12a\n',
+                       'digit-before': b'429496729/\n', 'digit-after': b'123:0\n', 'high-bit': b'12\xb03\n',
+                       'ten-nines': b'9999999999'}.items():
         cases.append(Case(name, wire, b'error\n', 1))
     return cases
 
