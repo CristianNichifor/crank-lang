@@ -4,6 +4,7 @@ import "core:format"
 import "core:fs"
 import "core:host" as system
 import "core:io"
+import "core:io_sink"
 import "core:json"
 import "core:lines"
 import "core:option"
@@ -14,6 +15,7 @@ const LINE_CAPACITY: usize = 65536
 error Failure {
     include format.Error,
     include lines.Error,
+    include io_sink.Error,
     include system.Error,
     include utf8.Error,
     Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]",
@@ -74,7 +76,7 @@ fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
     return Selection { matched: false, raw: data[0..0] }
 }
 
-fn report(error_output: ref system.Stream, number: u64, message: str) -> Failure!void {
+fn report(comptime T: Type, output: mut T, number: u64, message: str) -> Failure!void where T: io_sink.Sink {
     mut row = [128]u8 { repeat 0 }
     mut out = format.Writer { out: row[0..], used: 0 }
     try format.text(mut out, "jsonl_query: line ")
@@ -82,10 +84,10 @@ fn report(error_output: ref system.Stream, number: u64, message: str) -> Failure
     try format.text(mut out, ": ")
     try format.text(mut out, message)
     try format.byte(mut out, '\n')
-    try io.write_stream(error_output, row[0..out.used])
+    try io_sink.write_all(mut output, row[0..out.used])
 }
 
-fn report_counts(output: ref system.Stream, counts: ref Counts) -> Failure!void {
+fn report_counts(comptime T: Type, output: mut T, counts: ref Counts) -> Failure!void where T: io_sink.Sink {
     mut row = [128]u8 { repeat 0 }
     mut out = format.Writer { out: row[0..], used: 0 }
     try format.text(mut out, "lines=")
@@ -97,11 +99,11 @@ fn report_counts(output: ref system.Stream, counts: ref Counts) -> Failure!void 
     try format.text(mut out, " errors=")
     try format.decimal_u64(mut out, counts.errors)
     try format.byte(mut out, '\n')
-    try io.write_stream(output, row[0..out.used])
+    try io_sink.write_all(mut output, row[0..out.used])
 }
 
-fn scan(comptime S: Type, input: mut S, output: ref system.Stream, errors: ref system.Stream,
-    q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts where S: lines.Source {
+fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, output: mut T, errors: mut E,
+    q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts where S: lines.Source, T: io_sink.Sink, E: io_sink.Sink {
     mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
     while true {
         let next = try lines.next_line(mut reader, mut input)
@@ -112,7 +114,7 @@ fn scan(comptime S: Type, input: mut S, output: ref system.Stream, errors: ref s
             lines.Next.Line { start, end } {
                 let selection = select(lines.line_bytes(ref reader, start, end), q, mut decoded) catch |why| {
                     counts.errors += 1
-                    try report(errors, counts.lines, error_message(why))
+                    try report(mut errors, counts.lines, error_message(why))
                     continue
                 }
                 if selection.matched { counts.matched += 1 }
@@ -122,22 +124,22 @@ fn scan(comptime S: Type, input: mut S, output: ref system.Stream, errors: ref s
                     mut row = format.Writer { out: decoded[0..], used: 0 }
                     try format.bytes(mut row, selection.raw)
                     try format.byte(mut row, '\n')
-                    try io.write_stream(output, decoded[0..row.used])
+                    try io_sink.write_all(mut output, decoded[0..row.used])
                     counts.emitted += 1
                 }
             }
             lines.Next.TooLong {
                 counts.errors += 1
-                try report(errors, counts.lines, "record exceeds 65535 bytes")
+                try report(mut errors, counts.lines, "record exceeds 65535 bytes")
             }
             lines.Next.End {}
         }
     }
 }
 
-fn scan_file(host: ref system.Host, q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts {
+fn scan_file(host: mut system.Host, q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts {
     mut file = try fs.open_path(host.anywhere, q.file)
-    let counts = scan(mut file, host.stdout, host.stderr, q, mut reader, mut decoded) catch |why| {
+    let counts = scan(mut file, mut host.stdout, mut host.stderr, q, mut reader, mut decoded) catch |why| {
         fs.discard(move file)
         fail why
     }
@@ -158,11 +160,11 @@ fn run(host: mut system.Host) -> Failure!i32 {
     mut decoded = try buffer.fill(mut heap, LINE_CAPACITY, 0 as u8)
     mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
     if q.file.len == 0 or q.file == view("-") {
-        counts = try scan(mut host.stdin, host.stdout, host.stderr, q, mut reader, mut decoded)
+        counts = try scan(mut host.stdin, mut host.stdout, mut host.stderr, q, mut reader, mut decoded)
     } else {
-        counts = try scan_file(host, q, mut reader, mut decoded)
+        counts = try scan_file(mut host, q, mut reader, mut decoded)
     }
-    try report_counts(host.stderr, ref counts)
+    try report_counts(mut host.stderr, ref counts)
     if counts.errors > 0 { return 1 }
     return 0
 }
@@ -218,4 +220,35 @@ test "a nonmatching record still validates its suffix" {
         return
     }
     assert(false)
+}
+
+type Records { at: usize }
+
+impl lines.Source for Records {
+    fn fill(self: mut Records, into: mut []u8) -> lines.Error!usize {
+        let data = view("{\"k\":\"x\",\"v\":7}\n?\n{\"k\":\"x\",\"v\":null}")
+        mut count: usize = 0
+        while count < into.len and self.at < data.len {
+            into[count] = data[self.at]
+            self.at += 1
+            count += 1
+        }
+        return count
+    }
+}
+
+test "the same scan can send projections and diagnostics to caller storage" {
+    let q = try query("k\x00x\x00v\x00")
+    mut input = Records { at: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 24)
+    mut decoded = [24]u8 { repeat 0 }
+    mut values = [7]u8 { repeat 0 }
+    mut messages = [128]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
+    try report_counts(mut errors, ref counts)
+    assert_equal(output.out[0..output.used], view("7\nnull\n"))
+    assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\nlines=3 matched=2 emitted=2 errors=1\n"))
 }

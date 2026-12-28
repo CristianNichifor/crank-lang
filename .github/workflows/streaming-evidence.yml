@@ -6,6 +6,11 @@ on:
     paths:
       - .github/workflows/streaming-evidence.yml
       - tools/bench/benchmark_streaming.py
+      - tools/bench/output_adapter.py
+      - tests/fixtures/output-adapter.crk
+      - tests/test_output_adapter.py
+      - core/io_sink.crk
+      - tests/pass/io-sink-boundaries.crk
       - tests/test_streaming_benchmark.py
 permissions: { contents: read }
 concurrency:
@@ -50,6 +55,8 @@ jobs:
           } > "$out/host.txt"
           python tools/bench/benchmark_streaming.py --base "$RUNNER_TEMP/base" --output-dir "$out"
           cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare direct and adapted output
+        run: python tools/bench/output_adapter.py --output "$RUNNER_TEMP/streaming/output-adapter.json"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

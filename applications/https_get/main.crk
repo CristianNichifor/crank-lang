@@ -101,13 +101,13 @@ fn show_all_chunks(stream: mut client.Stream, output: ref host.Stream, first: []
     mut incoming = [BLOCK]u8 { repeat 0 }
     let result = io_chunks.read(Error, mut incoming, fn [mut stream, ref stop, copy clock, copy limit](loan) {
             mut block = move loan
-            let count = read_body(mut stream, mut block.bytes, stop, clock, limit) catch |why| { return io_chunks.ReadStep(Error).Failed(why) }
-            return io_chunks.ReadStep(Error).Bytes(count)
+            let count = read_body(mut stream, mut block.bytes, stop, clock, limit) catch |why| { return io_chunks.ReadStep.Failed(why) }
+            return io_chunks.ReadStep.Bytes(count)
         }, fn [mut chunks, ref output, mut decoded](data) {
-            if data.len == 0 { return io_chunks.ConsumeStep(Error).Failed(Error.BodyTruncated) }
-            let done = show_chunks(mut chunks, output, data, mut decoded) catch |why| { return io_chunks.ConsumeStep(Error).Failed(why) }
-            if done { return io_chunks.ConsumeStep(Error).Done }
-            return io_chunks.ConsumeStep(Error).More
+            if data.len == 0 { return io_chunks.ConsumeStep.Failed(Error.BodyTruncated) }
+            let done = show_chunks(mut chunks, output, data, mut decoded) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
+            if done { return io_chunks.ConsumeStep.Done }
+            return io_chunks.ConsumeStep.More
     })
     match result {
         option.Option.None {}

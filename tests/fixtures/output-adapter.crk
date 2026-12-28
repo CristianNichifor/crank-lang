@@ -1,0 +1,22 @@
+// The driver replaces only the write_all call for the direct comparison.
+// Touch one different input byte each turn and consume every output block.
+import "core:bytes"
+import "core:io_sink"
+
+fn main(system: Host) -> io_sink.Error!void {
+    let clock = time.monotonic(system)
+    mut source = [4096]u8 { repeat 0 }
+    mut storage = [4096]u8 { repeat 0 }
+    mut checksum: u64 = 0
+    let start = time.now(clock)
+    for round in 0..16384 {
+        let index = round % source.len
+        source[index] += 1
+        mut target = io_sink.Memory { out: storage[0..], used: 0 }
+        try io_sink.write_all(mut target, source)
+        assert_equal(target.used, source.len)
+        checksum += bytes.inspect(storage).checksum
+    }
+    let elapsed = time.as_nanos(time.now(clock) - start)
+    print(checksum, elapsed)
+}

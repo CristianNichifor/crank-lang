@@ -297,6 +297,17 @@ class GzipToolTests(unittest.TestCase):
             status, out, errors = self.tool(*arguments)
             self.assertTrue(status == 2 and out == b"" and errors.startswith(b"gzip_tool: usage: "), (arguments, errors))
 
+    @unittest.skipUnless(Path("/dev/full").exists(), "needs a failing output device")
+    def test_standard_output_failure_stops_before_later_damage(self):
+        content = bytes(range(256)) * 512
+        packed = member(content) + b"bad member"
+        self.assertEqual(self.tool("expand", given=packed)[0], 1)
+        for args, data in ((("compress",), content), (("expand",), packed), (("list", "-"), packed)):
+            with self.subTest(args=args), open("/dev/full", "wb") as full:
+                run = subprocess.run([self.folder / "native" / PROGRAM, *args], input=data, cwd=self.root,
+                                     stdout=full, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual((run.returncode, run.stderr), (2, b"gzip_tool: -: output write failed\n"))
+
     @unittest.skipUnless(sys.platform == "linux", "needs LD_PRELOAD")
     def test_expand_retries_a_short_write_and_cleans_up_on_failure(self):
         stopper = build_stopper(self.folder)
@@ -308,7 +319,8 @@ class GzipToolTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 output.write_bytes(b"old")
                 run = subprocess.run(command, cwd=self.root, capture_output=True, env=stopping(stopper, mode), timeout=120)
-                self.assertEqual(run.returncode, status, run.stderr)
+                diagnostic = b"gzip_tool: input.gz: file write failed\n" if status else b""
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (status, b"", diagnostic))
                 self.assertTrue(output.read_bytes() == expected)
                 self.assertFalse((self.root / "output.part").exists())
 
@@ -324,6 +336,12 @@ class GzipToolTests(unittest.TestCase):
                 target = self.folder / f"{backend}-{kind}"
                 built = crank("build", APPLICATION / "main.crk", "--release", "--target", "wasm", "--wasm-backend", backend, *options, "-o", target)
                 self.assertEqual(built.returncode, 0, built.stderr)
+                if kind == "node" and sys.platform == "linux":
+                    with tempfile.TemporaryDirectory() as work:
+                        (Path(work) / "input.gz").write_bytes(gzip.compress(b"published bytes"))
+                        (Path(work) / "output").write_bytes(b"old")
+                        subprocess.run(["node", ROOT / "tests/support/publication.mjs", target, "gzip_tool"],
+                                       cwd=work, check=True, timeout=60)
                 for arguments, given in cases:
                     with self.subTest(backend, kind=kind, arguments=arguments):
                         command = (wasi_command(target / "module.wasm", list(arguments)) if options

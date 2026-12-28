@@ -80,7 +80,14 @@ refuses that as well, the message says that the change may be there or not: the 
 - `check` finds damage in pages in use. Pages that were replaced are not read.
 - A program that is killed leaves `FILE.lock` behind: delete it by hand when no writer is running.
   A killed `compact` also leaves `FILE.new`, an unfinished copy. No command reads it, and the next
-  `compact` writes it anew. A `compact` that fails deletes it, and `FILE` stays as it was.
+  `compact` writes it anew.
+- `compact` syncs the trees before writing the last checkpoint. It then syncs and closes the
+  new file before renaming it over `FILE`. A failure through the rename leaves the original
+  in place. The command reports the first error and tries to remove `FILE.new`.
+- After renaming, `compact` syncs the directory where supported
+  (`dir.Publication.SyncParentIfSupported`). A directory sync failure other than
+  `SyncUnsupported` gives status 2. The new file is already visible. Its name may be lost
+  on power failure if the directory sync failed or was unsupported.
 - Readers need no lock: what they read is never changed, and `compact` puts a new file in place.
 - **`compact` gives the file the default permission bits.** Set them again if they were
   narrower, or keep the file in a folder of its own that others cannot enter.

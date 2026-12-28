@@ -82,6 +82,30 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, raw + b"\n")
 
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires a failing output device")
+    def test_failed_projection_stops_before_later_errors_or_summary(self):
+        data = b'bad\n{"kind":"ok","id":7}\nbad\n'
+        path = self.folder / "failed projection.jsonl"
+        path.write_bytes(data)
+        for args in ([], [path]):
+            with self.subTest(args=args), open("/dev/full", "wb") as full:
+                run = subprocess.run([self.program, "kind", "ok", "id", *args], cwd=self.folder,
+                                     input=data, stdout=full, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual(run.returncode, 2)
+                self.assertEqual(run.stderr.splitlines(), [
+                    b"jsonl_query: line 1: invalid JSON syntax",
+                    b"jsonl_query: output write failed",
+                ])
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires a failing output device")
+    def test_failed_diagnostic_or_summary_is_fatal(self):
+        record = b'{"kind":"ok","id":7}\n'
+        for data, expected in ((b"bad\n" + record, b""), (record, b"7\n")):
+            with self.subTest(data=data), open("/dev/full", "wb") as full:
+                run = subprocess.run([self.program, "kind", "ok", "id"], cwd=self.folder,
+                                     input=data, stderr=full, stdout=subprocess.PIPE, timeout=30)
+                self.assertEqual((run.returncode, run.stdout), (2, expected))
+
     def test_file_ignores_stdin(self):
         path = self.folder / "input file.jsonl"
         path.write_bytes(b'{"kind":"ok","id":"a\\nvalue"}\n')

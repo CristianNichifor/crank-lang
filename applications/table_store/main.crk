@@ -234,11 +234,11 @@ fn change(host: ref core_host.Host, at: ref path.Path, asked: ref options.Option
     match borrow asked.command {
         options.Command.Compact {
             let made = try beside(mut heap, asked.file, ".new")
-            replace(host, at, made) catch |why| {
+            let file = write_compact(host, at, made) catch |why| {
                 dir.delete_file(host.files, made) catch {}
                 fail why
             }
-            return try sync_folder(host, asked.file)
+            return try dir.publish_file(host.files, made, at, move file, dir.Publication.SyncParentIfSupported)
         }
         options.Command.Change(options.Change.Put { table: _, key: _, value: _ }) { try make(host, at) }
         options.Command.Batch { try make(host, at) }
@@ -257,25 +257,8 @@ fn make(host: ref core_host.Host, at: ref path.Path) -> Failure!void {
     fs.discard(move file)
 }
 
-// Waits until the new name of a file is on the disk, on a host that can do that.
-fn sync_folder(host: ref core_host.Host, name: []u8) -> Failure!void {
-    let folder = path.folder(name)
-    if folder == "." { return try ignore_unsupported(dir.sync(host.files)) }
-    mut heap = system_allocator()
-    let at = try path.parse(mut heap, folder)
-    let opened = try dir.open_dir(host.files, at)
-    defer dir.discard(move opened)
-    return try ignore_unsupported(dir.sync(opened))
-}
-
-fn ignore_unsupported(outcome: fs.Error!void) -> fs.Error!void { outcome catch |why| { if why != fs.Error.SyncUnsupported { fail why } } }
-
-fn replace(host: ref core_host.Host, at: ref path.Path, made: ref path.Path) -> Failure!void {
-    try write_compact(host, at, made)
-    try dir.rename(host.files, made, at)
-}
-
-fn write_compact(host: ref core_host.Host, at: ref path.Path, made: ref path.Path) -> Failure!void {
+// Close the reader of the old file before replacing it.
+fn write_compact(host: ref core_host.Host, at: ref path.Path, made: ref path.Path) -> Failure!core_host.FileAccess {
     mut heap = system_allocator()
     mut p = try pagers.open(mut heap, host.files, at, FEW_PAGES)
     defer pagers.close(move p)
@@ -283,7 +266,7 @@ fn write_compact(host: ref core_host.Host, at: ref path.Path, made: ref path.Pat
     mut c = try changes.new(mut heap)
     let state = try journal.recover(mut p, mut c)
     try changes.sort(mut c, mut heap)
-    try journal.write_compact(mut heap, host.files, made, mut p, c, state)
+    return try journal.write_compact(mut heap, host.files, made, mut p, c, state)
 }
 
 fn write(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options) -> Failure!void {

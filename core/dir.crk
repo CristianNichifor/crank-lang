@@ -218,6 +218,51 @@ export fn rename(dir: ref host.DirectoryAccess, from: ref path.Path, to: ref pat
     if status < 0 { fail fs.cause(status, fs.Error.RenameFailed) }
 }
 
+// Both policies sync the completed file before renaming it.
+pub enum Publication { FileOnly, SyncParentIfSupported }
+
+/// Give a completed temporary file its final name. The caller must own the temporary
+/// name and pass its open writer, with all application buffers already flushed.
+/// The two names must be distinct and in the same folder. A failed file sync,
+/// close or rename leaves the original destination in place and attempts to remove
+/// the temporary name. The first failure wins, even if cleanup also fails.
+/// A parent sync error comes after publication. The new name is already visible.
+export fn publish_file(dir: ref host.DirectoryAccess, temporary: ref path.Path, destination: ref path.Path, writer: host.FileAccess, policy: Publication) -> fs.Error!void {
+    let parent = path.folder(path.as_bytes(destination))
+    if path.as_bytes(temporary) == path.as_bytes(destination) or path.folder(path.as_bytes(temporary)) != parent {
+        fs.discard(move writer)
+        fail fs.Error.InvalidPath
+    }
+    finish_replacement(dir, temporary, destination, move writer) catch |why| {
+        delete_file(dir, temporary) catch {}
+        fail why
+    }
+    match policy {
+        Publication.FileOnly { return }
+        Publication.SyncParentIfSupported {
+            sync_parent(dir, parent) catch |why| {
+                if why != fs.Error.SyncUnsupported { fail why }
+            }
+        }
+    }
+}
+
+fn finish_replacement(dir: ref host.DirectoryAccess, temporary: ref path.Path, destination: ref path.Path, writer: host.FileAccess) -> fs.Error!void {
+    mut file = move writer
+    let synced = fs.sync(mut file)
+    let closed = fs.close(move file)
+    try synced
+    try closed
+    try rename(dir, temporary, destination)
+}
+
+fn sync_parent(dir: ref host.DirectoryAccess, parent: []u8) -> fs.Error!void {
+    if parent == "." { return sync(dir) }
+    let folder = try open_beneath(dir, parent)
+    defer discard(move folder)
+    return sync(folder)
+}
+
 // Wait until the names in this directory are on the disk: those made, renamed
 // and deleted in it, not in the directories beneath.
 export fn sync(dir: ref host.DirectoryAccess) -> fs.Error!void {
