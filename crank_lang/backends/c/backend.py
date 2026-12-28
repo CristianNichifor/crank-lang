@@ -5292,11 +5292,8 @@ void crank_run_guarded(void (*test)(void)) {
         native_modules = {name: kept for name, parts in native_modules.items()
                           if (kept := [part for part in parts if part[0].value not in inlined])}
         # Each text is scanned once: the cost must not grow with units times bodies.
-        # Module sessions reserve a separate, bounded scan cache for the runtime
-        # and declarations. Give the runtime first use of the space.
-        support_references = getattr(self._function_emission_reuse, "support_references", referenced)
-        runtime_references = support_references(runtime) - definitions.keys()
-        needs = {name: support_references(text) for name, text in definitions.items()}
+        needs = {name: referenced(text) for name, text in definitions.items()}
+        runtime_references = referenced(runtime) - definitions.keys()
         entry_references = referenced(native_entry)
         references = {fn.value: referenced(body) for parts in native_modules.values() for fn, body, _ in parts}
         unit_of = {fn.value: name for name, parts in native_modules.items() for fn, _, _ in parts}
@@ -5348,7 +5345,7 @@ void crank_run_guarded(void (*test)(void)) {
         shared_signatures = {fn.value: native_linkage(fn, signature) + ";"
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared and fn.value not in header_inline}
-        needs |= {name: support_references(text) for name, text in shared_signatures.items()}
+        needs |= {name: referenced(text) for name, text in shared_signatures.items()}
         # The declaration and the body of each function that its callers inline.
         inline_functions = {fn.value: ("", self.debug_names(fn, native_linkage(fn, body))) for parts in native_modules.values()
                             for fn, body, _ in parts if fn.value in header_inline}

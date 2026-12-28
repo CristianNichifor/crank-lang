@@ -135,9 +135,6 @@ def kv_evidence(report, samples, rounds):
 
 EMISSION_PHASES = ("IR join", "emitter setup", "C generation", "fragment publication")
 EMISSION_COUNTS = ("fragment hits", "bodies emitted", "fragments published")
-SUPPORT_COUNTS = ("support reference hits", "support reference misses",
-                  "support reference chars avoided", "support reference bytes kept")
-SUPPORT_LIMIT_BYTES = 512 << 10  # Independent ceiling for the candidate's retained scan payload.
 
 
 def emission_row(profile):
@@ -169,19 +166,6 @@ def emission_row(profile):
     return [*exclusive, nested, root["exclusive_ns"], total], counts
 
 
-def support_row(profile):
-    """Report the actual scan savings even when an edit invalidates every entry."""
-    counts = [profile.get("counters", {}).get(name) for name in SUPPORT_COUNTS]
-    if any(type(value) is not int or value < 0 for value in counts):
-        raise ValueError("Incomplete support reference counters")
-    hits, misses, avoided, kept = counts
-    if hits + misses == 0 or (not hits and avoided):
-        raise ValueError("Inconsistent support reference counters")
-    if kept > SUPPORT_LIMIT_BYTES:
-        raise ValueError("Retained support reference data exceeded 512 KiB")
-    return counts
-
-
 def describe_profiles(report):
     """Check only the candidate breakdown. A base compiler can predate the phase scopes."""
     if report["failures"] or not (report["emit_c"] and report["profile_passes"] and report.get("profile_bodies")):
@@ -191,12 +175,6 @@ def describe_profiles(report):
              "Totals use unrounded times. The final three columns count fragments or bodies.", "",
              "| Project | Round | Edit | Direction | IR join | Setup | Generate | Publish | Nested | Outer | Total | "
              "Hits | Emitted | Published |", "| --- | ---: | --- | --- |" + " ---: |" * 10]
-    scans = ["", "## Runtime and declaration reference scans", "",
-             "Each hit skips a scan of identical text under the same symbol map. The character count "
-             "shows how much text the scanner skipped. The 512 KiB budget per store includes texts, "
-             "reference sets and member strings.", "",
-             "| Project | Round | Edit | Direction | Hits | Misses | Characters avoided | Retained bytes |",
-             "| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
     for name, edits in private.APP_EDITS.items():
         workers = report["projects"].get(name, {}).get("candidate", [])
         if not workers or len(workers) != report["rounds"]:
@@ -215,14 +193,12 @@ def describe_profiles(report):
                 for direction, profile in zip(("edit", "undo"), profiles, strict=True):
                     try:
                         times, counts = emission_row(profile)
-                        support = support_row(profile)
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
-                    prefix = [name, str(turn), edit, direction]
-                    cells = [*prefix, *(f"{value / 1e6:.3f}" for value in times), *map(str, counts)]
+                    cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
+                             *map(str, counts)]
                     lines.append("| " + " | ".join(cells) + " |")
-                    scans.append("| " + " | ".join([*prefix, *map(str, support)]) + " |")
-    return "\n".join([*lines, *scans]) + "\n"
+    return "\n".join(lines) + "\n"
 
 
 def write_json(path, value):

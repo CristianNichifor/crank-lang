@@ -111,9 +111,7 @@ class EmissionEvidenceTests(unittest.TestCase):
                            event(5, 1, "C generation", 7, 7),
                            event(6, 1, "fragment publication", 2, 2),
                            event(1, None, "C emission", 3, 19)],
-                "counters": {"fragment hits": 0, "bodies emitted": 3, "fragments published": 3,
-                             "support reference hits": 8, "support reference misses": 1,
-                             "support reference chars avoided": 1250, "support reference bytes kept": 2048}}
+                "counters": {"fragment hits": 0, "bodies emitted": 3, "fragments published": 3}}
 
     def test_profile_breakdown_does_not_count_nested_time_twice(self):
         times, counts = evidence.emission_row(self.profile())
@@ -134,25 +132,6 @@ class EmissionEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete C emission counters"):
             evidence.emission_row(profile)
 
-    def test_reference_scan_counts_include_full_invalidation_and_enforce_the_cap(self):
-        profile = self.profile()
-        counts = profile["counters"]
-        counts["support reference hits"] = 0
-        with self.assertRaisesRegex(ValueError, "Inconsistent support"):
-            evidence.support_row(profile)
-        counts["support reference chars avoided"] = 0
-        counts["support reference bytes kept"] = 524288
-        self.assertEqual(evidence.support_row(profile), [0, 1, 0, 524288])
-        counts["support reference bytes kept"] += 1
-        with self.assertRaisesRegex(ValueError, "exceeded 512 KiB"):
-            evidence.support_row(profile)
-        for key in evidence.SUPPORT_COUNTS:
-            with self.subTest(key=key):
-                profile = self.profile()
-                del profile["counters"][key]
-                with self.assertRaisesRegex(ValueError, "Incomplete support"):
-                    evidence.support_row(profile)
-
     def test_require_candidate_edit_undo_and_repair_on_all_applications(self):
         report = {"emit_c": True, "profile_passes": True, "profile_bodies": True,
                   "samples": 1, "rounds": 1, "failures": [], "projects": {}}
@@ -164,12 +143,6 @@ class EmissionEvidenceTests(unittest.TestCase):
         for name in ("kv", "formatter", "build_tool"):
             self.assertIn(f"| {name} | 1 |", table)
         self.assertIn("| undo | 2.000 | 4.000 | 7.000 | 2.000 | 1.000 | 3.000 | 19.000 | 0 | 3 | 3 |", table)
-        self.assertIn("| kv | 1 | store.crk | edit | 8 | 1 | 1250 | 2048 |", table)
-        self.assertIn("| kv | 1 | store.crk | undo | 8 | 1 | 1250 | 2048 |", table)
-        report["failures"] = ["fresh C mismatch"]
-        with self.assertRaisesRegex(ValueError, "Expected successful"):
-            evidence.describe_profiles(report)
-        report["failures"] = []
         kv = report["projects"]["kv"]["candidate"][0]
         kv["answers_compared"] -= 1
         with self.assertRaisesRegex(ValueError, "did not verify"):

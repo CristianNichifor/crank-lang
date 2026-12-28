@@ -24,8 +24,7 @@ answer that the emitter keeps from one body for the next (result_bounds) brings 
 
 A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
 types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
-generate() makes it for a clean build. An identical piece of runtime or declaration text can reuse its
-reference scan when the complete mapping from C symbols to IR names is unchanged.
+generate() makes it for a clean build.
 """
 from collections import Counter
 import zlib
@@ -42,7 +41,6 @@ FORGET = set()       # for tests that must fail: "dependencies", "selections", "
 
 
 PACK = True
-SUPPORT_BYTES = 512 << 10  # runtime and declaration texts, reference sets and their member strings
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
 _SERIAL = count(1)   # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
@@ -50,46 +48,15 @@ _UNKNOWN = object()  # a content that was not walked yet
 
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "emitted")
+    __slots__ = ("fragments", "environment", "named", "names", "facts", "digests", "emitted")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
         # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
         # beside the fragment, valid for the C names of `named`: the text itself is held once.
-        self.named, self.names, self.support = None, {}, {}
+        self.named, self.names = None, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.emitted = ()  # (file, function) of each body that the last request emitted
-
-
-class _SupportReferences:
-    """Reuse only exact texts from the last successful request with the same symbol map.
-
-    Keep only texts used again in this request, under one budget per store.
-    Charge even shared names in each set, so a large set cannot escape the cap.
-    """
-    def __init__(self, previous, referenced):
-        self.previous = previous
-        self.referenced = referenced
-        self.staged = {}
-        self.size = self.hits = self.avoided = self.misses = 0
-
-    def __call__(self, text):
-        names = self.staged.get(text)
-        if names is not None: return names
-        names = self.previous.get(text)
-        if names is None:
-            names = self.referenced(text)
-            self.misses += 1
-        else:
-            self.hits += 1
-            self.avoided += len(text)
-        size = getsizeof(text) + getsizeof(names)
-        if self.size + size <= SUPPORT_BYTES:
-            size += sum(map(getsizeof, names))
-            if self.size + size <= SUPPORT_BYTES:
-                self.staged[text] = names
-                self.size += size
-        return names
 
 
 def packed(text): return zlib.compress(text.encode("utf-8"), 1) if PACK else text
@@ -418,15 +385,11 @@ class Emission:
             recorder.restore()
             # A caller's key can survive a dependency change that rewrites
             # its C text. Only a fragment hit proves the text stayed equal.
-            previous = {}
             if held.named == named:
-                previous = held.support
                 names = held.names
                 transaction.previous_references = named, {recorder.texts[key]: names[key]
                                                           for key in recorder.reused if key in names}
-            referenced = _EmissionTransaction.references(transaction, named, scan)
-            transaction.support_references = _SupportReferences(previous, referenced)
-            return referenced
+            return _EmissionTransaction.references(transaction, named, scan)
 
         transaction.references = references
         try:
@@ -437,10 +400,6 @@ class Emission:
                     source, manifest = backend.generate()
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)
-                support = transaction.support_references
-                profiler.add_counter("support reference hits", support.hits)
-                profiler.add_counter("support reference chars avoided", support.avoided)
-                profiler.add_counter("support reference misses", support.misses)
             result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
                                recorder.hits, recorder.emitted)
             if verified: verify(store, result, backend.profile, ir, digests)
@@ -451,13 +410,11 @@ class Emission:
                     with profiler.scope("fragment publication"):
                         self._publish(recorder)
                     profiler.add_counter("fragments published", len(recorder.staged))
-                    profiler.add_counter("support reference bytes kept", support.size)
             return result
         finally:
             # Release the references the recorder, emitter and callback have to one another.
             recorder.restore()
             del transaction.references
-            vars(transaction).pop("support_references", None)
             transaction.fragments = recorder.backend = None
             vars(backend).pop("declare_shared_for", None)
 
@@ -467,7 +424,6 @@ class Emission:
         digests = contents.digests
         kept = KeptC()
         texts, (kept.named, found) = recorder.texts, transaction.staged_references
-        kept.support = transaction.support_references.staged
         remaining = PLAIN_BYTES
         for key, fragment in recorder.staged.items():
             body = fragment.body
