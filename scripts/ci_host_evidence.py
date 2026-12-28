@@ -54,6 +54,34 @@ def download(directory, job):
     fetch(f"artifacts/{artifact}/zip", directory / f"{artifact}.zip")
 
 
+def check_installed_tools(report):
+    """Distinguish a documented exclusion from a missing result on each host."""
+    summary = report["installed_tools"] = {}
+    groups = {}
+    for arch in evidence.SHARD_JOBS:
+        groups[f"Linux {arch}"] = [report["linux_reports"][name]
+                                  for (phase, _), (name, _) in evidence.shard_jobs(arch).items()
+                                  if phase == "units" and name in report["linux_reports"]]
+    for host, names in evidence.PLATFORMS.items():
+        groups[host] = [report["platform_reports"][name] for name in sorted(names)
+                        if name.startswith("units ") and name in report["platform_reports"]]
+    for host, entries in groups.items():
+        summary[host] = {}
+        for test in evidence.INSTALLED_CASES:
+            matches = [(int(entry["job"]), item) for entry in entries
+                       for item in entry["installed_tools"] if item["test"] == test]
+            if len(matches) == 1:
+                status = matches[0][1]["status"]
+            else:
+                status = "duplicate" if matches else "absent"
+                report["issues"].append(f"{host}: {status} installed tool result for {test}")
+            summary[host][test] = {
+                "status": status, "jobs": [job for job, _ in matches],
+                "reasons": [reason for _, item in matches for reason in item["reasons"]],
+            }
+    report["ok"] = not report["issues"]
+
+
 def collect(runs):
     commit = evidence.git_oid(ROOT, "HEAD")
     if not evidence.OID.fullmatch(commit):
@@ -81,6 +109,7 @@ def collect(runs):
                 if job["name"] in evidence.PLATFORMS[host]:
                     download(directory, job["databaseId"])
         evidence.check_reports(report, directory, platforms)
+    check_installed_tools(report)
     return report
 
 
