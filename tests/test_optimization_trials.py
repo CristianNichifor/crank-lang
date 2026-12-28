@@ -29,6 +29,44 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.kv_io_pair(dirs, case),
                              {'base': {'unavailable': 'missing strace'}, 'candidate': {'pread64': 0}})
 
+    def test_compaction_requires_exact_sorted_image_even_for_equivalent_stores(self):
+        adjacent, disordered = trials.compact_cases(4)
+        oracle = programs.kv_oracle
+        rows = {b'k%06d' % i: b'value-%06d' % i for i in range(4)}
+        for case, order in ((adjacent, rows), (disordered, reversed(rows))):
+            self.assertEqual(case.args, (programs.KV_STORE, 'compact'))
+            initial = case.files[0][1]
+            self.assertTrue(initial.endswith(b''.join(oracle.record(key, rows[key]) for key in order)))
+            self.assertEqual(oracle._read_fixture(initial), rows)
+            self.assertEqual(case.final_files, ((programs.KV_STORE, oracle.store(rows)),))
+            with self.assertRaisesRegex(ValueError, 'final files'):
+                programs.check_files(case, SimpleNamespace(final_files=case.metadata()['files']), 'kv')
+
+    def test_compaction_pairs_and_traces_are_native_only(self):
+        compact = list(trials.compact_cases(4))
+        batch = {key: programs.kv_case(key, {}, b'') for key in (*trials.EDGES['kv'], 'large')}
+        calls = {arm: {'pread64': n} for arm, n in zip(trials.ARMS, (7, 4))}
+        with tempfile.TemporaryDirectory() as work, patch.object(trials.shutil, 'which', side_effect=str), \
+                patch.object(trials, 'revision', return_value='before'), \
+                patch.object(programs, 'system_info', return_value={'git_head': 'after', 'cpu': 'test'}), \
+                patch.object(trials, 'trial_cases', return_value=batch), \
+                patch.object(trials, 'focused_cases', return_value=[]), \
+                patch.object(trials, 'compact_cases', return_value=compact), \
+                patch.object(trials, 'build', return_value={}), \
+                patch.object(programs, 'execute', return_value=({}, {'process_ms': 2, 'guest_ms': 1})), \
+                patch.object(trials, 'kv_io_pair', return_value=calls) as trace:
+            output = Path(work)
+            trials.run(output, 'kv', output)
+            record = json.loads((output / 'paired.json').read_text())['workloads']['kv']
+            self.assertEqual([call.args[1] for call in trace.call_args_list], [batch['medium'], *compact])
+            self.assertEqual(record['compact_io_calls'], {case.name: calls for case in compact})
+            self.assertIn('pread64 4', (output / 'summary.md').read_text())
+            for case in compact:
+                self.assertEqual(record['inputs'][case.name], case.metadata())
+                for engine, cell in record['engines'].items():
+                    self.assertEqual(case.name in cell['checks'], engine == 'unified-release')
+                    self.assertEqual(case.name in cell['other_sizes'], engine == 'unified-release')
+
     def test_selects_each_affected_cell_once(self):
         config = 'applications/config_check/main.crk'
         direct = 'crank_lang/backends/direct_wasm/direct_wasm.py'

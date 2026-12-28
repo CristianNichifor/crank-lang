@@ -198,6 +198,21 @@ def focused_cases(workload, repeats=8192):
             yield programs.kv_case(name, held, (changes + restore) * repeats + script)
 
 
+def compact_cases(count=4096):
+    """Same live data and stale prefix, with one run or one run per key."""
+    oracle = programs.kv_oracle
+    rows = [(b'k%06d' % i, b'value-%06d' % i) for i in range(count)]
+    expected = oracle.store(dict(rows))
+    # Even the adjacent case must replace the input to pass the byte oracle.
+    prefix = (oracle.record(rows[0][0], b'old') + oracle.record(b'gone', b'old')
+              + oracle.record(b'gone', deleted=True))
+    for label, order in (('adjacent', rows), ('disordered', reversed(rows))):
+        initial = oracle.MAGIC + prefix + b''.join(oracle.record(*row) for row in order)
+        yield programs.Case('compact-' + label, b'', b'', args=(programs.KV_STORE, 'compact'),
+                            files=((programs.KV_STORE, initial),), stderr=b'',
+                            final_files=((programs.KV_STORE, expected),))
+
+
 def trial_cases(workload):
     cases = {}
     for case in programs.GENERATORS[workload]():
@@ -324,9 +339,12 @@ def summary(report):
                       'above use matched rounds. Compare hosts separately.', '',
                       '| Program | Revision | Direct ms | Clang ms | Direct/Clang |',
                       '|---|---|---:|---:|---:|', *comparisons])
-    calls = report['workloads'].get('kv', {}).get('medium_io_calls')
-    if calls:
-        lines.extend(['', '### Native KV medium input', '',
+    kv = report['workloads'].get('kv', {})
+    traces = dict(kv.get('compact_io_calls', {}))
+    if kv.get('medium_io_calls'):
+        traces['medium input'] = kv['medium_io_calls']
+    for label, calls in traces.items():
+        lines.extend(['', f'### Native KV {label}', '',
                       'Separate whole-process syscall counts after timing. Includes startup and failed calls.', ''])
         for arm, row in calls.items():
             lines.append(f"- {arm} — " + ', '.join(f'{key} {value}' for key, value in row.items()))
@@ -364,7 +382,7 @@ def native_reference(workload, directory, output, cases, tools):
 
 
 def kv_io_pair(dirs, case):
-    """Trace only after the native samples, against the same validated medium input."""
+    """Trace only after the native samples, against the same validated input."""
     from tools.bench import competitor_counts as counts
 
     pair = {}
@@ -437,9 +455,15 @@ def run(base, scope, output):
                         record['reference'] = native_reference(name, reference, output / name / 'c', cases, tools)
                         for arm, directory in dirs.items():
                             save_native_evidence(directory, engine, output / name / arm, tools)
-                    record['engines'][engine] = {'builds': builds, **trial(name, engine, cases, dirs, tools, focused)}
+                    compact = {}
                     if name == 'kv' and engine == 'unified-release':
+                        compact = {case.name: case for case in compact_cases()}
+                        record['inputs'].update({key: case.metadata() for key, case in compact.items()})
+                    result = trial(name, engine, cases | compact, dirs, tools, [*focused, *compact])
+                    record['engines'][engine] = {'builds': builds, **result}
+                    if compact:
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
+                        record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}
         report['complete'] = True
     finally:
         programs.write_json(output / 'paired.json', report)
