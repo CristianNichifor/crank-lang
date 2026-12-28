@@ -1,0 +1,57 @@
+name: borrowed map pairs
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base revision for the comparison
+        required: true
+        type: string
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/map-pairs.yml
+      - tools/bench/map_pairs.py
+      - tests/test_map_pairs.py
+      - core/map.crk
+      - applications/csv_counts/main.crk
+      - applications/http_service/items.crk
+      - crank_lang/frontend/generic_data.py
+permissions: { contents: read }
+concurrency:
+  group: map-pairs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    name: CSV ranking and HTTP compaction (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
+          path: comparison-base
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Install release compiler and Cachegrind
+        run: |
+          mv comparison-base "$RUNNER_TEMP/base"
+          bash scripts/ci_llvm_repository.sh
+          sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=6 install --no-install-recommends -y clang-22 lld-22 valgrind
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+      - name: Compare exact outputs, code sizes, copies, allocations and instructions
+        run: |
+          python -m tools.bench.map_pairs --base "$RUNNER_TEMP/base" --output "$RUNNER_TEMP/pairs"
+          cat "$RUNNER_TEMP/pairs/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: map-pairs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pairs/
+          if-no-files-found: error
+          retention-days: 30
