@@ -47,7 +47,7 @@ The [HTTP service](applications/http_service/README.md) and the
 [type checker](applications/type_checker/README.md) prompted shared `match` arms and
 [`core:listener`](docs/reference/listener.md). The persistent service now uses
 [`core:server`](docs/reference/server.md) on native Linux (slices S1 and S2 of the
-[large-server design](docs/design/large-servers-design.md)). Its Linux table has up to 10,000
+[large-server design](docs/design/large-servers-design.md)). Its Linux table can reserve up to 1,000,000
 places on one thread. The [S3 macOS trial](docs/design/macos-server-decision.md)
 uses `kqueue` and the same behavior tests. The [loopback trials](docs/design/macos-server-decision.md#capacity-follow-up)
 reached 10,000 occupied slots on each tested host. The listener remains available

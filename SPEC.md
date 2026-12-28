@@ -2331,9 +2331,10 @@ sees it, and at most N connections, 1 to 8, are open at once.
   E209 at the import, as for `core:net`.
 - A program without `core:listener` has the same generated code as without the module.
 
-[`core:server`](docs/reference/server.md) holds up to 10,000 clients in one loop, on Linux in native
-builds. The launcher and its flags are the same, with `--max-connections` up to 10000 and `--max-per-address` for one
-address or IPv6 /64, which a range beyond loopback requires; no call opens a socket, binds, listens or connects.
+[`core:server`](docs/reference/server.md) manages one loop in a native build.
+`--max-connections` sets the table size up to 1,000,000 on Linux or 10,000 on experimental macOS.
+The host must supply descriptors and memory for the requested load. A range beyond loopback
+requires `--max-per-address` for one address or IPv6 /64. No call opens a socket, binds, listens or connects.
 
 - `server.open(move host, mut allocator)` takes the listener and allocates its whole table from that
   allocator; nothing is allocated later. A `Server` must be consumed by `server.close`,
@@ -2345,7 +2346,7 @@ address or IPv6 /64, which a range beyond loopback requires; no call opens a soc
   a client is at the door, and whether the service has to stop. SIGTERM and SIGINT ask it to stop between
   `open` and `close`; they do not end the program then.
 - The permissions are `listen` and `clock`; `read`, `write` and `address` need `network`.
-- The interpreter, both Wasm backends, native builds for other systems, and native builds with connections fixed at
+- The interpreter, both Wasm backends, native builds outside Linux and macOS, and native builds with connections fixed at
   the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components and
   freestanding Wasm are E209 at the import.
 - A program without `core:server` has the same generated code as without the module.

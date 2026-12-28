@@ -314,6 +314,34 @@ An unavailable or missing stage provides no evidence for
 that size. Even a successful run describes the tested host and workload
 only. The large occupancy sweep runs only on dispatch.
 
+### Large Linux connection trial
+
+Dispatch the Linux-only sweep on a GitHub-hosted runner with the branch under test.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f scale=true
+```
+
+The [driver](../../tools/bench/server_scale.py) opens TCP connections
+to one Crank echo process over IPv4 loopback. It spreads clients across
+loopback source addresses to stay within the ephemeral port range.
+The stages request 10,000, 50,000, 100,000, 250,000, 500,000 and
+1,000,000 simultaneous connections. Each stage keeps earlier clients
+open and checks a tagged echo from every peer in bounded batches.
+
+Read the `scale-linux-*` artifact. Count only passed stages with
+`occupied` and `replies` equal to the requested size. A successful
+workflow can report unavailable sizes. Inspect `limits` and the
+per-batch headroom checks for the reason. The runner must have enough
+open descriptors, file handles, epoll watches, ports and memory. The
+driver leaves a memory reserve and observes connection tracking limits
+when exposed. The test makes no system-wide configuration changes.
+
+This measures connected sockets and echo correctness. Use the separate
+HTTP and churn trials for service behavior. The client driver and server
+share the same machine, so neither the peak nor the elapsed time predicts
+a deployment limit.
+
 ### Persistent HTTP service
 
 For relevant pull requests and dispatches, both hosts also run three

@@ -187,9 +187,9 @@ E212 occurs at build time, before either Wasm engine runs.
   `base:iter` and `base:equal`, even in projects that declare traits with those
   same names (#367, #368). See the [migration guide](../guides/migration.md).
 - [`core:listener`](../reference/listener.md) serves up to eight clients in a
-  native program started with `crank-stream --listen` (#345). [`core:server`](../reference/server.md) serves up
-  to 10,000 connections from an explicit launcher grant on one native Linux
-  thread (#362). The [HTTP service](../../applications/http_service/README.md)
+  native program started with `crank-stream --listen` (#345). [`core:server`](../reference/server.md) can reserve
+  up to 1,000,000 places from an explicit launcher grant on one native Linux
+  thread. The host limits how many can be occupied. The [HTTP service](../../applications/http_service/README.md)
   uses it to serve pipelined requests backed by a persistent store (#370). Its
   store holds up to 500 items and its shared request and response buffer budget
   is 32 MiB, with room for one small acknowledgement per client after a change.

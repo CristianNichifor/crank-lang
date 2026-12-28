@@ -10,6 +10,14 @@ reached 10,000 occupied slots on each tested host. The [HTTP service](../../appl
 uses the Linux server. For up to eight clients, [core:listener](listener.md)
 is simpler.
 
+On Linux you can request a table of up to 1,000,000 places. Each open
+connection needs a file descriptor, kernel socket memory and application
+state. Use the [staged loopback trial](../guides/ci.md#large-linux-connection-trial)
+to check how many places a particular runner can occupy. A per-address
+limit below the table size currently requires a linear scan on admission.
+The trial uses a table-wide limit and an echo fixture with small fixed
+buffers. The HTTP example has different costs.
+
 Save the example below as `echo.crk` and start it on loopback.
 
 ```sh
@@ -177,7 +185,7 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 
 | Flag | Meaning |
 | --- | --- |
-| `--max-connections N` | Request 1 to 10,000 table places. The launcher needs a descriptor limit of at least N + 64 on Linux or N + 66 on macOS and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
+| `--max-connections N` | Request 1 to 1,000,000 table places on Linux or 1 to 10,000 on experimental macOS. The launcher needs a descriptor limit of at least N + 64 on Linux or N + 66 on macOS and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
 | `--max-per-address N` | connections of one address at once, where an IPv6 /64 counts as one address. Required when a range goes beyond loopback. Behind a proxy all clients have its address: give the number of connections |
 | `--stop-timeout SECONDS` | from the signal to the kill; 10 without it |
 | `--timeout SECONDS` | the program is asked to stop after this long, with the same time to do it; the status is 1 |
