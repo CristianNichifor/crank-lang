@@ -129,6 +129,13 @@ python3 -m unittest tests.test_config_check
 ./crank test --backend all applications/config_check/main.crk
 ```
 
+Repeated indentation and blank lines can contain identical eight-byte
+blocks. The scanner validates the first block and counts its line feeds.
+It reuses that count only for exact matches, then checks the first changed
+block again. Each diagnostic remembers the byte offset and character
+column for the next report on the same line. A new line or an earlier
+offset starts the count again at the line boundary.
+
 ## Competitor comparison
 
 The [competitor workflow](../../.github/workflows/benchmark-competitors.yml)

@@ -112,13 +112,14 @@ enum Problem {
 type Report { line: u64, column: u64, problem: Problem }
 
 fn record(c: mut syntax.Cursor, found: mut Buffer(Report), at: usize, problem: Problem) -> syntax.Error!void {
+    let column = syntax.column(mut c, at)
     if found.len == MAX_PROBLEMS {
-        let report = Report { line: c.line, column: syntax.column(c, at), problem: Problem.TooManyProblems }
+        let report = Report { line: c.line, column, problem: Problem.TooManyProblems }
         try buffer.push(mut found, report)
         c.stopped = true
         fail syntax.Error.Stopped
     }
-    let report = Report { line: c.line, column: syntax.column(c, at), problem }
+    let report = Report { line: c.line, column, problem }
     try buffer.push(mut found, report)
 }
 
@@ -368,7 +369,9 @@ fn check(data: []u8) -> syntax.Error!Buffer(Report) {
     whole_document(mut c, mut found) catch |why| {
         if !c.stopped {
             if c.fault == syntax.NO_FAULT { fail why }
-            let report = Report { line: c.line, column: syntax.column(c, c.fault), problem: Problem.Broken { why } }
+            let fault = c.fault
+            let column = syntax.column(mut c, fault)
+            let report = Report { line: c.line, column, problem: Problem.Broken { why } }
             try buffer.push(mut found, report)
         }
     }
@@ -622,6 +625,15 @@ test "columns count characters and lines count line feeds" {
     assert_equal(found[0].column, 15)
     assert_equal(found[1].line, 2)
     assert_equal(found[1].column, 2)
+}
+
+test "columns can repeat and move back over multibyte text" {
+    mut c = try syntax.cursor("aé\t😀z")
+    assert_equal(syntax.column(mut c, 8), 5)
+    assert_equal(syntax.column(mut c, 8), 5)
+    assert_equal(syntax.column(mut c, 1), 2)
+    assert_equal(syntax.column(mut c, 4), 4)
+    assert_equal(syntax.column(mut c, 9), 6)
 }
 
 test "the CLI distinguishes input, flags and escaped paths" {
