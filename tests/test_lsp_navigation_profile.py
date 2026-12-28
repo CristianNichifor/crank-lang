@@ -55,8 +55,9 @@ class NavigationProfileTests(unittest.TestCase):
                          {"extra.crk", "nested/unrelated.crk"})
         self.assertEqual(report["open"]["definition"]["discoveries"], 0)
         first_scan = report["open"]["references"]
+        # Both candidates spell value, but only extra.crk imports worker.
         self.assertEqual(first_scan["discoveries"], 2)
-        self.assertEqual(first_scan["whole_checks"], 2)
+        self.assertEqual(first_scan["whole_checks"], 1)
         self.assertGreater(first_scan["discovery_ms"], 0)
         self.assertGreaterEqual(first_scan["analysis"]["workspace"]["ms"],
                                 first_scan["discovery_ms"] + first_scan["whole_check_ms"])
