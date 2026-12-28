@@ -63,6 +63,15 @@ class WasmApplicationProfileTests(unittest.TestCase):
         self.assertEqual(found['simd_opcodes'], {'0xfd 0x0': 5})
         self.assertEqual(found['helpers'], found['hot_functions'][:1])
 
+    def test_executed_calls_include_imports_but_omit_unexecuted_functions(self):
+        functions = recorded()['functions']
+        functions[5]['callees'].update({0: 1, 7: 0})
+        self.assertEqual(profile.call_graph(functions), [
+            {'name': 'helper:scan', 'index': 6, 'entries': 3, 'targets': []},
+            {'name': 'main', 'index': 5, 'entries': 1, 'targets': [
+                {'name': 'helper:scan', 'index': 6, 'calls': 3},
+                {'name': 'func[0]', 'index': 0, 'calls': 1}]}])
+
     def test_direct_names_belong_to_the_bytes_written_for_timing(self):
         emitter = SimpleNamespace(left_out=None, stack_global=4, functions={'main': 2},
                                   helpers={('scan', 'i32'): 6}, equalities={('u64',): 8})
@@ -112,6 +121,43 @@ class WasmApplicationProfileTests(unittest.TestCase):
             for engine, row in workload['engines'].items():
                 self.assertEqual(row['sha256'], programs.digest(engine.encode()))
 
+    def test_same_profiler_and_input_for_base_and_candidate(self):
+        def build(workload, key, dest):
+            path = programs.artifact(dest, key)
+            path.parent.mkdir()
+            binary = b'base' if dest.name == workload else b'candidate'
+            path.write_bytes(binary)
+            return binary, {6: 'helper:scan'}, 2
+
+        def run(binary, data, **kwargs):
+            self.assertEqual(data, CASE.data)
+            self.assertEqual(kwargs['names'], {6: 'helper:scan'})
+            self.assertEqual(kwargs['stack_global'], 2)
+            result = recorded()
+            if binary == b'base':
+                result['functions'][5]['classes']['control'] += 10
+            return result
+
+        with (tempfile.TemporaryDirectory() as folder, patch('builtins.print'),
+              patch.object(profile, 'large_case', return_value=CASE),
+              patch.object(profile, 'build', side_effect=build),
+              patch.object(wasm, 'run_main', side_effect=run),
+              patch.object(programs, 'execute', return_value=({}, {'guest_ms': 4}))):
+            profile.build_base(Path(folder))
+            report = profile.measure(Path(folder))
+        profile.validate(report)
+        self.assertIn('| log-summary | direct-wasm | 33 | 23 | -10 |', profile.summary(report))
+        for workload in report['workloads'].values():
+            for engine in workload['engines'].values():
+                self.assertEqual(engine['instruction_delta'], -10)
+                self.assertEqual(engine['base']['sha256'], programs.digest(b'base'))
+        engine['instruction_delta'] = 1
+        with self.assertRaises(ValueError):
+            profile.validate(report)
+        del engine['base']
+        with self.assertRaises(ValueError):
+            profile.validate(report)
+
     def test_incomplete_measurements_are_refused(self):
         report, _ = self.measure()
         profile.validate(report)
@@ -129,6 +175,7 @@ class WasmApplicationProfileTests(unittest.TestCase):
             (direct['dynamic'], 'total', 24),
             (direct['dynamic'], 'call', None),
             (direct, 'hot_functions', []),
+            (direct, 'call_graph', []),
         ):
             with self.subTest(key=key), patch.dict(target):
                 if incomplete is None:
@@ -153,6 +200,10 @@ class WasmApplicationProfileTests(unittest.TestCase):
         self.assertIn('pull_request:', workflow)
         self.assertIn('tests/test_wasm_application_profile.py', workflow)
         self.assertIn('tools/bench/profile_wasm_applications.py --output-dir', workflow)
+        self.assertIn('crank_lang/backends/**', workflow)
+        self.assertIn('github.event.pull_request.base.sha', workflow)
+        self.assertIn('--build-base', workflow)
+        self.assertIn('--base-modules', workflow)
         self.assertIn('GITHUB_STEP_SUMMARY', workflow)
         self.assertIn('actions/upload-artifact@', workflow)
         self.assertIn('if: always()', workflow)

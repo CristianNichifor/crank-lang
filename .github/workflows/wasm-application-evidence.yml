@@ -7,6 +7,9 @@ on:
       - .github/workflows/wasm-application-evidence.yml
       - tools/bench/profile_wasm_applications.py
       - tests/test_wasm_application_profile.py
+      - crank_lang/backends/**
+      - core/map.crk
+      - tools/profiling/wasm_instruction_profile.*
 permissions: { contents: read }
 concurrency:
   group: wasm-application-evidence-${{ github.event.pull_request.number || github.ref }}
@@ -32,10 +35,28 @@ jobs:
           bash scripts/ci_llvm_repository.sh
           sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=6 install --no-install-recommends -y clang-22 lld-22 libclang-rt-22-dev
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: wasm-base
+      - name: Build PR base with its own compiler
+        if: github.event_name == 'pull_request'
+        run: |
+          mv wasm-base "$RUNNER_TEMP/base"
+          cp tools/bench/profile_wasm_applications.py "$RUNNER_TEMP/base/tools/bench/"
+          cd "$RUNNER_TEMP/base"
+          python tools/bench/profile_wasm_applications.py --output-dir "$RUNNER_TEMP/modules" --build-base
       - name: Profile matched release modules
         run: |
           out="$RUNNER_TEMP/wasm-application"
           mkdir -p "$out"
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git -C "$RUNNER_TEMP/base" rev-parse HEAD > "$out/base-sha.txt"
+            args+=(--base-modules "$RUNNER_TEMP/modules")
+          fi
           {
             git rev-parse HEAD
             python --version
@@ -45,7 +66,7 @@ jobs:
             uname -a
             lscpu
           } > "$out/host.txt"
-          python tools/bench/profile_wasm_applications.py --output-dir "$out"
+          python tools/bench/profile_wasm_applications.py --output-dir "$out" "${args[@]}"
           cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
