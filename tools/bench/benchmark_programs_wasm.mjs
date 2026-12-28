@@ -3,6 +3,19 @@
 const nodeEntry = performance.now();
 const {readFileSync, writeSync} = await import('node:fs');
 const {instantiate, nodeRandomFill} = await import('../../runtime/js/wasm-runtime.mjs');
+// MODULE -- [ARG ...] opts into the same Node file host as wasm-call.mjs.
+// Use a fresh case directory and an absolute module path. The parent stages
+// inputs and checks the final directory. The guest clock includes all file
+// calls, including sync. Directory support follows the platform adapter.
+// This mode runs once, since rewinding stdin would not undo file changes.
+const fileCase = process.argv[3] === '--';
+const warmups = fileCase ? 0 : Number(process.argv[3] ?? 0);
+if (!Number.isSafeInteger(warmups) || warmups < 0 ||
+    (!fileCase && process.argv.length !== 3 && (process.argv.length !== 6 || !Number.isInteger(Number(process.argv[4]))))) {
+    throw new Error('Expected MODULE [WARMUPS STATUS BASE64] or MODULE -- [ARG ...]');
+}
+const files = fileCase ? (await import('../../runtime/js/wasm-node-files.mjs')).nodeFiles : undefined;
+const args = fileCase ? process.argv.slice(4) : [];
 const binary = readFileSync(process.argv[2]);
 const input = readFileSync(0);
 let offset = 0;
@@ -11,7 +24,7 @@ const start = performance.now();
 const module = new WebAssembly.Module(binary);
 const compiled = performance.now();
 const instance = await instantiate(module, text => { output.push(Buffer.from(text)); }, {
-    randomFill: nodeRandomFill,
+    randomFill: nodeRandomFill, files, args,
     read(target) {
         const count = Math.min(input.length - offset, target.length);
         target.set(input.subarray(offset, offset + count));
@@ -25,7 +38,6 @@ const instance = await instantiate(module, text => { output.push(Buffer.from(tex
 const ready = performance.now();
 // Optional warm mode uses the same module, instance, adapter and input bytes.
 // Check each preliminary invocation before resetting the host stream cursors.
-const warmups = Number(process.argv[3] ?? 0);
 for (let i = 0; i < warmups; i++) {
     const status = instance.exports.uni_run();
     if (status !== Number(process.argv[4]) || offset !== input.length ||
