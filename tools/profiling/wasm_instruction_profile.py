@@ -36,6 +36,7 @@ raise instead of being guessed.
 """
 import argparse
 import base64
+import hashlib
 import json
 import re
 import shutil
@@ -572,11 +573,13 @@ def _per_function(blocks, functions, record, names):
     return per_function
 
 
-def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=(), simd_model=DEFAULT_SIMD_MODEL):
+def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=(),
+             capture_effects=False, simd_model=DEFAULT_SIMD_MODEL):
     """Execute uni_run once with DATA on stdin: {'status', 'stdout', 'consumed', 'functions'}.
 
     With args or files, (name, bytes) pairs, the program gets the arguments and
-    runs in a new folder that holds the files.
+    runs in a new folder that holds the files. capture_effects also returns
+    guest stderr and SHA-256 digests of the final flat working directory.
 
     runtime is the wasm-runtime.mjs that hosts the module (default: this
     checkout's), so a caller can measure another tree's host glue.
@@ -590,17 +593,23 @@ def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime
         path.write_bytes(module)
         stdin.write_bytes(data)
         hosted, folder = [], None
-        if args or files:
+        if args or files or capture_effects:
             hosted, folder = ['--args', *map(str, args)], Path(directory) / 'folder'
             folder.mkdir()
             for name, content in files: (folder / name).write_bytes(content)
         done = subprocess.run([node, *NODE_FLAGS, str(RUNNER), '--main', str(runtime or ROOT / 'runtime/js/wasm-runtime.mjs'),
                                str(path), str(stdin), str(len(blocks)), ','.join(map(str, functions)), *hosted],
                               cwd=folder, capture_output=True, text=True, timeout=timeout)
-    if done.returncode:
-        raise RuntimeError('Instruction profile run failed: ' + done.stderr)
-    record = json.loads(done.stdout)
-    return {**_model_tag(simd_model), 'status': record['status'], 'stdout': base64.b64decode(record['stdout']), 'consumed': record['consumed'],
+        if done.returncode:
+            raise RuntimeError('Instruction profile run failed: ' + done.stderr)
+        record = json.loads(done.stdout)
+        effects = {}
+        if capture_effects:
+            effects['stderr'] = base64.b64decode(record['stderr'], validate=True)
+            effects['final_files'] = {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+                                      for file in folder.iterdir()}
+    return {**_model_tag(simd_model), **effects, 'status': record['status'],
+            'stdout': base64.b64decode(record['stdout'], validate=True), 'consumed': record['consumed'],
             'functions': _per_function(blocks, functions, record, names)}
 
 

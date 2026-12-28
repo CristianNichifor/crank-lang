@@ -7,10 +7,12 @@ execution of that same binary with block counters.
 import argparse
 from collections import Counter
 from dataclasses import replace
+import json
 import math
 import os
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 import sys
 import tempfile
 from unittest.mock import patch
@@ -20,7 +22,7 @@ from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from tools.bench import benchmark_programs as programs, wasm_budgets
 from tools.profiling import wasm_instruction_profile as profiler
 
-WORKLOADS = ('log-summary', 'group-by', 'config-check')
+WORKLOADS = ('log-summary', 'group-by', 'config-check', 'kv')
 ENGINES = ('direct-wasm', 'clang-wasm')
 PAIRS = 4
 
@@ -65,11 +67,48 @@ def build(workload, engine, dest):
     return binary, names, stack_global
 
 
+def build_base(dest):
+    """Run in the PR base checkout. Only the candidate harness measures work."""
+    for workload in WORKLOADS:
+        folder = dest / workload
+        folder.mkdir(parents=True)
+        for engine in ENGINES:
+            _, names, stack = build(workload, engine, folder)
+            programs.write_json(folder / engine / 'indices.json', {'names': names, 'stack_global': stack})
+
+
+def base_profile(dest, engine, case):
+    indices = json.loads((dest / engine / 'indices.json').read_text())
+    names = indices['names']
+    if names is not None:
+        names = {int(index): name for index, name in names.items()}
+    return profile(programs.artifact(dest, engine).read_bytes(), case, names, indices['stack_global'])
+
+
+def call_graph(functions):
+    # Entry counters include indirect and host invocations. Direct edges come
+    # only from executed call instructions and can also target host imports.
+    graph = []
+    for index, row in functions.items():
+        if not row['entries']:
+            continue
+        targets = [{'index': target, 'name': functions.get(target, {}).get('name', f'func[{target}]'),
+                    'calls': count} for target, count in row['callees'].most_common() if count]
+        graph.append({'index': index, 'name': row['name'], 'entries': row['entries'], 'targets': targets})
+    return sorted(graph, key=lambda row: -row['entries'])
+
+
 def profile(binary, case, names=None, stack_global=0):
-    run = profiler.run_main(binary, case.data, names=names, stack_global=stack_global, timeout=180)
+    hosted = {'args': case.args, 'files': case.files, 'capture_effects': True} if case.final_files is not None else {}
+    run = profiler.run_main(binary, case.data, names=names, stack_global=stack_global, timeout=180, **hosted)
     programs.check_outcome(case, run['status'], run['stdout'], 'instrumented')
     if run['consumed'] != len(case.data):
         raise ValueError('instrumented input not fully read')
+    effects = {}
+    if hosted:
+        if run['stderr'] != case.stderr:
+            raise ValueError('instrumented stderr differs from oracle')
+        effects['final_files'] = programs.check_files(case, SimpleNamespace(final_files=run['final_files']), 'instrumented')
     rows = profiler.whole_run(run)
     ranked = [dict(index=index, name=row['name'],
                    **{key: int(count) for key, count in row.items() if key != 'name'})
@@ -77,9 +116,10 @@ def profile(binary, case, names=None, stack_global=0):
     simd = Counter()
     for function in run['functions'].values():
         simd.update(function.get('simd', {}))
-    return {'simd_opcodes': {f'0xfd {op:#x}': count for op, count in simd.items()},
+    return {**effects, 'simd_opcodes': {f'0xfd {op:#x}': count for op, count in simd.items()},
             'sha256': programs.digest(binary), 'static': wasm_budgets.static_metrics(binary),
             'dynamic': {key: int(value) for key, value in profiler.totals(rows).items()},
+            'call_graph': call_graph(run['functions']),
             'hot_functions': ranked[:15],
             'helpers': [r for r in ranked if r['name'].startswith(('helper:', 'equality:'))]}
 
@@ -89,7 +129,7 @@ def ratios(engines):
     return [d / c for d, c in zip(direct, clang, strict=True)]
 
 
-def measure():
+def measure(base_modules=None):
     workloads = {}
     for workload in WORKLOADS:
         print(f'Profiling {workload}/large', flush=True)
@@ -99,19 +139,52 @@ def measure():
             engines = {}
             for key in ENGINES:
                 binary, names, stack = build(workload, key, dest)
-                engines[key] = dict(profile(binary, case, names, stack), guest_ms=[])
+                result = dict(profile(binary, case, names, stack), guest_ms=[])
+                if base_modules is not None:
+                    result['base'] = base_profile(base_modules / workload, key, case)
+                    result['instruction_delta'] = result['dynamic']['total'] - result['base']['dynamic']['total']
+                if case.final_files is not None:
+                    result['timed_final_files'] = []
+                engines[key] = result
             for i in range(PAIRS):
                 for key in ENGINES if i % 2 == 0 else reversed(ENGINES):
                     # execute verifies consumption, status, stdout and stderr.
-                    _, times = programs.execute(dest, key, case, {'node': 'node'})
+                    outcome, times = programs.execute(dest, key, case, {'node': 'node'})
+                    if case.final_files is not None:
+                        engines[key]['timed_final_files'].append(outcome['final_files'])
                     value = times['guest_ms']
                     if not math.isfinite(value) or value <= 0:
                         raise ValueError(f'{workload}/{key}: invalid guest time')
                     engines[key]['guest_ms'].append(value)
             workloads[workload] = {'input': case.metadata(), 'engines': engines,
                                    'guest_ratios': ratios(engines)}
-    return {'workloads': workloads, 'simd_model': profiler.DEFAULT_SIMD_MODEL,
+    return {'matched_base': base_modules is not None, 'workloads': workloads, 'simd_model': profiler.DEFAULT_SIMD_MODEL,
             'node_flags': programs.NODE_FLAGS, 'first_engine': [ENGINES[i % 2] for i in range(PAIRS)]}
+
+
+def validate_profile(result):
+    counts = result['dynamic']
+    graph = result['call_graph']
+    if (len(result['sha256']) != 64 or not result['hot_functions']
+            or not isinstance(result['helpers'], list)
+            or any(result['static'][k] <= 0 for k in ('module_bytes', 'code_bytes', 'instructions'))
+            or counts['total'] <= 0 or counts['total'] != sum(counts[k] for k in profiler.CLASSES)
+            or not graph or sum(row['entries'] for row in graph) != counts['entries']
+            or any(edge['calls'] <= 0 for row in graph for edge in row['targets'])):
+        raise ValueError('incomplete instruction profile')
+
+
+def validate_kv(metadata, result, matched):
+    store = programs.KV_STORE
+    expected = metadata['expected_final_files']
+    if (metadata['args'] != [store, 'batch'] or metadata['expected_status'] != 0
+            or metadata['expected_stderr'] != '' or set(metadata['files']) != {store}
+            or set(expected) != {store} or len(expected[store]) != 64
+            or metadata['files'] == expected or len(metadata['files'][store]) != 64
+            or metadata['expected_stdout']['bytes'] <= 0 or len(metadata['expected_stdout']['sha256']) != 64
+            or result['final_files'] != expected or result['timed_final_files'] != [expected] * PAIRS
+            or (matched and result['base']['final_files'] != expected)):
+        raise ValueError('missing or inconsistent KV file evidence')
 
 
 def validate(report):
@@ -125,14 +198,17 @@ def validate(report):
                     or len(row['input']['sha256']) != 64):
                 raise ValueError(f'{workload}: missing engine or input')
             for key, result in engines.items():
-                counts = result['dynamic']
-                if (len(result['sha256']) != 64 or not result['hot_functions']
-                        or not isinstance(result['helpers'], list)
-                        or any(result['static'][k] <= 0 for k in ('module_bytes', 'code_bytes', 'instructions'))
-                        or counts['total'] <= 0 or counts['total'] != sum(counts[k] for k in profiler.CLASSES)
-                        or len(result['guest_ms']) != PAIRS
+                validate_profile(result)
+                if workload == 'kv':
+                    validate_kv(row['input'], result, report['matched_base'])
+                if report['matched_base']:
+                    validate_profile(result['base'])
+                    delta = result['dynamic']['total'] - result['base']['dynamic']['total']
+                    if result['instruction_delta'] != delta:
+                        raise ValueError(f'{workload}/{key}: inconsistent instruction delta')
+                if (len(result['guest_ms']) != PAIRS
                         or any(t <= 0 or not math.isfinite(t) for t in result['guest_ms'])):
-                    raise ValueError(f'{workload}/{key}: incomplete profile')
+                    raise ValueError(f'{workload}/{key}: incomplete timings')
             if row['guest_ratios'] != ratios(engines):
                 raise ValueError(f'{workload}: inconsistent guest ratios')
     except (KeyError, TypeError) as exc:
@@ -143,6 +219,7 @@ def summary(report):
     lines = ['## Large Wasm workloads', '',
              'Guest time is the median of four fresh instances. Ratios are median paired Direct / Clang times.',
              'Instruction counts are from separate instrumented runs. Helpers use Direct emitter names only.', '',
+             'KV includes file access and sync. Each run starts from the same store and checks the final directory.', '',
              '| Workload | Engine | Guest ms | Ratio | Module bytes | Executed instructions | Calls | Top function |',
              '|---|---|---:|---:|---:|---:|---:|---|']
     for workload, row in report['workloads'].items():
@@ -152,16 +229,31 @@ def summary(report):
             lines.append(f"| {workload} | {key} | {median(result['guest_ms']):.2f} | {ratio} | "
                          f"{result['static']['module_bytes']} | {result['dynamic']['total']} | "
                          f"{result['dynamic']['call']} | `{top}` |")
+    if report['matched_base']:
+        lines.extend(['', '### Executed instructions on identical inputs', '',
+                      '| Workload | Engine | Base | Candidate | Change |',
+                      '|---|---|---:|---:|---:|'])
+        for workload, row in report['workloads'].items():
+            for key, result in row['engines'].items():
+                lines.append(f"| {workload} | {key} | {result['base']['dynamic']['total']} | "
+                             f"{result['dynamic']['total']} | {result['instruction_delta']:+d} |")
     return '\n'.join(lines) + '\n'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path, required=True)
-    out = parser.parse_args().output_dir
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--build-base', action='store_true')
+    modes.add_argument('--base-modules', type=Path)
+    args = parser.parse_args()
+    out = args.output_dir
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         parser.error('run via the Wasm application evidence workflow')
-    report = measure()
+    if args.build_base:
+        build_base(out)
+        return
+    report = measure(args.base_modules)
     validate(report)
     out.mkdir(parents=True, exist_ok=True)
     programs.write_json(out / 'profiles.json', report)

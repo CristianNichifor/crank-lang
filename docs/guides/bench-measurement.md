@@ -51,6 +51,25 @@ are built from identical source, so its ratio should straddle 1. When the
 control interval is wide or off 1, the job was noisy; disregard the timing
 for that run. A timing claim worth publishing still needs a quiet machine.
 
+### Paired native N-body trials
+
+Changes to `benchmarks/programs/nbody/main.crk` or the C backend's
+`backend.py` select the native N-body trial. Each revision builds its own
+release executable. Both executables and the untimed C reference must match
+the Python model's integer energies exactly, including the final newline.
+The trial checks invalid input, zero steps and counts without a trailing
+newline before timing. Each timed launch also checks status and both output
+streams.
+
+The paired workflow records 20 process-time pairs per size (1,000, 20,000
+and 200,000 steps), switching the first revision every round. The JSON
+includes the individual samples, order, median candidate/base ratio and
+95% bootstrap interval. Small inputs include significant process startup.
+Read the generated `module.c`, `build.json` and `program.asm` in the
+artifact's `nbody/base` and `nbody/candidate` folders alongside the C
+reference disassembly in `nbody/c`. The separate Cachegrind workflow
+reports executed instructions on the medium input.
+
 ## Running it
 
 In CI, `benchmark cachegrind` runs on pull requests to `dev` whose head

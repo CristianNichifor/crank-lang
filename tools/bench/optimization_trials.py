@@ -1,4 +1,4 @@
-"""Paired release builds on the large inputs of the standard program suite."""
+"""Paired release builds on shared inputs from the standard program suite."""
 import argparse
 from dataclasses import replace
 import math
@@ -13,9 +13,13 @@ from tools.bench import benchmark_programs as programs
 
 WORKFLOW = '.github/workflows/paired-optimization.yml'
 ARMS = ('base', 'candidate')
+NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
+SCOPES = ('all', 'config', 'direct', 'nbody', 'config+direct', 'config+nbody', 'direct+nbody')
 EDGES = {'config-check': ('duplicates', 'truncated-pair'),
          'log-summary': ('reasons', 'long-lines'),
-         'group-by': ('bounds', 'missing-comma')}
+         'group-by': ('bounds', 'missing-comma'),
+         'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
+                   'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium')}
 
 
 def scope_for(paths):
@@ -25,17 +29,21 @@ def scope_for(paths):
     config = any(Path(path).parent.as_posix() == 'applications/config_check' and path.endswith('.crk')
                  for path in paths)
     direct = any(path.startswith('crank_lang/backends/direct_wasm/') for path in paths)
-    if not (config or direct):
+    nbody = any(path in NBODY_PATHS for path in paths)
+    scopes = [name for name, enabled in (('config', config), ('direct', direct), ('nbody', nbody)) if enabled]
+    if not scopes:
         raise ValueError('no application trial matches the change')
-    if config and direct:
-        return 'all'
-    return 'config' if config else 'direct'
+    return 'all' if len(scopes) == 3 else '+'.join(scopes)
 
 
 def engines(scope):
-    selected = {'config-check': ('direct-wasm',) if scope == 'direct' else ('unified-release', *programs.WASM)}
-    if scope != 'config':
-        selected.update({'log-summary': ('direct-wasm',), 'group-by': ('direct-wasm',)})
+    selected = {}
+    if scope == 'all' or 'direct' in scope:
+        selected.update({name: ('direct-wasm',) for name in ('config-check', 'log-summary', 'group-by')})
+    if scope == 'all' or 'config' in scope:
+        selected['config-check'] = ('unified-release', *programs.WASM)
+    if scope == 'all' or 'nbody' in scope:
+        selected['nbody'] = ('unified-release',)
     return selected
 
 
@@ -52,47 +60,76 @@ def build(tree, dest, workload, engine):
 
 def trial(workload, engine, cases, dirs, tools):
     """One validation run per input, followed by alternating timed pairs."""
-    metric = 'guest_ms' if engine in programs.WASM else 'process_ms'
-    rounds = 10 if engine in programs.WASM else 20
-    seed = f'{programs.SEED}/{workload}/large/{engine}'
     checks = {}
     # execute verifies exit status and exact output on every invocation, and
     # bytes consumed for Wasm. Both revisions use the same Node driver.
     for name in (*EDGES[workload], 'large'):
         checks[name] = {arm: programs.execute(dirs[arm], engine, cases[name], tools)[0] for arm in ARMS}
+    cell = {'checks': checks, **timings(workload, engine, cases['large'], dirs, tools)}
+    if workload == 'nbody':
+        cell['other_sizes'] = {size: timings(workload, engine, cases[size], dirs, tools)
+                               for size in ('small', 'medium')}
+    return cell
+
+
+def timings(workload, engine, case, dirs, tools):
+    metric = 'guest_ms' if engine in programs.WASM else 'process_ms'
+    rounds = 10 if engine in programs.WASM else 20
+    seed = f'{programs.SEED}/{workload}/{case.name}/{engine}'
     samples = {arm: [] for arm in ARMS}
     orders = list(programs.round_orders(ARMS, rounds, seed))
     for order in orders:
         for arm in order:
-            _, metrics = programs.execute(dirs[arm], engine, cases['large'], tools)
+            _, metrics = programs.execute(dirs[arm], engine, case, tools)
             value = metrics[metric]
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f'{workload}/{engine}/{arm}: invalid {metric} {value}')
             samples[arm].append(value)
-    return {'metric': metric, 'checks': checks, 'orders': orders, 'samples_ms': samples, 'seed': seed,
+    return {'metric': metric, 'orders': orders, 'samples_ms': samples, 'seed': seed,
             **programs.paired(samples['base'], samples['candidate'], seed)}
 
 
 def summary(report):
     lines = ['## Paired application trials', '',
              f"Base `{report['base_sha']}` and candidate `{report['host']['git_head']}`.",
-             '', 'Large inputs on one host. Each pair uses the same bytes and reverses the previous order. '
+             '', 'Matched inputs on one host. Each pair uses the same bytes and reverses the previous order. '
              'Native timing includes process startup. Guest timing excludes Node startup, compilation and '
              'instantiation. Every invocation must match the shared oracle.', '',
              'Ratios below one favor the candidate. The interval resamples whole pairs on this runner. '
              'Timing alone does not determine success.', '',
-             '| Program | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
-             '95% interval | Faster pairs |', '|---|---|---|---:|---:|---:|---:|---:|']
+             '| Program | Size | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
+             '95% interval | Faster pairs |', '|---|---|---|---|---:|---:|---:|---:|---:|']
     for name, result in report['workloads'].items():
-        for key, cell in result['engines'].items():
-            before, after = (statistics.median(cell['samples_ms'][arm]) for arm in ARMS)
-            low, high = cell['interval95']
-            lines.append(f"| {name} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
-                         f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
-                         f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+        for key, engine in result['engines'].items():
+            for size, cell in {**engine.get('other_sizes', {}), 'large': engine}.items():
+                before, after = (statistics.median(cell['samples_ms'][arm]) for arm in ARMS)
+                low, high = cell['interval95']
+                lines.append(f"| {name} | {size} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
+                             f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
+                             f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
     if not report['complete']:
         lines.extend(['', '**Incomplete.** See the failed step and partial JSON.'])
     return '\n'.join(lines) + '\n'
+
+
+def save_native_evidence(directory, engine, output, tools):
+    output.mkdir(parents=True, exist_ok=True)
+    if engine == 'unified-release':
+        for name in ('module.c', 'build.json'):
+            shutil.copyfile(directory / engine / name, output / name)
+    with (output / 'program.asm').open('wb') as assembly:
+        subprocess.run([tools['objdump'], '-d', programs.artifact(directory, engine)],
+                       stdout=assembly, check=True, timeout=60)
+
+
+def nbody_reference(directory, output, cases, tools):
+    """Retain the C port as an untimed assembly reference with the standard flags."""
+    commands = programs.build_commands('nbody', directory, {**tools, 'rustc': None, 'go': None, 'zig': None})
+    (directory / 'c').mkdir(parents=True, exist_ok=True)
+    subprocess.run(commands['c'], cwd=programs.ROOT, check=True, timeout=180)
+    checks = {name: programs.execute(directory, 'c', case, tools)[0] for name, case in cases.items()}
+    save_native_evidence(directory, 'c', output, tools)
+    return {'command': commands['c'], 'checks': checks, **programs.artifact_inventory(directory, ['c'])['c']}
 
 
 def revision(tree):
@@ -101,9 +138,18 @@ def revision(tree):
 
 def run(base, scope, output):
     output.mkdir(parents=True, exist_ok=True)
-    # system_info records the tools actually used. No reference ports are built.
-    names = ('node',) if scope == 'direct' else ('node', 'clang', 'wasm-ld')
-    tools = {name: shutil.which(name) for name in names}
+    selected = engines(scope)
+    names = set()
+    for keys in selected.values():
+        if 'unified-release' in keys:
+            names.add('clang')
+        if 'clang-wasm' in keys:
+            names.add('wasm-ld')
+        if set(keys).intersection(programs.WASM):
+            names.add('node')
+    if 'nbody' in selected:
+        names.add('objdump')
+    tools = {name: shutil.which(name) for name in sorted(names)}
     if not all(tools.values()):
         raise RuntimeError(f'missing tool in {tools}')
     report = {'schema': 'crank.optimization-trials.v1', 'scope': scope, 'base_sha': revision(base),
@@ -111,7 +157,7 @@ def run(base, scope, output):
     trees = {'base': base, 'candidate': programs.ROOT}
     try:
         with tempfile.TemporaryDirectory() as work:
-            for name, keys in engines(scope).items():
+            for name, keys in selected.items():
                 dirs = {arm: Path(work) / arm / name for arm in ARMS}
                 cases = {case.name: replace(case, stderr=case.stderr or b'')
                          for case in programs.GENERATORS[name]() if case.name in (*EDGES[name], 'large')}
@@ -120,6 +166,10 @@ def run(base, scope, output):
                 for engine in keys:
                     print(f'{name} / {engine}', flush=True)
                     builds = {arm: build(trees[arm], dirs[arm], name, engine) for arm in ARMS}
+                    if name == 'nbody':
+                        record['reference'] = nbody_reference(Path(work) / 'reference', output / name / 'c', cases, tools)
+                        for arm, directory in dirs.items():
+                            save_native_evidence(directory, engine, output / 'nbody' / arm, tools)
                     record['engines'][engine] = {'builds': builds, **trial(name, engine, cases, dirs, tools)}
         report['complete'] = True
     finally:
@@ -131,7 +181,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True, type=Path)
     parser.add_argument('--print-scope', action='store_true', help='select affected cells from the Git diff')
-    parser.add_argument('--scope', choices=('all', 'config', 'direct'), default='all')
+    parser.add_argument('--scope', choices=SCOPES, default='all')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.print_scope:
