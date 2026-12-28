@@ -892,8 +892,14 @@ class Server:
         if checker is not None and not found and loader.item_docs is not None:
             from crank_lang.tooling.item_docs import overlay_diagnostics
             doc_issues = overlay_diagnostics(path, sources[path], loader, program, checker)
-        if found or not remember or checker is None:
+        if found or checker is None:
             checker = ir = open_inputs = None
+        elif not remember:
+            # Checked edits can compare their lowered calls before discarding
+            # the overlay. Workspace scans still retain no lowering state.
+            checker = open_inputs = None
+            if not check_ownership:
+                ir = None
         index.stop = None
         resolution = pin_inputs = None
         collections = loader.collection_table()
@@ -1395,6 +1401,7 @@ class Server:
     def code_actions(self, params):
         """Quick fixes and selection-based refactorings for the document."""
         from .lsp_catch import catch_actions
+        from .lsp_comptime import comptime_actions
         from .lsp_extract import extract_actions
         from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
@@ -1409,6 +1416,7 @@ class Server:
             actions.extend(function_actions(self, params))
         if not only or {"refactor", "refactor.rewrite"}.intersection(only):
             actions.extend(catch_actions(self, params))
+            actions.extend(comptime_actions(self, params))
         if only and "quickfix" not in only:
             return actions
         uri = params["textDocument"]["uri"]
