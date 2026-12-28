@@ -486,3 +486,61 @@ impl(comptime V: Type) iter.MutableIterable for Map(V) {
     fn item(self: mut Map(V), cursor: usize) -> mut V { return mut self.entries[cursor].value }
     fn advance(self: ref Map(V), cursor: usize) -> usize { return cursor + 1 }
 }
+
+// A read-only iteration in the same order as the map. The key and value
+// come from the same entry, even after removal has moved the last entry.
+pub type Pairs(comptime V: Type) { private source: ref Map(V) }
+pub type Pair(comptime V: Type) { key: []u8, value: ref V }
+
+export fn pairs(comptime V: Type, source: ref Map(V)) -> Pairs(V) {
+    return Pairs(V) { source: ref source }
+}
+
+impl(comptime V: Type) iter.Iterable for Pairs(V) {
+    fn start(self: ref Pairs(V)) -> usize { return 0 }
+    fn has_item(self: ref Pairs(V), cursor: usize) -> bool { return cursor < self.source.entries.len }
+    fn item(self: ref Pairs(V), cursor: usize) -> Pair(V) {
+        let entry = ref self.source.entries[cursor]
+        let key = key_of(self.source, entry)
+        return Pair(V) { key, value: ref entry.value }
+    }
+    fn advance(self: ref Pairs(V), cursor: usize) -> usize { return cursor + 1 }
+}
+
+test "pairs keep key and borrowed value together after removal and replacement" {
+    mut heap = system_allocator()
+    mut counts = try new(u64, mut heap, 3)
+    let empty = pairs(counts)
+    for pair in empty { assert(false) }
+    try set(mut counts, "a", 1)
+    try set(mut counts, "b", 2)
+    try set(mut counts, "c", 3)
+    assert(remove(mut counts, "a"))
+    try set(mut counts, "c", 4)
+    let rows = pairs(counts)
+    mut seen: usize = 0
+    for pair in rows {
+        if seen == 0 { assert(pair.key == "c" and pair.value == 4) }
+        else { assert(pair.key == "b" and pair.value == 2) }
+        seen += 1
+    }
+    assert_equal(seen, 2)
+    assert(remove(mut counts, "b"))
+}
+
+test "pairs lend an owning value" {
+    mut heap = system_allocator()
+    mut blobs = try new(Buffer(u8), mut heap, 1)
+    mut data = try buffer.reserve(u8, mut heap, 4)
+    try buffer.append(mut data, "milk")
+    try set(mut blobs, "key", move data)
+    let rows = pairs(blobs)
+    mut seen: usize = 0
+    for pair in rows {
+        assert(pair.key == "key")
+        assert(view(pair.value) == "milk")
+        seen += 1
+    }
+    assert_equal(seen, 1)
+    assert(remove(mut blobs, "key"))
+}
