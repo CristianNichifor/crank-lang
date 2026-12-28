@@ -297,6 +297,12 @@ def summary(report):
                 lines.append(f"| {name} | {size} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
                              f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
                              f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+    calls = report['workloads'].get('kv', {}).get('medium_io_calls')
+    if calls:
+        lines.extend(['', '### Native KV medium input', '',
+                      'Separate whole-process syscall counts after timing. Includes startup and failed calls.', ''])
+        for arm, row in calls.items():
+            lines.append(f"- {arm} — " + ', '.join(f'{key} {value}' for key, value in row.items()))
     if not report['complete']:
         lines.extend(['', '**Incomplete.** See the failed step and partial JSON.'])
     return '\n'.join(lines) + '\n'
@@ -328,6 +334,21 @@ def native_reference(workload, directory, output, cases, tools):
     checks = {name: programs.execute(directory, 'c', case, tools)[0] for name, case in cases.items()}
     save_native_evidence(directory, 'c', output, tools)
     return {'command': commands['c'], 'checks': checks, **programs.artifact_inventory(directory, ['c'])['c']}
+
+
+def kv_io_pair(dirs, case):
+    """Trace only after the native samples, against the same validated medium input."""
+    from tools.bench import competitor_counts as counts
+
+    pair = {}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / 'input').write_bytes(case.data)
+        for arm in ARMS:
+            program = programs.artifact(dirs[arm], 'unified-release')
+            results, reason = counts.collect(counts.kv_calls, program, case, root, 1, 60)
+            pair[arm] = {'unavailable': reason} if reason else results[0]
+    return pair
 
 
 def revision(tree):
@@ -376,6 +397,8 @@ def run(base, scope, output):
                         for arm, directory in dirs.items():
                             save_native_evidence(directory, engine, output / name / arm, tools)
                     record['engines'][engine] = {'builds': builds, **trial(name, engine, cases, dirs, tools, focused)}
+                    if name == 'kv' and engine == 'unified-release':
+                        record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
         report['complete'] = True
     finally:
         programs.write_json(output / 'paired.json', report)

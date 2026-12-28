@@ -13,6 +13,22 @@ programs = trials.programs
 
 
 class TrialTests(unittest.TestCase):
+    def test_kv_io_pair_uses_both_releases_and_keeps_unavailable_distinct(self):
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        case = programs.kv_case('medium', {}, b'set k value\nget k\n')
+
+        def trace(program, measured, directory, timeout):
+            self.assertIs(measured, case)
+            self.assertEqual((directory / 'input').read_bytes(), case.data)
+            if program == programs.artifact(dirs['base'], 'unified-release'):
+                raise FileNotFoundError('missing strace')
+            self.assertEqual(program, programs.artifact(dirs['candidate'], 'unified-release'))
+            return {'pread64': 0}
+
+        with patch('tools.bench.competitor_counts.kv_calls', side_effect=trace):
+            self.assertEqual(trials.kv_io_pair(dirs, case),
+                             {'base': {'unavailable': 'missing strace'}, 'candidate': {'pread64': 0}})
+
     def test_selects_each_affected_cell_once(self):
         config = 'applications/config_check/main.crk'
         direct = 'crank_lang/backends/direct_wasm/direct_wasm.py'
