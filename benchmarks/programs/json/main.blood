@@ -1,0 +1,154 @@
+// Recursive descent over the benchmark's ASCII, integer-only JSON subset.
+namespace crank_json
+
+priv struct Stats {
+    pos: u64 = 0,
+    objects: u64 = 0,
+    arrays: u64 = 0,
+    strings: u64 = 0,
+    chars: u64 = 0,
+    numbers: u64 = 0,
+    sum: i64 = 0,
+    literals: u64 = 0,
+    depth: u64 = 0,
+}
+
+priv fn skip(data: [u8], mut s: Stats) {
+    let pos = s.pos
+    while pos < data.len {
+        let c = data[pos]
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { break }
+        pos += 1
+    }
+    s.pos = pos
+}
+
+priv fn eat(data: [u8], mut s: Stats, c: u8) -> bool {
+    if s.pos >= data.len || data[s.pos] != c { return false }
+    s.pos += 1
+    true
+}
+
+priv fn escaped(c: u8) -> bool {
+    c == '"' || c == '\\' || c == '/' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't'
+}
+
+// Both keys and values count. A two-byte escape contributes one character.
+priv fn quoted(data: [u8], mut s: Stats) -> bool {
+    if !eat(data, mut s, '"') { return false }
+    let pos = s.pos
+    let count = 0u64
+    while pos < data.len {
+        let c = data[pos]
+        if c == '"' {
+            s.pos = pos + 1
+            s.strings += 1
+            s.chars += count
+            return true
+        }
+        if c == '\\' {
+            pos += 1
+            if pos >= data.len || !escaped(data[pos]) { return false }
+        } else if c < 32u8 || c > 126u8 {
+            return false
+        }
+        pos += 1
+        count += 1
+    }
+    false
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn number(data: [u8], mut s: Stats) -> bool {
+    let negative = eat(data, mut s, '-')
+    let start = s.pos
+    let pos = start
+    let n = 0i64
+    if pos < data.len && data[pos] == '0' {
+        pos += 1
+    } else {
+        while pos < data.len && digit(data[pos]) {
+            if pos - start == 18 { return false }
+            n = n * 10 + (data[pos] - '0').to_i64()
+            pos += 1
+        }
+    }
+    if pos == start { return false }
+    if negative { n = -n }
+    if n > 0 && s.sum > std.i64.MAX - n { return false }
+    if n < 0 && s.sum < std.i64.MIN - n { return false }
+    s.sum += n
+    s.numbers += 1
+    s.pos = pos
+    true
+}
+
+priv fn literal(data: [u8], mut s: Stats, word: [u8]) -> bool {
+    if data.len - s.pos < word.len { return false }
+    for i in 0u64..word.len {
+        if data[s.pos + i] != word[i] { return false }
+    }
+    s.pos += word.len
+    s.literals += 1
+    true
+}
+
+priv fn container(data: [u8], mut s: Stats, depth: u64, object: bool) -> bool {
+    if depth > 64 { return false }
+    if depth > s.depth { s.depth = depth }
+    if object { s.objects += 1 } else { s.arrays += 1 }
+    let close: u8 = if object { '}' } else { ']' }
+    s.pos += 1
+    skip(data, mut s)
+    if eat(data, mut s, close) { return true }
+    while true {
+        if object {
+            if !quoted(data, mut s) { return false }
+            skip(data, mut s)
+            if !eat(data, mut s, ':') { return false }
+            skip(data, mut s)
+        }
+        if !value(data, mut s, depth) { return false }
+        skip(data, mut s)
+        if eat(data, mut s, close) { return true }
+        if !eat(data, mut s, ',') { return false }
+        skip(data, mut s)
+    }
+    false
+}
+
+priv fn value(data: [u8], mut s: Stats, depth: u64) -> bool {
+    if s.pos >= data.len { return false }
+    let c = data[s.pos]
+    if c == '{' || c == '[' { return container(data, mut s, depth + 1, c == '{') }
+    if c == '"' { return quoted(data, mut s) }
+    if c == '-' || digit(c) { return number(data, mut s) }
+    if c == 't' { return literal(data, mut s, "true") }
+    if c == 'f' { return literal(data, mut s, "false") }
+    if c == 'n' { return literal(data, mut s, "null") }
+    false
+}
+
+priv fn parse(data: [u8], mut s: Stats) -> bool {
+    skip(data, mut s)
+    if !value(data, mut s, 0) { return false }
+    skip(data, mut s)
+    s.pos == data.len
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let s = Stats {}
+        let valid = match (try std.sys.Stdio.read_all_bytes(67108864u64)).ok() {
+            .Some(data) => parse(data.view_of(), mut s),
+            .None => false,
+        }
+        if !valid {
+            let _ = try std.sys.Stdio.write_out("error\n")
+            return 1u8
+        }
+        let report = "objects ${s.objects} arrays ${s.arrays} strings ${s.strings} chars ${s.chars} numbers ${s.numbers} sum ${s.sum} literals ${s.literals} depth ${s.depth}\n"
+        if (try std.sys.Stdio.write_out(report)).is_ok() { 0u8 } else { 1u8 }
+    }
+}
