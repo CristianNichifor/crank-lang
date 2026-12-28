@@ -215,6 +215,9 @@ def spell(ty):
 
 def _parameter_label(param):
     prefix = "comptime " if param.attrs.get("comptime") else ""
+    if param.attrs.get("dyn_trait"):
+        mode = "mut" if param.attrs.get("dyn_mut") else "ref"
+        return f"{param.value}: {mode} dyn {spell(param.attrs['dyn_trait'])}"
     mode = "mut " if param.attrs.get("mutable") else "ref " if param.attrs.get("readonly") else ""
     return f"{prefix}{param.value}: {mode}{spell(param.attrs.get('type'))}"
 
@@ -230,7 +233,7 @@ def signature(declaration):
 
 
 def _call_context(source, offset):
-    """Return the callee end and argument index, ignoring literal and comment punctuation."""
+    """Return the callee end, argument list start and zero-based argument index."""
     from crank_lang.frontend.frontend import lex
 
     # Crank literals and comments end on their line. Lex only as far back as
@@ -252,7 +255,7 @@ def _call_context(source, offset):
                     name_end = start + token.start
                     while name_end and source[name_end - 1].isspace():
                         name_end -= 1
-                    return name_end, commas
+                    return name_end, start + token.end, commas
                 depth -= 1
             elif token.text == "," and depth == 0:
                 commas += 1
@@ -260,6 +263,58 @@ def _call_context(source, offset):
                 return None
         end = start - 1
     return None
+
+
+def _omitted_comptime(source, start, label, parameters):
+    """Crank calls supply all leading comptime arguments or none (G1.1)."""
+    leading = []
+    for parameter in parameters:
+        left, right = parameter["label"]
+        if not label.startswith("comptime ", left):
+            break
+        leading.append(label[left:right])
+    if not leading:
+        return 0
+
+    from crank_lang.frontend.frontend import lex
+
+    runtime = len(parameters) - len(leading)
+    count = depth = 0
+    omitted = 0
+    new_argument = True
+    while start < len(source):
+        end = source.find("\n", start)
+        if end < 0:
+            end = len(source)
+        tokens, _ = lex(source[start:end])
+        for token in tokens:
+            if token.kind in {"space", "nl", "comment", "eof"}:
+                continue
+            if depth == 0:
+                if token.text == ")":
+                    return len(leading) if count == runtime else 0
+                if token.text in ("}", "]", ";"):
+                    return omitted
+                if token.text == ",":
+                    new_argument = True
+                    continue
+                if new_argument:
+                    # Even before ')' some arguments cannot be comptime.
+                    # An identifier alone may still name a type or a value.
+                    if count < len(leading) and (
+                            token.text in ("mut", "ref", "move") or
+                            (leading[count].endswith(": Type") and token.kind in {"number", "string"})):
+                        omitted = len(leading)
+                    count += 1
+                    new_argument = False
+                    if count > runtime:
+                        return 0
+            if token.text in ("(", "[", "{"):
+                depth += 1
+            elif token.text in (")", "]", "}"):
+                depth -= 1
+        start = end + 1
+    return omitted
 
 
 def _outline(declaration):
@@ -1375,7 +1430,7 @@ class Server:
         context = _call_context(source, offset)
         if context is None:
             return None
-        name_end, commas = context
+        name_end, args_start, commas = context
         found = analysis.index.at(path, name_end - 1) if name_end > 0 else None
         label = found[2] if found is not None and found[2].startswith("fn ") else None
         effects = analysis.effect_documentation(found[3]) if label is not None else None
@@ -1397,11 +1452,12 @@ class Server:
                 start = position + 2
                 if c == ")":
                     break
+        active = commas + _omitted_comptime(source, args_start, label, parameters)
         entry = {"label": label, "parameters": parameters}
         if effects is not None:
             entry["documentation"] = {"kind": "plaintext", "value": effects}
         return {"signatures": [entry],
-                "activeSignature": 0, "activeParameter": min(commas, max(len(parameters) - 1, 0))}
+                "activeSignature": 0, "activeParameter": min(active, max(len(parameters) - 1, 0))}
 
     def _incomplete_signature(self, path, source, name_end):
         callee = _CALLEE.search(source, 0, name_end)

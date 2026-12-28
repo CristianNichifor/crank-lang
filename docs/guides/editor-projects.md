@@ -42,6 +42,11 @@ Signature help highlights the current parameter of the innermost call,
 including its `mut` or `ref` mode. For example, after `fs.read_at(mut file,`
 the highlighted parameter is `into: mut []u8`. The next one is `position: u64`.
 Commas in nested calls, literals and comments do not advance the argument.
+For a closed generic call, the argument count tells the editor whether to
+skip the leading `comptime` parameters. While typing, the editor keeps
+those parameters active until the arguments rule them out. For example,
+a numeric literal cannot supply a `Type` parameter.
+
 While a call is incomplete, signature help for a qualified import can
 read its declaration from the current buffer of the imported module. Completion
 can still offer unchanged names from the last analysis that parsed.
