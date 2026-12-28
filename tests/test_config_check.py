@@ -14,7 +14,8 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm')
 APPLICATION = bench.ROOT / 'applications' / 'config_check'
 # The interpreter is slow: a few cases, each of the kinds of answer.
-INTERPRETED = ('space-good-10', 'space-fault-19', 'space-eof-32', 'space-vt', 'space-high-8a-7') + bench.CONFIG_INTERPRETED
+INTERPRETED = ('space-good-10', 'space-fault-19', 'space-eof-32', 'space-vt', 'space-high-8a-7',
+               'string-mixed-64', 'string-key-256', 'string-control-7') + bench.CONFIG_INTERPRETED
 
 
 def scanner_cases():
@@ -60,6 +61,42 @@ def scanner_cases():
     yield bench.config_case('space-lf-column', prefix + b'\n' * 65 + b'\r\t ' + b'?')
     yield bench.config_case('space-trailing', document + b'\r\n' * 32 + b'\t\v')
     yield bench.config_case('space-before-cut', prefix + b'\t' * 65)
+
+
+def string_cases():
+    """Compare fast ASCII runs and transitions back to the full JSON string grammar."""
+    start = b'{"name":"'
+    end = b'","port":80,"limits":{"memory":1}}'
+    for n in (7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65):
+        yield bench.config_case(f'string-ascii-{n}', start + b'x' * n + end)
+
+    # Count decoded characters across raw UTF-8, escaped quotes, a backslash
+    # and a surrogate pair. Resume the plain run after each transition.
+    for n in (63, 64, 65):
+        text = 'a' * 16 + 'é' + 'b' * 8 + '"\\😀' + 'z' * (n - 28)
+        encoded = json.dumps(text).replace(r'\u00e9', 'é').encode()
+        yield bench.config_case(f'string-mixed-{n}', start[:-1] + encoded + end[1:])
+
+    # The first two keys have the same decoded bytes but different source
+    # lengths. The third differs only at its last byte.
+    for size in (255, 256, 257):
+        plain = b'k' * size
+        yield bench.config_case(f'string-ascii-key-{size}', b'{"' + plain + b'":0,"' + plain + b'":1}')
+        key = 'k' * (size - 5) + '😀x'
+        keys = (json.dumps(key, ensure_ascii=False), json.dumps(key), json.dumps(key[:-1] + 'y'))
+        members = ','.join(k + ':0' for k in keys)
+        yield bench.config_case(f'string-key-{size}', ('{' + members + ',"name":"ok","port":1,"limits":{"memory":1}}').encode())
+
+    for lane, control in enumerate(b'\0\x01\b\t\n\f\r\x1f'):
+        # Leave enough printable bytes on both sides for complete word loads.
+        wire = start + b'x' * (16 + lane) + bytes([control]) + b'y' * 16 + end
+        yield bench.config_case(f'string-control-{lane}', wire)
+    for name, tail in (
+        ('cut', b''), ('cut-escape', b'\\'), ('cut-pair', br'\ud83d\ude'),
+        ('bad-hex', br'\u0g00'), ('bad-utf8', b'\xf0\x9f\x98"'), ('bare-quote', b'"more"'),
+    ):
+        # Keep scanning for syntax errors even after the key buffer fills.
+        yield bench.config_case(f'string-{name}', start + b'x' * 257 + tail)
 
 
 def crank(*args, data=b''):
@@ -109,6 +146,7 @@ class ConfigCheckTests(unittest.TestCase):
             bench.command(commands[key], timeout=300)
         cls.cases = {case.name: case for case in bench.config_check() if case.name != 'large'}
         cls.cases.update((case.name, case) for case in scanner_cases())
+        cls.cases.update((case.name, case) for case in string_cases())
 
     def test_every_backend_matches_the_oracle(self):
         cases = list(self.cases.values())
@@ -196,7 +234,8 @@ class ConfigCheckTests(unittest.TestCase):
                     self.assertEqual((invalid.returncode, invalid.stdout), (2, b''))
                     self.assertTrue(invalid.stderr.startswith(b'config_check: '))
                 for name in ('escapes', 'bad-utf8-string', 'duplicates', 'wrong-types', 'columns',
-                             'space-fault-19', 'space-last-lf-0', 'space-high-a0-7'):
+                             'space-fault-19', 'space-last-lf-0', 'space-high-a0-7',
+                             'string-key-256', 'string-control-7', 'string-bad-utf8'):
                     case = self.cases[name]
                     result = run(data=case.data)
                     self.assertEqual((result.returncode, result.stderr), (case.status, b''))
