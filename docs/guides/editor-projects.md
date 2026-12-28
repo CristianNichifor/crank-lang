@@ -53,6 +53,14 @@ can still offer unchanged names from the last analysis that parsed.
 The first hover over a function after an edit and a rename both need information
 from the whole program. A request that the editor cancels gets the error `-32800`.
 
+If E110 reports an immutable local at an assignment or an explicit
+`mut` argument, **Make local binding mutable** changes the declaration
+from `let` to `mut`. For example, when `bump(mut count)` needs to update
+`count`, the edit changes `let count = 0` to `mut count = 0`. It follows
+the resolved name to its declaration, even in a nested scope. Use this
+only when the binding should allow writes. Parameters and read-only views
+are excluded.
+
 If E111 says a parameter requires `mut`, request a quick fix on the
 argument name. **Add mut to argument** changes a call such as `bump(count)`
 to `bump(mut count)`. Apply it only if the function should be able to
