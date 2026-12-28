@@ -1399,6 +1399,7 @@ class Server:
         from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
+        from .lsp_mut import mut_actions
         from .lsp_trait import trait_actions
 
         only = (params.get("context") or {}).get("only")
@@ -1412,6 +1413,8 @@ class Server:
             return actions
         uri = params["textDocument"]["uri"]
         for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
+            if diagnostic.get("code") == "E111":  # Only offer a checked, opt-in action.
+                continue
             replacement = (diagnostic.get("data") or {}).get("replacement")
             if not replacement:
                 continue
@@ -1420,6 +1423,7 @@ class Server:
                             "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
         actions.extend(auto_import_actions(self, params))
         actions.extend(match_actions(self, params))
+        actions.extend(mut_actions(self, params))
         actions.extend(trait_actions(self, params))
         return actions
 
