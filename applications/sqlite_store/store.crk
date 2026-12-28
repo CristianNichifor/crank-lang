@@ -35,6 +35,8 @@ const DROP: str = "DELETE FROM entries WHERE name = ?1"
 const FIND: str = "SELECT value FROM entries WHERE name = ?1 AND key = ?2"
 const SCAN: str = "SELECT key, value FROM entries WHERE name = ?1 AND key >= ?2 ORDER BY key"
 const SCAN_TO: str = "SELECT key, value FROM entries WHERE name = ?1 AND key >= ?2 AND key < ?3 ORDER BY key"
+const CSV: str = "SELECT key, value, length(key), length(value) FROM entries WHERE name = ?1 AND key >= ?2 ORDER BY key"
+const CSV_TO: str = "SELECT key, value, length(key), length(value) FROM entries WHERE name = ?1 AND key >= ?2 AND key < ?3 ORDER BY key"
 const COUNT: str = "SELECT count(*) FROM entries WHERE name = ?1 AND key >= ?2"
 const COUNT_TO: str = "SELECT count(*) FROM entries WHERE name = ?1 AND key >= ?2 AND key < ?3"
 
@@ -256,11 +258,14 @@ fn tables(db: ref api.Database, stream: ref host.Stream, out: mut output.Output)
     }
 }
 
-fn export_csv(db: ref api.Database, table: []u8, stream: ref host.Stream, out: mut output.Output, space: mut Allocator) -> Error!void {
-    mut stmt = try api.prepare(db, "SELECT key, value, length(key), length(value) FROM entries WHERE name = ?1 ORDER BY key")
-    try api.bind_blob(mut stmt, 1, table)
+fn export_csv(db: ref api.Database, table: []u8, range: ref options.Range, stream: ref host.Stream, out: mut output.Output, space: mut Allocator) -> Error!void {
+    mut query = view(CSV)
+    if range.to.len > 0 { query = view(CSV_TO) }
+    mut stmt = try api.prepare(db, query)
+    try bind_range(mut stmt, table, range)
     mut fields = try buffer.reserve(u8, mut space, limits.LONGEST_KEY)
-    while try api.step(mut stmt) {
+    mut left = range.limit
+    while left > 0 and try api.step(mut stmt) {
         // Bound the copy even when another SQLite client wrote the row.
         if try api.column_int(stmt, 2) > limits.LONGEST_KEY as i64 { fail Error.BadKey }
         if try api.column_int(stmt, 3) > limits.LONGEST_VALUE as i64 { fail Error.BadValue }
@@ -269,6 +274,7 @@ fn export_csv(db: ref api.Database, table: []u8, stream: ref host.Stream, out: m
         let split = fields.len
         try api.column_blob(stmt, 1, mut fields)
         try csv_output.row(stream, mut out, fields[0..split], fields[split..])
+        left -= 1
     }
 }
 
@@ -340,7 +346,9 @@ pub fn read(db: ref api.Database, command: ref options.Command, io: ref host.Hos
         options.Command.Count { table, range } { try count(db, table, range, io.stdout, mut out) }
         options.Command.Lookup { table } { status = try lookup(db, table, mut out, io, mut space) }
         options.Command.Tables { try tables(db, io.stdout, mut out) }
-        options.Command.ExportCsv { table } { try export_csv(db, table, io.stdout, mut out, mut space) }
+        options.Command.ExportCsv { table, range } {
+            try export_csv(db, table, range, io.stdout, mut out, mut space)
+        }
         options.Command.Dump { try dump(db, io.stdout, mut out) }
         options.Command.Check {
             try check(db, mut space)

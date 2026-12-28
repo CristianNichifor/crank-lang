@@ -32,7 +32,7 @@ outputs/sqlite_store/program shop.db check
 | `count TABLE [--from KEY] [--to KEY] [--limit N]` | Number of rows the scan would write |
 | `batch` | Read tab-separated `put`, `delete`, and `drop` changes and apply them in one transaction |
 | `import-csv TABLE` | Read headerless key,value records from standard input in one transaction |
-| `export-csv TABLE` | Write headerless key,value records to standard output in key byte order |
+| `export-csv TABLE [--from KEY] [--to KEY] [--limit N]` | Write headerless key,value records to standard output in key byte order |
 | `dump` | Write a batch that reproduces the stored data |
 | `check` | Check an existing store and print `ok` on success |
 
@@ -70,8 +70,13 @@ Success produces no output. Failure writes a diagnostic to standard error
 and exits with status 2.
 
 Use `sqlite_store FILE export-csv TABLE` to read one table from an existing
-store in the same key order as `dump`. A missing table produces empty output
-and succeeds. Records end with CRLF. Fields containing commas, double quotes
+store in the same key order as `dump`. Use the same bounds as `scan`.
+For example, `export-csv fruit --from apple --to pear --limit 10` writes
+at most ten records starting at `apple` and stopping before `pear`.
+A missing table, an empty range or `--limit 0` produces empty output and
+succeeds.
+
+Records end with CRLF. Fields containing commas, double quotes
 or carriage returns are quoted, with each embedded quote doubled. Other
 bytes, including NUL, pass through unchanged. Either store can read the
 result with `import-csv`.
