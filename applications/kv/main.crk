@@ -82,7 +82,7 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
     match borrow command {
         commands.Command.Get { key } {
-            if !try append_value_line(store, mut file, key, mut output) { fail Failure.NoSuchKey }
+            if !try append_value_line(store, mut file, key, "", mut output) { fail Failure.NoSuchKey }
         }
         _ {
             let room = stores.key_room(mut store)
@@ -98,9 +98,9 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     return flush(host, mut output)
 }
 
-fn append_value_line(store: ref stores.Store, file: mut core_host.FileAccess, key: []u8, output: mut Output) -> Failure!bool {
+fn append_value_line(store: ref stores.Store, file: mut core_host.FileAccess, key: []u8, input: []u8, output: mut Output) -> Failure!bool {
     let start = output.held.len
-    if !try stores.get(store, mut file, key, mut output.held) { return false }
+    if !try stores.get(store, mut file, key, input, mut output.held) { return false }
     buffer.push(mut output.held, '\n') catch |why| {
         buffer.truncate(mut output.held, start)
         fail why
@@ -163,7 +163,7 @@ fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands
         commands.Command.Set { key, value } {
             mut end = try dir.append(host.files, at)
             defer fs.discard(move end)
-            try stores.set(mut store, tables, mut end, key, value)
+            try stores.set(mut store, tables, mut end, key, value, 0)
             try finish(mut store, mut end)
         }
         commands.Command.Delete { key } {
@@ -206,7 +206,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     while start < input.len {
         let line = bytes.until(input, '\n', start)
         number += 1
-        let found = run_line(line, mut store, mut file, mut end, tables, mut output) catch |why| {
+        let found = run_line(input[0..start + line.len], start, mut store, mut file, mut end, tables, mut output) catch |why| {
             try finish(mut store, mut end)
             try flush(host, mut output)
             try complain(host, number, error_message(why))
@@ -224,11 +224,12 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     return missing
 }
 
-fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileAccess, end: mut core_host.FileAccess, tables: ref checksum.Tables,
+// Input ends at this line. A set value is always its suffix, even when empty.
+fn run_line(input: []u8, start: usize, store: mut stores.Store, file: mut core_host.FileAccess, end: mut core_host.FileAccess, tables: ref checksum.Tables,
     output: mut Output) -> Failure!bool {
-    match try commands.from_line(line) {
-        commands.Command.Get { key } { return append_value_line(store, mut file, key, mut output) }
-        commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value) }
+    match try commands.from_line(input[start..input.len]) {
+        commands.Command.Get { key } { return append_value_line(store, mut file, key, input, mut output) }
+        commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value, (input.len - value.len) as u32) }
         commands.Command.Delete { key } { return try stores.delete(mut store, tables, mut end, key) }
         _ {}
     }
@@ -283,18 +284,45 @@ test "a failed get line preserves earlier output" (system: Host) {
     mut space = try arena(mut heap, 32)
     mut bounded = Output { held: try buffer.reserve(u8, mut space, 16) }
     try buffer.append(mut bounded.held, "prior line\n")
-    let got_line = append_value_line(opened, mut reader, "key", mut bounded) catch |why| why != Failure.OutOfMemory
+    let got_line = append_value_line(opened, mut reader, "key", "", mut bounded) catch |why| why != Failure.OutOfMemory
     assert(!got_line)
     assert(bounded.held == "prior line\n")
 
     mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
-    assert(try append_value_line(opened, mut reader, "key", mut output))
+    assert(try append_value_line(opened, mut reader, "key", "", mut output))
     assert(output.held == "value\n")
     try fs.resize(mut writer, (log.len - 1) as u64)
-    append_value_line(opened, mut reader, "key", mut output) catch |why| {
+    append_value_line(opened, mut reader, "key", "", mut output) catch |why| {
         assert(why == Failure.ReadFailed)
         assert(output.held == "value\n")
         return
     }
     assert(false)
+}
+
+test "batch gets reuse the latest input after a flush" (system: Host) {
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, "kv-batch-input-test.kv")
+    mut writer = try dir.create_new(system.files, at)
+    defer remove_test_file(system.files, at)
+    defer fs.discard(move writer)
+    try fs.write(mut writer, record.MAGIC)
+    mut reader = try dir.open_read(system.files, at)
+    defer fs.discard(move reader)
+    mut store = try stores.scan(tables, mut reader)
+    mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
+    let input = view("set k old\nset k  two words \nset e ")
+    mut start: usize = 0
+    while start < input.len {
+        let line = bytes.until(input, '\n', start)
+        assert(try run_line(input[0..start + line.len], start, mut store, mut reader, mut writer, tables, mut output))
+        try stores.flush(mut store, mut writer)
+        start += line.len + 1
+    }
+    // A positional read of the value would now fail.
+    try fs.resize(mut writer, 0)
+    assert(try append_value_line(store, mut reader, "k", input, mut output))
+    assert(try append_value_line(store, mut reader, "e", input, mut output))
+    assert(output.held == " two words \n\n")
 }

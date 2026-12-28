@@ -113,6 +113,13 @@ and `compact` puts a new one in its place.
 | the sorted keys of `list` and `compact` | an arena of the exact size, from a count of the keys and their bytes | two blocks, gone at once |
 | the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
 
+A batch reads standard input into one immutable buffer (at most 64 MiB).
+For a key set in the current batch, the index remembers the value's offset
+in that buffer. Later gets copy directly from the input even after a flush.
+This uses four bytes of padding in the 16-byte index value on x64 and
+requires no second copy of the input. Values from earlier batches still
+use positional reads. A flush never changes which value a get sees.
+
 Batch output and pending records each flush at 64 KiB. After a successful
 write, the program empties the buffer and reuses up to 128 KiB of capacity.
 It replaces larger buffers so an unusually long value does not determine

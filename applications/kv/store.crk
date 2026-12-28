@@ -12,7 +12,7 @@ import "log:checksum"
 import "log:record"
 
 // A store is one file, a log of records (log/record.crk). The last record of a key
-// counts. In memory is only where that is; the values stay in the file.
+// counts. The index locates values in the file or the current batch input.
 
 pub error Error {
     include fs.Error,
@@ -31,7 +31,9 @@ const WINDOW: usize = 1179648
 const HELD: usize = 65536
 
 // Where the record of a key starts and how long its value is.
-pub type Place { at: u64, value: u32 }
+// A value set in this batch starts after "set KEY " in the immutable input.
+// Zero means no input offset. A batch fits in one buffer (at most 64 MiB).
+pub type Place { at: u64, value: u32, input_at: u32 }
 
 pub type Store {
     private places: map.Map(Place),
@@ -91,7 +93,7 @@ pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess) -> Error!Sto
             record.Found.Record(found) {
                 let key = window.start + record.HEADER
                 if found.deleted { map.remove(mut store.places, window.room[key..key + found.key]) }
-                else { try map.set(mut store.places, window.room[key..key + found.key], Place { at: store.whole, value: found.value as u32 }) }
+                else { try map.set(mut store.places, window.room[key..key + found.key], Place { at: store.whole, value: found.value as u32, input_at: 0 }) }
                 let size = record.HEADER + found.key + found.value
                 window.start += size
                 store.whole += size as u64
@@ -122,10 +124,15 @@ fn read_whole(file: mut host.FileAccess, into: mut []u8, at: u64) -> fs.Error!vo
 }
 
 // Append the value of key to out, and tell whether there is one.
-pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, out: mut Buffer(u8)) -> Error!bool {
+pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, input: []u8, out: mut Buffer(u8)) -> Error!bool {
     let place = map.get(store.places, key) catch { return false }
     let skipped = record.HEADER + key.len
     let length = place.value as usize
+    if place.input_at != 0 {
+        let start = place.input_at as usize
+        try buffer.append(mut out, input[start..start + length])
+        return true
+    }
     if place.at >= store.whole {
         let start = (place.at - store.whole) as usize + skipped
         try buffer.append(mut out, store.held[start..start + length])
@@ -144,10 +151,10 @@ pub fn has(store: ref Store, key: []u8) -> bool { return map.contains(store.plac
 
 // Give key a value. It is in the file only after flush, and on the disk only after
 // fs.sync of end.
-pub fn set(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8, value: []u8) -> Error!void {
+pub fn set(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8, value: []u8, input_at: u32) -> Error!void {
     let at = store.whole + store.held.len as u64
     try add(mut store, tables, key, value, false)
-    try map.set(mut store.places, key, Place { at, value: value.len as u32 })
+    try map.set(mut store.places, key, Place { at, value: value.len as u32, input_at })
     if store.held.len >= HELD { try flush(mut store, mut end) }
 }
 
