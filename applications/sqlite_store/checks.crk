@@ -176,3 +176,50 @@ test "store checks release statements and leave the connection reusable" {
     }
     assert(false)
 }
+
+fn check_constraint(why: api.Error) {
+    match why {
+        api.Error.Failed { code } { assert_equal(code, 19) }
+        _ { assert(false) }
+    }
+}
+
+fn duplicate(stmt: mut api.Statement) {
+    let row = api.step(mut stmt) catch |why| {
+        check_constraint(why)
+        // Reset repeats the constraint error but must clear the bound copy.
+        api.reset(mut stmt) catch |again| {
+            check_constraint(again)
+            return
+        }
+        assert(false)
+        return
+    }
+    assert(false)
+}
+
+fn reuse_after_failure(db: ref api.Database) -> api.Error!void {
+    mut stmt = try api.prepare(db, "INSERT INTO items VALUES (?1)")
+    try api.bind_blob(mut stmt, 1, "replaced")
+    try api.bind_blob(mut stmt, 1, "exists")
+    duplicate(mut stmt)
+    // A stale binding would violate UNIQUE again. An unbound parameter is NULL.
+    assert(!try api.step(mut stmt))
+    try api.reset(mut stmt)
+    try api.bind_blob(mut stmt, 1, "")
+    assert(!try api.step(mut stmt))
+}
+
+test "reset clears the copied blob even when it reports the previous step error" {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    try api.execute(db, "CREATE TABLE items (value BLOB UNIQUE)")
+    try api.execute(db, "INSERT INTO items VALUES (x'657869737473')")
+    try reuse_after_failure(db)
+    assert_equal(audit.live_statements(db), 0)
+    mut query = try api.prepare(db, "SELECT count(*), count(value), count(*) FILTER (WHERE value=x'') FROM items")
+    assert(try api.step(mut query))
+    assert_equal(try api.column_int(query, 0), 3)
+    assert_equal(try api.column_int(query, 1), 2)
+    assert_equal(try api.column_int(query, 2), 1)
+}
