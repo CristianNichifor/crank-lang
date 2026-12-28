@@ -10,7 +10,7 @@ can run is removed or moved:
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
-- two inclusive unsigned bounds on one local, combined into a single test;
+- unsigned interval membership or exclusion on one local, combined into a single test;
 - writes of a local that no instruction reads.
 
 It then drops unused locals and groups the others by type, since
@@ -38,12 +38,13 @@ _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
-_I32_LE_U, _I32_GE_U, _I32_SUB = 0x4d, 0x4f, 0x6b
+_I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
+_I32_SUB, _I32_OR = 0x6b, 0x72
 # i64 comparisons without a sign and what they are for i32: ne, lt, gt, le and ge.
 _INDEX_TESTS = {0x52: 0x47, 0x54: 0x49, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
 # add, sub, or and xor of i32 and i64: a zero on the right changes nothing.
-_ZERO_IDENTITY = frozenset((0x6a, 0x6b, 0x72, 0x73, 0x7c, 0x7d, 0x84, 0x85))
+_ZERO_IDENTITY = frozenset((0x6a, _I32_SUB, _I32_OR, 0x73, 0x7c, 0x7d, 0x84, 0x85))
 _EFFECTS = {_DROP: (1, 0), 0x1b: (3, 1), GLOBAL_SET: (1, 0), 0x01: (0, 0), 0x3f: (0, 1), 0x40: (1, 1),
             MEMORY_COPY: (3, 0), MEMORY_FILL: (3, 0), BR_IF: (1, 0)}
 
@@ -188,24 +189,32 @@ def _drop_fallthrough(instructions, results, arity):
     return instructions, freed
 
 
-def _fold_interval(out):
-    """Fold x >= lo and x <= hi immediately before its closing end.
+def _fold_interval(out, *, outside=False):
+    """Fold x >= lo and x <= hi, or its complement x < lo or x > hi.
 
     With 0 <= lo <= hi, unsigned (x - lo) <= hi - lo also rejects x below
     lo: the wrapped difference then exceeds hi - lo. Keep the initial read
-    or tee. Only a read of that same local may disappear in the true arm.
+    or tee. Only a read of that same local may disappear. The rejection
+    form has already passed through flatten_or, leaving no branch.
     """
-    if out[-2][0] != ELSE or out[-3][0] != _I32_LE_U:
-        return False
-    first, lower, ge, branch, second, upper, le = out[-9:-2]
+    if outside:
+        first, lower, lt, second, upper, test = out[-6:]
+        if lt[0] != _I32_LT_U or test[0] != _I32_GT_U:
+            return False
+    else:
+        if out[-2][0] != ELSE or out[-3][0] != _I32_LE_U:
+            return False
+        first, lower, ge, branch, second, upper, test = out[-9:-2]
+        if ge[0] != _I32_GE_U or branch[2] != b'\x04\x7f':
+            return False
     if (first[0] not in (LOCAL_GET, LOCAL_TEE) or lower[0] != _I32_CONST
-            or ge[0] != _I32_GE_U or branch[2] != b'\x04\x7f'
             or second[0] != LOCAL_GET or second[1] != first[1] or upper[0] != _I32_CONST):
         return False
     low, high = _signed_leb(lower[2]), _signed_leb(upper[2])
     if not 0 <= low <= high:
         return False
-    out[-7:] = [_op(_I32_SUB), [_I32_CONST, None, const(high - low, 'i32')], le]
+    replace = 4 if outside else 7
+    out[-replace:] = [_op(_I32_SUB), [_I32_CONST, None, const(high - low, 'i32')], test]
     return True
 
 
@@ -237,6 +246,8 @@ def _fold(instructions):
             out.append(item)
             continue
         before, local, raw = out[-1]
+        if op == _I32_OR and before == _I32_GT_U and len(out) >= 6 and _fold_interval(out, outside=True):
+            continue
         if op == _DROP:
             if before == LOCAL_GET or 0x41 <= before <= 0x44:
                 out.pop()
