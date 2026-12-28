@@ -1,0 +1,141 @@
+"""Repeated module requests always read the file, but decode only changed bytes."""
+from hashlib import sha256
+from io import TextIOWrapper
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from crank_lang.frontend.modules import BUNDLED_CORE
+from crank_lang.incremental import module_store
+from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+
+
+class TemporarySource(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.entry = self.root / "main.crk"
+        self.store = ModuleStore(self.entry)
+
+
+class SourceIdentityTests(TemporarySource):
+    def read(self, raw, expected, hashes, *, encoding="utf-8"):
+        self.entry.write_bytes(raw)
+        def decode(stream):
+            return TextIOWrapper(stream, encoding=encoding)
+        with (mock.patch.object(module_store, "TextIOWrapper", decode),
+              mock.patch.object(module_store, "sha256", wraps=sha256) as digest):
+            record = self.store.read_file(self.entry)
+        self.assertEqual(digest.call_count, hashes)
+        self.assertEqual(record[:3], (sha256(raw).hexdigest(), expected, sha256(expected.encode()).hexdigest()))
+        self.store.held[self.entry] = record
+        return record
+
+    def test_digest_work_for_utf8_and_translated_sources(self):
+        for text in ("", "one line", "π\n", "日本\n語\n"):
+            with self.subTest(text=text):
+                record = self.read(text.encode(), text, 1)
+                self.assertIs(record[0], record[2])
+        self.read(b"one\r\ntwo\nthree\r", "one\ntwo\nthree\n", 2)
+        self.read(b"\xe9", "é", 2, encoding="latin-1")
+        self.read(b"\xef\xbb\xbfhello", "hello", 2, encoding="utf-8-sig")
+
+    def test_line_ending_edits_preserve_text_and_change_raw_pins(self):
+        text = "error_name\nsecond\n"
+        previous = self.read(text.encode(), text, 1)
+        self.assertIn("error_name", previous[3])
+        for raw in (b"error_name\r\nsecond\r\n", b"error_name\rsecond\n", text.encode()):
+            record = self.read(raw, text, 1)
+            self.assertNotEqual(previous[0], record[0])
+            for i in (1, 2, 3): self.assertIs(previous[i], record[i])
+            previous = record
+        self.assertIs(previous, self.read(text.encode(), text, 1))
+
+    def test_unreadable_replacement_does_not_replace_the_last_source(self):
+        record = self.read(b"input", "input", 1)
+        self.entry.write_bytes(b"\xff")
+        with mock.patch.object(module_store, "TextIOWrapper", lambda stream: TextIOWrapper(stream, encoding="utf-8")):
+            with self.assertRaisesRegex(WholeProgram, "source unreadable"):
+                self.store._text(self.entry)
+        self.assertIs(self.store.held[self.entry], record)
+
+    def test_implicit_import_diamond_uses_one_loader_per_walk(self):
+        names = {name: BUNDLED_CORE / (name + ".crk") for name in ("host", "a", "b", "shared")}
+        graph = {"host": ("a", "b"), "a": ("shared",), "b": ("shared",), "shared": ()}
+        visits = []
+        def read(path, loader):
+            self.assertEqual(loader._entry, self.entry)
+            visits.append((path.stem, loader))
+            self.store.texts[path] = "read"
+            return [names[name] for name in graph[path.stem]]
+        with mock.patch.object(self.store, "_read", read):
+            for _ in range(2):
+                self.store.texts = {}
+                self.store._read_unnamed(names["host"])
+        self.assertEqual([name for name, _ in visits], ["host", "a", "shared", "b"] * 2)
+        for group in (visits[:4], visits[4:]):
+            self.assertTrue(all(loader is group[0][1] for _, loader in group))
+        self.assertIsNot(visits[0][1], visits[4][1])
+
+    def test_a_late_dependency_is_read_each_round_and_decoded_only_after_an_edit(self):
+        # Use the store's discovery and pruning. Stub just the load and
+        # check steps that normally discover the second file via a builtin.
+        store = self.store
+        late = self.root / "late.crk"
+        late.write_bytes(b"first")
+        self.entry.write_bytes(b"entry")
+
+        def read(path, loader):
+            store._text(path)
+            return ()
+
+        def check(path):
+            store._text(late)
+
+        with (mock.patch.object(store, "_read", read),
+              mock.patch.object(store, "module", check),
+              mock.patch.object(store, "finished", return_value=None),
+              mock.patch.object(module_store, "TextIOWrapper", wraps=TextIOWrapper) as decode):
+            store.check_modules()
+            self.assertEqual(decode.call_count, 2)
+            original = store.held[late]
+            store.check_modules()
+            self.assertEqual(decode.call_count, 2)
+            self.assertIs(store.held[late], original)
+            late.write_bytes(b"other")
+            store.check_modules()
+            self.assertEqual(decode.call_count, 3)
+            self.assertEqual(store.sources[late], "other")
+            late.unlink()
+            with self.assertRaisesRegex(WholeProgram, "source unreadable"):
+                store.check_modules()
+            self.assertNotIn(late, store.held)
+            late.write_bytes(b"first")
+            store.check_modules()
+            self.assertEqual(decode.call_count, 4)
+            self.assertEqual(store.held[late], original)
+            self.assertIsNot(store.held[late], original)
+
+
+class PreludeTests(TemporarySource):
+    def test_resident_prelude_survives_private_edit_then_leaves_with_last_use(self):
+        host = (BUNDLED_CORE / "host.crk").resolve()
+        self.entry.write_text("fn main(host: Host) { print(1) }\n")
+        store = self.store
+        store.check_resident()
+        first = store.held[host]
+        self.entry.write_text("fn main(host: Host) { print(2) }\n")
+        store.check_resident()
+        self.assertIs(store.held[host], first)
+        self.assertEqual(store.held, self.fresh())
+        self.entry.write_text("fn main() { print(2) }\n")
+        store.check_resident()
+        self.assertNotIn(host, store.held)
+        self.assertEqual(store.held, self.fresh())
+
+    def fresh(self):
+        store = ModuleStore(self.entry)
+        store.check_resident()
+        return store.held
