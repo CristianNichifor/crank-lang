@@ -187,18 +187,18 @@
    "program": "json/small",
    "input_sha256": "869235d6035b7f35b83977338db43bddb84e0ccb173b894eb0737315a7c61e97",
    "static": {
-    "module_bytes": 5674,
-    "code_bytes": 5136,
+    "module_bytes": 5445,
+    "code_bytes": 4907,
     "data_bytes": 296,
     "functions": 19,
-    "instructions": 2364
+    "instructions": 2265
    },
    "dynamic": {
-    "cost": 83631.0,
-    "instructions": 83611,
+    "cost": 80248.0,
+    "instructions": 80228,
     "op_weight": 0,
     "calls": 650,
-    "loads": 4991,
+    "loads": 4530,
     "stores": 864,
     "copy_bytes": 0,
     "fill_bytes": 160
