@@ -1,4 +1,5 @@
 """Private copies of loader syntax for open entries and unopened importers."""
+from hashlib import sha256
 import io
 from pathlib import Path
 import tempfile
@@ -8,7 +9,7 @@ from unittest.mock import patch
 from crank_lang.frontend.frontend import _TASK_FORMS_PARSED
 from crank_lang.incremental import module_store
 from crank_lang.tooling.lsp_server import Server
-from crank_lang.tooling.lsp_store import BufferStore, EditorParseCache
+from crank_lang.tooling.lsp_store import BufferStore, EditorParseCache, NeedsWhole
 
 
 class EditorParseReuseTests(unittest.TestCase):
@@ -114,3 +115,20 @@ class EditorParseReuseTests(unittest.TestCase):
             refreshed = server.handle(request)
             self.assertIn(extra, [call.args[0] for call in parse.call_args_list])
             self.assertEqual([item["range"]["start"]["line"] for item in refreshed if item["uri"] == extra.as_uri()], [1, 2])
+
+    def test_error_text_summary_requires_matching_path_text_and_no_shadow(self):
+        source = 'fn show() { print(error_message(Error.Empty)) } // error_name\n'
+        digest = sha256(source.encode()).hexdigest()
+        tree = self.cache.parse(self.worker, source)
+        tree.children.clear()
+        with patch.object(self.cache, "_restore", side_effect=AssertionError):
+            names = self.cache.cached_error_text_uses(self.worker, digest)
+            self.assertEqual(names, {"error_message"})
+            self.assertIsNone(self.cache.cached_error_text_uses(self.entry, digest))
+            names.clear()
+            self.assertEqual(self.cache.cached_error_text_uses(self.worker, digest), {"error_message"})
+        shadow = "fn error_message() {}\n"
+        self.cache.preflight(self.worker, shadow)
+        self.assertIsNone(self.cache.cached_error_text_uses(self.worker, digest))
+        with self.assertRaises(NeedsWhole):
+            self.cache.cached_error_text_uses(self.worker, sha256(shadow.encode()).hexdigest())

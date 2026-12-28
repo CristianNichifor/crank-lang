@@ -16,12 +16,12 @@ from bisect import bisect_right
 import os
 from types import SimpleNamespace
 
-from crank_lang.frontend.error_handlers import _TEXT_NAMING_KINDS, TEXT_INTRINSICS, _values_found, text_declaration, text_function
+from crank_lang.frontend.error_handlers import TEXT_INTRINSICS, text_declaration, text_function
 from crank_lang.frontend.frontend import Fault, Node, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
 from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST
-from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole
+from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole, error_text_uses
 
 
 def _outside(node):
@@ -147,9 +147,17 @@ class _Sink(SymbolIndex):
     def declared(self, program):
         # One use of error_message or error_name anywhere gives every error enum such a function.
         declared = {node.value for node in program.children}
+        self.missing_texts = set()
         for enum in [node for node in program.children if node.attrs.get("error_enum") and self._file(node.token) == self.file]:
-            program.children += [text_declaration(text, enum) for text in TEXT_INTRINSICS
-                                 if text in self.texts and text_function(text, enum.value) not in declared]
+            for text in TEXT_INTRINSICS:
+                if text_function(text, enum.value) in declared:
+                    continue
+                if text in self.texts:
+                    program.children.append(text_declaration(text, enum))
+                else:
+                    # An ordinary check has already synthesized the helpers
+                    # used locally. A later importer may need another one.
+                    self.missing_texts.add(text)
         self.nodes = self.own(program)
         self.early = [*map(_outside, self.nodes)]
 
@@ -164,10 +172,11 @@ class _ReferenceUnit(ModuleUnit):
     """Observe the module check before lowering consumes declaration bodies."""
 
     def check(self, program, **options):
-        # Program-wide error text declarations belong only in the index pass.
-        # Skip collecting spans that IndexStore._check would discard. Imported
-        # enums do not count here, only this unit's own declarations.
-        if self.store.may_name_errors and any(node.attrs.get("error_enum") for node in self.units):
+        # Skip enum modules without local text calls when another module
+        # might need the generated helpers. A spelling is only a reason
+        # to try capture. IndexStore checks the actual declarations below.
+        if (self.store.may_name_errors and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
+                and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
         sink = _Sink({str(path): text for path, text in self.store.sources.items()}, str(self.path), frozenset())
         sink.stop = self.store.stop
@@ -246,9 +255,10 @@ class IndexStore:
             if held[2] in previous:
                 self.naming[held[2]] = previous[held[2]]
             elif held[2] not in self.naming:
-                nodes = ModuleStore._parse(store, path).children
-                if any(node.value in TEXT_INTRINSICS for node in nodes): raise NeedsWhole  # a declaration of that name
-                self.naming[held[2]] = _values_found(nodes, _TEXT_NAMING_KINDS, TEXT_INTRINSICS)
+                names = store.parse_cache.cached_error_text_uses(path, held[2]) if store.parse_cache is not None else None
+                if names is None:
+                    names = error_text_uses(ModuleStore._parse(store, path))
+                self.naming[held[2]] = names
             found |= self.naming[held[2]]
         return frozenset(found)
 
@@ -275,8 +285,10 @@ class IndexStore:
         """Obtain the part with the same checks on its dependencies in either case."""
         file = str(path)
         captured = store.captured.pop(path, None) if store.captured else None
-        if (captured is None or store.found is not None
-                or self.texts and any(n.attrs.get("error_enum") for n in captured[1][FAULTY])):
+        # A capture is equivalent to the index pass only if that pass
+        # would add no helper to any local enum. The program-wide set
+        # is known now, including calls in the last importer discovered.
+        if captured is None or store.found is not None or not self.texts.isdisjoint(captured[0].missing_texts):
             captured = self._recheck(store, path, expected, stop)
         sink, forms, generic, reach = captured
         below(reach)

@@ -115,3 +115,25 @@ class FirstEditTests(unittest.TestCase):
             self.assertFalse(self.store(path).captured)
         self.edit("\n" + self.worker.read_text())
         self.compare_fresh(self.main)
+
+    def test_existing_error_helpers_avoid_a_second_importer_check_and_tree_copy(self):
+        # The source text for the helper is already available in the parser
+        # cache. Its name must survive checking and lowering of the copy.
+        self.main.write_text(self.main.read_text()
+                             + 'type Pair(comptime T: Type) { value: T }\n'
+                             + 'error Error { Empty = "nothing here" }\n'
+                             + 'fn show() { print(error_message(Error.Empty)) }\n')
+        self.open(self.server, self.main)
+        self.sites(self.main)
+        self.edit("\n" + self.worker.read_text())
+        cold = self.store(self.main)
+        self.assertIn(self.main, cold.captured)
+        with (patch.object(IndexStore, "_recheck", side_effect=AssertionError) as repeated,
+              patch.object(cold.parse_cache, "_restore", side_effect=AssertionError) as copied):
+            definition, = self.sites(self.main, "definition")
+            self.assertEqual(definition["range"]["start"]["line"], 1)
+            repeated.assert_not_called()
+            copied.assert_not_called()
+        self.assertFalse(self.server.analyses.unfinished(str(self.main)).whole)
+        self.assertEqual(cold.index.texts, {"error_message"})
+        self.compare_fresh(self.main)

@@ -153,3 +153,32 @@ class ReferenceCaptureTests(unittest.TestCase):
 
             for file in index.sources:
                 self.assertEqual(targeting(index.uses(file), file), targeting(index.uses(), file))
+
+    def test_local_helpers_cover_all_enums_without_rechecking_the_importer(self):
+        self.checks.write_text(self.checks.read_text()
+                               + 'type Pair(comptime T: Type) { value: T }\n'
+                               + 'error Error { Empty = "nothing here" }\n'
+                               + 'error More { Failed = "failed" }\n'
+                               + 'fn show() { print(error_message(Error.Empty), error_name(More.Failed)) }\n')
+        with self.observe_rechecks() as rechecked:
+            self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
+        self.assertEqual(rechecked, [])
+        store = self.server.reference_stores.held[str(self.checks)][0]
+        self.assertEqual(store.index.texts, {"error_name", "error_message"})
+
+    def test_new_helper_in_an_importer_requires_a_fresh_pass_in_the_dependency(self):
+        self.source += ('pub error Error { Empty = "nothing here" }\n'
+                        'fn show() { print(error_message(Error.Empty)) }\n'
+                        '// error_name does not add a declaration\n')
+        self.checks.write_text(self.checks.read_text().replace("wrap, answer", "wrap, answer, Error")
+                               + 'type Pair(comptime T: Type) { value: T }\n'
+                               + 'fn describe() { print(error_name(Error.Empty)) }\n')
+        self.move(1)
+        with self.observe_rechecks() as rechecked:
+            self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
+        self.assertEqual(rechecked, [self.library])
+        self.checks.write_text(self.checks.read_text().replace("error_name(", "error_message("))
+        self.move(2)
+        with self.observe_rechecks() as rechecked:
+            self.assertEqual(self.references(self.server, 2), self.references(self.fresh, 2))
+        self.assertEqual(rechecked, [])
