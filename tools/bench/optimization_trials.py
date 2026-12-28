@@ -3,6 +3,8 @@ import argparse
 from dataclasses import replace
 from itertools import combinations
 import math
+import os
+import platform
 from pathlib import Path
 import shutil
 import statistics
@@ -17,12 +19,14 @@ HARNESS = (WORKFLOW, 'tools/bench/optimization_trials.py', 'tests/test_optimizat
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
 SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
-DIGIT_PATHS = ('examples/expression-evaluator.crk', 'benchmarks/programs/group-by/main.crk')
+CROSS_HOST = ('group-by', 'binary-trees')
+CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_HOST)
+DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk')
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
               'applications/log_summary/main.crk', 'benchmarks/programs/split-once/main.crk')
 NATIVE_REFERENCES = ('nbody', 'split-once')
-GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan', 'sort')
+GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan', 'sort', 'cross')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
 KV_ERRORS = {
@@ -61,6 +65,8 @@ EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HI
                       'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
          'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'wide-sums', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'longest-value', 'small', 'medium'),
+         'binary-trees': ('tiny', 'odd', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
+                          'two-newlines', 'too-many-digits', 'too-large', 'too-small', 'small', 'medium'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
                    'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium')}
 
@@ -71,11 +77,13 @@ def scope_for(paths):
         return 'all'
     config = any(Path(path).parent.as_posix() == 'applications/config_check' and path.endswith('.crk')
                  for path in paths)
-    direct = any(path.startswith('crank_lang/backends/direct_wasm/') or path in DIGIT_PATHS for path in paths)
+    emitter = any(path.startswith('crank_lang/backends/direct_wasm/') for path in paths)
+    direct = emitter or any(path in DIGIT_PATHS for path in paths)
+    cross = emitter or any(path in CROSS_PATHS or path == 'crank_lang/backends/c/backend.py' for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
     affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': any(path in KV_PATHS for path in paths),
                 'scan': any(path in SCAN_PATHS for path in paths),
-                'sort': any(path in SORT_PATHS for path in paths)}
+                'sort': any(path in SORT_PATHS for path in paths), 'cross': cross}
     scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
         raise ValueError('no application trial matches the change')
@@ -98,6 +106,9 @@ def engines(scope):
             selected[name] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'sort' in scope:
         selected['sort'] = ('unified-release', *programs.WASM)
+    if scope == 'all' or 'cross' in scope:
+        for name in CROSS_HOST:
+            selected[name] = programs.WASM
     return selected
 
 
@@ -274,7 +285,9 @@ def timings(workload, engine, case, dirs, tools):
 
 
 def summary(report):
+    host = report['host']
     lines = ['## Paired application trials', '',
+             f"Host {host.get('architecture', 'unknown')} on {host.get('cpu') or 'unreported CPU'}.", '',
              f"Base `{report['base_sha']}` and candidate `{report['host']['git_head']}`.",
              '', 'Matched inputs on one host. Each pair uses the same bytes and reverses the previous order. '
              'Native timing includes process startup. Guest timing excludes Node startup, compilation and '
@@ -297,6 +310,20 @@ def summary(report):
                 lines.append(f"| {name} | {size} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
                              f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
                              f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+    comparisons = []
+    for name in CROSS_HOST:
+        cells = report['workloads'].get(name, {}).get('engines', {})
+        if all(engine in cells for engine in programs.WASM):
+            for arm in ARMS:
+                direct, clang = (statistics.median(cells[engine]['samples_ms'][arm])
+                                 for engine in ('direct-wasm', 'clang-wasm'))
+                comparisons.append(f'| {name} | {arm} | {direct:.3f} | {clang:.3f} | {direct / clang:.3f} |')
+    if comparisons:
+        lines.extend(['', '### Large Wasm inputs on this host', '',
+                      'Direct and Clang guest medians come from separate series. Only the revision comparisons '
+                      'above use matched rounds. Compare hosts separately.', '',
+                      '| Program | Revision | Direct ms | Clang ms | Direct/Clang |',
+                      '|---|---|---:|---:|---:|', *comparisons])
     calls = report['workloads'].get('kv', {}).get('medium_io_calls')
     if calls:
         lines.extend(['', '### Native KV medium input', '',
@@ -319,7 +346,7 @@ def save_native_evidence(directory, engine, output, tools):
 
 
 def save_scan_modules(name, engine, dirs, output):
-    if name in ('log-summary', 'split-once') and engine in programs.WASM:
+    if name in ('log-summary', 'split-once', *CROSS_HOST) and engine in programs.WASM:
         for arm, directory in dirs.items():
             dest = output / name / arm
             dest.mkdir(parents=True, exist_ok=True)
@@ -355,12 +382,21 @@ def revision(tree):
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree, text=True).strip()
 
 
+def cpu_model():
+    try:
+        lines = subprocess.check_output(['lscpu'], text=True, env={**os.environ, 'LC_ALL': 'C'}, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return next((line.partition(':')[2].strip() for line in lines.splitlines()
+                 if line.strip().startswith('Model name:')), None)
+
+
 def run(base, scope, output):
     output.mkdir(parents=True, exist_ok=True)
     selected = engines(scope)
     names = set()
     for keys in selected.values():
-        if 'unified-release' in keys:
+        if 'unified-release' in keys or 'clang-wasm' in keys:
             names.add('clang')
         if 'clang-wasm' in keys:
             names.add('wasm-ld')
@@ -373,6 +409,11 @@ def run(base, scope, output):
         raise RuntimeError(f'missing tool in {tools}')
     report = {'schema': 'crank.optimization-trials.v1', 'scope': scope, 'base_sha': revision(base),
               'host': programs.system_info({**tools, 'zig': None}), 'complete': False, 'workloads': {}}
+    host = report['host']
+    host['architecture'] = platform.machine()
+    # Linux arm64 may expose only the architecture in /proc/cpuinfo.
+    if not host.get('cpu') or host['cpu'] == host['architecture']:
+        host['cpu'] = cpu_model() or host.get('cpu')
     trees = {'base': base, 'candidate': programs.ROOT}
     try:
         with tempfile.TemporaryDirectory() as work:

@@ -33,28 +33,31 @@ class TrialTests(unittest.TestCase):
         config = 'applications/config_check/main.crk'
         direct = 'crank_lang/backends/direct_wasm/direct_wasm.py'
         self.assertEqual(trials.scope_for([config]), 'config')
-        self.assertEqual(trials.scope_for([direct]), 'direct')
-        self.assertEqual(trials.scope_for([config, direct]), 'config+direct')
+        self.assertEqual(trials.scope_for([direct]), 'direct+cross')
+        self.assertEqual(trials.scope_for([config, direct]), 'config+direct+cross')
+        for path in trials.CROSS_PATHS:
+            self.assertEqual(trials.scope_for([path]), 'direct+cross' if path in trials.DIGIT_PATHS else 'cross')
         for path in trials.NBODY_PATHS:
-            self.assertEqual(trials.scope_for([path]), 'nbody')
-            self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody')
-            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS]), 'config+direct+nbody+kv')
+            suffix = '+cross' if path.endswith('backend.py') else ''
+            self.assertEqual(trials.scope_for([path]), 'nbody' + suffix)
+            self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody+cross')
+            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS]), 'config+direct+nbody+kv+cross')
             self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS, *trials.SCAN_PATHS, *trials.SORT_PATHS]), 'all')
-            self.assertEqual(trials.scope_for([path, config]), 'config+nbody')
-            self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody')
+            self.assertEqual(trials.scope_for([path, config]), 'config+nbody' + suffix)
+            self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody+cross')
         for path in trials.DIGIT_PATHS:
-            self.assertEqual(trials.scope_for([path]), 'direct')
+            self.assertEqual(trials.scope_for([path]), 'direct+cross' if path in trials.CROSS_PATHS else 'direct')
         for path in trials.SORT_PATHS:
             self.assertEqual(trials.scope_for([path]), 'sort')
-            self.assertEqual(trials.scope_for([direct, path]), 'direct+sort')
+            self.assertEqual(trials.scope_for([direct, path]), 'direct+sort+cross')
         for path in trials.SCAN_PATHS:
             self.assertEqual(trials.scope_for([path]), 'scan')
-            self.assertEqual(trials.scope_for([direct, path]), 'direct+scan')
+            self.assertEqual(trials.scope_for([direct, path]), 'direct+scan+cross')
         for path in trials.HARNESS:
             self.assertEqual(trials.scope_for([path]), 'all')
         for path in trials.KV_PATHS:
             self.assertEqual(trials.scope_for([path]), 'kv')
-            self.assertEqual(trials.scope_for([path, direct]), 'direct+kv')
+            self.assertEqual(trials.scope_for([path, direct]), 'direct+kv+cross')
         with self.assertRaises(ValueError):
             trials.scope_for(['applications/kv/export.crk'])
         with self.assertRaises(ValueError):
@@ -66,6 +69,8 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by',
                                                                  'split-once', 'word-count', 'kv', 'sort', 'expressions')])
+        self.assertEqual(cells('cross'), [(name, key) for name in ('group-by', 'binary-trees')
+                                         for key in programs.WASM])
         self.assertEqual(cells('sort'), [('sort', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
@@ -80,10 +85,36 @@ class TrialTests(unittest.TestCase):
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [*trials.HARNESS, 'applications/config_check/*.crk',
-                          'crank_lang/backends/direct_wasm/**', *trials.SORT_PATHS, *trials.DIGIT_PATHS,
+                          'crank_lang/backends/direct_wasm/**', *trials.SORT_PATHS, *dict.fromkeys((*trials.DIGIT_PATHS, *trials.CROSS_PATHS)),
                           *trials.NBODY_PATHS, *trials.KV_PATHS, *trials.SCAN_PATHS])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
+        self.assertIn('ubuntu-24.04-arm', workflow)
+        self.assertIn('scope=cross', workflow)
+        self.assertIn("matrix.arch == 'arm64' && '-arm64'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
+
+    def test_tree_input_oracles_and_host_specific_comparison(self):
+        cases = trials.trial_cases('binary-trees')
+        self.assertEqual(set(cases), {case.name for case in programs.binary_trees()})
+        self.assertEqual(cases['too-small'].status, 1)
+        self.assertEqual(cases['odd'].stdout, programs.binary_trees_output(5))
+        with patch.object(trials.subprocess, 'check_output', return_value='  Model name: Neoverse\n'):
+            self.assertEqual(trials.cpu_model(), 'Neoverse')
+        with patch.object(trials.subprocess, 'check_output', side_effect=FileNotFoundError):
+            self.assertIsNone(trials.cpu_model())
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        def execute(dest, engine, case, tools):
+            return {}, {'guest_ms': 4 if engine == 'clang-wasm' or dest.name == 'base' else 3}
+        with patch.object(programs, 'execute', side_effect=execute):
+            cells = {key: trials.trial('binary-trees', key, cases, dirs, {}) for key in programs.WASM}
+        report = {'host': {'git_head': 'new', 'cpu': 'Neoverse', 'architecture': 'aarch64'},
+                  'base_sha': 'old', 'workloads': {'binary-trees': {'engines': cells}}, 'complete': True}
+        summary = trials.summary(report)
+        self.assertIn('aarch64 on Neoverse', summary)
+        self.assertIn('| binary-trees | base | 4.000 | 4.000 | 1.000 |', summary)
+        self.assertIn('| binary-trees | candidate | 3.000 | 4.000 | 0.750 |', summary)
+        del cells['direct-wasm']
+        self.assertNotIn('Direct/Clang', trials.summary(report))
 
     def test_every_workload_checks_and_pairs_all_standard_sizes(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
@@ -132,14 +163,14 @@ class TrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / 'out'
             dirs = {arm: Path(work) / arm for arm in trials.ARMS}
-            for name in ('log-summary', 'split-once'):
+            for name in ('log-summary', 'split-once', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm, directory in dirs.items():
                         path = programs.artifact(directory, engine)
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(f'{name}-{arm}-{engine}'.encode())
                     trials.save_scan_modules(name, engine, dirs, output)
-            for name in ('log-summary', 'split-once'):
+            for name in ('log-summary', 'split-once', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm in trials.ARMS:
                         path = output / name / arm / f'{engine}.wasm'
@@ -509,7 +540,7 @@ class TrialTests(unittest.TestCase):
                  'interval95': [0.5, 0.5], 'median_ratio': 0.5, 'ratios': [0.5], 'candidate_faster_rounds': 1}
         with tempfile.TemporaryDirectory() as work, patch.object(trials.shutil, 'which', side_effect=str), \
                 patch.object(trials, 'revision', return_value='before'), \
-                patch.object(programs, 'system_info', return_value={'git_head': 'after'}), \
+                patch.object(programs, 'system_info', return_value={'git_head': 'after', 'cpu': 'test'}), \
                 patch.dict(programs.GENERATORS, {'config-check': lambda: [case]}), \
                 patch.object(trials, 'focused_cases', return_value=[]), \
                 patch.object(trials, 'build', return_value={}), \
