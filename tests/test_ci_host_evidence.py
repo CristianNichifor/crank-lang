@@ -7,6 +7,7 @@ from scripts import check_release_evidence as evidence, ci_host_evidence
 
 RELOCATED = "test_local_install.LocalInstallTests.test_relocated_install"
 WORKSPACE = "test_local_install.LocalInstallTests.test_installed_workspace_uses_member_entries_and_native_limits"
+REPAIR = "test_package_client.PackageClientTests.test_installed_check_tracks_import_repair_with_a_locked_package"
 
 
 def passed(test):
@@ -46,7 +47,7 @@ class InstalledToolEvidenceTests(unittest.TestCase):
 
     def report(self):
         def job(number):
-            return {"job": number, "installed_tools": [passed(RELOCATED), passed(WORKSPACE)]}
+            return {"job": number, "installed_tools": [passed(test) for test in evidence.INSTALLED_CASES]}
 
         return {"ok": True, "issues": [], "linux_reports": {
             evidence.shard_jobs("x64")["units", 0][0]: job(11),
@@ -56,12 +57,42 @@ class InstalledToolEvidenceTests(unittest.TestCase):
             "units 0/4 (windows-latest)": job(14),
         }}
 
+    def test_package_repair_receipts_from_both_runners(self):
+        installed = []
+        inventory = {"fixture_events": [], "outcomes": [{"id": REPAIR, "outcome": "ok"}]}
+        evidence.linux_units(inventory, Counter(), [], installed=installed)
+        self.assertEqual(installed, [passed(REPAIR)])
+        xml = b'''<testsuites><testsuite tests="1" skipped="0" errors="0" failures="0">
+          <testcase classname="tests.test_package_client.PackageClientTests"
+                    name="test_installed_check_tracks_import_repair_with_a_locked_package"/>
+        </testsuite></testsuites>'''
+        installed = []
+        evidence.junit(xml, Counter(), [], set(), installed=installed)
+        self.assertEqual(installed, [passed(REPAIR)])
+
+    def test_complete_requires_all_installed_checks_on_each_host(self):
+        report = self.report()
+        ci_host_evidence.check_installed_tools(report)
+        self.assertTrue(report["installed_tools_complete"])
+        for cases in report["installed_tools"].values():
+            self.assertCountEqual(cases, evidence.INSTALLED_CASES)
+            self.assertEqual(cases[REPAIR]["status"], "passed")
+        # Otherwise successful jobs cannot compensate for a missing package check.
+        job = report["platform_reports"]["units 0/4 (windows-latest)"]
+        job["installed_tools"].remove(passed(REPAIR))
+        ci_host_evidence.check_installed_tools(report)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["installed_tools_complete"])
+        self.assertEqual(report["installed_tools"]["Windows"][REPAIR]["status"], "absent")
+
     def test_host_exclusion_is_visible_without_affecting_other_hosts(self):
         report = self.report()
         windows = report["platform_reports"]["units 0/4 (windows-latest)"]
-        windows["installed_tools"][1].update(status="skipped", reasons=["no SDK"])
+        item = next(case for case in windows["installed_tools"] if case["test"] == WORKSPACE)
+        item.update(status="skipped", reasons=["no SDK"])
         ci_host_evidence.check_installed_tools(report)
         self.assertTrue(report["ok"], report["issues"])
+        self.assertFalse(report["installed_tools_complete"])
         matrix = report["installed_tools"]
         self.assertEqual(set(matrix), {"Linux x64", "Linux arm64", "macOS", "Windows"})
         for host, job in (("Linux x64", 11), ("Linux arm64", 12), ("macOS", 13), ("Windows", 14)):
@@ -73,7 +104,8 @@ class InstalledToolEvidenceTests(unittest.TestCase):
 
     def test_duplicate_on_one_host_cannot_supply_another_hosts_missing_case(self):
         report = self.report()
-        report["linux_reports"][evidence.shard_jobs("arm64")["units", 0][0]]["installed_tools"].pop()
+        job = report["linux_reports"][evidence.shard_jobs("arm64")["units", 0][0]]
+        job["installed_tools"].remove(passed(WORKSPACE))
         report["platform_reports"]["units and corpus 1/2 (macos-latest)"] = {
             "job": 15, "installed_tools": [passed(WORKSPACE)]}
         ci_host_evidence.check_installed_tools(report)

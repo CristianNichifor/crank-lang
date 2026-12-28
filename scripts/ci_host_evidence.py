@@ -80,6 +80,10 @@ def check_installed_tools(report):
                 "reasons": [reason for _, item in matches for reason in item["reasons"]],
             }
     report["ok"] = not report["issues"]
+    # A recorded exclusion is a valid result, but cannot demonstrate coverage.
+    report["installed_tools_complete"] = report["ok"] and all(
+        item["status"] == "passed" for host in summary.values() for item in host.values()
+    )
 
 
 def collect(runs):
