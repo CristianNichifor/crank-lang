@@ -1,0 +1,6 @@
+// expect: E130
+// Wrong arity in an unused template is diagnosed before pointee storage.
+type Box(comptime U: Type) { x: ref U }
+type Bad(comptime T: Type) { x: ref Box(u32, i32) }
+
+fn main() {}

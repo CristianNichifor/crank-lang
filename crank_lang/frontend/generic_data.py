@@ -166,7 +166,10 @@ class GenericData(ViewTypes):
     def check_field_type(self, ty, parameters, node, view_ok=False):
         if ty.name == "@simd.Vector": return
         if ty.name == "ref" and node.kind == "field" and view_ok:
-            self.check_reference_target(ty.elem, node)
+            # Validate the written shape first (including generic arity).
+            # stored_view checks pointees once all field shapes are known.
+            if ty.elem.name in {"slice", "error", "ref"}:
+                self.fail("E172", "A reference field requires a storable pointee type", node)
             self.check_field_type(ty.elem, parameters, node)
             return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
