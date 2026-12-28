@@ -5,10 +5,41 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
-from crank_lang.tooling.lsp_server import Server
+from crank_lang.tooling.lsp_server import OverlayLoader, Server
 
 
 class WorkspaceLookupTests(unittest.TestCase):
+    def test_discovery_only_excludes_absent_provider_until_query_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "first.crk", root / "second.crk"
+            client = root / "client.crk"
+            client.write_text("import second.{value}\nfn main() { print(value()) }\n")
+            source = "pub fn value() -> i32 { return 7 }\n"
+
+            for file in (first, second): file.write_text(source)
+
+            def start():
+                server = Server(io.BytesIO())
+                for file in (first, second):
+                    document = {"uri": file.as_uri(), "text": source}
+                    server.handle({"method": "textDocument/didOpen", "params": {"textDocument": document}})
+                return server
+
+            def query(file):
+                return {"textDocument": {"uri": file.as_uri()}, "position": {"line": 0, "character": 9}}
+
+            server = start()
+            with patch.object(OverlayLoader, "check", side_effect=AssertionError("unrelated entry checked")):
+                refs = server.references(query(first))
+                self.assertEqual([item["uri"] for item in refs], [first.as_uri()])
+                with patch.object(OverlayLoader, "discover", side_effect=AssertionError("repeated discovery")):
+                    self.assertEqual(server.references(query(first)), refs)
+
+            expected = start().references(query(second))
+            self.assertEqual({item["uri"] for item in expected}, {second.as_uri(), client.as_uri()})
+            self.assertEqual(server.references(query(second)), expected)
+
     def test_candidate_filter_keeps_shared_dependency_read(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

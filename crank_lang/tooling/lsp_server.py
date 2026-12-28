@@ -787,7 +787,7 @@ class Server:
         return grouped
 
     def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
-                 scan_workspace=False, opening=False):
+                 scan_workspace=False, opening=False, required_source=None):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
@@ -796,6 +796,7 @@ class Server:
         index.stop = stop
         program, found = None, []
         checker = ir = open_inputs = None
+        discovery_only = False
         try:
             program = loader.discover(path)
             if opening and remember and not check_ownership and self.stores.limit:
@@ -808,10 +809,16 @@ class Server:
                         and previous.open_inputs == open_inputs and previous.sources == loader.sources):
                     return previous
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
-            checker, found = loader.check(program, index_sink=index)
-            if (check_ownership or loader.permissions is not None and refused is None) and not found:
-                from crank_lang.ir.ir import lower
-                ir = lower(checker)  # Ownership and permissions run on the lowered program.
+            # A spelling match alone does not make this file an importer.
+            # Discovery has read the transitive sources. Keep the ordinary
+            # path for target families, which add sibling sources below.
+            discovery_only = (scan_workspace and required_source is not None
+                              and required_source not in sources and not loader.target_files)
+            if not discovery_only:
+                checker, found = loader.check(program, index_sink=index)
+                if (check_ownership or loader.permissions is not None and refused is None) and not found:
+                    from crank_lang.ir.ir import lower
+                    ir = lower(checker)  # Ownership and permissions run on the lowered program.
         except Fault as fault:
             found = fault.diagnostics
         except RecursionError:
@@ -819,10 +826,11 @@ class Server:
                 program = None  # Decline edits when the check could not finish.
             checker = None
             found = []
-        sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+        if program is None:  # Discovery may have failed after reading some sources.
+            sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
         for files in loader.target_files.values():  # E299 can stand in a file for another target
             sources.update({str(Path(p).resolve()): text for p, text in files.items()})
-        if program is not None:
+        if program is not None and not discovery_only:
             self._index_declarations(program, index)
             self._index_imports(program, index)
         doc_issues = ()
@@ -846,6 +854,9 @@ class Server:
                               for selected, others in loader.target_files.items()
                               for file, source in others.items()}
                 pin_inputs = tuple(loader.imports), interfaces
+        if discovery_only:
+            # Keep the resolution proof, without retaining an unchecked tree.
+            program = None
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
                         collections=collections, resolution=resolution, pin_inputs=pin_inputs, open_inputs=open_inputs)
@@ -1239,12 +1250,16 @@ class Server:
                         found.append((path, current_analysis))
                     continue
                 cached = None
-            if (cached is None or cached.program is None
+            # Failed discovery has no resolution. A discovery-only entry
+            # can exclude absent files but cannot answer for a file it read.
+            if (cached is None or cached.resolution is None
+                    or (cached.program is None and declaring_file in cached.sources)
                     or not same_collections(path, cached.collections)
                     or any(current(dep) != old for dep, old in cached.sources.items())
                     or not same_imports(cached)
                     or not pins_hold(path, cached)):
-                cached = self.scanned[path] = self._analyse(path, self.documents, remember=False, scan_workspace=True)
+                cached = self.scanned[path] = self._analyse(
+                    path, self.documents, remember=False, scan_workspace=True, required_source=declaring_file)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
         return found
