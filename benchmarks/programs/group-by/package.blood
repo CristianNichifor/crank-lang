@@ -1,0 +1,6 @@
+Package {
+    name: "crank_group_by"
+    src: "."
+    entry: "crank_group_by.main"
+    caps: [.Stdio]
+}
