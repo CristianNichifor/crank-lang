@@ -5793,7 +5793,9 @@ class Checker(ViewTypes):
                 self.unfrozen(self.root(source), n, "moved")
                 ty = self.expr(source, projection_base=True)
                 if source.attrs.get("borrowed_projection"):
-                    self.fail("E160", "Cannot move a borrowed alias", n)
+                    self.fail("E160", "Cannot move a borrowed alias", n,
+                              "Read through the alias without move. To transfer an owner through a function, "
+                              "take the owner by value and move it into the call.")
                 self.check_projection(source, ty)
                 return ty
             ty = self.expr(source)

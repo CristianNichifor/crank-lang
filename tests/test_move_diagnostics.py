@@ -191,6 +191,28 @@ class MoveDiagnostics(unittest.TestCase):
                 self.assertNotIn("notes", issue)
                 self.assertNotIn("note:", data["diagnostics"][0])
 
+    def test_borrowed_forwarding_never_recommends_an_impossible_move(self):
+        def forward(mode, argument):
+            return CONSUME + f"fn forward(data: {mode}Buffer(u8)) {{ consume({argument}) }}\nfn main() {{}}\n"
+
+        for mode, argument in (("mut ", "data"), ("mut ", "move data"), ("ref ", "move data")):
+            with self.subTest(mode=mode, argument=argument):
+                code, data = check(self.written(forward(mode, argument)))
+                self.assertNotEqual(code, 0)
+                issue, = data["issues"]
+                self.assertEqual(issue["code"], "E160")
+                self.assertIn("borrowed", issue["message"])
+                self.assertNotIn("requires 'move data'", issue["message"])
+                self.assertIn("by value", issue["hint"])
+                self.assertNotIn("notes", issue)
+                self.assertIn("help: " + issue["hint"], data["diagnostics"][0])
+
+        # An owned parameter still gets the explicit transfer edit.
+        _, data = check(self.written(forward("", "data")))
+        issue, = data["issues"]
+        self.assertEqual(issue["message"], "Moving 'data' requires 'move data'")
+        self.assertEqual(check(self.written(forward("", "move data")))[0], 0)
+
     def test_imported_module(self):
         main = self.written(MAIN)
         store = main.with_name("store.crk")
