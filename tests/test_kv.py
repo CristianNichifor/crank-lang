@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from applications.kv import oracle  # noqa: E402
 from check_wasi import wasi_command, wasmtime_package  # noqa: E402
 from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
 from crank_lang.frontend.frontend import Fault  # noqa: E402
@@ -116,6 +117,58 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(self.kv(way, "set", "next", "ok"), (0, "", DROPPED))
                 self.assertEqual(self.store.read_bytes(), compacted + record(b"next", b"ok"))
                 self.assertEqual([path.name for path in self.root.iterdir()], ["s.kv"])
+
+    def assert_key_batch(self, way, script, error=""):
+        # The independent model checks bytes with a regex and Python UTF-8
+        # decoding, then encodes each completed mutation including tombstones.
+        initial = oracle.store({b"keep": b"before"})
+        status, output, image = oracle.effects(initial, script, "batch")
+        self.assertEqual(status, 2 if error else 0)
+        self.store.write_bytes(initial)
+        self.assertEqual(self.kv(way, "batch", given=script), (status, output.decode(), error))
+        self.assertEqual(self.store.read_bytes(), image)
+        self.assertEqual(list(self.root.iterdir()), [self.store])
+
+    def test_batch_keys_at_word_and_utf8_boundaries(self):
+        keys = [b"!" + b"x" * (length - 2) + b"~" for length in (3, 4, 5, 7, 8, 9, 252, 253, 254, 255)]
+        # A multibyte character crosses the first word, or ends at byte 255.
+        for scalar in ("é", "€", "😀"):
+            encoded = scalar.encode()
+            keys += [b"abc" + encoded + b"!", b"x" * (255 - len(encoded)) + encoded]
+        script = bytearray()
+        for i, key in enumerate(keys):
+            # Vary the start of the set key independently of its length.
+            script.extend(b"set pad ")
+            script.extend(b"." * ((i - len(script) - 1) % 4) + b"\n")
+            self.assertEqual((len(script) + len(b"set ")) % 4, i % 4)
+            script.extend(b"set " + key + b" found\nget " + key + b"\ndelete " + key + b"\n")
+        for way in self.ALL:
+            with self.subTest(way=way):
+                self.assert_key_batch(way, bytes(script))
+
+    def test_invalid_key_stops_after_prior_output_and_mutations(self):
+        error = ("kv: line 3: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n"
+                 "kv: the batch stopped there; what came before that line is kept\n")
+        prefix = b"set keep after\nget keep\n"
+        # Delete starts its key at an unaligned offset. Include every byte
+        # of the last overlapping word. LF itself delimits batch commands.
+        for at in range(11):
+            for bad in (0, 9, 13, 31, 32, 127):
+                key = b"!" * at + bytes([bad]) + b"~" * (10 - at)
+                with self.subTest(offset=at, byte=bad):
+                    self.assert_key_batch("native", prefix + b"delete " + key + b"\nset keep ignored", error)
+        for scalar in ("é", "€", "😀"):
+            encoded = scalar.encode()
+            for cut in range(1, len(encoded)):
+                with self.subTest(scalar=scalar, cut=cut):
+                    self.assert_key_batch("native", prefix + b"get abc" + encoded[:cut], error)
+            with self.subTest(scalar=scalar, length=256):
+                key = b"x" * (256 - len(encoded)) + encoded
+                self.assert_key_batch("native", prefix + b"set " + key + b" ignored", error)
+        for bad in (b"abc\x80tail", b"abc\xc0\x80", b"abc\xed\xa0\x80", b"abc\xf4\x90\x80\x80",
+                    b"abc\xc3\xa9tail\x7f", b"abc\xc3\xa9tail\xff"):
+            with self.subTest(key=bad):
+                self.assert_key_batch("native", prefix + b"get " + bad, error)
 
     def test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone(self):
         kept = MAGIC + record(b"tulip", b"red") + record(b"rose", b"white")
