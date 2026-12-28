@@ -1,0 +1,20 @@
+import "core:bytes"
+import "core:parse"
+
+// Both echo fixtures take idle milliseconds, event batch size and shutdown grace in milliseconds.
+pub type Limits { patience: time.Duration, list: usize, grace: time.Duration }
+
+fn number(words: []u8, at: mut usize, usual: u64) -> parse.Error!u64 {
+    let word = bytes.until(words, 0, at)
+    if word.len == 0 { return usual }
+    at += word.len + 1
+    return try parse.value(u64, word)
+}
+
+pub fn asked(words: []u8) -> parse.Error!Limits {
+    mut at: usize = 0
+    let patience = try number(words, mut at, 60000)
+    let list = try number(words, mut at, 64)
+    let grace = try number(words, mut at, 60000)
+    return Limits { patience: time.from_millis(patience as i64), list: list as usize, grace: time.from_millis(grace as i64) }
+}

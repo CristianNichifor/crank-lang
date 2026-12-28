@@ -431,6 +431,24 @@ class ServerContract(unittest.TestCase):
                 self.assertEqual(ask(second, b"next"), b"next")
             stopped(self, child, timeout=WAKE_TIMEOUT)
 
+    def test_largest_table_with_three_live_peers(self):
+        """Check the maximum allocation and grant. Only the scale trial fills every slot."""
+        places = 1_000_000 if LINUX else 10_000
+        # The table and deadlines take 52 bytes per slot, the echo fixture 18.
+        # Allow room for the event list, arguments and allocator bookkeeping.
+        BUILDS["scale"] = compiled("scale", "-O2", memory_limit=80_000_000)
+        with served("scale", 1_500_000, 256, 200, places=places) as (child, port):
+            with connect(port) as first, connect(port) as second, connect(port) as third:
+                payload = bytes(range(256)) * 4 + b"tail"
+                first.sendall(payload)
+                first.shutdown(socket.SHUT_WR)
+                self.assertEqual(ask(second, b"s1000000-999999"), b"s1000000-999999")
+                self.assertEqual(ask(third, b"independent"), b"independent")
+                self.assertEqual(read_all(first), payload)
+                self.assertEqual(ask(second, b"still here"), b"still here")
+                stopped(self, child, timeout=WAKE_TIMEOUT)
+                self.assertEqual(read_all(third), b"")
+
     def test_deadlines_agree_with_a_plain_list(self):
         self.assertEqual(self.probed("deadlines", 64, 64)[0], ["reported: true open: 40", "all ended"])
 

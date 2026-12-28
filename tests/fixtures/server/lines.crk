@@ -1,4 +1,5 @@
 import "base:mem"
+import settings.{Limits, asked}
 import "core:bytes"
 import "core:format"
 import "core:net_address"
@@ -23,7 +24,6 @@ error Failure {
 const LONGEST: usize = 65536
 
 type Client { line: Buffer(u8), rest: Buffer(u8), sent: usize, last: bool }
-type Limits { patience: time.Duration, list: usize, grace: time.Duration }
 
 fn nobody(heap: mut Allocator) -> mem.Error!Client {
     return Client { line: try buffer.reserve(u8, mut heap, 0), rest: try buffer.reserve(u8, mut heap, 0), sent: 0, last: false }
@@ -110,21 +110,6 @@ fn serve(door: mut server.Server, clock: time.Clock, limits: Limits) -> Failure!
             server.end_all_by(mut door, now + limits.grace)
         }
     }
-}
-
-fn number(words: []u8, at: mut usize, usual: u64) -> parse.Error!u64 {
-    let word = bytes.until(words, 0, at)
-    if word.len == 0 { return usual }
-    at += word.len + 1
-    return try parse.value(u64, word)
-}
-
-fn asked(words: []u8) -> parse.Error!Limits {
-    mut at: usize = 0
-    let patience = try number(words, mut at, 60000)
-    let list = try number(words, mut at, 64)
-    let grace = try number(words, mut at, 60000)
-    return Limits { patience: time.from_millis(patience as i64), list: list as usize, grace: time.from_millis(grace as i64) }
 }
 
 fn main(system: Host) -> i32 {

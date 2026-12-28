@@ -1,0 +1,77 @@
+import "core:server"
+import settings.{Limits, asked}
+
+// Echo arbitrary bytes for the Linux occupancy trial. Each slot holds at most
+// one pending write. No line parsing, per-connection allocation or idle scan.
+type Client { data: [16]u8, sent: u8, size: u8 }
+
+fn step(door: mut server.Server, peer: server.Peer, client: mut Client) -> server.Error!bool {
+    let pending = client.size != 0
+    if !pending {
+        let n = try server.read(mut door, peer, mut client.data)
+        if n == 0 { return false }
+        client.size = n as u8
+    }
+    let sent = try server.write(mut door, peer, client.data[client.sent as usize..client.size as usize])
+    client.sent += sent as u8
+    if client.sent == client.size {
+        // Even a write that blocked before the first byte must rearm reads.
+        server.watch(mut door, peer, true, false)
+        client.sent = 0
+        client.size = 0
+    } else if !pending {
+        server.watch(mut door, peer, false, true)
+    }
+    return true
+}
+
+fn serve(door: mut server.Server, clock: time.Clock, limits: Limits) -> server.Error!void {
+    mut heap = system_allocator()
+    assert(server.place(server.nobody().peer) >= server.capacity(door))
+    let empty = Client { data: [16]u8 { repeat 0 }, sent: 0, size: 0 }
+    mut clients = try buffer.fill(mut heap, server.capacity(door), empty)
+    mut events = try buffer.fill(mut heap, limits.list, server.nobody())
+    mut stopping = false
+    while !stopping or server.count(door) > 0 {
+        let turn = try server.wait(mut door, clock, mut events, time.from_seconds(60))
+        let now = time.now(clock)
+        for event in events[0..turn.count] {
+            let at = server.place(event.peer)
+            if !event.expired {
+                let active = step(mut door, event.peer, mut clients[at]) catch |why| {
+                    if why == server.Error.NotReady { continue }
+                    server.drop(mut door, event.peer)
+                    continue
+                }
+                if active {
+                    server.deadline(mut door, event.peer, now + limits.patience)
+                    continue
+                }
+            }
+            server.drop(mut door, event.peer)
+        }
+        if turn.incoming {
+            for i in 0..256 {
+                let peer = server.accept(mut door) catch { break }
+                clients[server.place(peer)] = empty
+                server.watch(mut door, peer, true, false)
+                server.deadline(mut door, peer, now + limits.patience)
+            }
+        }
+        if turn.stopping and !stopping {
+            stopping = true
+            server.end_all_by(mut door, now + limits.grace)
+        }
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    let words = os.args(system, mut heap) catch { return 6 }
+    let limits = asked(words) catch { return 6 }
+    mut door = server.open(move system, mut heap) catch { return 3 }
+    defer server.close(move door)
+    serve(mut door, clock, limits) catch { return 4 }
+    return 0
+}
