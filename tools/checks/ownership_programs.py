@@ -107,6 +107,10 @@ fn mkL(id: i32) -> Buffer(F) {
     return move l
 }
 fn atL(x: ref Buffer(F)) -> ref F { return ref x[0] }
+type Held(comptime X: Type) { item: ref X }
+fn held(comptime X: Type, x: ref X) -> Held(X) { return Held(X) { item: ref x } }
+type HeldBuffer(comptime X: Type) { item: ref Buffer(X) }
+fn heldBuffer(comptime X: Type, x: ref Buffer(X)) -> HeldBuffer(X) { return HeldBuffer(X) { item: ref x } }
 type Duo(comptime X: Type) { a: X, b: X }
 enum Opt(comptime X: Type) { Nil, Some(X), Both(Duo(X)) }
 fn pick(comptime X: Type, n: i32, x: X, y: X) -> X { if bit(n, 0) { return move x } return move y }
@@ -289,8 +293,13 @@ class Text:
             if how.startswith('keep:'):  # the name is that of the field, such as w3.item: what is read through
                 _, form, ty, field = how.split(':')
                 place = f'ref {root}.{field}' if field else f'ref {root}'
+                local = name.split('.')[0]
+                if form == 'generic':
+                    return [f'{pad}let {local} = Held({NAMES[ty]}) {{ item: {place} }}']
+                if form in {'held', 'heldBuffer'}:
+                    return [f'{pad}let {local}Original = {form}({place})', f'{pad}let {local} = {local}Original']
                 made = f'keep{ty}({place})' if form == 'call' else f'Keep{ty} {{ item: {place}, n: 0 }}'
-                return [f'{pad}let {name.split(".")[0]} = ' + (f'Wrap{ty} {{ k: {made}, n: 1 }}' if form == 'wrap' else made)]
+                return [f'{pad}let {local} = ' + (f'Wrap{ty} {{ k: {made}, n: 1 }}' if form == 'wrap' else made)]
             return [f'{pad}let {name} = ' + (f'{root}{how}[0..1]' if how in {'', '.data'} else f'{how}(ref {root})')]
         if kind == 'tasks':
             return self.nested('try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all)', s[1], depth)
@@ -1928,6 +1937,26 @@ RECORDS = False  # --records: every program has records with a reference field
 
 def generate(seed):
     return Generator(seed).program
+
+
+def generic_record_pairs():
+    """Generate pairs independently of the random seed stream. Swap the last read and the owner operation."""
+    for owner in ('P', 'R'):
+        fields = FIELDS[owner]
+        parts = tuple(('new', ty, i) for i, (_, ty) in enumerate(fields, 1))
+        make = ('let', 'x1', True, owner, ('make', owner, None, parts))
+        for field, ty in (('', owner), fields[0]):
+            for form in ('generic', 'held', 'heldBuffer'):
+                if form == 'heldBuffer' and ty != 'B':
+                    continue
+                view = ('view', 'w1.item', ('part', 'x1', f'keep:{form}:{ty}:{field}'))
+                read = ('print', ('read', 'w1.item', ty))
+                move = ('do', ('call', 'eat' + owner, (('move', 'x1'),)))
+                change = ('set', 'x1', 'a', ('new', fields[0][1], 3))
+                for step in (move, change):
+                    right = {'drive': ([], 'void', False, [make, view, read, step])}
+                    wrong = {'drive': ([], 'void', False, [make, view, step, read])}
+                    yield right, wrong
 
 
 # Running ----------------------------------------------------------------------------------------------------------
