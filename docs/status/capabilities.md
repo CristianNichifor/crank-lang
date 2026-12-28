@@ -7,7 +7,7 @@ for later work.
 
 ## Tasks by host
 
-These results cover individual checks through #420. **Ran** means the
+These results cover individual checks through #427. **Ran** means the
 named case executed. **Refused** identifies a specific diagnostic or
 runtime refusal. **Unmeasured** means the cited checks establish no result.
 A dash marks a native executable outside a Wasm engine's scope.
@@ -18,7 +18,7 @@ columns identify the runtime independently of the OS.
 | --- | --- | --- | --- | --- | --- |
 | [Task file I/O](../design/threads-and-task-io.md#parallel-file-io) | [Ran mixed groups and alias fallback][mixed] | [Ran mixed groups and alias fallback][mixed] | [Ran reads and hard-link fallback][winreads] | [Ran worker read cancellation][workers] | [Unmeasured for workers][worker-host] |
 | [Serve with `core:server`](../reference/server.md) | [Ran 10,000 slots][capacity] | [Ran 10,000 slots][capacity] (experimental) | [Refused, NoBackend][server] | [Refused, NoBackend][server] | [Refused, WASI E209][server] |
-| [SQLite store](../../applications/sqlite_store/README.md) | [Ran 10× input under 24 MiB][stream] | [Ran 29 store and index tests on ARM64][sqlite] | [Ran x64 C probe][winsqlite], [Crank store unmeasured][sqlite-host] | [Refused, C inputs E212][inputs] | [Refused, C inputs E212][inputs] |
+| [SQLite store](../../applications/sqlite_store/README.md) | [Ran 10× input under 24 MiB][stream] | [Ran 29 store and index tests on ARM64][sqlite] | [Ran the C probe and 30 native application tests on x64][sqlite-host] | [Refused, C inputs E212][inputs] | [Refused, C inputs E212][inputs] |
 | [File-backed Wasm](../../tests/test_kv.py) | Ran KV on Node | [Ran KV with Node addon][mac] | [Ran KV with Node addon][windows] | Ran Direct and Clang KV | [Ran WASI file cases on Linux][wasi] |
 | [Build and run native commands after moving the installation][install] | Ran via PATH | Ran via PATH | Ran via Python | — | — |
 
@@ -34,9 +34,9 @@ skips. The [#420 Windows x64 probe][winsqlite] verified all 19 SQLite
 imports used by the wrapper and passed the store, error handling and
 documentation index SQL checks. The [standalone C program](../../tests/support/winsqlite3-probe.c)
 used the SDK's SQLite 3.51.1 header and loaded SQLite 3.53.4 from
-`System32\winsqlite3.dll`. The [Windows SQLite workflow](../../.github/workflows/sqlite-windows-probe.yml)
-also exercises the Crank applications against the selected SDK import library.
-The table records the earlier probe separately from this application check.
+`System32\winsqlite3.dll`. The [#427 Windows x64 job][sqlite-host] then built the
+Crank store and documentation index using SDK 10.0.26100.0. All 30 selected
+application tests passed without skips. The Unix sanitizer case runs separately.
 E212 occurs at build time, before either Wasm engine runs.
 
 [mixed]: ../../tests/test_parallel_io.py
@@ -48,7 +48,7 @@ E212 occurs at build time, before either Wasm engine runs.
 [stream]: https://github.com/CristianNichifor/crank-lang/actions/runs/52133579299
 [sqlite]: https://github.com/CristianNichifor/crank-lang/actions/runs/52283013852
 [winsqlite]: https://github.com/CristianNichifor/crank-lang/actions/runs/52288595381
-[sqlite-host]: ../../tests/sqlite_host.py
+[sqlite-host]: https://github.com/CristianNichifor/crank-lang/actions/runs/52321877963
 [inputs]: ../../tests/test_c_inputs.py
 [mac]: ../../.github/workflows/platforms-macos.yml
 [windows]: ../../scripts/ci_windows_focus.py
