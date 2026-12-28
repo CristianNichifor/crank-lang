@@ -154,16 +154,25 @@ def leaving_handlers(p):
         yield place
 
 
+def grouped_token(p, token):
+    """Include only matched parentheses immediately enclosing this single token."""
+    first = last = p.at[token.start]
+    while first and p.tokens[first - 1].text == "(" and p.match.get(first - 1) == last + 1:
+        first -= 1
+        last += 1
+    return first, last
+
+
 def field_shorthand(p):
     """Entry { level: level } -> Entry { level }"""
     for record in p.records:
         for name, value in record.attrs["fields"].items():
             if value.kind != "name" or value.value != name: continue
-            index = p.at[value.token.start]
-            if p.tokens[index - 1].text != ":" or p.tokens[index - 2].text != name or p.tokens[index + 1].text not in {",", "}"}: continue
-            key = p.tokens[index - 2]
-            place = Place("field-shorthand", key.line, [(key.end, value.token.end, "")])
-            if p.commented(key.end, value.token.start): place.refused = "a comment would be lost"
+            first, last = grouped_token(p, value.token)
+            if p.tokens[first - 1].text != ":" or p.tokens[first - 2].text != name or p.tokens[last + 1].text not in {",", "}"}: continue
+            key, end = p.tokens[first - 2], p.tokens[last].end
+            place = Place("field-shorthand", key.line, [(key.end, end, "")])
+            if p.commented(key.end, end): place.refused = "a comment would be lost"
             yield place
 
 
@@ -187,10 +196,14 @@ def byte_strings(p):
         literal = node.children[1]
         index = p.at.get(node.token.start)
         if literal.kind != "literal" or type(literal.value) is not str or index is None: continue
-        if [t.text for t in p.tokens[index - 1:index + 1]] != ["view", "("] or p.tokens[index + 2].text != ")": continue
-        if p.tokens[index - 2].text == "." or p.tokens[index + 3].text in {".", "["}: continue
-        start, end = p.tokens[index - 1].start, p.tokens[index + 2].end
-        place = Place("byte-strings", callee.token.line, [(start, p.tokens[index + 1].start, ""), (p.tokens[index + 1].end, end, "")])
+        if p.tokens[index - 1].text != "view" or p.tokens[index - 2].text == ".": continue
+        close = p.match.get(index)
+        if close is None or p.tokens[close + 1].text in {".", "["}: continue
+        # The parser already found exactly one string literal. Keep its original
+        # spelling and remove both its grouping and any trailing argument comma.
+        if literal.token.kind != "string": continue
+        start, end = p.tokens[index - 1].start, p.tokens[close].end
+        place = Place("byte-strings", callee.token.line, [(start, literal.token.start, ""), (literal.token.end, end, "")])
         if p.commented(start, end): place.refused = "a comment would be lost"
         yield place
 
