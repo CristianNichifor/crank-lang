@@ -386,6 +386,12 @@ test "finish the shared loan before writing" {
 
 ## Communication and I/O
 
+For a generic byte reader, use [`core:io_source`](io-source.md) with
+`where S: io_source.Source`. Call `try io_source.Source.read(mut source, mut chunk)`
+with nonempty storage. Process the returned prefix before reusing the
+buffer. A short read can precede more data. Zero means EOF.
+[`core:io_sink`](io-sink.md) supplies the corresponding `write_all`.
+
 For messages, [`sync.channel_of`](sync.md) accepts integers and booleans.
 Use [`sync.record_channel`](sync.md#four-field-records) for a `sync.Record`
 with four independently chosen integer or boolean fields.

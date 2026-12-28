@@ -3,7 +3,9 @@
 Import `"core:lines"` to read LF-delimited bytes from a standard input
 stream, an open file or any type implementing `lines.Source`. A source's
 `fill` writes into the supplied slice and returns the number of bytes
-written. A short read is allowed. Zero means EOF.
+written. A short read is allowed. Zero means EOF. For raw byte reads,
+[caller-owned sources](io-source.md) use the separate
+`io_source.Source.read` contract.
 
 `lines.reader(mut allocator, capacity)` allocates one buffer and rejects a
 zero capacity with `lines.Error.InvalidLineCapacity`. Each line can contain up to

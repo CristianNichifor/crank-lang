@@ -54,6 +54,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 | Reproduce a failed property | [Deterministic replay](reference/property.md) | Keep the seed and trial index to run one case again. |
 | Queue work with fixed storage | [Deque](reference/deque.md) · [Priority queue](reference/priority-queue.md) | The deque stores copyable values. The priority queue accepts owners and pops the smallest item first. |
 | Track membership by index | [Bitset](reference/bitset.md) | Choose an exclusive upper bound at creation. Iterate in ascending order. |
+| Read from memory, a file or stdin | [Caller-owned sources](reference/io-source.md) · [Configuration checker](../applications/config_check/main.crk) | Use a nonempty destination and consume the returned prefix before the next read. |
 | Read a stream a chunk at a time | [Read and consume callbacks](../tests/pass/io-chunks.crk) · [Gzip](../applications/gzip_tool/main.crk) | [`core:io_chunks`](../core/io_chunks.crk) borrows nonempty scratch space. A zero-byte read delivers one final empty slice to the consumer. |
 | Read bounded lines from a file or stream | [Line reader](reference/lines.md) · [Log summary](../applications/log_summary/README.md) | Reuse one buffer and continue after an overlong line. |
 | Decode a byte stream | [CSV counts](../applications/csv_counts/README.md) · [Binary integers](reference/binary.md) | CSV fields can span chunks. Binary reads and writes take byte offsets and check space before access. |
@@ -156,6 +157,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Binary integer fields](reference/binary.md)
 - [Streaming CSV](reference/csv.md)
 - [Read lines with bounded storage](reference/lines.md)
+- [Read from a caller-owned source](reference/io-source.md)
 - [Write to a caller-owned sink](reference/io-sink.md)
 - [JSON: children of a value, and JSON Lines in chunks](reference/json-children.md)
 - [Writing JSON containers from UTF-8 strings](reference/json-string-containers.md)
