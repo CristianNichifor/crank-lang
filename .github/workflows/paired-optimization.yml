@@ -5,6 +5,8 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/paired-optimization.yml
+      - tools/bench/optimization_trials.py
+      - tests/test_optimization_trials.py
       - applications/config_check/*.crk
       - crank_lang/backends/direct_wasm/**
       - benchmarks/programs/nbody/main.crk

@@ -420,6 +420,7 @@ wins. With explicit joins, the caller chooses which result to inspect first.
 | Deadline reached at the spawn gate | Join reports `DeadlineExceeded`. No read starts and the destination is unchanged. | [Zero-duration test clock](../../applications/file_pipeline/checkpoint.crk) |
 | Deadline passes between fragments or before comparison | The timed comparison keeps one budget across both inputs and counts only matching bytes from checked pairs. Already read bytes remain consumed. | [Timed comparison](../../applications/file_pipeline/README.md#compare-with-a-deadline) and [byte-clock tests](../../tests/test_file_pipeline.py) |
 | Deadline races an admitted read | A completed read keeps its bytes and cursor movement. Another read can expire independently. An in-progress syscall can outlast the deadline. | [Native deadline groups](../../tests/test_task_file_deadline_groups.py) |
+| Deadline passes during the last file write | Check the same token again before returning from the task. Abandon the temporary file on expiry, even if the host accepted every byte. A write failure wins over a later deadline or close error. | [Timed copy](../../applications/file_pipeline/README.md#copy-with-a-deadline) and [prefix and clock tests](../../tests/test_timed_copy.py) |
 | Write fails after the host accepts a prefix | The prefix remains. Neither a later error nor cancellation rolls it back. Replaying a whole append could duplicate data. | [Partial write and cleanup](../../tests/test_task_file_writes.py) |
 
 `--parallel-io` does not add preemption. The

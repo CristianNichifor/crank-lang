@@ -4086,16 +4086,20 @@ def bytes_equality_code():
         return offset + compare(load_op, eq, tail + OP["i32.add"]) + OP["return"]
 
     code = n + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
-    code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    code += n + const(8, "i64") + OP["i64.le_u"] + OP["br_if"] + uleb(1)
+    # Eight bytes need just one comparison. For 9..16 the first and
+    # last words cover the whole key without advancing either pointer.
+    code += n + const(8, "i64") + OP["i64.eq"] + OP["if"] + BLOCK_VOID
+    code += compare("i64.load", "i64.eq") + OP["return"] + OP["end"]
+    code += OP["loop"] + BLOCK_VOID
     code += differ("i64.load", "i64.ne")
+    code += n + const(16, "i64") + OP["i64.le_u"] + OP["if"] + BLOCK_VOID
+    code += last(8, "i64.load", "i64.eq") + OP["end"]
+    # Only longer inputs reach the back edge. Subtracting eight leaves
+    # at least nine, so the final word never starts before the cursor.
     code += (p + const(8, "i32") + OP["i32.add"] + local_set(0)
              + q + const(8, "i32") + OP["i32.add"] + local_set(1)
              + n + const(8, "i64") + OP["i64.sub"] + local_set(2))
     code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
-    # At least eight bytes were present on entry. If n < 8 now, the last
-    # word starts before the current cursor and still lies in the slice.
-    code += last(8, "i64.load", "i64.eq") + OP["end"]
     for width, load_op in ((4, "i32.load"), (2, "i32.load16_u")):
         code += n + const(width, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
         code += differ(load_op, "i32.ne") + last(width, load_op, "i32.eq") + OP["end"]

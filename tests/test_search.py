@@ -25,7 +25,7 @@ BACKENDS = ("clang", "direct")
 PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 CALLS = {"fd_write", "fd_read", "fd_readdir", "path_open", "path_filestat_get", "fd_filestat_get", "fd_prestat_get",
          "fd_prestat_dir_name", "fd_close", "args_get", "args_sizes_get", "proc_exit"}
-USAGE = "search: usage: search [--count] [--name PATTERN] TEXT [FOLDER or FILE]\n"
+USAGE = "search: usage: search [--count] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]\n"
 
 
 def crank(*arguments, cwd=ROOT):
@@ -81,6 +81,20 @@ class SearchTests(unittest.TestCase):
         self.assert_answer(sample, ["-n", "*.csv", "pump"], 0, EXPECTED.splitlines(True)[-1], "")
         self.assert_answer(sample, ["no such text"], 1, "", "")
         self.assert_answer(sample, ["--lines", "pump"], 2, "", USAGE)
+
+    def test_max_count_resets_per_file_and_checks_the_binary_tail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "sub").mkdir()
+            (root / "z").write_bytes(b"first hit\nhit\n")
+            (root / "binary").write_bytes(b"hit\nhit\n\0")
+            (root / "sub/a").write_bytes(b"hit\nhit")
+            (root / "a").write_bytes(b"miss\nhit hit\nhit\nhit")
+            self.assert_answer(root, ["--max-count", "1", "hit"], 0,
+                               "a:2:1: hit hit\nz:1:7: first hit\nsub/a:1:1: hit\n", "")
+            self.assert_answer(root, ["hit", "-c", "-m", "2"], 0, "a:2\nz:2\nsub/a:2\n", "")
+            self.assert_answer(root, ["-m", "0", "hit"], 1, "", "")
+            self.assert_answer(root, ["-m", "-1", "hit"], 2, "", USAGE)
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX permission checks")
     def test_a_tree_with_unreadable_and_odd_files(self):

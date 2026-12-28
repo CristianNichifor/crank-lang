@@ -2,6 +2,10 @@ name: native server contract
 on:
   workflow_dispatch:
     inputs:
+      sustained:
+        description: Repeat eight HTTP slow-reader windows on the same loopback connections
+        type: boolean
+        default: false
       capacity:
         description: Run sequential loopback capacity measurements after contract checks
         type: boolean
@@ -94,10 +98,14 @@ jobs:
           retention-days: 30
       - name: Require repeated HTTP progress and shutdown on loopback
         id: service
-        timeout-minutes: 4
+        timeout-minutes: ${{ inputs.sustained && 6 || 4 }}
+        env:
+          SUSTAINED: ${{ inputs.sustained }}
         run: |
           python -m unittest tests.test_server_service
-          python -m tools.bench.server_service --output "$RUNNER_TEMP/service/report.json"
+          flags=()
+          if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
+          python -m tools.bench.server_service --output "$RUNNER_TEMP/service/report.json" "${flags[@]}"
       - name: Keep per-client HTTP results
         if: always() && steps.service.outcome != 'skipped'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

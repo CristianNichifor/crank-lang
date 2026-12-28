@@ -1,8 +1,9 @@
 # File pipeline
 
 Count bytes, LF characters, words and the longest word in one file, or
-[compare two files](#compare-two-files) byte by byte. A separate command
-[limits the comparison time](#compare-with-a-deadline).
+[compare two files](#compare-two-files) byte by byte. Two more commands
+[compare](#compare-with-a-deadline) or [copy](#copy-with-a-deadline)
+under a cooperative deadline.
 
 ## Count words
 
@@ -121,6 +122,36 @@ positions can be ahead of 8192. The diagnostic still reports 8192. Both
 handles are closed once, with any earlier read or task failure taking
 precedence over a close error. No incomplete comparison prints a verdict.
 
+## Copy with a deadline
+
+[Timed copy](timed_copy.crk) takes a millisecond budget and two paths
+beneath the working directory. Use a directory whose names you control.
+The destination may already exist. Its sibling `DESTINATION.part` must
+be free. The command creates that sibling exclusively and never reuses or
+deletes a file that was already there.
+
+```sh
+mkdir -p outputs
+printf 'red' > outputs/source
+./crank run --backend interpreter applications/file_pipeline/timed_copy.crk -- 5000 outputs/source outputs/copy
+```
+
+A successful copy prints `copied 3` and exits with status 0. A failed
+transfer prints its first error on stderr and exits with status 2. A
+zero budget reports `deadline exceeded` and leaves the destination intact.
+
+One sequential task uses an 8 KiB buffer. Its cancellation token covers
+both reads and writes across every block. The task checks again after
+each write, including the last short block. A blocking call can outlast
+the budget. Even a failed write may have accepted a prefix. The command
+never retries that block. It closes the staging file and attempts to
+remove it on failure. If cleanup fails, the staging file may remain.
+
+The budget covers the transfer. Opening the files, closing the source,
+syncing and closing the staging file and replacing the destination can
+take additional time. Publication uses `dir.Publication.FileOnly`. It
+does not preserve old file metadata or sync the parent directory.
+
 ## Resume after cancellation
 
 [checkpoint.crk](checkpoint.crk) demonstrates reading a one-byte header
@@ -175,5 +206,5 @@ and buffer limit.
 ```sh
 ./crank effects applications/file_pipeline/main.crk
 ./crank test applications/file_pipeline/main.crk --backend all
-python3 -m unittest tests.test_file_pipeline tests.test_file_pipeline_admission
+python3 -m unittest tests.test_file_pipeline tests.test_file_pipeline_admission tests.test_timed_copy
 ```

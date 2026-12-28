@@ -264,27 +264,40 @@ def lock_place(entry, seen=None):
     return project, project / LOCK_FILE, config
 
 
-def lock_differences(old, new, old_compiler=None, new_compiler=None):
-    """One line per difference between two parsed locks."""
-    lines = []
+def _lock_changes(old, new, old_compiler, new_compiler):
+    """Structured changes in the same order as the human-readable report."""
+    changes = []
+
+    def add(kind, message, locked=None, current=None, root=None, path=None):
+        changes.append(dict(kind=kind, root=root, path=path, locked=locked, current=current, message=message))
+
     if old_compiler != new_compiler:
         prior = "missing from lock" if old_compiler is None else f"lock has {old_compiler}"
-        lines.append(f"compiler: {prior}, current is {new_compiler}")
+        add("compiler", f"compiler: {prior}, current is {new_compiler}", old_compiler, new_compiler)
     for name in sorted({*old, *new}):
-        if name not in new: lines.append(f"root {name}: in the lock, not a named root any more")
-        elif name not in old: lines.append(f"root {name}: not in the lock")
+        if name not in new:
+            add("root_removed", f"root {name}: in the lock, not a named root any more", old[name]["tree"], root=name)
+        elif name not in old:
+            add("root_added", f"root {name}: not in the lock", current=new[name]["tree"], root=name)
         else:
             before, after = ({**root["files"], **root["inputs"]} for root in (old[name], new[name]))
-            if old[name]["path"] != new[name]["path"]: lines.append(f"root {name}: path {old[name]['path']} is now {new[name]['path']}")
+            a, b = old[name]["path"], new[name]["path"]
+            if a != b:
+                add("root_path", f"root {name}: path {a} is now {b}", a, b, name)
             old_tree, new_tree = old[name]["tree"], new[name]["tree"]
             if old_tree != new_tree:
                 prior = "tree missing from lock" if old_tree is None else f"lock has tree {old_tree}"
-                lines.append(f"root {name}: {prior}, disk has {new_tree}")
+                add("tree", f"root {name}: {prior}, disk has {new_tree}", old_tree, new_tree, name)
             for path in sorted({*before, *after}):
-                if path not in after: lines.append(f"{name}:{path}: in the lock, not on disk")
-                elif path not in before: lines.append(f"{name}:{path}: on disk, not in the lock")
-                elif before[path] != after[path]: lines.append(f"{name}:{path}: lock has {before[path]}, disk has {after[path]}")
-    return lines
+                if path not in after: detail = "in the lock, not on disk"
+                elif path not in before: detail = "on disk, not in the lock"
+                elif before[path] != after[path]: detail = f"lock has {before[path]}, disk has {after[path]}"
+                else: continue
+                kind = "c_input" if path in old[name]["inputs"] or path in new[name]["inputs"] else "source"
+                add(kind, f"{name}:{path}: {detail}", before.get(path), after.get(path), name, path)
+    if not changes:
+        add("layout", "the header or the layout differs")
+    return changes
 
 
 def plain(text, *, in_json=False):
@@ -326,14 +339,34 @@ def input_lines(old, new, roots, package, config):
     return lines
 
 
-def lock_command(path, *, check=False, out=print):
-    """crank lock [--check]: write crank.lock, or exit 1 when writing would change it. Returns the exit status."""
-    from crank_lang.frontend.modules import ConfigError, named_collections
+def _changed_snapshots(old, new):
+    """The same pins that prevent a rewrite also need different repair advice."""
+    return [name for name in sorted(old.keys() & new.keys())
+            if (old[name]["origin"] or "").startswith(("git+", "registry+")) and old[name] != new[name]]
+
+
+def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
+    """Write crank.lock, or check it without writing. JSON is only for checks."""
+    from crank_lang.frontend.modules import named_collections
+    lock = None
+
+    def report(status, state, diagnostics=(), changes=()):
+        if as_json:
+            out(json.dumps(dict(schema="crank.lock.check", schema_version=1, ok=status == 0,
+                                status=state, lock=str(lock) if lock else None,
+                                changes=changes, diagnostics=diagnostics)))
+        else:
+            for change in changes: out(plain(change["message"]))
+            for message in diagnostics: out(plain(message))
+        return status
+
+    if as_json and not check:
+        return report(2, "error", ["crank lock: --json requires --check"])
     path = Path(path)
     entry = path / "main.crk" if path.is_dir() else path
     try:
         project, lock, config = lock_place(entry)
-        roots = named_collections(entry)
+        roots = named_collections(entry, flags=flags)
         package = read_package(config, roots) if config is not None else None
         old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
         old_compiler = old = None
@@ -342,25 +375,28 @@ def lock_command(path, *, check=False, out=print):
             except LockError:
                 if check: raise
         new_text = lock_text(project, roots, {name: root["origin"] for name, root in (old or {}).items()})
-    except Fault: raise
-    except (ConfigError, LockError, OSError, UnicodeDecodeError, ValueError) as error:
-        out(f"crank lock: {error}")
+        if old_text == new_text:
+            return report(0, "current", [] if as_json else [f"{lock}: up to date"])
+        if check and old_text is None:
+            return report(1, "missing", [f"{lock}: missing; run crank lock"])
+        new_compiler, new = _parse_lock(lock, new_text)
+        pinned = _changed_snapshots(old or {}, new)
+        if check:
+            changes = _lock_changes(old, new, old_compiler, new_compiler)
+            diagnostics = input_lines(old, new, roots, package, config)
+            if pinned:
+                diagnostics.append(f"{lock}: stale; restore pinned sources or use crank add for {', '.join(pinned)}")
+            else:
+                diagnostics.append(f"{lock}: stale; run crank lock")
+            return report(1, "stale", diagnostics, changes)
+    except Fault as error:
+        if not as_json: raise
+        return report(2, "error", [f"error[{d.code}]: {d.message}" for d in error.diagnostics])
+    except (OSError, ValueError) as error:
+        return report(2, "error", [f"crank lock: {error}"])
+    if pinned:
+        out(f"{lock}: refusing to refresh changed pinned sources for {', '.join(pinned)}, use crank add")
         return 2
-    if old_text == new_text:
-        out(f"{lock}: up to date")
-        return 0
-    if check:
-        if old_text is None: out(f"{lock}: missing; run crank lock")
-        else:
-            new_compiler, new = _parse_lock(lock, new_text)
-            differences = lock_differences(old, new, old_compiler, new_compiler) or ["the header or the layout differs"]
-            for line in (*differences, *input_lines(old or {}, new, roots, package, config)): out(plain(line))
-            out(f"{lock}: stale; run crank lock")
-        return 1
-    for name, pin in (old or {}).items():
-        if (pin["origin"] or "").startswith(("git+", "registry+")) and name in roots and read_lock_text(new_text).get(name) != pin:
-            out(f"{lock}: refusing to refresh changed pinned sources for {name}, use crank add")
-            return 2
     # Stage on the same volume, with a private name for each writer.
     from tempfile import TemporaryDirectory
     try:
@@ -371,7 +407,7 @@ def lock_command(path, *, check=False, out=print):
     except OSError as error:
         out(f"crank lock: cannot write {lock}: {error}")
         return 2
-    for line in input_lines(old or {}, _parse_lock(lock, new_text)[1], roots, package, config): out(plain(line))
+    for line in input_lines(old or {}, new, roots, package, config): out(plain(line))
     out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
     return 0
 

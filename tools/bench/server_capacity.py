@@ -133,6 +133,47 @@ def echo_round(peers, tag):
             raise AssertionError(f"wrong {tag} reply for peer {index}")
 
 
+def descriptor_count(child):
+    if sys.platform == "linux":
+        return len(os.listdir(f"/proc/{child.pid}/fd"))
+    # Darwin has no procfs. Ignore cwd, executable mappings and other non-FD records.
+    listing = command("lsof", "-nP", "-p", str(child.pid), "-Ff")
+    return sum(line.startswith("f") and line[1:].isdigit() for line in listing.splitlines())
+
+
+def churn(server, child, port, peers, stage):
+    """Turn over every slot once in three waves, keeping the others responsive."""
+    size = len(peers)
+    full = descriptor_count(child)
+    if full < size:
+        raise AssertionError(f"only {full} descriptors for {size} peers")
+    stage.update(full_descriptors=full, replaced=0, churn=[])
+    for offset in range(3):
+        slots = range(offset, size, 3)
+        wave = {"round": offset + 1, "target": len(slots)}
+        stage["churn"].append(wave)
+        for index in slots:
+            server.reset(peers[index])
+        retained = [peer for index, peer in enumerate(peers) if index not in slots]
+        echo_round(retained, f"retained-{offset + 1}")
+        wave["responsive"] = len(retained)
+
+        def released(record=wave, expected=full - len(slots)):
+            record["remaining_descriptors"] = descriptor_count(child)
+            return record["remaining_descriptors"] == expected
+
+        server.until(released)
+        for index in slots:
+            # Store each immediately so exercise() can close it on partial failure.
+            peers[index] = client(port)
+        echo_round(peers, f"refilled-{offset + 1}")
+        wave["occupied"] = size
+        wave["full_descriptors"] = descriptor_count(child)
+        if wave["full_descriptors"] != full:
+            raise AssertionError(f"descriptor count changed after refill in round {offset + 1}")
+        stage["replaced"] += len(slots)
+
+
 def drain_reply(peer, remaining):
     """Validate a big reply without buffering it in the load generator."""
     while remaining:
@@ -210,11 +251,7 @@ def exercise(size, stage):
             stage.update(idle_wall_ms=round(elapsed * 1000, 3),
                          idle_cpu_ms=round((cpu_seconds(child.pid) - before) * 1000, 3))
             echo_round(peers, "after-idle")
-            for index in range(0, size, 3):
-                server.reset(peers[index])
-                peers[index] = client(port)
-            echo_round(peers, "replacement")
-            stage["replaced"] = len(range(0, size, 3))
+            churn(server, child, port, peers, stage)
             fair(child, peers, stage)
             orderly_stop(child, peers, stage)
         finally:

@@ -41,6 +41,9 @@ pub type Cursor {
     // Lines start after each LF, and only blanks contain one, so these follow pos.
     line: u64,
     line_start: usize,
+    // Last diagnostic position and its one-based character column.
+    column_at: usize,
+    column_value: u64,
     fault: usize,
     stopped: bool,
     // A plain ASCII string starts after its quote. Zero selects decoded storage.
@@ -55,19 +58,28 @@ pub fn cursor(data: []u8) -> mem.Error!Cursor {
     mut heap = system_allocator()
     let key = try buffer.fill(mut heap, KEY_BYTES, 0 as u8)
     return Cursor {
-        data, pos: 0, line: 1, line_start: 0, fault: NO_FAULT, stopped: false,
+        data, pos: 0, line: 1, line_start: 0, column_at: 0, column_value: 1,
+        fault: NO_FAULT, stopped: false,
         raw_start: 0, key: move key, key_len: 0, key_overflow: false, chars: 0,
     }
 }
 
 // The 1-based column of a byte of the current line, in characters.
-pub fn column(c: ref Cursor, at: usize) -> u64 {
+// Reports normally arrive in source order. Resume on the same line so
+// many errors after a long prefix pay for that prefix only once.
+pub fn column(c: mut Cursor, at: usize) -> u64 {
     mut count: u64 = 1
     mut pos = c.line_start
+    if c.column_at >= pos and c.column_at <= at {
+        pos = c.column_at
+        count = c.column_value
+    }
     while pos < at {
         if (c.data[pos] & 192) != 128 { count += 1 }
         pos += 1
     }
+    c.column_at = at
+    c.column_value = count
     return count
 }
 
@@ -92,10 +104,14 @@ fn skip_blocks(c: mut Cursor, from: usize) -> usize {
         let tabs = equal_bytes(word, 0x0909090909090909)
         let returns = equal_bytes(word, 0x0d0d0d0d0d0d0d0d)
         if (feeds | spaces | tabs | returns) != HIGH_BITS { break }
+        // A run of identical blocks has the same line feeds in each block.
+        // Match the whole word so a changed byte is always checked again.
+        let start = pos
         pos += 8
+        while c.data.len - pos >= 8 and load_little_endian(c.data, u64, pos) == word { pos += 8 }
         if feeds != 0 {
-            c.line += int.count_ones(feeds)
-            // The last LF has the highest set bit in the little-endian word.
+            c.line += int.count_ones(feeds) * ((pos - start) / 8) as u64
+            // The final block contains the last LF at its highest marked bit.
             c.line_start = pos - (int.leading_zeros(feeds) >> 3) as usize
         }
     }

@@ -21,6 +21,9 @@ TRIALS = 3
 CLIENTS = 12
 PIPELINE = 32
 WINDOW_SECONDS = 4
+SUSTAINED_WINDOWS = 8
+SLOW_REPLIES = 256
+SLOW_BODY = b'"' + b"q" * 64000 + b'"'
 TICK_NS = 10_000_000
 SECOND = 1_000_000_000
 GET = b"GET /items/%d HTTP/1.1\r\nHost: here\r\n\r\n"
@@ -153,6 +156,66 @@ def service(program, folder, count, *args):
                     child.kill()
 
 
+def pressure_window(peers, slow, window):
+    """Observe the queued PUT on a different connection before and after the drain."""
+    from tests.test_http_service import put
+
+    number = window["number"]
+    marker = f"tail-{number}"
+    body = str(number).encode()
+    check = b"GET /items/%s HTTP/1.1\r\nHost: here\r\n\r\n" % marker.encode()
+    missing = oracle.answer(404, oracle.said("no such item"))
+    read = b"GET /items/large HTTP/1.1\r\nHost: here\r\n\r\n"
+    expected = oracle.answer(200, SLOW_BODY)
+    slow.sendall(read * SLOW_REPLIES + put(marker, body))
+    # Establish that the first response has started, without draining the socket.
+    if slow.recv(1, socket.MSG_PEEK) != expected[:1]:
+        raise AssertionError("slow reader did not receive a response")
+    start = time.monotonic_ns()
+    exchange(peers[0], check, missing)
+    window["pending_before"] = True
+    sustained(peers, window)
+    exchange(peers[0], check, missing)
+    window["pending_after"] = True
+    drain = time.monotonic_ns()
+    window["paused_ms"] = round((drain - start) / 1e6, 3)
+    window["drained_replies"] = 0
+    for _ in range(SLOW_REPLIES):
+        receive(slow, expected)
+        window["drained_replies"] += 1
+    receive(slow, oracle.answer(201, CREATED))
+    window["drain_ms"] = round((time.monotonic_ns() - drain) / 1e6, 3)
+    window["drained_get_bytes"] = SLOW_REPLIES * len(expected)
+    exchange(peers[0], check, oracle.answer(200, body))
+    window["visible_after_drain"] = True
+
+
+def backpressure(program, scenario, checkpoint):
+    from tests.test_http_service import put
+
+    with tempfile.TemporaryDirectory() as folder, service(program, folder, CLIENTS + 1) as (child, connections):
+        *peers, slow = connections
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 128 * 1024)
+        scenario["receive_buffer_bytes"] = slow.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        for i, peer in enumerate(peers):
+            exchange(peer, put(str(i), value(i)), oracle.answer(201, CREATED))
+        exchange(slow, put("large", SLOW_BODY), oracle.answer(201, CREATED))
+        for number in range(1, scenario["expected_windows"] + 1):
+            window = {"number": number, "status": "running"}
+            scenario["windows"].append(window)
+            checkpoint()
+            try:
+                pressure_window(peers, slow, window)
+            except Exception:
+                window["status"] = "failed"
+                raise
+            window["status"] = "passed"
+            checkpoint()
+            print(f"pressure window {number}: {window['verified_replies']} active replies, "
+                  f"{window['drained_get_bytes']} bytes drained", flush=True)
+        stop(child, connections, scenario)
+
+
 def exercise(program, trial):
     from tests.test_http_service import put
 
@@ -177,11 +240,14 @@ def exercise(program, trial):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--sustained", action="store_true", help="repeat pressure windows on the same connections")
     args = parser.parse_args(argv)
     if os.environ.get("GITHUB_ACTIONS") != "true":
         parser.error("service measurements run only in GitHub Actions")
 
-    report = {"schema": "crank.server-service.v1", "status": "running", "trials": [],
+    scenario = {"expected_windows": SUSTAINED_WINDOWS if args.sustained else 1, "windows": [],
+                "status": "pending", "slow_replies": SLOW_REPLIES, "connections": CLIENTS + 1}
+    report = {"schema": "crank.server-service.v2", "backpressure": scenario, "status": "running", "trials": [],
               "window_seconds": WINDOW_SECONDS, "tick_ns": TICK_NS, "expected_trials": TRIALS,
               "clients": CLIENTS, "pipeline": PIPELINE}
     publish(args.output, report)
@@ -205,6 +271,14 @@ def main(argv=None):
                 trial["status"] = "passed"
                 publish(args.output, report)
                 print(f"trial {number}: {trial['verified_replies']} verified replies, stop {trial['stop_ms']} ms")
+            scenario["status"] = "running"
+            try:
+                with timeout(45 + 10 * scenario["expected_windows"]):
+                    backpressure(program, scenario, lambda: publish(args.output, report))
+            except Exception:
+                scenario["status"] = "failed"
+                raise
+            scenario["status"] = "passed"
     except Exception as exc:
         report.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
         print(report["reason"], file=sys.stderr)

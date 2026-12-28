@@ -292,7 +292,12 @@ host runs the contract first. The optional [loopback exercise](../../tools/bench
 then tries 1,000, 5,000 and 10,000 clients in order on that runner. Each job
 has 30 minutes including setup and artifact upload. Inspect both
 `capacity-*` artifacts for completed stages, host limits and measured
-resource use. An unavailable or missing stage provides no evidence for
+resource use. Each stage rotates all peers in three groups. With each
+group disconnected the remaining peers must answer, and the server's
+descriptor count must drop by the size of the group. After each refill
+every peer must answer and the original descriptor count must return.
+Inspect the individual `churn` records alongside the total replacements.
+An unavailable or missing stage provides no evidence for
 that size. Even a successful run describes the tested host and workload
 only. The large occupancy sweep runs only on dispatch.
 
@@ -326,9 +331,34 @@ Each `service-*` artifact holds the host, tested SHA and per-trial
 client reports completions by second and nearest-rank p50, p95, p99
 and maximum batch latency in microseconds, including client scheduling.
 Compare like pipeline depths within one host. Stop time runs from the
-signal through process exit. The four-minute step limit and 45-second
-trial limit bound the exercise. These short paced checks cannot
-establish saturation throughput or production capacity.
+signal through process exit. The ordinary trials have 45 seconds each.
+
+#### Progress beside a slow reader
+
+A second scenario adds one slow reader to the twelve active peers.
+It queues 256 reads of a 64,002-byte JSON value and a final PUT of
+a unique marker. Once the first reply starts, the client leaves the
+socket unread. Another connection must observe a 404 for the marker
+both before and after the four-second traffic window. Every active peer
+must still make progress in every interval. The driver drains and
+checks all 256 replies, checks the PUT acknowledgement, and reads back
+the marker from the other connection. The same shutdown check follows.
+
+The `backpressure` section of `crank.server-service.v2` records the
+effective receive buffer size, per-window progress and latency, marker
+observations, pause and drain times, and verified response bytes.
+Check that every expected window passed and the scenario exited cleanly.
+The marker tests observable ordering. It cannot identify which kernel
+buffer filled or establish a production capacity limit.
+
+Relevant pull requests use one pressure window. For eight consecutive
+windows with the same process, data directory and thirteen connections,
+enable `sustained` on dispatch. This gives 32 seconds of paced reads
+separated by drains. The HTTP step limit rises from four to six minutes.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f sustained=true
+```
 
 ## macOS and Windows
 

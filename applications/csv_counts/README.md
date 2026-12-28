@@ -1,4 +1,4 @@
-# Count CSV records by their first field
+# Count CSV records by column
 
 Pipe a headerless CSV stream into `csv_counts`. Each output row gives a key and
 its record count, ordered by the decoded UTF-8 bytes of the key. Keys are
@@ -17,6 +17,27 @@ The [expected rows](expected.csv) appear with CRLF line endings on stdout.
 north,2
 "south ""bay""",1
 ```
+
+## Choose a column
+
+The first field is the default key. Use `--column N` to group by field N,
+numbered from one. The number must be decimal digits representing 1 through
+4294967295. Leading zeros are accepted. Combine this option with
+`--fields N` in either order. Each option can appear once.
+`--merge` remains a separate mode.
+
+```sh
+printf 'a,east\nb,west\nc,east\n' | outputs/csv_counts/program --column 2 --fields 2
+```
+
+```text
+east,2
+west,1
+```
+
+An empty field counts as a key. A missing column fails the record
+with a message such as `record 2 field 3: selected column missing`.
+When both checks fail, the record width diagnostic takes priority.
 
 ## Check the record width
 
@@ -60,10 +81,12 @@ count is parsed. The sum for each key must also fit in a `u64`.
 ## Streaming limits
 
 The program reads at most 1 KiB at a time through the standard input grant.
-It validates every CSV field and uses the first field as a map key. Merge
+It checks the CSV grammar of every field and uses the selected field as a map key. Merge
 mode keeps a copy of the key in fixed scratch space until its count arrives.
-Width tracking requires no per-record allocation. Each decoded field can
-occupy up to 256 bytes. The map holds up to 1,024 distinct keys and a
+Width tracking requires no per-record allocation. By default each decoded field
+can occupy up to 256 bytes. With an explicit `--column`, even
+`--column 1`, only the selected field has this size limit. Other fields
+stream through the decoder without being stored. The map holds up to 1,024 distinct keys and a
 64-bit unsigned count per key. A repeat at
 capacity still increments its count. The sort copies at most 256 KiB of key
 bytes and one offset pair and count per distinct key.

@@ -157,3 +157,74 @@ class CapacityPeers(unittest.TestCase):
             with self.subTest(blocks=blocks), self.assertRaises(AssertionError):
                 peer.recv.side_effect = blocks
                 capacity.drain_reply(peer, 3)
+
+
+class CapacityChurn(unittest.TestCase):
+    def setUp(self):
+        self.server = Mock()
+        self.server.reset.side_effect = lambda peer: peer.close()
+        self.server.until.side_effect = lambda predicate: self.assertTrue(predicate(), "slots not released")
+        self.original = [Mock() for _ in range(5)]
+        self.new = [Mock() for _ in range(5)]
+        self.peers = self.original.copy()
+        self.stage = {}
+        self.count = self.enterContext(patch.object(capacity, "descriptor_count"))
+        self.count.side_effect = [11, 9, 11, 9, 11, 10, 11]
+        self.client = self.enterContext(patch.object(capacity, "client", side_effect=self.new))
+        self.echo = self.enterContext(patch.object(capacity, "echo_round"))
+        # Snapshot mutable peer lists before the next wave replaces their slots.
+        self.probes = {}
+        self.echo.side_effect = lambda peers, tag: self.probes.update({tag: peers.copy()})
+
+    def churn(self):
+        capacity.churn(self.server, Mock(), 1234, self.peers, self.stage)
+
+    def test_rotating_waves_keep_survivors_and_verify_every_refill(self):
+        self.churn()
+        self.assertEqual(self.stage["replaced"], 5)
+        self.assertEqual([wave["responsive"] for wave in self.stage["churn"]], [3, 3, 4])
+        self.assertEqual([wave["occupied"] for wave in self.stage["churn"]], [5, 5, 5])
+        self.assertEqual(list(self.probes), [f"{phase}-{i}" for i in range(1, 4)
+                                             for phase in ("retained", "refilled")])
+        a, b, c, d, e = self.new
+        self.assertEqual(self.probes["retained-2"], [a, self.original[2], b])
+        self.assertEqual(self.probes["refilled-3"], [a, c, e, b, d])
+        for peer in self.original:
+            peer.close.assert_called_once_with()
+
+    def test_unreleased_slots_prevent_refill(self):
+        self.count.side_effect = [11, 10]
+        with self.assertRaisesRegex(AssertionError, "slots not released"):
+            self.churn()
+        self.client.assert_not_called()
+        self.assertEqual(self.stage["churn"][0]["remaining_descriptors"], 10)
+
+    def test_growth_despite_correct_replies_does_not_count_as_replacement(self):
+        self.count.side_effect = [11, 9, 11, 9, 12]
+        with self.assertRaisesRegex(AssertionError, "round 2"):
+            self.churn()
+        self.assertEqual(self.stage["replaced"], 2)
+
+    def test_partial_refill_closes_original_and_replacement_clients(self):
+        import tests
+
+        self.server.served.return_value = nullcontext((Mock(), 1234))
+        self.client.side_effect = [*self.original, self.new[0], capacity.Unavailable("client limit")]
+        with (
+            patch.object(tests, "test_server", self.server, create=True),
+            patch.object(capacity, "cpu_seconds", return_value=0),
+            patch.object(capacity.time, "sleep"),
+            self.assertRaises(capacity.Unavailable),
+        ):
+            capacity.exercise(5, self.stage)
+        for peer in [*self.original, self.new[0]]:
+            peer.close.assert_called()
+        self.assertEqual(self.stage["replaced"], 0)
+        self.assertNotIn("occupied", self.stage["churn"][0])
+
+
+class CapacityDescriptors(unittest.TestCase):
+    def test_darwin_counts_numeric_fds_only(self):
+        listing = "p123\nfcwd\nftxt\nf0\nf1\nf101"
+        with patch.object(sys, "platform", "darwin"), patch.object(capacity, "command", return_value=listing):
+            self.assertEqual(capacity.descriptor_count(Mock(pid=123)), 3)

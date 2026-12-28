@@ -1,0 +1,110 @@
+"""Read-only, machine-readable project inventory checks."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.frontend import lockfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class LockReportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="lock report ")
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.app, self.lib = self.base / "app", self.base / "library"
+        self.app.mkdir()
+        self.lib.mkdir()
+        self.config = self.app / "crank.toml"
+        self.config.write_text('[collections]\nrates = "../library"\n')
+        self.source = self.lib / "shipping.crk"
+        self.source.write_bytes((ROOT / "applications/package_client/rates/shipping.crk").read_bytes())
+        self.lock = self.app / "crank.lock"
+
+    def pin(self):
+        self.assertEqual(lockfile.lock_command(self.app, out=lambda _: None), 0)
+
+    def report(self, status, flags=None):
+        expected = self.lock.read_bytes() if self.lock.exists() else None
+        lines = []
+        code = lockfile.lock_command(self.app, check=True, as_json=True, out=lines.append, flags=flags)
+        self.assertEqual(code, {"current": 0, "missing": 1, "stale": 1, "error": 2}[status])
+        self.assertEqual(self.lock.read_bytes() if self.lock.exists() else None, expected)
+        line, = lines
+        data = json.loads(line)
+        self.assertEqual((data["schema"], data["schema_version"]), ("crank.lock.check", 1))
+        self.assertEqual(data["status"], status)
+        self.assertEqual(data["ok"], code == 0)
+        self.assertEqual(data["lock"], str(self.lock))
+        return data
+
+    def test_missing_current_and_layout(self):
+        self.assertIn("run crank lock", self.report("missing")["diagnostics"][0])
+        self.pin()
+        data = self.report("current")
+        self.assertEqual((data["changes"], data["diagnostics"]), ([], []))
+        self.lock.write_bytes(self.lock.read_bytes() + b"\n")
+        change, = self.report("stale")["changes"]
+        self.assertEqual(change["kind"], "layout")
+
+    def test_inventory_changes_keep_both_values_and_human_order(self):
+        (self.lib / "gone.crk").touch()
+        self.pin()
+        compiler = lockfile.compiler_identity().encode()
+        self.lock.write_bytes(self.lock.read_bytes().replace(compiler, b"old compiler"))
+        (self.lib / "gone.crk").unlink()
+        (self.lib / "new.crk").touch()
+        old = lockfile.bytes_digest(self.source.read_bytes())
+        self.source.write_bytes(self.source.read_bytes() + b"\n")
+        changes = self.report("stale")["changes"]
+        self.assertEqual([c["kind"] for c in changes], ["compiler", "tree", "source", "source", "source"])
+        self.assertEqual(changes[0]["locked"], "old compiler")
+        self.assertEqual([c["path"] for c in changes[2:]], ["gone.crk", "new.crk", "shipping.crk"])
+        self.assertIsNone(changes[2]["current"])
+        self.assertIsNone(changes[3]["locked"])
+        self.assertEqual(changes[4]["root"], "rates")
+        self.assertEqual(changes[4]["locked"], old)
+        self.assertEqual(changes[4]["current"], lockfile.bytes_digest(self.source.read_bytes()))
+        lines = []
+        self.assertEqual(lockfile.lock_command(self.app, check=True, out=lines.append), 1)
+        self.assertEqual(lines[:-1], [c["message"] for c in changes])
+
+    def test_collection_overrides_are_scoped_to_the_request(self):
+        self.pin()
+        other = self.base / "second"
+        other.mkdir()
+        (other / self.source.name).write_bytes(self.source.read_bytes())
+        change, = self.report("stale", [f"rates={other}"])["changes"]
+        self.assertEqual((change["kind"], change["locked"], change["current"]),
+                         ("root_path", "../library", "../second"))
+        self.report("current")
+        self.config.write_text('[collections]\nsecond = "../second"\n')
+        self.assertEqual([c["kind"] for c in self.report("stale")["changes"]], ["root_removed", "root_added"])
+
+    def test_c_input_change_retains_review_notes(self):
+        self.pin()
+        manifest = "c-inputs.toml"
+        (self.lib / manifest).write_bytes((ROOT / "libraries/sqlite" / manifest).read_bytes())
+        data = self.report("stale")
+        tree, change = data["changes"]
+        self.assertEqual((tree["kind"], change["kind"], change["path"]), ("tree", "c_input", manifest))
+        self.assertIn("sqlite3", data["diagnostics"][0])
+        self.assertIn("allow-c", data["diagnostics"][1])
+
+    def test_bad_lock_manifest_and_flags(self):
+        self.lock.write_bytes(b"lock = 0\n")
+        self.assertIn("format", self.report("error")["diagnostics"][0])
+        self.config.write_text('[package]\nname = 1\n')
+        self.assertIn("E800", self.report("error")["diagnostics"][0])
+        self.assertIn("--collection", self.report("error", ["no-directory"])["diagnostics"][0])
+
+    def test_cli_json_alone_does_not_create_a_lock(self):
+        result = subprocess.run([sys.executable, ROOT / "crank", "lock", "--json"],
+                                cwd=self.app, text=True, capture_output=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        self.assertIn("requires --check", json.loads(result.stdout)["diagnostics"][0])
+        self.assertFalse(self.lock.exists())

@@ -73,6 +73,19 @@ class PackageClientTests(unittest.TestCase):
             shutil.rmtree(package)
             shutil.rmtree(registry)
             cli(offline, 'lock', '--check')
+            check = ('lock', '--check', '--json')
+            pin = (offline / 'crank.lock').read_bytes()
+            cached = offline / '.crank-registry/rates/shipping.crk'
+            data = cached.read_bytes()
+            cached.write_bytes(data + b'\n')
+            stale = json.loads(cli(offline, *check, error='stale'))
+            tree, change = stale['changes']
+            self.assertEqual((tree['kind'], change['kind'], change['root'], change['path']),
+                             ('tree', 'source', 'rates', 'shipping.crk'))
+            self.assertIn('restore pinned sources', stale['diagnostics'][-1])
+            self.assertEqual((offline / 'crank.lock').read_bytes(), pin)
+            cached.write_bytes(data)
+            self.assertEqual(json.loads(cli(offline, *check))['status'], 'current')
             report = json.loads(cli(offline, 'effects', 'main.crk'))
             self.assertEqual(report['libraries'], {'project': {'output': ['main', 'print']}, 'rates': {}})
             self.assertEqual(report['refused'], {'project': {}, 'rates': {}})

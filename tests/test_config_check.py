@@ -14,7 +14,8 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm')
 APPLICATION = bench.ROOT / 'applications' / 'config_check'
 # The interpreter is slow: a few cases, each of the kinds of answer.
-INTERPRETED = ('space-good-10', 'space-fault-19', 'space-eof-32', 'space-vt', 'space-high-8a-7',
+INTERPRETED = ('space-changed-7', 'space-runs', 'column-reuse',
+               'space-good-10', 'space-fault-19', 'space-eof-32', 'space-vt', 'space-high-8a-7',
                'string-mixed-64', 'string-key-256', 'string-control-7') + bench.CONFIG_INTERPRETED
 
 
@@ -46,6 +47,13 @@ def scanner_cases():
 
     for lane in range(8):
         before = prefix + b'\t\r' + b' ' * lane
+        # After two identical blocks, changing just one lane must end
+        # the run. Only line feeds before the offending byte count.
+        block = b'\n\r \t\n \n '
+        changed = block[:lane] + b'\v' + block[lane + 1:]
+        yield bench.config_case(f'space-changed-{lane}', prefix + b'  ' + block * 2 + changed + block)
+        swapped = block[:lane] + (b' ' if block[lane] == 10 else b'\n') + block[lane + 1:]
+        yield bench.config_case(f'space-swapped-{lane}', prefix + b'  ' + block * 3 + swapped * 2 + b'?')
         # The last LF can be anywhere in a complete word. A later word
         # without an LF must preserve the position it established.
         yield bench.config_case(f'space-last-lf-{lane}', before + b'\n' + b' ' * (15 - lane) + b'?')
@@ -57,6 +65,14 @@ def scanner_cases():
             yield bench.config_case(f'space-high-{high:02x}-{lane}', wire)
 
     document = b''.join(tokens)
+    # Nonempty runs without LF must retain the preceding run's last line start.
+    runs = b'  ' + b'\r\n' * 24 + b'\t' * 48 + b'\n\n   \t  ' * 3 + b' ' * 23
+    # Repeated reports share a UTF-8 prefix, then move to another line.
+    # Missing fields share the offset of the closing brace.
+    members = '"é": "😀",\t"中": 0,\r"é": 1,'.encode()
+    yield bench.config_case('column-reuse', b'{' + b' ' * 128 + members + runs + members + b'"port":0}')
+    yield bench.config_case('column-long-line', b'{' + b' ' * 4096 + members * 25 + b'"port":0}')
+    yield bench.config_case('space-runs', prefix + runs + b'?')
     yield bench.config_case('space-lf-end', prefix + b' \n' * 32 + b'?')
     yield bench.config_case('space-lf-column', prefix + b'\n' * 65 + b'\r\t ' + b'?')
     yield bench.config_case('space-trailing', document + b'\r\n' * 32 + b'\t\v')
@@ -233,8 +249,9 @@ class ConfigCheckTests(unittest.TestCase):
                     invalid = run(*args)
                     self.assertEqual((invalid.returncode, invalid.stdout), (2, b''))
                     self.assertTrue(invalid.stderr.startswith(b'config_check: '))
-                for name in ('escapes', 'bad-utf8-string', 'duplicates', 'wrong-types', 'columns',
-                             'space-fault-19', 'space-last-lf-0', 'space-high-a0-7',
+                for name in ('column-reuse', 'column-long-line', 'escapes', 'bad-utf8-string',
+                             'duplicates', 'wrong-types', 'columns',
+                             'space-runs', 'space-changed-7', 'space-fault-19', 'space-last-lf-0', 'space-high-a0-7',
                              'string-key-256', 'string-control-7', 'string-bad-utf8'):
                     case = self.cases[name]
                     result = run(data=case.data)

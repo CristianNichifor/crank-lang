@@ -15,6 +15,13 @@ the path relative to the manifest where possible. Commit both
 `crank.toml` and `crank.lock`. Keep the dependency at the same relative
 location when rebuilding offline.
 
+To review changes in CI or from an installed toolchain, run
+`crank lock --check --json`. Read the [lock report](../reference/collections.md)
+even on a nonzero exit. A stale report lists the changed files with their
+old and current digests. A missing lock has its own status. For a cached
+Git or registry collection, restore the pinned files before requesting an
+update with `crank add`. The check leaves the cache and lock untouched.
+
 The command adds one entry to `[collections]`, hashes the root's Crank
 sources and prints its tree digest. It preserves comments and line endings.
 Use a normal `[collections]` table for automatic edits. Inline tables and

@@ -1,16 +1,17 @@
 module applications.search.options
 
 import "core:bytes"
+import "core:parse" as numbers
 
 pub error Error {
-    Usage = "usage: search [--count] [--name PATTERN] TEXT [FOLDER or FILE]",
+    Usage = "usage: search [--count] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]",
     TextIsEmpty = "the text to search for is empty",
     TextHasLines = "the text to search for goes over more than one line",
 }
 
 // Views of the arguments. An empty name lets every file through, and without a
 // place the search goes over the working directory.
-pub type Options { text: []u8, name: []u8, place: []u8, count: bool }
+pub type Options { text: []u8, name: []u8, place: []u8, count: bool, max_count: u64 }
 
 // Each argument ends with a NUL.
 pub fn parse(arguments: []u8) -> Error!Options {
@@ -18,18 +19,14 @@ pub fn parse(arguments: []u8) -> Error!Options {
     mut name: []u8 = ""
     mut place: []u8 = ""
     mut count = false
+    mut max_count: u64 = int.max_value(u64)
     mut found = false
-    mut wants_name = false
     mut only_text = false
     mut rest = arguments
     while rest.len > 0 {
         let word = bytes.until(rest, 0, 0)
         rest = rest[word.len + 1..]
-        if wants_name {
-            if word.len == 0 { fail Error.Usage }
-            name = word
-            wants_name = false
-        } else if only_text or word.len < 2 or word[0] != '-' {
+        if only_text or word.len < 2 or word[0] != '-' {
             if found and (place.len > 0 or word.len == 0) { fail Error.Usage }
             if found { place = word } else { text = word }
             found = true
@@ -37,13 +34,23 @@ pub fn parse(arguments: []u8) -> Error!Options {
             match word {
                 "--" { only_text = true }
                 "--count", "-c" { count = true }
-                "--name", "-n" { wants_name = true }
+                "--name", "-n", "--max-count", "-m" {
+                    let value = bytes.until(rest, 0, 0)
+                    if value.len == 0 { fail Error.Usage }
+                    rest = rest[value.len + 1..]
+                    if word == "--name" or word == "-n" {
+                        name = value
+                    } else {
+                        if value[0] < '0' or value[0] > '9' { fail Error.Usage }
+                        max_count = numbers.value(u64, value) catch fail Error.Usage
+                    }
+                }
                 _ { fail Error.Usage }
             }
         }
     }
-    if !found or wants_name { fail Error.Usage }
+    if !found { fail Error.Usage }
     if text.len == 0 { fail Error.TextIsEmpty }
     for byte in text { if byte == '\n' { fail Error.TextHasLines } }
-    return Options { text, name, place, count }
+    return Options { text, name, place, count, max_count }
 }
