@@ -6,7 +6,9 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.tooling.lsp_store import NeedsWhole
-from tools.bench.profile_lsp_navigation import markdown, profile_project, verify_locations
+from tools.bench.profile_lsp_navigation import (
+    combined_ms, comparison_markdown, markdown, profile_project, verify_locations, verify_reuse,
+)
 
 
 class NavigationProfileTests(unittest.TestCase):
@@ -67,12 +69,12 @@ class NavigationProfileTests(unittest.TestCase):
 
         self.assertNotIn(str(workspace), json.dumps(report))
         self.assertEqual(set(report["open"]["references"]["workspace_entries"]),
-                         {"extra.crk", "nested/unrelated.crk"})
+                         {"nested/unrelated.crk"})
         self.assertEqual(report["open"]["definition"]["discoveries"], 0)
         first_scan = report["open"]["references"]
         # Both candidates spell value, but only extra.crk imports worker.
-        self.assertEqual(first_scan["discoveries"], 2)
-        self.assertEqual(first_scan["whole_checks"], 1)
+        self.assertEqual(first_scan["discoveries"], 1)
+        self.assertEqual(first_scan["whole_checks"], 0)
         self.assertGreater(first_scan["discovery_ms"], 0)
         self.assertGreaterEqual(first_scan["analysis"]["workspace"]["ms"],
                                 first_scan["discovery_ms"] + first_scan["whole_check_ms"])
@@ -110,16 +112,14 @@ class NavigationProfileTests(unittest.TestCase):
                              ["extra.crk", "main.crk", "worker.crk"])
             self.assertIn(definition["locations"][0], references["locations"])
             entries = references["workspace_entries"]
-            if stage is report["open"]:
-                self.assertEqual(entries["extra.crk"]["calls"], 1)
-                self.assertEqual(references["module_analysis"]["attempts"], 0)
-            else:
-                self.assertNotIn("extra.crk", entries)
-                self.assertEqual(references["module_analysis"]["answers"], 1)
-                self.assertEqual(references["module_analysis"]["attempts"], 1)
-                phases = references["module_analysis"]["phase_ms"]
-                for name in ("setup", "check", "index"):
-                    self.assertGreater(phases[name], 0)
+            self.assertNotIn("extra.crk", entries)
+            module = references["module_analysis"]
+            self.assertEqual(module["answers"], 1)
+            self.assertEqual(module["attempts"], 1)
+            self.assertEqual(module["retained"], ["extra.crk"])
+            self.assertEqual(module["reused"], int(stage is not report["open"]))
+            for name in ("setup", "check", "index"):
+                self.assertGreater(module["phase_ms"][name], 0)
             aggregate = references["analysis"]["workspace"]
             self.assertEqual(aggregate["calls"], sum(entry["calls"] for entry in entries.values()))
             self.assertAlmostEqual(aggregate["ms"], sum(entry["ms"] for entry in entries.values()))
@@ -137,13 +137,15 @@ class NavigationProfileTests(unittest.TestCase):
         def rechecked(stage):
             return stage["references"]["module_analysis"]["rechecked"]
 
-        self.assertGreater(rechecked(report["first_valid_edit"]), rechecked(report["repeated_valid_edits"][0]))
+        self.assertGreater(rechecked(report["open"]), 0)
+        self.assertEqual(rechecked(report["first_valid_edit"]), rechecked(report["repeated_valid_edits"][0]))
         self.assertGreater(rechecked(report["repeated_valid_edits"][0]), 0)
         for sample in unchanged:
             self.assertEqual(rechecked(sample), 0)
             for request in sample:
                 self.assertEqual(sample[request]["locations"], report["repeated_valid_edits"][-1][request]["locations"])
         table = markdown({"toy": report})
+        self.assertIn("Module answers / attempts / reused / ms", table)
         self.assertIn("Syntax hits / misses", table)
         self.assertIn("Index rechecks / ms", table)
         self.assertIn(f"| toy | 1 | {first_edit['total_ms']:.3f} |", table)
@@ -157,7 +159,7 @@ class NavigationProfileTests(unittest.TestCase):
         self.assertIn("| toy | references | 5 |", table)
         self.assertIn("| toy | definition | 5 |", table)
         self.assertIn("| toy | Later valid edit 2 | definition |", table)
-        self.assertIn("`extra.crk` (1 / ", table)
+        self.assertIn("`extra.crk` (1 / ", markdown({"toy": fallback}))
         self.assertIn("`nested/unrelated.crk` (1 / ", table)
         self.assertNotIn(str(workspace), table)
 
@@ -181,3 +183,39 @@ class NavigationProfileTests(unittest.TestCase):
         baseline["repair"]["references"]["locations"].pop()
         with self.assertRaisesRegex(ValueError, "toy repair: references"):
             verify_locations({"toy": report}, {"toy": baseline})
+
+
+class NavigationComparisonTests(unittest.TestCase):
+    def test_candidate_reuse_only_and_combined_times(self):
+        def sample(reused):
+            return {"definition": {"total_ms": 1, "locations": []},
+                    "references": {"total_ms": 2, "locations": [{"path": "checks.crk"}],
+                                   "workspace_entries": {},
+                                   "module_analysis": {"retained": ["checks.crk"], "reused": reused,
+                                                       "answers": 1, "attempts": 1, "rechecked": 0}}}
+
+        project = {"notifications": {"open main": {"total_ms": 5}, "open dependency": {"total_ms": 6}},
+                   "open": sample(0), "first_valid_edit": sample(1), "repeated_valid_edits": [sample(1)],
+                   "edit_notifications": [{"total_ms": 7}, {"total_ms": 8}],
+                   "unchanged": sample(1), "repeated_unchanged": [sample(1)]}
+        candidate = {"kv": project}
+        base = json.loads(json.dumps(candidate))
+        base["kv"]["open"]["references"]["module_analysis"].update(retained=[], answers=0)
+        base["kv"]["first_valid_edit"]["references"]["module_analysis"]["reused"] = 0
+        base["kv"]["open"]["definition"]["total_ms"] += 2
+        verify_locations(candidate, base)
+        verify_reuse(candidate)
+        self.assertEqual(combined_ms(project), {"open": 14, "open_plus_first_edit": 24, "open_plus_all_edits": 35})
+        self.assertIn("| kv | open plus all edits | 37.000 | 35.000 | -2.000 |", comparison_markdown(base, candidate))
+        with self.assertRaisesRegex(ValueError, "kv open"):
+            verify_reuse(base)
+        for field, value in (("retained", ["checks.crk", "other.crk"]), ("answers", 0), ("reused", 0),
+                             ("rechecked", 1), ("attempts", 2)):
+            with self.subTest(field=field):
+                changed = json.loads(json.dumps(project))
+                changed["repeated_unchanged"][0]["references"]["module_analysis"][field] = value
+                with self.assertRaisesRegex(ValueError, "kv unchanged 2"):
+                    verify_reuse({"kv": changed})
+        project["first_valid_edit"]["references"]["workspace_entries"]["checks.crk"] = {"calls": 1}
+        with self.assertRaisesRegex(ValueError, "kv edit 1"):
+            verify_reuse(candidate)

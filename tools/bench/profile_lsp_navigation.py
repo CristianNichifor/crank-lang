@@ -23,7 +23,10 @@ include loader timings and ordinary workspace analysis on the first query.
 Incremental importer discovery remains part of module setup. The CLI ends
 by adding a missing import to the dependency in memory and then removing it.
 These requests follow the warm samples so recovery work cannot warm up
-the earlier stages.
+the earlier stages. In CI, the base checkout takes the candidate report
+as --compare. Only the candidate must reuse its importer from the first
+request. The combined totals include open notifications and navigation,
+then one or all moving edits with their notifications and navigation.
 """
 from __future__ import annotations
 
@@ -69,6 +72,8 @@ class NavigationServer(Server):
     def _importer_references(self, path):
         # The base revision can predate this optional server path.
         whole = self.analysis_ns["workspace"]
+        held = self.reference_stores.held
+        previous = held[path][0] if path in held else None
         # Only instrument this importer in the single-threaded driver. The
         # open document stores also use BufferStore and IndexStore.
         def timed(cls, method, phase):
@@ -95,6 +100,8 @@ class NavigationServer(Server):
         self.module_attempts += 1
         if result is not None and path in self.reference_stores.held:
             self.module_answers += 1
+            if previous is held[path][0]:
+                self.module_reused += 1
         return result
 
     def _workspace_analyses(self, *args, **kwargs):
@@ -109,7 +116,7 @@ class NavigationServer(Server):
     def reset_timings(self):
         self.analysis_ns = {"workspace": 0, "outside_workspace": 0}
         self.analysis_calls = dict.fromkeys(self.analysis_ns, 0)
-        self.module_ns = self.module_answers = self.module_attempts = 0
+        self.module_ns = self.module_answers = self.module_attempts = self.module_reused = 0
         self.phase_ns = dict.fromkeys(("setup", "check", "index"), 0)
         self.rechecked = 0
         self.workspace_ns = 0
@@ -182,6 +189,8 @@ class NavigationServer(Server):
         phases = self.phase_ns.copy()
         phases["check"] -= phases["setup"]  # check_resident includes _start
         phases["other"] = self.module_ns - sum(phases.values())
+        stores = getattr(self, "reference_stores", None)
+        retained = sorted(Path(path).relative_to(self.workload).as_posix() for path in stores.held) if stores else []
         return result, {
             **timing,
             "analysis": {scope: {"calls": self.analysis_calls[scope], "ms": ns / 1e6}
@@ -189,6 +198,7 @@ class NavigationServer(Server):
             "workspace_entries": self.workspace_entry_report(),
             "locations": self.locations(result),
             "module_analysis": {"attempts": self.module_attempts, "answers": self.module_answers,
+                                "retained": retained, "reused": self.module_reused,
                                 "ms": self.module_ns / 1e6, "rechecked": self.rechecked,
                                 "phase_ms": {name: ns / 1e6 for name, ns in phases.items()}},
             "workspace_scan_ms": (self.workspace_ns - self.analysis_ns["workspace"] - self.module_ns) / 1e6,
@@ -324,7 +334,7 @@ def markdown(projects):
             elapsed = sum(row["index_recheck_ms"] for row in requests)
             lines.append(f"| {name} | {number} | {cells} | {sum(times):.3f} | {counts} | {calls} / {elapsed:.3f} |")
     lines.extend(["",
-        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
+        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / reused / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ])
     for name, project in projects.items():
@@ -352,7 +362,7 @@ def markdown(projects):
                     f"| {name} | {stage} | {request} | {timing['total_ms']:.3f} | "
                     f"{workspace['calls']} / {workspace['ms']:.3f} | "
                     f"{outside['calls']} / {outside['ms']:.3f} | "
-                    f"{module['answers']} / {module['attempts']} / {module['ms']:.3f} | "
+                    f"{module['answers']} / {module['attempts']} / {module['reused']} / {module['ms']:.3f} | "
                     f"{phases['setup']:.3f} / {phases['check']:.3f} / {phases['index']:.3f} | "
                     f"{module['rechecked']} | {timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} | {evidence or '—'} |"
                 )
@@ -394,10 +404,59 @@ def verify_locations(projects, baseline):
                     raise ValueError(f"{name} {label}: {request} locations differ from baseline")
 
 
+def verify_reuse(projects):
+    """Check the candidate's single importer slot independently of the base's policy."""
+    for name, project in projects.items():
+        stages = [("open", project["open"]), ("edit 1", project["first_valid_edit"])]
+        stages.extend((f"edit {i}", stage) for i, stage in enumerate(project["repeated_valid_edits"], 2))
+        stages.extend((f"unchanged {i}", stage)
+                      for i, stage in enumerate([project["unchanged"], *project["repeated_unchanged"]], 1))
+        # Only these two projects have an unopened importer using the queried name.
+        expected = ["checks.crk"] if name in ("formatter", "kv") else []
+        for label, stage in stages:
+            request = stage["references"]
+            module = request["module_analysis"]
+            if (module["retained"] != expected or module["answers"] != len(expected)
+                    or module["attempts"] != len(expected)):
+                raise ValueError(f"{name} {label}: unexpected retained importer or answer count")
+            if module["reused"] != (0 if label == "open" else len(expected)):
+                raise ValueError(f"{name} {label}: unexpected importer reuse")
+            if expected and ("checks.crk" in request["workspace_entries"]
+                             or not any(site["path"] == "checks.crk" for site in request["locations"])):
+                raise ValueError(f"{name} {label}: missing importer references or duplicate workspace analysis")
+            if label.startswith("unchanged") and module["rechecked"]:
+                raise ValueError(f"{name} {label}: unchanged importer rechecked")
+
+
+def combined_ms(project):
+    """Sum disjoint notification and request timings, excluding warm samples and recovery."""
+    opened = sum(project["notifications"][key]["total_ms"] for key in ("open main", "open dependency"))
+    opened += sum(row["total_ms"] for row in project["open"].values())
+    stages = [project["first_valid_edit"], *project["repeated_valid_edits"]]
+    edits = [notice["total_ms"] + sum(row["total_ms"] for row in stage.values())
+             for notice, stage in zip(project["edit_notifications"], stages, strict=True)]
+    return {"open": opened, "open_plus_first_edit": opened + edits[0], "open_plus_all_edits": opened + sum(edits)}
+
+
+def comparison_markdown(base, candidate):
+    lines = ["", "Combined navigation in ms including notifications, definition and references. "
+             "Warm samples and recovery are excluded. Delta is candidate minus base.", "",
+             "| Project | Stage | Base ms | Candidate ms | Delta ms |",
+             "| --- | --- | ---: | ---: | ---: |"]
+    for name, project in base.items():
+        after = combined_ms(candidate[name])
+        for stage, before in combined_ms(project).items():
+            current = after[stage]
+            lines.append(f"| {name} | {stage.replace('_', ' ')} | {before:.3f} | {current:.3f} | "
+                         f"{current - before:+.3f} |")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--compare", type=Path, help="Require matching locations in another navigation profile")
+    parser.add_argument("--compare", type=Path,
+                        help="Compare this base run with a candidate profile and validate candidate reuse")
     args = parser.parse_args()
     projects = {}
     with tempfile.TemporaryDirectory() as directory:
@@ -405,13 +464,17 @@ def main():
             workload = Path(directory).resolve() / name
             shutil.copytree(ROOT / "applications" / name, workload)
             projects[name] = profile_project(workload, edited, anchor, recovery=True)
+            projects[name]["combined_ms"] = combined_ms(projects[name])
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     report = {"format": "crank.lsp-navigation-profile.v1", "projects": projects}
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(markdown(projects))
     if args.compare:
-        verify_locations(projects, json.loads(args.compare.read_text(encoding="utf-8"))["projects"])
+        candidate = json.loads(args.compare.read_text(encoding="utf-8"))["projects"]
+        verify_locations(candidate, projects)
+        verify_reuse(candidate)
+        print(comparison_markdown(projects, candidate))
         print("\nAll definition and reference locations matched the comparison profile.")
 
 
