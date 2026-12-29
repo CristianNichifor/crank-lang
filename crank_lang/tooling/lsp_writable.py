@@ -27,7 +27,7 @@ def _binding_edit(program, source, diagnostic):
         return None
     # E170 also covers ordinary views and unhandled errors. Never introduce try.
     prefix = "mut try" if propagate else "mut"
-    if not diagnostic.hint.startswith(f"Write let {binding.value} = {prefix} before the call,"):
+    if not (diagnostic.hint or "").startswith(f"Write let {binding.value} = {prefix} before the call,"):
         return None
     start = init.token.start if propagate else head.token.start
     tokens, issues = lex(source[:start])

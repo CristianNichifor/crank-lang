@@ -1118,7 +1118,7 @@ class Server:
             else:
                 item["message"] += f"\n{site.file}:{site.line}:{site.col} {note}"
         suggestion = _SUGGESTION.search(diagnostic.hint or "")
-        if suggestion:
+        if suggestion and diagnostic.code != "E107":
             item["data"] = {"replacement": short_name(suggestion.group(1))}
         return item
 
@@ -1600,6 +1600,7 @@ class Server:
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
         from .lsp_call import call_actions
+        from .lsp_field import field_actions
         from .lsp_trait import trait_actions
         from .lsp_writable import writable_actions
 
@@ -1615,7 +1616,7 @@ class Server:
             return actions
         uri = params["textDocument"]["uri"]
         for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
-            if diagnostic.get("code") in ("E111", "E170"):  # Only offer a checked, opt-in action.
+            if diagnostic.get("code") in ("E107", "E111", "E170"):  # Only offer checked, opt-in actions.
                 continue
             replacement = (diagnostic.get("data") or {}).get("replacement")
             if not replacement:
@@ -1626,6 +1627,7 @@ class Server:
         actions.extend(auto_import_actions(self, params))
         actions.extend(match_actions(self, params))
         actions.extend(call_actions(self, params))
+        actions.extend(field_actions(self, params))
         actions.extend(trait_actions(self, params))
         actions.extend(writable_actions(self, params))
         return actions
