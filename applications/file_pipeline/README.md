@@ -194,8 +194,9 @@ command only opens and closes the marker. Its contents are ignored and
 the caller is responsible for removing it before another run. A missing
 marker allows the transfer to continue. Other lookup errors stop the copy.
 
-The spawned task checks before reading the first block, before each
-write and after each block, including the final short one. A marker
+The spawned task checks before reading the first block, between short
+reads, before each write and after each block, including the final short
+one. A marker
 observed at any of those checks cancels publication and triggers the
 same cleanup as a deadline. An earlier write failure wins, even if a
 partial write coincided with the marker appearing. At a check, an

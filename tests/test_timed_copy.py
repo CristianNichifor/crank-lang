@@ -198,10 +198,13 @@ class TimedCopyTests(unittest.TestCase):
         (self.folder / 'signal-source').write_bytes(b'cancel')
         marker = self.folder / 'stop'
         cancelled = b'task cancelled'
-        # First stop before the first write, then after a full block,
-        # after a final short block, and at two competing failure points.
+        # Stop between short reads, before the first write, after a full
+        # block and after a final short block. Also exercise competing faults.
         for operation, at, stop, budget, read, staged, why, phase, complete in (
+                ('READ', 512, 'short:99', 60000, 512, 0, cancelled, 'cancellation file', 0),
+                ('READ', 512, 'short:99', 512, 512, 0, deadline, 'deadline check', 0),
                 ('READ', 8192, 'short:99', 60000, 8192, 0, cancelled, 'cancellation file', 0),
+                ('READ', 8704, 'short:99', 60000, 8704, 8192, cancelled, 'cancellation file', 8192),
                 ('WRITE', 8192, 'short:99', 60000, 8192, 8192, cancelled, 'cancellation file', 8192),
                 ('WRITE', size, 'short:99', 60000, size, size, cancelled, 'cancellation file', size),
                 ('WRITE', 8192, 'short:99', 16384, 8192, 8192, deadline, 'deadline check', 8192),

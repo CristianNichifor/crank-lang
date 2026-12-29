@@ -6,7 +6,7 @@ import "core:fs"
 import "core:host"
 import "core:io"
 import "core:path"
-import blocks.{BLOCK, fill_cancellable}
+import blocks.{BLOCK}
 import timed_paths.{options}
 
 error Failure {
@@ -60,7 +60,14 @@ fn transfer(files: ref host.DirectoryAccess, source: mut host.FileAccess, writer
     try poll(files, mut job, cancel)
     while true {
         job.phase = Phase.Read
-        let n = try fill_cancellable(mut source, mut data, cancel)
+        mut n: usize = 0
+        while n < BLOCK {
+            let count = try fs.read_cancellable(mut source, mut data[n..], cancel)
+            if count == 0 { break }
+            n += count
+            // A short read can leave the next one waiting on a writer.
+            if n < BLOCK { try poll(files, mut job, cancel) }
+        }
         if n > 0 {
             try poll(files, mut job, cancel)
             // A failed write can have accepted any prefix. Count only
