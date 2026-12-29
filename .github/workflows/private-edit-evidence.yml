@@ -6,10 +6,6 @@ on:
     paths:
       - .github/workflows/private-edit-evidence.yml
       - crank_lang/incremental/module_c.py
-      - crank_lang/incremental/module_unit.py
-      - crank_lang/incremental/module_store.py
-      - crank_lang/incremental/module_schedule.py
-      - crank_lang/incremental/program_join.py
       - tools/bench/benchmark_private_edits.py
       - tools/bench/private_edit_evidence.py
       - tests/test_private_edit_evidence.py

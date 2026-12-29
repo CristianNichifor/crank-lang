@@ -437,7 +437,7 @@ def measure(config):
                 finally:
                     if was_enabled: gc.enable()
                 verify(profiled, state, found, result, label="body profile")
-                rows.append({"direction": direction, "file": edit["file"], "modules": dict(sorted(modules.items()))})
+                rows.append({"direction": direction, "modules": dict(sorted(modules.items()))})
 
     return {**measured, "answers_compared": sum(map(len, answers.values())), "failures": list(dict.fromkeys(failures))}
 
@@ -538,41 +538,6 @@ def describe_passes(report):
             "| --- | --- | ---: | --- | --- | --- |", *lines, ""]
 
 
-def _body_costs(modules, file, stage):
-    local = modules.get(file, {}).get(stage, {})
-    others = {name: stages[stage] for name, stages in modules.items() if name != file and stage in stages}
-    checks = sum(row["checks"] for row in others.values())
-    cpu = sum(row["cpu_ns"] for row in others.values())
-    closures = sum(row["closure_cpu_ns"] for row in others.values())
-    top = max(others, key=lambda name: others[name]["cpu_ns"], default=None)
-    costliest = f"`{top}` ({others[top]['cpu_ns'] / 1e6:.3f})" if top else "—"
-    return (f"{local.get('checks', 0)} | {local.get('cpu_ns', 0) / 1e6:.3f} | "
-            f"{checks} | {cpu / 1e6:.3f} | {closures / 1e6:.3f} | {costliest}")
-
-
-def describe_bodies(report):
-    """Expose the cost of checking definitions outside the edited file, including specializations."""
-    lines = []
-    for project, trees in report["projects"].items():
-        for arm, runs in trees.items():
-            for turn, run in enumerate(runs, 1):
-                for edit, profiles in run.get("body_checks", {}).items():
-                    for profile in profiles:
-                        # Old reports lack the file. An edit label need not be a path.
-                        if "file" not in profile: continue
-                        direction = {"new": "edit", "old": "undo"}[profile["direction"]]
-                        for stage in ("source", "concrete"):
-                            costs = _body_costs(profile["modules"], profile["file"], stage)
-                            lines.append(f"| {project} | {arm} | {turn} | {edit} | {direction} | {stage} | {costs} |")
-    if not lines:
-        return []
-    return ["", "Body checks by defining module in the separate CPU replay. Times are exclusive. "
-            "Other files include libraries. Closure time is part of the other files' total.", "",
-            "| Project | Tree | Round | Change | Direction | Checker | Edited checks | Edited ms | "
-            "Other checks | Other ms | Other closure ms | Costliest other file (ms) |",
-            "| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |", *lines, ""]
-
-
 def describe(report):
     arms = list(report["trees"])
     lines = [f"{arm}: {tree['path']} at {tree['commit'] or 'an unknown commit'}" for arm, tree in report["trees"].items()] + [""]
@@ -604,7 +569,7 @@ def describe(report):
     verified = "ordinary check and fresh C emission" if report.get("emit_c") else "ordinary check"
     verdict = [f"FAILED {failure}" for failure in report["failures"]] or [
         f"Answers: all {sum(result['answers_compared'] for result in results)} match the {verified}."]
-    return "\n".join([*lines, *memory, "", *notes, *verdict, *describe_passes(report), *describe_bodies(report)])
+    return "\n".join([*lines, *memory, "", *notes, *verdict, *describe_passes(report)])
 
 
 def main(argv=None):
