@@ -212,6 +212,10 @@ class DivisionTests(unittest.TestCase):
         # fixture builds both reference executables.
         self.assertIn('test_ci_sharding.CorpusShardInventoryTests', SHARED_FIXTURES)
         self.assertIn('test_config_hashed.HashedConfigTests', SHARED_FIXTURES)
+        # These classes compile one or more programs in setUpClass.
+        self.assertIn('test_csv_counts.CsvCountsTests', SHARED_FIXTURES)
+        self.assertIn('test_kv_benchmark.WorkloadTests', SHARED_FIXTURES)
+        self.assertIn('test_search.SearchTests', SHARED_FIXTURES)
         # Read the method names without loading a compiler or running a fixture.
         names = []
         groups = {}
