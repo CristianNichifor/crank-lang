@@ -55,6 +55,7 @@ sys.path.insert(0, str(ROOT))
 
 # These do not import the compiler: a worker takes it from the tree that it measures.
 from tools.bench import benchmark_edit_reuse, benchmark_scalability, edit_stress  # noqa: E402
+from tools.profiling import map_body_trace  # noqa: E402
 
 FORMAT = "crank.private-edits.v1"
 COLD, NO_CHANGE = "cold", "no change"
@@ -170,7 +171,7 @@ def ordinary(entry):
 
 
 @contextmanager
-def _profile_bodies(project_root, compiler_root):
+def _profile_bodies(project_root, compiler_root, map_checks=None):
     """Measure exclusive process CPU time in top-level body blocks."""
     from unittest.mock import patch
 
@@ -209,6 +210,12 @@ def _profile_bodies(project_root, compiler_root):
             return original(checker, body, iteration_root)
         stage = "concrete" if checker._lowered else "source"
         closure = closure_body(checker, fn)
+        # Snapshot outside the body clock. All checks still run, including
+        # any duplicate requests and instances with identical inputs.
+        instance = fn.attrs.get("specialization_identity")
+        trace = (map_checks is not None and stage == "concrete" and instance is not None
+                 and defining_module(fn.token.file) == "<compiler>/core/map.crk")
+        if trace: before = map_body_trace.fingerprint(fn)
         nested_ns.append(0)
         start = time.process_time_ns()
         try:
@@ -223,6 +230,10 @@ def _profile_bodies(project_root, compiler_root):
                 checks=0, cpu_ns=0, closure_checks=0, closure_cpu_ns=0))
             row["checks"] += 1
             row["cpu_ns"] += exclusive
+            if trace:
+                map_checks.append({"instance": instance, "function": fn.value, "cpu_ns": exclusive,
+                                   "before": before, "after": map_body_trace.fingerprint(fn),
+                                   "allocating": fn.value in checker.allocating})
             if closure:
                 row["closure_checks"] += 1
                 row["closure_cpu_ns"] += exclusive
@@ -435,17 +446,22 @@ def measure(config):
         request(profiled)
         for edit in edits:
             rows = body_checks[edit["name"]] = []
+            trace_map = emitting and config.get("project") == "kv" and edit["file"] == "store.crk"
             for direction, state in (("new", edit["name"]), ("old", "original")):
                 write(edit, direction)
                 gc.collect()
                 was_enabled = gc.isenabled()
                 if not collects: gc.disable()
                 try:
-                    with _profile_bodies(entry.parent, compiler_root) as modules:
+                    checks = [] if trace_map else None
+                    with _profile_bodies(entry.parent, compiler_root, checks) as modules:
                         found, result = request(profiled)
                 finally:
                     if was_enabled: gc.enable()
                 verify(profiled, state, found, result, label="body profile")
+                if trace_map and result is not None and not found.diagnostics:
+                    module = profiled.modules[entry.parent / edit["file"]]
+                    measured.setdefault("map_body_trace", {})[direction] = map_body_trace.snapshot(module, checks)
                 rows.append({"direction": direction, "file": edit["file"], "modules": dict(sorted(modules.items()))})
 
     return {**measured, "answers_compared": sum(map(len, answers.values())), "failures": list(dict.fromkeys(failures))}
@@ -615,7 +631,8 @@ def describe(report):
     verified = "ordinary check and fresh C emission" if report.get("emit_c") else "ordinary check"
     verdict = [f"FAILED {failure}" for failure in report["failures"]] or [
         f"Answers: all {sum(result['answers_compared'] for result in results)} match the {verified}."]
-    return "\n".join([*lines, *memory, "", *notes, *verdict, *describe_passes(report), *describe_bodies(report)])
+    return "\n".join([*lines, *memory, "", *notes, *verdict, *describe_passes(report), *describe_bodies(report),
+                      *map_body_trace.describe(report)])
 
 
 def main(argv=None):
