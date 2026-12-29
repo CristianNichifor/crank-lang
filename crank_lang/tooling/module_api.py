@@ -4,7 +4,8 @@ The text has no comments of the source and no bodies. It also has the private
 types that an exported declaration names, since importers depend on their layout.
 What the compiler infers from a body is a comment below the declaration. --json
 prints the whole interface (crank_lang/semantics/module_interface.py), which
-also has the bodies that importers compile themselves.
+also has the bodies that importers compile themselves. --contracts-only
+projects public source declarations and adjacent documentation separately.
 """
 import difflib
 import json
@@ -177,11 +178,78 @@ def api_text(source, interface=None):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
-def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False, compare=None, label=None):
+def _contract_tokens(node, tokens):
+    if node.kind in {"fn", "trait"}:
+        return _without_bodies(tokens)
+    if node.kind == "const":
+        # Initializers can name private constants or contain large data tables.
+        return tokens[:next(i for i, t in enumerate(tokens) if t.text == "=")]
+    if (node.kind != "type" or node.attrs.get("distinct")
+            or not any(field.attrs.get("private") for field in node.children)):
+        return tokens
+
+    # Fields need no separator. Use the parser's field positions to keep each
+    # public field with its alignment and complete (possibly nested) type.
+    positions = {t.start: i for i, t in enumerate(tokens)}
+    starts = []
+    for field in node.children:
+        i = positions[field.token.start]
+        if "align" in field.attrs:
+            i -= 4  # align ( integer-literal )
+        if field.attrs.get("private"):
+            i -= 1
+        starts.append(i)
+    visible = tokens[:starts[0]]
+    starts.append(len(tokens) - 1)
+    for field, start, end in zip(node.children, starts, starts[1:]):
+        if not field.attrs.get("private"):
+            visible.extend(tokens[start:end])
+    return visible + tokens[-1:]
+
+
+def _contracts(source):
+    """Project checked source independently of the compiler's interface hashes."""
+    parser = _Declarations(source)
+    parser.program()
+    lines = source.split("\n")
+    docs = {t.line: t.text[3:].removeprefix(" ") for t in parser.lossless
+            if t.kind == "comment" and t.text.startswith("///")
+            and not lines[t.line - 1][:t.col - 1].strip()}
+    for node, tokens in parser.spans:
+        if tokens[0].text not in {"pub", "export"} or node.attrs.get("export_core"):
+            continue
+        line = tokens[0].line - 1
+        attached = []
+        while line in docs:
+            attached.append(docs[line])
+            line -= 1
+        yield dict(kind=node.kind, name=node.value, docs="\n".join(reversed(attached)),
+                   declaration=_text(source, _contract_tokens(node, tokens)))
+
+
+def _contract_text(items):
+    for item in items:
+        if item["docs"]:
+            for line in item["docs"].split("\n"):
+                yield ("/// " + line).rstrip()
+        yield item["declaration"]
+
+
+def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False, compare=None, label=None,
+        contracts_only=False):
     """Print the interface of one module, or compare it with the file check; return the exit status.
 
     label is how the caller spelled the module when path is the file of a bundled name."""
     interface = Interface(path, target, include_may_effects=effects and not declared)
+    if contracts_only:
+        items = list(_contracts(Path(path).read_text()))
+        if as_json:
+            print(json.dumps(dict(format="crank.api-contracts.v1", module=interface.module, items=items),
+                             indent=1, sort_keys=True))
+        else:
+            for line in _contract_text(items):
+                print(line)
+        return 0
     if compare is not None:
         from .api_compatibility import report
         old = Interface(compare, target, include_may_effects=effects and not declared)
