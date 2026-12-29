@@ -882,6 +882,7 @@ class Server:
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last full collection
         self.young_at = 0            # last generation-zero pass, in checks since that same collection
+        self.deferred_young = False  # one same-document follow-up before the first young pass
         self.navigation_peer = None  # after an edit, at most one lookup of each kind
         self.collection_due = False  # one queued lookup may answer first if it needs no further analysis
         self.encoding = "utf-16"
@@ -909,6 +910,7 @@ class Server:
 
     def collect(self):
         self.collection_due, self.uncollected, self.young_at, self.navigation_peer = False, 0, 0, None
+        self.deferred_young = False
         gc.collect()
 
     def count_garbage(self):
@@ -2599,7 +2601,16 @@ def run(server, inbox):
     with session_request():
         try: return _run(server, inbox)
         finally:
-            if server.young_at: server.collect()
+            if server.young_at or server.deferred_young: server.collect()
+
+
+def _same_document_change(server, message):
+    # This is only a scheduling hint. Malformed requests still go through
+    # handle() and its normal error reporting.
+    params = message.get("params")
+    document = params.get("textDocument") if isinstance(params, dict) else None
+    return (server.last_edited is not None and isinstance(document, dict)
+            and document.get("uri") == uri_from_path(server.last_edited))
 
 
 def _idle(server, inbox):
@@ -2613,7 +2624,8 @@ def _idle(server, inbox):
     # definition. Give it the existing quiet interval to send that request
     # before starting a full index. Incoming messages wake quiet immediately.
     if not inbox.messages and inbox.quiet(_REST):
-        if server.young_at or (server.navigation_peer and server.uncollected >= _COLLECT_AFTER): server.collect()
+        if server.young_at or server.deferred_young or (server.navigation_peer and server.uncollected >= _COLLECT_AFTER):
+            server.collect()
         server.finish_analyses(lambda: bool(inbox.messages))
     # A private edit can use up the soft budget just before the client
     # asks for references and definition. Allow that pair, in either
@@ -2635,10 +2647,18 @@ def _idle(server, inbox):
             if (server.uncollected < _COLLECT_LATEST and not server.unchecked
                     and isinstance(message, dict) and "cancelled" not in message and message.get("method") == "textDocument/didChange"
                     and isinstance(previous, dict) and "cancelled" not in previous):
-                # An immediate undo needs diagnostics. Reclaim short-lived
-                # cycles now without repeatedly scanning older project state.
-                # Promotions count towards the same full collection bound.
+                # With automatic GC off, the first young generation still
+                # can contain much of the open project. An immediate edit of
+                # the same file (often undo) can share one idle collection
+                # with its navigation instead of scanning that graph twice.
+                # Never renew this allowance or forgive any analysis debt.
+                if (not server.young_at and not server.deferred_young
+                        and server.uncollected < 2 * _COLLECT_AFTER
+                        and _same_document_change(server, message)):
+                    server.deferred_young = True
+                    return
                 gc.collect(0)
+                server.deferred_young = False
                 server.young_at = server.uncollected
             else:
                 server.collect()
