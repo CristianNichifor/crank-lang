@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from crank_lang.incremental import program_join
 from crank_lang.incremental.module_store import ModuleStore
@@ -55,6 +56,27 @@ class ModuleAllocatorCopies(TestCase):
                 self.assertFalse(effects["weigh"]["allocates_from"])
                 if keeping:
                     self.assertEqual(list(differences(store)), [])
+
+    def test_observed_lowering_reuses_the_gate_only_before_drop_insertion(self):
+        from crank_lang.frontend.frontend import compile_source
+        from crank_lang.ir.ir import lower
+        from crank_lang.semantics import arena_provenance as arena
+
+        # A plain helper still needs the gate's answer before taking the
+        # empty-summary shortcut. Only an unobserved request should rescan.
+        checker = compile_source(PROVIDER)[2]
+        observed = []
+
+        def observe(ir, provenance, brands):
+            self.assertIsNone(provenance)
+            with patch.object(arena, "walk", wraps=arena.walk) as walked:
+                observed.append(arena.summaries_without_allocators(ir, ["adjust"]))
+                self.assertEqual(walked.call_count, 0)
+
+        ir = lower(checker, _observe=observe)
+        with patch.object(arena, "walk", wraps=arena.walk) as walked:
+            self.assertEqual(arena.summaries_without_allocators(ir, ["adjust"]), observed[0])
+            self.assertTrue(walked.called)
 
     def test_check_only_keeps_effects_through_plain_scalar_calls(self):
         with TemporaryDirectory() as folder:
