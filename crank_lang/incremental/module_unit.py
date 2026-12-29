@@ -152,9 +152,12 @@ class CheckedModule(PlainData):
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
         if ir.source_native_only_token is not None:
-            # Only the hosted scalar import trial can keep native evidence,
-            # and only when it points at a declaration in the entry itself.
-            if not (unit.store.scalar_imports and not unit.number and unit.store.keep_lowered
+            # Hosted watches can keep private scalar C declarations in
+            # their defining module. An importer that copied one (e.g. for
+            # a generic body) still needs whole-program checking.
+            if not (unit.store.scalar_imports and unit.store.keep_lowered
+                    and (not unit.number or unit.store.dependency_imports)
+                    and all(fn.attrs.get("module_id") == unit.number for fn in ir.foreign_functions.values())
                     and any(fn.token == ir.source_native_only_token for fn in ir.foreign_functions.values())):
                 raise WholeProgram("native only")
         self.asks_arenas = bool(unit.number) and not ir.arena_parameters.isdisjoint(self.nodes)

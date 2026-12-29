@@ -295,6 +295,26 @@ def lowered_program(store, verified=False):
     return joined
 
 
+def _check_import_names(ir):
+    # A private import in another module never reached the entry checker.
+    # Preserve its global C namespace checks, including generated names
+    # such as the trap hook. Leave repeated declarations (which may or
+    # may not have matching ABI annotations) to the whole checker.
+    from crank_lang.frontend.c_interop import validate_header_names
+    from crank_lang.frontend.frontend import Fault
+    symbols = {fn.attrs["c_symbol"]: (None, fn) for fn in ir.foreign_functions.values()}
+    if len(symbols) != len(ir.foreign_functions): raise Unsupported("C interface")
+    exports = ir.exports
+    if symbols.keys() & exports.keys(): raise Unsupported("C interface")
+    if exports:
+        try:
+            functions = [ir.functions[name] for name in exports.values()]
+            if any(validate_header_names(functions, symbols, ir.records, ir.c_library)):
+                raise Unsupported("C interface")
+        except Fault as error:
+            raise Unsupported("C interface") from error
+
+
 def join(store):
     """The ProgramIR of the program of store, from its kept modules."""
     if not store.modules_checked: raise Unsupported("no successful module check")
@@ -303,16 +323,19 @@ def join(store):
     entry = modules[-1]
     kept = [module.kept for module in modules]
     functions, source = {}, {}
+    with_imports = []
     for held in kept:
         if getattr(held.ir, "growing", None): raise Unsupported("growing chain of copies")
         if None in getattr(held.ir, "requests", ()): raise Unsupported("copy asked outside a function")
         if held.ir.native_providers or getattr(held.ir, "c_inputs", ()): raise Unsupported("C interface")
         if held.ir.foreign_functions:
             from crank_lang.incremental.module_store import _scalar_interface
-            if (held is not entry.kept or not store.scalar_imports or store.permissions is not None
+            if (not store.scalar_imports or store.permissions is not None
+                    or (held is not entry.kept and not store.dependency_imports)
                     or held.ir.source_native_only_token is None
                     or not all(_scalar_interface(fn, importing=True) for fn in held.ir.foreign_functions.values())):
                 raise Unsupported("C interface")
+            with_imports.append(held.ir)
     # 1. Functions as written, module by module; then what the compiler made for them; then the tests.
     for group in ("own", "made"):
         for held in kept:
@@ -343,11 +366,16 @@ def join(store):
             if copied.setdefault(name, owner) != owner: raise Unsupported("type copy that belongs to its first user")
     # 3. Facts of the program.
     ir = ProgramIR(c_library=entry.lowered.c_library)
-    if entry.lowered.foreign_functions:
-        # Keep declaration order and the actual evidence chosen before
-        # specialization, which can differ from the first foreign symbol.
-        ir.foreign_functions = entry.lowered.foreign_functions.copy()
-        ir.source_native_only_token = entry.lowered.source_native_only_token
+    # The current lock check supplies link inputs even on a complete
+    # module cache hit. Do not retain a previous request's manifest.
+    if getattr(store, "c_inputs", ()): ir.c_inputs = store.c_inputs
+    for unit in with_imports:
+        # The loader visits dependencies before their importers. Native
+        # evidence searches that order backwards, so the final unit with
+        # a declaration supplies the token chosen before specialization.
+        if ir.foreign_functions.keys() & unit.foreign_functions.keys(): raise Unsupported("C interface")
+        ir.foreign_functions.update(unit.foreign_functions)
+        ir.source_native_only_token = unit.source_native_only_token
     keeping = store.keep_lowered
     facts = keeping.provenance, keeping.made_at and keeping.made_at[:5]
     if any(keeping.under[module.path] != facts for module in modules): raise RuntimeError("compiler error: kept modules were lowered under different facts of the program")
@@ -363,6 +391,7 @@ def join(store):
             target.setdefault(name, record)
         for name, context in held.ir.contexts.items(): contexts.setdefault(name, context)
     records.update(copies)
+    if with_imports and with_imports[0] is not entry.lowered: _check_import_names(ir)
     # The compiler writes IO for each program, with the streams that the program has: the fullest one is the program's.
     io = max((held.ir.contexts["IO"] for held in kept if "IO" in held.ir.contexts), key=lambda context: len(context.children), default=None)
     if io is not None: records["IO"] = contexts["IO"] = io
