@@ -59,6 +59,9 @@ Each output chunk goes through `core:io_sink.write_all`
 to a borrowed file or standard output. The tool still owns the file and
 syncs and closes it before renaming it. A write failure stops the codec
 immediately, so a later damaged member cannot replace the I/O diagnostic.
+`list` and `test` continue with the next file after a damaged or unreadable
+input. If a listing or diagnostic write fails, the tool stops before opening
+the next input and exits with status 2.
 
 The Linux file test compresses and expands 4 MiB and
 40 MiB inputs at level zero under the same 24 MiB address-space limit.

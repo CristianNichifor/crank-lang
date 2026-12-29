@@ -164,7 +164,7 @@ fn say_damage(errors: ref core_host.Stream, file: []u8, at: u64, why: str) -> Pa
 }
 
 // How it went with one file: 0, 1 when it is damaged, 2 when it cannot be read or written.
-fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Packing!i32 {
+fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Expanding!i32 {
     how catch |why| {
         match why {
             Expanding.Cut { at }, Expanding.Magic { at }, Expanding.Method { at }, Expanding.Flags { at },
@@ -173,6 +173,12 @@ fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Pack
             Expanding.Distance { at }, Expanding.Sum { at }, Expanding.Size { at }, Expanding.TooLarge { at } {
                 try say_damage(errors, file, at, error_message(why))
                 return 1
+            }
+            // All list inputs share stdout. Once it fails, do not open
+            // another file or wait on a later stdin argument.
+            Expanding.OutputFailed, Expanding.NoOutputRight {
+                try say(errors, file, error_message(why))
+                fail why
             }
             _ {
                 try say(errors, file, error_message(why))
@@ -267,10 +273,15 @@ fn run(host: mut core_host.Host) -> Failure!i32 {
 
 // 0 when all went well, 1 when a file is damaged or larger than the limit, 2 when the
 // program stopped or could not read or write a file.
-fn main(system: core_host.Host) -> Failure!i32 {
+fn main(system: core_host.Host) -> i32 {
     mut host = move system
     return run(mut host) catch |why| {
-        try say(host.stderr, "", error_message(why))
+        // A stream write failed on stdout (already reported) or stderr.
+        match why {
+            Failure.OutputFailed, Failure.NoOutputRight { return 2 }
+            _ {}
+        }
+        say(host.stderr, "", error_message(why)) catch {}
         return 2
     }
 }
