@@ -610,10 +610,33 @@ class SymbolIndex:
             self.shorthand.add(where)
             self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
             return
-        found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, token.start, token.start + 4096)
-        if found is not None:
-            where = (file, found.start(), found.start() + len(name))
+        start = self._initializer_label(source, token.start, value.start, name)
+        if start is not None:
+            where = (file, start, start + len(name))
             self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+
+    @staticmethod
+    def _initializer_label(source, start, end, name):
+        """Locate the label before its value, excluding trivia and nested records."""
+        if end <= start: return None
+        found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, start, end)
+        # An earlier lookalike leaves the real field still to come. A
+        # comment can also separate the real name from its colon, leaving
+        # the first match in a *later* comment. Keep plain fields cheap.
+        if found is not None and source.find(name, found.end(), end) < 0:
+            line = source.rfind("\n", start, found.start()) + 1
+            if source.find("//", max(start, line), found.start()) < 0:
+                return found.start()
+        from crank_lang.frontend.frontend import lex
+        depth, previous = 0, None
+        for part in lex(source[start:end])[0]:
+            if part.kind in ("space", "nl", "comment"): continue
+            if part.text == "{": depth += 1
+            elif part.text == "}": depth -= 1
+            elif depth == 1 and part.text == ":" and previous is not None and previous.text == name:
+                return start + previous.start
+            previous = part
+        return None
 
     def pattern_field(self, token, name, field, ty):
         """A field name of a field pattern: "name: binding", or the binding itself in the shorthand."""
