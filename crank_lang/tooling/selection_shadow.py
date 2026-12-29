@@ -1,0 +1,168 @@
+"""Measure proposed interpreter test selection after every case actually ran."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+from crank_lang.incremental.module_cache import compiler_digest
+from crank_lang.semantics.host_uses import HostUses
+from crank_lang.tooling.run_tests import failure_line
+
+
+FORMAT = "crank.test-selection-shadow.v1"
+
+
+def _digest(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _context(ir, steps, memory_limit):
+    # compiler_digest covers the Python interpreter implementation as well
+    # as the compiler. This mode never invokes the C or JS runtime.
+    driver = Path(__file__).resolve().parents[2] / "crank.py"
+    return _digest({
+        "compiler": compiler_digest(), "driver": sha256(driver.read_bytes()).hexdigest(),
+        "platform": sys.platform, "backend": "interpreter", "steps": steps, "memory_limit": memory_limit,
+        "lock": getattr(ir, "lock_sha256", None), "modules": ir.module_names,
+        "records": {name: n.dump() for name, n in ir.records.items()},
+        "contexts": {name: n.dump() for name, n in ir.contexts.items()},
+    })
+
+
+def _body(function):
+    # Inspect the dump too. HostUses handles calls, references and implicit
+    # destruction, but indirect dispatch has no complete static edge set.
+    # A static table's dump contains a symbol rather than all its values.
+    body = function.dump()
+    reasons = set()
+    pending = [body]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if value.get("indirect"): reasons.add("indirect")
+            if "static_table" in value or value.get("kind") == "static_table": reasons.add("static-table")
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return _digest(body), reasons
+
+
+def _cases(ir, selected):
+    graph, bodies, rows = HostUses(ir), {}, []
+    for case in selected:
+        root = ir.tests[case.index].value
+        if root not in ir.functions: raise ValueError("unresolved test function")
+        names = sorted(graph.reachable([root]))
+        reasons = set()
+        for name in names:
+            if name not in bodies:
+                bodies[name] = _body(ir.functions[name])
+            reasons.update(bodies[name][1])
+            uses, _ = graph.direct(name)
+            reasons.update(uses)
+        rows.append({"index": case.index, "name": case.name, "dependencies": names,
+                     "digest": _digest([(name, bodies[name][0]) for name in names]),
+                     "always": sorted(reasons)})
+    return rows
+
+
+def _snapshot(ir, selected, steps, memory_limit):
+    if ir.foreign_functions or ir.native_providers or getattr(ir, "c_inputs", ()):
+        return None, [], "foreign"
+    if ir.imported or ir.closure_environments or ir.task_functions:
+        return None, [], "unsupported"
+    try:
+        return _context(ir, steps, memory_limit), _cases(ir, selected), None
+    except (TypeError, ValueError, KeyError, RecursionError, OverflowError):
+        # New IR shapes or values without a deterministic encoding must
+        # never be mistaken for an unchanged dependency.
+        return None, [], "unsupported"
+
+
+def _previous(path, entry):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"Expected a regular selection report file: {path}")
+    if not path.exists(): return None
+    try:
+        prior = json.loads(path.read_text(encoding="utf-8"))
+        if (isinstance(prior, dict) and prior.get("format") == FORMAT and prior.get("entry") == entry
+                and prior.get("backend") == "interpreter" and "context" in prior
+                and isinstance(prior.get("failed"), list) and isinstance(prior.get("executed"), list)
+                and isinstance(prior.get("tests"), list) and len(prior["tests"]) == len(prior["executed"])
+                and all(isinstance(row, dict) and row.get("index") == i and row.get("name") == prior["executed"][i]
+                        and "digest" in row and isinstance(row.get("always"), list)
+                        for i, row in enumerate(prior["tests"]))
+                and prior.pop("report_digest", None) == _digest(prior)):
+            return prior
+    except (ValueError, RecursionError):
+        pass
+    raise ValueError(f"Refusing to overwrite an unrelated or invalid selection report: {path}")
+
+
+def _publish(path, report, previous):
+    report["report_digest"] = _digest(report)
+    out = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temporary = Path(out.name)
+    try:
+        with out:
+            json.dump(report, out, sort_keys=True, indent=2)
+            out.write("\n")
+        if previous is None:
+            # Never replace a file created since the first observation.
+            os.link(temporary, path)
+        else:
+            if _previous(path, report["entry"]) != previous:
+                raise ValueError(f"Selection report changed during this comparison: {path}")
+            os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def record(path, typed, name, selected, failed, *, memory_limit=None, steps=None):
+    """Report one completed interpreter run. The report never controls execution."""
+    try:
+        path, entry = Path(path), str(Path(name).resolve())
+        target = str(path.resolve())
+        if target == entry or target in getattr(typed, "source_inputs", {}):
+            raise ValueError(f"A selection report cannot replace source input: {path}")
+        previous = _previous(path, entry)
+        report = _compare(entry, typed, selected, failed, steps, memory_limit, previous)
+        _publish(path, report, previous)
+        return report
+    except OSError as error:
+        raise ValueError(f"Could not record selection shadow at {path}: {error}") from error
+
+
+def _compare(entry, typed, selected, failed, steps, memory_limit, previous):
+    names = [case.name for case in selected]
+    if len(selected) != len(typed.tests) or any(c.index != i for i, c in enumerate(selected)):
+        raise ValueError("Selection shadow requires an unfiltered test run")
+    context, rows, reason = _snapshot(typed, selected, steps, memory_limit)
+    if reason is None:
+        if previous is None: reason = "cold"
+        elif previous["failed"]: reason = "previous-failure"
+        elif previous["context"] != context: reason = "context"
+        elif previous["executed"] != names: reason = "inventory"
+        else: reason = "compare"
+    if not rows:
+        rows = [{"index": c.index, "name": c.name, "dependencies": [], "digest": None, "always": [reason]}
+                for c in selected]
+    predicted, prefixes = [], []
+    for row, case in zip(rows, selected, strict=True):
+        why = reason
+        if reason == "compare":
+            old = previous["tests"][case.index]
+            if row["always"] or old["always"]: why = "external"
+            elif row["digest"] != old["digest"]: why = "changed"
+            else: why = "unchanged"
+        row["reason"] = why
+        if why != "unchanged":
+            predicted.append(case.name)
+            prefixes.append(failure_line(case, "", "interpreter"))
+    report = {"format": FORMAT, "entry": entry, "backend": "interpreter", "context": context,
+              "mode": "affected" if reason == "compare" else "all", "reason": reason,
+              "selected": predicted, "executed": names, "failed": list(failed), "tests": rows,
+              "missed_failures": [line for line in failed if not line.startswith(tuple(prefixes))]}
+    return report
