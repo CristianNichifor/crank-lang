@@ -31,7 +31,7 @@ from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
                                                        LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
                                                        MEMORY_FILL, RETURN, UNREACHABLE, Unsupported, _encode_u32,
-                                                       _leb, _signed_leb, _stack_effect, decode)
+                                                       _leb, _matching_end, _signed_leb, _stack_effect, decode)
 
 _OPENERS = (BLOCK, LOOP, IF)
 _STRUCTURE = frozenset((BLOCK, LOOP, IF, END, BR, BR_IF, BR_TABLE))
@@ -376,8 +376,36 @@ def _fold(instructions):
 _BYTE_MASK = const(255, 'i32') + b'\x71'  # i32.and
 
 
+def _rejects_byte(instructions, at, read):
+    """Does a true range test exit before the only read of the difference?"""
+    if instructions[at][0] == BR_IF:
+        return True
+    # Short-circuit OR: if (result i32) 1 else other_test end; if ... br N end.
+    # A rejected byte skips other_test. The handler must leave the enclosing
+    # region, including when a nested branch could skip its final br.
+    if (at + 2 >= read or instructions[at][1] != 0x7f
+            or instructions[at + 1][2] != _ONE[0] or instructions[at + 2][0] != ELSE):
+        return False
+    end = _matching_end(instructions, at)
+    if end is None or end + 1 >= read or instructions[end + 1][2] != b"\x04\x40":
+        return False
+    depth = 0
+    for pos in range(end + 2, read):
+        op, label, _ = instructions[pos]
+        if op in _OPENERS:
+            depth += 1
+        elif op == END:
+            if not depth:
+                exit_op, target, _ = instructions[pos - 1]
+                return exit_op == BR and target > 0
+            depth -= 1
+        elif op == BR_TABLE or (op == ELSE and not depth) or (op in (BR, BR_IF) and label == depth):
+            return False  # A branch to the handler's own end could reach the read.
+    return False
+
+
 def _guarded_bytes(instructions):
-    """Remove a byte mask from (byte - low) & 255 > span before br_if.
+    """Remove a byte mask from (byte - low) & 255 > span before an exit.
 
     A byte below low wraps to at least 256 - low with the mask, and to
     an even larger unsigned value without it. Both take the branch when
@@ -398,13 +426,16 @@ def _guarded_bytes(instructions):
             ends[-1] = at
         elif op in _OPENERS:
             ends.pop()
-        elif op == BR_IF and at >= 8 and instructions[at - 1][0] == _I32_GT_U:
+        if op in (BR_IF, IF) and at >= 8 and instructions[at - 1][0] == _I32_GT_U:
             byte, low, sub, mask, bit_and, tee, span = instructions[at - 8:at - 1]
+            if byte[0] == LOCAL_TEE and at >= 9:
+                byte = instructions[at - 9]  # The handler may also need the original byte.
             if (byte[0] == 0x2d and low[0] == _I32_CONST and sub[0] == _I32_SUB
                     and mask[2] + bit_and[2] == _BYTE_MASK and tee[0] == LOCAL_TEE
                     and span[0] == _I32_CONST and at < reads.get(tee[1], -1) < ends[-1]):
                 start, width = _signed_leb(low[2]), _signed_leb(span[2])
-                if start >= 0 and width >= 0 and start + width < 256:
+                if (start >= 0 and width >= 0 and start + width < 256
+                        and _rejects_byte(instructions, at, reads[tee[1]])):
                     remove.update((at - 5, at - 4))
     return [item for at, item in enumerate(instructions) if at not in remove] if remove else instructions
 

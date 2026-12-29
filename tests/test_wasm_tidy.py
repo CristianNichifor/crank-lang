@@ -120,6 +120,33 @@ class RewriteTests(unittest.TestCase):
         self.same(prefix + guard() + tail + local_get(1), results=1)
         self.same(prefix + guard() + br(0) + END + END + local_get(1), results=1)
 
+    def test_short_circuit_byte_guard_requires_an_exiting_handler(self):
+        from crank_lang.backends.direct_wasm.wasm_code import decode
+        from crank_lang.backends.direct_wasm.wasm_tidy import _guarded_bytes
+
+        # log_summary tests the digit and then the length. The rejection
+        # handler reads the original byte, and only the sum uses the digit.
+        mask = const(255, "i32") + OP["i32.and"]
+        byte = local_get(0) + memory_op("i32.load8_u") + local_tee(2)
+        test = (byte + const(48, "i32") + OP["i32.sub"] + mask + local_tee(1)
+                + const(9, "i32") + OP["i32.gt_u"])
+        guard = IF_I32 + const(1, "i32") + ELSE + local_get(0) + IF + TRAP + END + local_get(0) + END
+        handler = local_get(2) + IF + call(0) + END + br(2)
+        use = local_get(1) + local_set(0)
+        def loop(arm, cond=guard, read=use):
+            return BLOCK + LOOP + test + cond + IF + arm + END + read + br(0) + END + END
+
+        code = loop(handler)
+        self.assertEqual(_guarded_bytes(decode(code)), decode(code.replace(mask, b"")))
+        self.assertEqual(clean(code, params=3)[0], code.replace(mask, b""))
+        for unsafe in (loop(call(0)), loop(br(0)), loop(local_get(2) + br_if(0) + handler),
+                       loop(local_get(2) + IF + br(1) + END + br(2)),
+                       loop(local_get(2) + table(0, 2)), loop(handler + ELSE + call(0)),
+                       loop(use + handler, read=b""), loop(handler, read=use + use),
+                       loop(handler, guard.replace(const(1, "i32"), const(0, "i32"))),
+                       loop(handler).replace(byte, local_get(0) + local_tee(2))):
+            self.assertEqual(_guarded_bytes(decode(unsafe)), decode(unsafe))
+
     @unittest.skipUnless(NODE, "Node.js is required")
     def test_guarded_byte_range_in_wasm(self):
         code = (BLOCK + local_get(0) + memory_op("i32.load8_u") + const(48, "i32") + OP["i32.sub"]
