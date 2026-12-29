@@ -114,7 +114,6 @@ def _prepare_add(name, path, update, origin, *, stage=None):
     def pending_cache(key, directory):
         if not replay or key == name or key not in old: return False
         pin = old[key]
-        if not pin["tree"] or not pin["files"] or pin["inputs"]: return False
         if not lockfile.snapshot_revision(key, pin): return False
         if directory != project / pin["path"]: return False
         try:

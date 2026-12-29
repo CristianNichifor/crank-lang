@@ -193,6 +193,23 @@ class GitPreviewTests(unittest.TestCase):
         (self.app / ".crank-registry/prices").write_bytes(b"keep")
         self.preview(error="prices root is not a directory")
 
+    def test_restore_cannot_defer_a_registry_pin_that_add_cannot_read(self):
+        store = self.lose_two_caches()
+        lock = self.lock.read_bytes()
+        for bad in (b"01.0.0#MIT", b"18446744073709551616.0.0#MIT", b"1.0.0#-MIT", b"1.0.0#" + b"M" * 101):
+            with self.subTest(bad=bad):
+                self.lock.write_bytes(lock.replace(b"1.0.0#MIT", bad))
+                before = self.state()
+                with self.assertRaises(ValueError):
+                    registry.add_registry("prices", store, "1.0.0", preview=True)
+                self.preview(error="prices root is not a directory")
+                with self.assertRaisesRegex(ValueError, "prices root is not a directory"):
+                    self.install()
+                self.assertEqual(self.state(), before)
+                messages = []
+                self.assertEqual(lock_command(self.app, check=True, out=messages.append), 2)
+                self.assertEqual(len(messages), 1, messages)
+
     def test_https_is_cache_only_even_when_updating(self):
         self.preview(REMOTE, error="offline")
         self.snapshot.assert_not_called()

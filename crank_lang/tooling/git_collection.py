@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from crank_lang.frontend import lockfile
+from crank_lang.frontend.package_origins import HTTPS_REPOSITORY
 from crank_lang.tooling.add_collection import install_snapshot, preview_snapshot
 
 
@@ -67,7 +68,7 @@ def add_git(name, url, rev, *, update=False, preview=False, diff=False):
     if not re.fullmatch("[0-9a-fA-F]{40}", rev or ""):
         raise ValueError("--git requires --rev with a full 40-hex commit ID")
     rev = rev.lower()
-    if re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._~/-]+", url):
+    if HTTPS_REPOSITORY.fullmatch(url):
         origin = f"git+{url}#{rev}"
     elif url and "://" not in url and ":" not in url[len(Path(url).drive):] and not url.startswith(("//", "\\\\")):
         origin = f"git+local#{rev}"
