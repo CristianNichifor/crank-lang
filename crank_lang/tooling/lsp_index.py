@@ -226,20 +226,8 @@ class _CaptureStore(BufferStore):
 
     def _start(self):
         super()._start()
-        # A module check consumes its pristine trees. Remember just the
-        # helper names before that happens, so opening the index need not
-        # parse the same files again. Leave shadowing to the ordinary path.
-        if self.error_names:
-            self.error_names = {digest: self.error_names[digest] for digest in self.texts.values()
-                                if digest in self.error_names}
         if self.unit_type is ModuleUnit:
             return
-        for path, tree in self.parsed.items():
-            held = self.held[path]
-            if held[3].isdisjoint(TEXT_INTRINSICS) or held[2] in self.error_names: continue
-            if self.stop is not None and self.stop(): raise Superseded
-            try: self.error_names[held[2]] = frozenset(error_text_uses(tree))
-            except NeedsWhole: pass
         # A caller anywhere in this graph can need the text functions. A
         # spelling in a comment merely sends an enum to the separate pass.
         self.may_name_errors = any(not self.held[path][3].isdisjoint(TEXT_INTRINSICS) for path in self.sources)
@@ -393,11 +381,6 @@ class SiblingStore(BufferStore):
             self.index = IndexStore()
             self.index.sound = sound
             self.index.texts = sibling.index.texts
-            # Helper names belong to the decoded text. Copy only those
-            # that the new graph still reads, even across a slot exchange.
-            if sibling.index.naming:
-                self.index.naming = {digest: sibling.index.naming[digest] for digest in self.texts.values()
-                                     if digest in sibling.index.naming}
 
 
 class SiblingReferenceStore(SiblingStore, ReferenceStore):
@@ -439,8 +422,6 @@ class IndexStore:
             if held[3].isdisjoint(TEXT_INTRINSICS): continue
             if held[2] in previous:
                 self.naming[held[2]] = previous[held[2]]
-            elif held[2] in store.error_names:
-                self.naming[held[2]] = store.error_names[held[2]]
             elif held[2] not in self.naming:
                 if stop is not None and stop(): raise Superseded
                 names = store.parse_cache.cached_error_text_uses(path, held[2]) if store.parse_cache is not None else None
