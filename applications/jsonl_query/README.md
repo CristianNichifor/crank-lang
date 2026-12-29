@@ -38,10 +38,11 @@ JSON type never matches. Use `--help` for the command syntax.
 ## Page through results
 
 Prefix any query with `--skip N` to discard the first N complete rows
-or `--limit N` to stop after writing N rows. Use either option once or
-combine them in either order. Both take unsigned decimal integers up to
+or `--limit N` to stop after writing N rows. These options and
+`--max-errors N` can appear in any order, each at most once. They take
+unsigned decimal integers up to
 18446744073709551615. Only `--skip` accepts zero. With three or four
-arguments left, either flag stays a literal filter field.
+arguments left, each flag stays a literal filter field.
 
 ```sh
 printf '%s\n' '{"kind":"ok"}' '{"kind":"ok","id":7}' '{"kind":"ok","id":9}' |
@@ -147,9 +148,20 @@ In `--project` mode it uses 64 KiB per requested column plus two bytes,
 enough even if every pointer selects the whole input object. A slow
 consumer can delay the next read.
 
+By default, the query continues after every bad record. Use `--max-errors N`
+to stop after reporting N bad records, even while skipping output rows.
+Each overlong record counts once, after its LF or EOF. The first limit
+reached ends the scan. For example, this command prints `7`, reports line
+2, and exits with status 1 and `lines=2 matched=1 emitted=1 errors=1`.
+
+```sh
+printf '%s\n' '{"kind":"ok","id":7}' 'bad' '{"kind":"ok","id":9}' |
+    outputs/jsonl_query/program --max-errors 1 kind ok id
+```
+
 Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
 a usage or I/O error. Results already written to stdout can be used after a
-record error. The summary is printed at EOF or when the output limit is reached. A failed result or
+record error. The summary is printed at EOF or when either limit is reached. A failed result or
 diagnostic write stops the scan immediately. A failure writing the summary
 also gives status 2. Earlier output may already have reached the consumer.
 
