@@ -288,8 +288,12 @@ class _FragmentRecorder:
                 for name, digest in fragment.dependencies):
             self.staged[key] = fragment
             self.hits += 1
+            # A hit already records its complete type list. Replay first
+            # declarations in order, including types nested spellings add.
+            # Only a miss needs to observe reads of already declared types.
             for ty in fragment.types:
-                self.backend.ctype(ty)
+                if ty not in self._spellings:
+                    self.backend.ctype(ty)
             self._select(fragment.selections)
             return fragment.body
         # The fragment holds every type and selection the body uses, not only
