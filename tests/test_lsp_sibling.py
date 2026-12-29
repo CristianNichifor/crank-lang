@@ -119,6 +119,29 @@ class SiblingTests(unittest.TestCase):
         self.assertIn(str(self.helper), cold.rechecked)
         self.verify(text)
 
+    def test_edit_before_navigation_checks_the_shared_dependency_once(self):
+        self.server = self.open(2, self.worker.read_text())
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        edited = self.server.stores.held[str(self.worker)][0]
+        importer = self.server.stores.held[str(self.main)][0]
+        self.assertIn(str(self.helper), edited.rechecked)
+        self.assertNotIn(str(self.helper), importer.rechecked)
+        self.assertIn(str(self.worker), importer.rechecked)
+        self.assertIsNot(edited.modules[self.helper], importer.modules[self.helper])
+        self.assertIsNone(importer.captured)
+        self.assertFalse(self.server.reference_stores.held)
+        self.verify(text)
+
+    def test_only_one_cold_importer_borrows_without_navigation(self):
+        self.server = self.open(3, self.worker.read_text())
+        self.server.handle({"method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": self.checks.as_uri(), "text": self.checks.read_text()}}})
+        self.change("\n" + self.worker.read_text())
+        stores = [self.server.stores.held[str(path)][0] for path in (self.main, self.checks)]
+        self.assertEqual(sum(str(self.helper) not in store.rechecked for store in stores), 1)
+        self.assertTrue(all(store.captured is None for store in stores))
+
     def test_without_a_closed_importer_the_edited_entry_supplies_dependencies(self):
         self.checks.unlink()
         self.server = self.open(2, self.worker.read_text())

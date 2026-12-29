@@ -66,7 +66,10 @@ class Case:
     store: bool = False
 
 
-def cases():
+CUSTOM = (('csv-semicolon-top-16', ';', 16), ('csv-tab-top-512', '\t', 512))
+
+
+def cases(*, delimiters=False):
     # The two sides of the top-N threshold use a heap and a full sort, respectively.
     data = b''.join(b'"item,%04d",x\r\n' % ((i * 73) % 512) for i in range(4300))
     for top in (16, 512):
@@ -74,6 +77,17 @@ def cases():
         if status or errors:
             raise ValueError('invalid CSV evidence fixture')
         yield Case(f'csv-top-{top}', data, expected, ('--top', str(top)))
+
+    if delimiters:
+        # Keep both separators inside every quoted key. Input translation must
+        # preserve the key exactly and the output must still be comma-separated.
+        for label, separator, top in CUSTOM:
+            record = b'"item,;\t%04d"' + separator.encode() + b'x\r\n'
+            rows = b''.join(record % ((i * 73) % 512) for i in range(4300))
+            status, expected, errors = reference(rows, delimiter=separator, top=top)
+            if status or errors:
+                raise ValueError(f'invalid {label} evidence fixture')
+            yield Case(label, rows, expected, ('--delimiter', separator, '--top', str(top)))
 
     held = {b'k%03d' % i: b'"' + b'x' * (i % 31) + b'"' for i in range(400)}
     # Deleting the final entry preserves the order of the surviving keys.
@@ -125,20 +139,31 @@ def sample(case, program, folder, *, profile):
     return {'instructions': ir, 'sha256': hashlib.sha256(actual).hexdigest()}
 
 
-def measure(tree, folder):
+def base_has_delimiter(program):
+    # Older bases advertise only the comma reader. Probe usage outside the
+    # measurement and never reinterpret a failed sample as a missing feature.
+    usage = subprocess.run([program, '--delimiter'], input=b'', capture_output=True, timeout=30)
+    if usage.returncode != 2 or usage.stdout or not usage.stderr.startswith(b'usage: csv_counts '):
+        raise ValueError('unexpected csv_counts usage response on base')
+    return b'--delimiter' in usage.stderr
+
+
+def measure(tree, folder, *, base=False):
     folder.mkdir()
     service = folder / 'http_service'
     shutil.copytree(tree / 'applications/http_service', service)
     shutil.copytree(tree / 'applications/kv/log', folder / 'kv/log')
     (service / 'main.crk').write_text(DRIVER)
     rows = {}
-    fixtures = list(cases())
+    fixtures = None
     for source, store in ((tree / 'applications/csv_counts/main.crk', False), (service / 'main.crk', True)):
         app = source.parent.name
         for profile in (False, True):
             mode = 'profile' if profile else 'release'
             program = build(tree, source, folder / f'{app}-{mode}', profile)
             sizes = {} if profile else dict(code_metrics(program), executable_bytes=program.stat().st_size)
+            if fixtures is None:  # The release CSV build is first.
+                fixtures = list(cases(delimiters=not base or base_has_delimiter(program)))
             for case in fixtures:
                 if case.store == store:
                     row = rows.setdefault(case.name, {})
@@ -149,19 +174,27 @@ def measure(tree, folder):
 
 def summary(report):
     lines = ['## Borrowed map pairs on native Linux', '',
-             'Both builds matched the CSV or compacted store oracle byte for byte. '
+             'All measured runs matched the CSV or compacted store oracle byte for byte. '
              'HTTP counts include loading and replay. No listener runs.', '',
              'Cachegrind Ir and code size use the release executable. Separate instrumented builds count '
              'Crank allocator requests and logical byte runs at copy_bytes sites. Scalar assignments, '
              'implicit descriptor copies and libc-internal copies are outside that counter.', '',
              '| Workload | Revision | Allocations | Allocated bytes | Copies | Copy bytes | Ir | .text bytes | File bytes |',
              '|---|---|---:|---:|---:|---:|---:|---:|---:|']
-    for name in report['base']['rows']:
+    baseline, candidate = report['base']['rows'], report['candidate']['rows']
+    unpaired = candidate.keys() - baseline.keys()
+    if baseline.keys() - candidate.keys() or (unpaired and unpaired != {name for name, _, _ in CUSTOM}):
+        raise ValueError('incomplete paired results')
+    for name in candidate:
         for arm in ('base', 'candidate'):
+            if arm == 'base' and name not in baseline:
+                continue
             row = report[arm]['rows'][name]
             columns = ('allocations', 'bytes_allocated', 'copy_calls', 'copy_bytes', 'instructions',
                        'text_bytes', 'executable_bytes')
             lines.append(f'| {name} | {arm} | ' + ' | '.join(f'{row[k]:,}' for k in columns) + ' |')
+    if unpaired:
+        lines.extend(['', 'The base CLI predates --delimiter. Custom inputs were checked on the candidate only.'])
     return '\n'.join(lines) + '\n'
 
 
@@ -178,7 +211,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         for arm, tree in (('base', args.base.resolve()), ('candidate', ROOT)):
             sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree, text=True).strip()
-            report[arm] = {'sha': sha, 'rows': measure(tree, Path(work) / arm)}
+            report[arm] = {'sha': sha, 'rows': measure(tree, Path(work) / arm, base=arm == 'base')}
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'measurements.json').write_text(json.dumps(report, indent=2) + '\n')
     (args.output / 'summary.md').write_text(summary(report))

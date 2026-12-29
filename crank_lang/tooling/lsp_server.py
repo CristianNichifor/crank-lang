@@ -1983,7 +1983,8 @@ class Server:
             return (analysis is None or not paths.isdisjoint(analysis.sources)
                     or (good is not None and good is not analysis and not paths.isdisjoint(good.sources)))
         sibling = None
-        if typed and navigation and navigation[1] in changed:
+        navigated = typed and navigation and navigation[1] in changed
+        if navigated:
             from functools import partial
             from crank_lang.tooling.lsp_index import FirstEditStore, SiblingStore
             sibling = next((store for store, _ in self.reference_stores.held.values()
@@ -1998,6 +1999,13 @@ class Server:
                                          first_factory=factory)
             else:
                 targets.update(dict.fromkeys(self.published.pop(entry, ())))
+        # Before the first references request, one cold importer can
+        # still reuse the edited entry's dependencies without collecting spans.
+        if sibling is None and start_store:
+            seed = edited[0] if len(edited) == 1 else None
+            current = self.stores.held.get(navigation[1] if navigated else seed)
+            if current and current[1] == self.stores.refresh:
+                sibling = current[0]
         for entry in self.documents:
             if entry in edited:
                 continue
@@ -2006,13 +2014,14 @@ class Server:
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
                 first_factory = None
-                if typed and navigation and navigation[0] == entry and navigation[1] in changed:
-                    if sibling is None:
-                        # The edited open entry was checked first in this refresh.
-                        current = self.stores.held.get(navigation[1])
-                        if current and current[1] == self.stores.refresh:
-                            sibling = current[0]
+                if navigated and navigation[0] == entry:
                     first_factory = partial(FirstEditStore, sibling=sibling)
+                elif (not navigated and sibling and entry not in self.stores.held
+                      and sibling.entry.parent == Path(entry).parent):
+                    from functools import partial
+                    from crank_lang.tooling.lsp_index import SiblingStore
+                    first_factory = partial(SiblingStore, sibling=sibling)
+                    sibling = None
                 self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
                                          first_factory=first_factory)
         self._publish_targets(targets)

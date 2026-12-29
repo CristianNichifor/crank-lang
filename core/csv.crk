@@ -10,18 +10,26 @@ pub error Error {
     CsvReaderFinished = "CSV reader already finished or failed",
     InvalidCsvColumn = "CSV column numbers start at one",
     TooManyFields = "CSV record width exceeds u64",
+    InvalidCsvDelimiter = "a CSV delimiter cannot be a double quote, CR or LF",
 }
 
 enum Phase { Start, Empty, Plain, Quoted, Closed, CR, Inactive }
 impl Equal for Phase from fields
 
-pub type Reader { private phase: Phase, private used: usize }
+pub type Reader { private phase: Phase, private delimiter: u8, private used: usize }
 
 /// A ready event reports the decoded field size. Last marks a record boundary.
 pub type Event { ready: bool, last: bool, size: usize }
 
 export fn new() -> Reader {
-    return Reader { phase: Phase.Start, used: 0 }
+    return Reader { phase: Phase.Start, delimiter: ',', used: 0 }
+}
+
+/// Read fields separated by one byte outside quotes. Quoting and line
+/// endings keep their usual meaning, so the separator cannot consume them.
+export fn delimited(delimiter: u8) -> Error!Reader {
+    if delimiter == 34 or delimiter == 10 or delimiter == 13 { fail Error.InvalidCsvDelimiter }
+    return Reader { phase: Phase.Start, delimiter, used: 0 }
 }
 
 fn pending() -> Event {
@@ -67,7 +75,7 @@ fn feed_byte(reader: mut Reader, byte: u8, scratch: mut []u8, keep: bool) -> Err
         }
         // A second quote encodes one literal quote inside the field.
     } else {
-        if byte == ',' { return emit(mut reader, Phase.Empty) }
+        if byte == reader.delimiter { return emit(mut reader, Phase.Empty) }
         if byte == 10 { return emit(mut reader, Phase.Start) }
         if byte == 13 {
             reader.phase = Phase.CR
@@ -86,7 +94,7 @@ fn feed_byte(reader: mut Reader, byte: u8, scratch: mut []u8, keep: bool) -> Err
     return pending()
 }
 
-/// Complete a final record without a newline. A trailing comma contributes
+/// Complete a final record without a newline. A trailing delimiter contributes
 /// an empty field. Empty input and a final newline add no extra record.
 export fn finish(reader: mut Reader) -> Error!Event {
     let phase = reader.phase
@@ -106,8 +114,14 @@ pub type ColumnEvent { ready: bool, found: bool, size: usize, fields: u64 }
 
 /// Choose a one-based field to retain. All fields are checked for CSV syntax.
 export fn select_column(column: u32) -> Error!ColumnReader {
+    return try select_delimited_column(column, ',')
+}
+
+/// Retain a one-based field from each record, with the separator used by delimited.
+export fn select_delimited_column(column: u32, delimiter: u8) -> Error!ColumnReader {
     if column == 0 { fail Error.InvalidCsvColumn }
-    return ColumnReader { reader: new(), column: column as u64, field: 1, size: 0 }
+    let reader = try delimited(delimiter)
+    return ColumnReader { reader, column: column as u64, field: 1, size: 0 }
 }
 
 fn column_event(source: mut ColumnReader, event: Event) -> Error!ColumnEvent {
@@ -187,4 +201,32 @@ export fn write_field(output: mut []u8, field: []u8, last: bool) -> Error!usize 
         output[at] = 10
     } else { output[at] = ',' }
     return at + 1
+}
+
+test "custom separators leave literal commas and quoted separators intact" {
+    mut reader = try delimited(';')
+    mut field = [3]u8 { repeat 0 }
+    for byte in view("a,b") { assert(!(try feed(mut reader, byte, mut field)).ready) }
+    let first = try feed(mut reader, ';', mut field)
+    assert(first.ready and !first.last and field[0..first.size] == "a,b")
+    let final = try finish(mut reader)
+    assert(final.ready and final.last and final.size == 0)
+
+    mut selected = try select_delimited_column(2, ';')
+    for byte in view("skipped;\"a;b\"") {
+        let row = try feed_column(mut selected, byte, mut field)
+        assert(!row.ready)
+    }
+    let row = try finish_column(mut selected)
+    assert(row.ready and row.found and row.fields == 2 and field[0..row.size] == "a;b")
+}
+
+test "a custom separator cannot replace a quote or record ending" {
+    for byte in view("\"\r\n") {
+        let reader = delimited(byte) catch |why| {
+            assert(why == Error.InvalidCsvDelimiter)
+            continue
+        }
+        assert(false)
+    }
 }

@@ -22,6 +22,41 @@ class MapPairEvidenceTests(unittest.TestCase):
         self.assertLess(len(compact.expected), len(compact.data))
         self.assertEqual(pairs.oracle._read_fixture(compact.data), pairs.oracle._read_fixture(compact.expected))
 
+    def test_custom_separators_are_preserved_inside_quoted_keys(self):
+        heap, full, semicolon, tab, compact = pairs.cases(delimiters=True)
+        self.assertEqual([heap, full, compact], list(pairs.cases()))
+        for case, sep, default in ((semicolon, ';', heap), (tab, '\t', full)):
+            self.assertEqual(case.args, ('--delimiter', sep, *default.args))
+            quoted = default.data.replace(b'item,', b'item,;\t')
+            self.assertEqual(case.data, quoted.replace(b'",x', b'"' + sep.encode() + b'x'))
+            self.assertEqual(case.expected, default.expected.replace(b'item,', b'item,;\t'))
+
+    def test_only_a_recognized_old_usage_message_skips_the_base_custom_cases(self):
+        with patch.object(pairs.subprocess, 'run') as command:
+            command.return_value = SimpleNamespace(returncode=2, stdout=b'', stderr=b'usage: csv_counts [--top N]\n')
+            self.assertFalse(pairs.base_has_delimiter('csv'))
+            command.return_value.stderr = b'usage: csv_counts [--delimiter CHAR]\n'
+            self.assertTrue(pairs.base_has_delimiter('csv'))
+            command.return_value.stderr = b'internal error'
+            with self.assertRaisesRegex(ValueError, 'unexpected'):
+                pairs.base_has_delimiter('csv')
+
+    def test_older_base_keeps_the_three_comparisons_and_labels_candidate_only_rows(self):
+        row = dict(allocations=1, bytes_allocated=2, copy_calls=3, copy_bytes=4, instructions=5,
+                   text_bytes=6, executable_bytes=7)
+        base = {case.name: row for case in pairs.cases()}
+        new = {case.name: row for case in pairs.cases(delimiters=True)}
+        report = {'base': {'rows': base}, 'candidate': {'rows': new}}
+        text = pairs.summary(report)
+        self.assertEqual(text.count('| base |'), 3)
+        self.assertEqual(text.count('| candidate |'), 5)
+        self.assertIn('candidate only', text)
+        report['base']['rows'] = new.copy()
+        self.assertEqual(pairs.summary(report).count('| base |'), 5)
+        del new['csv-tab-top-512']
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            pairs.summary(report)
+
     def test_profiles_use_separate_build_and_count_logical_runs_once(self):
         with patch.object(pairs.subprocess, 'run') as command:
             for profile in (False, True):

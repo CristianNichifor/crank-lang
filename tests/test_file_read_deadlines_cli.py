@@ -19,6 +19,58 @@ class FileReadDeadlineTests(unittest.TestCase):
         return subprocess.run([sys.executable, ROOT / 'crank', 'build', source, '--target', target,
                                '-o', output, *flags], cwd=output.parent, text=True, capture_output=True, timeout=120)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'native Linux token deadlines on pipe stdin')
+    def test_stdin_token_wait_without_file_grants(self):
+        import fcntl
+        import select
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, out = root / 'main.crk', root / 'out'
+            source.write_bytes(FIXTURE.with_name('stdin-token-deadline.crk').read_bytes())
+            (root / 'crank.toml').write_text('[permissions]\nproject = ["input", "output", "clock", "threads"]\n')
+            built = self.build(source, out, '--native-artifact', 'exe')
+            self.assertEqual(built.returncode, 0, built.stderr)
+            # Retain a duplicate solely to observe status flags on the same
+            # open file description. The child remains the only reader.
+            for blocking in (True, False):
+                with self.subTest(blocking=blocking):
+                    reader, writer = os.pipe()
+                    with os.fdopen(reader, 'rb', buffering=0) as seen, os.fdopen(writer, 'wb', buffering=0) as send:
+                        os.set_blocking(reader, blocking)
+                        flags = fcntl.fcntl(reader, fcntl.F_GETFL)
+                        with subprocess.Popen([out / 'program'], stdin=seen, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, cwd=root) as child:
+                            try:
+                                self.assertTrue(select.select([child.stderr], [], [], 10)[0], 'idle stdin never expired')
+                                self.assertEqual(child.stderr.readline(), b'retry\n')
+                                self.assertEqual(fcntl.fcntl(reader, fcntl.F_GETFL), flags)
+                                send.write(b'x')
+                                send.close()
+                                output, errors = child.communicate(timeout=10)
+                                self.assertEqual((child.returncode, output, errors), (0, b'expired 17\n1 120\n0 120\n', b''))
+                                self.assertEqual(fcntl.fcntl(reader, fcntl.F_GETFL), flags)
+                            finally:
+                                if child.poll() is None: child.kill()
+
+            # A closed writer can produce POLLHUP with or without POLLIN.
+            # Queue the bytes before launching so this path is deterministic.
+            for payload, expected in ((b'', b'0 17\n'), (b'xy', b'1 120\n')):
+                with self.subTest(closed_writer=payload):
+                    reader, writer = os.pipe()
+                    with os.fdopen(reader, 'rb', buffering=0) as seen:
+                        with os.fdopen(writer, 'wb', buffering=0) as send:
+                            send.write(payload)
+                        run = subprocess.run([out / 'program'], stdin=seen, capture_output=True, timeout=10)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
+                        self.assertEqual(seen.read(), payload[1:])
+
+            (root / 'data').write_bytes(b'xy')
+            with (root / 'data').open('rb', buffering=0) as regular:
+                run = subprocess.run([out / 'program'], stdin=regular, capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'1 120\n', b''))
+                self.assertEqual(regular.read(), b'y')
+
     def test_refuse_unsupported_builds(self):
         cases = [('wasm', ()), ('both', ()), ('native', ('--emit', 'c')),
                  ('native', ('--profile', 'freestanding')), ('native', ('--memory-limit', '1MiB')),

@@ -118,7 +118,9 @@ class FilePipelineTests(unittest.TestCase):
                 for millis, data, code, output in (
                         (0, b'x', 2, b''),
                         (60000, b'\xff\x00z', 0, b'equal\n'),
-                        (60000, b'\xff\x00', 1, b'different 2\n')):
+                        (60000, b'\xff\x00', 1, b'different 2\n'),
+                        (60000, b'\xff\x00zextra', 1, b'different 3\n'),
+                        (60000, b'\xffX', 1, b'different 1\n')):
                     with self.subTest(backend=backend, millis=millis, data=data):
                         right.write_bytes(data)
                         run = subprocess.run([*CRANK, 'run', '--backend', backend, app, '--',
@@ -151,6 +153,24 @@ class FilePipelineTests(unittest.TestCase):
                                              capture_output=True, timeout=10)
                         self.assertEqual((run.returncode, run.stdout, run.stderr),
                                          (2, b'', b'deadline exceeded, verified bytes 0\n'))
+                        with self.assertRaises(BlockingIOError):
+                            os.read(peer, 1)
+                # A decisive fragment must not wait for EOF. The next
+                # byte after a longer right prefix stays in the pipe.
+                for left_data, sent, offset, unread in (
+                        (b'xyz', b'x!', 1, b''),
+                        (b'x', b'xyz', 1, b'z'),
+                        (b'', b'yz', 0, b'z'),
+                        (b'x' * BLOCK, b'x!', 1, b'')):
+                    with self.subTest(length=len(left_data), sent=sent):
+                        (folder / 'plain').write_bytes(left_data)
+                        self.assertEqual(os.write(peer, sent), len(sent))
+                        run = subprocess.run([program, '2000', 'plain', 'pipe'], cwd=folder,
+                                             capture_output=True, timeout=10)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (1, f'different {offset}\n'.encode(), b''))
+                        if unread:
+                            self.assertEqual(os.read(peer, 8), unread)
                         with self.assertRaises(BlockingIOError):
                             os.read(peer, 1)
             finally:

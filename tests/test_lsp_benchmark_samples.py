@@ -1,10 +1,29 @@
 """Reporting should preserve the first edit and the order of later samples."""
 import unittest
+from unittest.mock import Mock, call, patch
 
-from tools.bench.benchmark_lsp import timing_summary
+from tools.bench.benchmark_lsp import open_document, time_project_open, timing_summary
 
 
 class EditorSampleTests(unittest.TestCase):
+    def test_entry_and_import_split_a_single_open_interval(self):
+        client = Mock()
+        client.diagnostics_for.return_value = []
+        entry, imported = open_document("file:///main.crk", ""), open_document("file:///lib.crk", "")
+        with patch("tools.bench.benchmark_lsp.time.perf_counter", side_effect=[1, 1.1000004, 1.1250008]):
+            result = time_project_open(client, entry, imported)
+        self.assertEqual(client.mock_calls, [
+            call.notify("textDocument/didOpen", entry), call.diagnostics_for("file:///main.crk"),
+            call.notify("textDocument/didOpen", imported), call.diagnostics_for("file:///lib.crk")])
+        # The total rounds once, independently of the two displayed intervals.
+        self.assertEqual(result, {"open_entry_ms": 100, "open_import_ms": 25, "open_ms": 125.001})
+
+    def test_clean_import_cannot_hide_entry_diagnostics(self):
+        client = Mock()
+        client.diagnostics_for.side_effect = [[{"message": "unexpected"}], []]
+        with self.assertRaisesRegex(AssertionError, "unexpected open diagnostics"):
+            time_project_open(client, open_document("file:///main.crk", ""), open_document("file:///lib.crk", ""))
+
     def test_one_round_has_no_later_samples(self):
         report = timing_summary([0.125])
         self.assertEqual(report["first_ms"], 125.0)

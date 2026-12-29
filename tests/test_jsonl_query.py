@@ -359,6 +359,20 @@ class JsonlQueryTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, b"1\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
 
+    def test_skipped_root_checks_depth_only_after_every_path_resolves(self):
+        deep = b"[" * 63 + b"0" + b"]" * 63
+        missing = b'{"k":"ok","deep":' + deep + b'}'
+        full = b'{"k":"ok","v":' + deep + b'}'
+        last = b'{"k":"ok","v":2}'
+        wire = b"\n".join([missing, full, b'{"k":"ok","v":1}', last])
+        result = self.invoke("--skip", "1", "--project", "/k", "ok", "-", "/k", "", "", "/v", data=wire)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b'["ok",' + last + b',' + last + b',2]\n')
+        self.assertEqual(result.stderr.splitlines(), [
+            b"jsonl_query: line 2: JSON nesting limit exceeded",
+            b"lines=4 matched=3 emitted=1 errors=1",
+        ])
+
     def test_project_root_respects_container_depth_and_recovers(self):
         def row(levels):
             return b'{"k":"ok","v":' + b"[" * (levels - 1) + b"0" + b"]" * (levels - 1) + b"}"

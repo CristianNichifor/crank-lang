@@ -14,8 +14,10 @@ valid edit, an invalid edit and a repair in an imported module.
 
 The project report groups diagnostic latency by edit kind and records the
 samples, median and nearest-rank p95 for each, with the first sample and
-statistics for later samples reported separately. Open and navigation latency
-are reported separately from diagnostics. Definition, references and the
+statistics for later samples reported separately. Each open runs from didOpen
+through diagnostics for that document, first the entry, then its import.
+open_ms covers both intervals. Navigation is timed separately.
+Definition, references and the
 full published diagnostic state must match a fresh whole analysis at every
 step, including after closing an invalid buffer. The navigation requests and
 oracle checks are outside the timed interval. A parity failure exits nonzero.
@@ -255,6 +257,24 @@ def timing_summary(timings, *, series="edits_ms"):
             "later": distribution(timings[1:])}
 
 
+def time_project_open(client, entry, imported):
+    """Split one continuous interval at the first entry diagnostics."""
+    start = time.perf_counter()
+    client.notify("textDocument/didOpen", entry)
+    first = client.diagnostics_for(entry["textDocument"]["uri"])
+    split = time.perf_counter()
+    client.notify("textDocument/didOpen", imported)
+    second = client.diagnostics_for(imported["textDocument"]["uri"])
+    end = time.perf_counter()
+    # Both original documents are clean in the fresh analysis. Catch a
+    # transient error even if opening the import immediately clears it.
+    if first or second:
+        raise AssertionError(f"unexpected open diagnostics: {first!r}, {second!r}")
+    return {"open_entry_ms": round((split - start) * 1000, 3),
+            "open_import_ms": round((end - split) * 1000, 3),
+            "open_ms": round((end - start) * 1000, 3)}
+
+
 def replay_project(workload, edited_name, anchor, samples, timeout):
     from crank_lang.tooling.lsp_server import LineIndex, uri_from_path
 
@@ -299,11 +319,7 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
         if "error" in initialized:
             raise AssertionError(initialized["error"])
         client.notify("initialized", {})
-        start = time.perf_counter()
-        for document in (entry_document, open_document(edited_uri, original)):
-            client.notify("textDocument/didOpen", document)
-            client.diagnostics_for(document["textDocument"]["uri"])
-        open_seconds = time.perf_counter() - start
+        opened = time_project_open(client, entry_document, open_document(edited_uri, original))
         open_navigation_seconds = require_parity(client, navigation, expected["repair"], f"{workload.name} open")
         version = 1
         for sample in range(1, samples + 1):
@@ -334,8 +350,7 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
     if exit_code:
         raise AssertionError(f"{workload.name}: language server exited with {exit_code}")
     return {"edited_file": edited_name, "parity": "passed",
-            "open_ms": round(open_seconds * 1000, 3),
-            "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
+            **opened, "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
             "navigation": {kind: timing_summary(values, series="requests_ms")
                            for kind, values in navigation_timings.items()},

@@ -15,6 +15,7 @@ on:
       - tools/bench/benchmark_lsp.py
       - tools/bench/profile_lsp_navigation.py
       - tests/test_lsp_navigation_profile.py
+      - tests/test_lsp_benchmark_samples.py
       - tools/bench/profile_lsp_reference_memory.py
       - tests/test_lsp_reference_memory.py
       - tests/test_build_watch_benchmark.py
@@ -71,12 +72,13 @@ jobs:
                   row = project[kind]
                   print(f"| {name} | {kind} | {row['median_ms']} | {row['p95_ms']} |")
           print("\n### Cold and later requests (ms)\n")
-          print("| Project | Open | Open navigation | First valid | Later valid median | First valid navigation | Later valid navigation median |")
-          print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+          print("| Project | Entry diagnostics | Import diagnostics | Both opens | Open navigation | First valid | Later valid median | First valid navigation | Later valid navigation median |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
           for name, project in projects.items():
               valid = project["valid"]
               navigation = project["navigation"]["valid"]
-              print(f"| {name} | {project['open_ms']} | {project['open_navigation_ms']} | "
+              print(f"| {name} | {project['open_entry_ms']} | {project['open_import_ms']} | "
+                    f"{project['open_ms']} | {project['open_navigation_ms']} | "
                     f"{valid['first_ms']} | {valid['later']['median_ms']} | "
                     f"{navigation['first_ms']} | {navigation['later']['median_ms']} |")
           PY
@@ -113,10 +115,12 @@ jobs:
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Open through first valid edit in ms (base → candidate)")
           print("Includes diagnostics and navigation on both open and edit. Excludes process startup.")
-          print("| Project | Open | First edit | Combined |")
-          print("| --- | ---: | ---: | ---: |")
+          print("| Project | Entry diagnostics | Import diagnostics | Open with navigation | First edit | Combined |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
           for name, old, new in compare_startup(base, candidate):
-              cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
+              before, after = base["projects"][name], candidate["projects"][name]
+              cells = [f"{before[k]:.2f} → {after[k]:.2f}" for k in ("open_entry_ms", "open_import_ms")]
+              cells.extend(f"{a:.2f} → {b:.2f}" for a, b in zip(old, new))
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
           print("### Editor replay in ms (base → candidate)")

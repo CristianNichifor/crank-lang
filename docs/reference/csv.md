@@ -40,10 +40,19 @@ test "rewrite an unterminated record with canonical CRLF" {
 ```
 
 Outside quotes, LF and CRLF end records. A blank line contains one empty
-field. A trailing comma starts an empty final field. Empty input and a
+field. A trailing delimiter starts an empty final field. Empty input and a
 newline at EOF produce no extra record. A quoted field starts with a
 double quote as its first byte. Inside it, two double quotes decode to one.
 Only a delimiter, record ending or EOF can follow a closing quote.
+
+## Read other delimiters
+
+Use `try csv.delimited(';')` to read semicolon-separated fields, or
+`try csv.select_delimited_column(2, ';')` to keep only the second field.
+Any single byte except a double quote, CR or LF can separate fields.
+The reader compares this byte only outside quotes. A comma in the input
+is ordinary data when the delimiter is different. The writer always
+uses commas, including when rewriting input read with another delimiter.
 
 ## Read one column per record
 
@@ -102,4 +111,5 @@ a larger buffer.
 | `CsvReaderFinished` | Feed or finish after failure or finish |
 | `NoRoomForField` | Encoded field and delimiter do not fit |
 | `InvalidCsvColumn` | Column zero requested |
+| `InvalidCsvDelimiter` | Double quote, CR or LF requested as a delimiter |
 | `TooManyFields` | Record width exceeds `u64` during column selection |
