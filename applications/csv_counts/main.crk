@@ -28,7 +28,7 @@ error Failure {
     Usage = "usage: csv_counts [--delimiter CHAR] [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--delimiter CHAR] [--top N]",
     NoHeader = "record 1: expected a header row",
     MissingHeader = "record 1: selected header missing",
-    DuplicateHeader = "record 1: duplicate selected header",
+    DuplicateHeader = "duplicate selected header",
     HeaderTooWide = "record 1: more than 4294967295 header fields",
     MissingColumn = "selected column missing",
     WrongWidth = "wrong number of CSV fields",
@@ -42,7 +42,7 @@ type Row { start: usize, end: usize, count: u64 }
 // Without --fields the record width can vary. With --fields 0 the first
 // complete record sets it. The merge format always has a key and a count.
 type Width {
-    checked: bool, merge: bool, column: u32, header: []u8,
+    checked: bool, merge: bool, column: u32, duplicate: u32, header: []u8,
     ranked: bool, limit: u32, delimiter: u8,
     expected: u64, record: u64, fields: u64,
 }
@@ -106,7 +106,7 @@ fn options(args: []u8) -> Failure!Width {
         expected = 2
     }
     if delimiter == 0 { delimiter = ',' }
-    return Width { checked, merge, column, header, ranked, limit, delimiter, expected, record: 1, fields: 0 }
+    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0 }
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
@@ -137,17 +137,17 @@ fn accept_column(width: mut Width, counts: mut map.Map(u64), scratch: []u8, even
     width.record += 1
 }
 
-fn header_field(width: mut Width, duplicate: mut bool, field: []u8, last: bool) -> Failure!void {
+fn header_field(width: mut Width, field: []u8, last: bool) -> Failure!void {
     try utf8.validate(field)
     width.fields += 1
     if width.fields > 4294967295 { fail Failure.HeaderTooWide }
     if field == width.header {
-        if width.column != 0 { duplicate = true }
-        else { width.column = width.fields as u32 }
+        if width.column == 0 { width.column = width.fields as u32 }
+        else if width.duplicate == 0 { width.duplicate = width.fields as u32 }
     }
     if last {
         try check_width(mut width)
-        if duplicate { fail Failure.DuplicateHeader }
+        if width.duplicate != 0 { fail Failure.DuplicateHeader }
         if width.column == 0 { fail Failure.MissingHeader }
         width.record += 1
     }
@@ -159,21 +159,20 @@ type Tail { start: usize, end: usize }
 
 fn read_header(input: ref core_host.Stream, width: mut Width, block: mut []u8, field: mut []u8) -> Failure!Tail {
     mut reader = try csv.delimited(width.delimiter)
-    mut duplicate = false
     while true {
         let n = try io.read(input, mut block)
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field)
             if event.ready {
-                try header_field(mut width, mut duplicate, field[0..event.size], event.last)
+                try header_field(mut width, field[0..event.size], event.last)
                 if event.last { return Tail { start: i + 1, end: n } }
             }
         }
     }
     let final = try csv.finish(mut reader)
     if !final.ready { fail Failure.NoHeader }
-    try header_field(mut width, mut duplicate, field[0..final.size], true)
+    try header_field(mut width, field[0..final.size], true)
     return Tail { start: 0, end: 0 }
 }
 
@@ -343,6 +342,9 @@ fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!
         Failure.MissingColumn {
             try format.write(mut out, "record {} field {}: selected column missing", width.record, width.column)
         }
+        Failure.DuplicateHeader {
+            try format.write(mut out, "record 1 field {}: duplicate selected header (first at field {})", width.duplicate, width.column)
+        }
         Failure.InvalidCount {
             try format.write(mut out, "record {} field 2: expected a positive u64 count", width.record)
         }
@@ -482,12 +484,11 @@ test "a missing column cannot become an empty key" {
 
 test "header lookup uses exact decoded names and learns the first width" {
     mut width = try options("--fields\x000\x00--header\x00a,b\x00")
-    mut duplicate = false
     mut reader = csv.new()
     mut scratch = [4]u8 { repeat 0 }
     for byte in view("A,\"a,b\",A\r\n") {
         let event = try csv.feed(mut reader, byte, mut scratch)
-        if event.ready { try header_field(mut width, mut duplicate, scratch[0..event.size], event.last) }
+        if event.ready { try header_field(mut width, scratch[0..event.size], event.last) }
     }
     assert_equal(width.column, 2)
     assert_equal(width.record, 2)
@@ -496,11 +497,14 @@ test "header lookup uses exact decoded names and learns the first width" {
 
 test "a repeated selected header is ambiguous" {
     mut width = try options("--header\x00city\x00")
-    mut duplicate = false
-    try header_field(mut width, mut duplicate, "city", false)
-    try header_field(mut width, mut duplicate, "city", false)
-    header_field(mut width, mut duplicate, "id", true) catch |why| {
+    try header_field(mut width, "id", false)
+    try header_field(mut width, "city", false)
+    try header_field(mut width, "other", false)
+    try header_field(mut width, "city", false)
+    header_field(mut width, "city", true) catch |why| {
         assert_equal(error_name(why), "Failure.DuplicateHeader")
+        assert_equal(width.column, 2)
+        assert_equal(width.duplicate, 4)
         return
     }
     assert(false)
@@ -508,8 +512,7 @@ test "a repeated selected header is ambiguous" {
 
 test "header width is checked before name resolution" {
     mut width = try options("--header\x00city\x00--fields\x002\x00")
-    mut duplicate = false
-    header_field(mut width, mut duplicate, "City", true) catch |why| {
+    header_field(mut width, "City", true) catch |why| {
         assert_equal(error_name(why), "Failure.WrongWidth")
         return
     }

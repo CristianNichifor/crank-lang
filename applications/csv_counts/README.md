@@ -82,7 +82,8 @@ Supply a nonempty UTF-8 name of at most 256 bytes. Matching compares
 decoded bytes exactly, including case and spaces. Every heading must be
 valid UTF-8 and fit in 256 bytes. The selected name must appear exactly
 once. Other names may repeat. The decoder checks the complete header
-before reporting a missing or duplicate name.
+before reporting a missing or duplicate name. For a duplicate it reports the
+field number of the first repetition and where the name first appeared.
 
 `--header` and `--column` are mutually exclusive. Either can appear
 before or after `--fields`. The width check includes the header, so
@@ -160,8 +161,8 @@ Width tracking requires no per-record allocation. By default each decoded field
 can occupy up to 256 bytes. With `--header` or an explicit `--column`, even
 `--column 1`, only the selected field in each data row has this size limit.
 Other data fields stream through the decoder without being stored.
-Header matching reuses the same field buffer and retains only a column number
-and a duplicate flag. The map holds up to 1,024 distinct keys and a
+Header matching reuses the same field buffer and retains only the first two
+matching column numbers. The map holds up to 1,024 distinct keys and a
 64-bit unsigned count per key. A repeat at
 capacity still increments its count. The sort copies at most 256 KiB of key
 bytes and one offset pair and count per distinct key.
