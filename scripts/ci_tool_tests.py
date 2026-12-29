@@ -81,6 +81,8 @@ TESTS = (
     'test_sqlite_store.SqliteStoreTests.test_busy_writer_and_busy_commit_leave_no_changes',
     'test_sqlite_store.SqliteStoreTests.test_failed_native_calls_release_allocations',
     'test_sqlite_store.SqliteStoreTests.test_native_sanitizers_on_binary_batch_and_rollback',
+    'test_doc_site_index.DocSiteIndexTests.test_refresh_uses_named_columns_after_an_external_table_rebuild',
+    'test_doc_site_index.DocSiteIndexTests.test_matching_header_cannot_hide_an_incompatible_pages_table',
     'test_doc_site_index.DocSiteIndexTests.test_refresh_matches_rebuild_after_edits_moves_and_deletions',
     'test_doc_site_index.DocSiteIndexTests.test_list_folder_returns_only_descendants_in_path_order_from_the_snapshot',
     'test_doc_site_index.DocSiteIndexTests.test_list_rejects_malformed_folders_and_extra_arguments',
