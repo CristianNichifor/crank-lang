@@ -312,6 +312,26 @@ fn main() -> Error!void {
         self.assertIn("after the block ends", diagnostic.hint)
         self.assertEqual(self.run_main(source.replace("print(record.n)", "print(count)")), (["2"], 0))
 
+    def test_redirected_slice_marks_live_storage_after_alias_block(self):
+        source = """fn fill(chunk: mut []u8, record: mut Row) {
+    if true {
+        let cells = mut record.cells
+        chunk = cells[0..1]
+    }
+    print(record.n)
+    chunk[0] = 3
+}
+fn main() {}
+"""
+        with self.assertRaises(Fault) as caught:
+            self.compile(source)
+        diagnostic = caught.exception.diagnostic
+        self.assertEqual(diagnostic.code, "E172")
+        self.assertIn("redirected slice", diagnostic.hint)
+        self.assertEqual([(t.text, t.line - TYPES.count("\n")) for _, t in diagnostic.notes],
+                         [("record", 1), ("chunk", 1), ("chunk", 7)])
+        self.compile(source.replace("    print(record.n)\n    chunk[0] = 3", "    chunk[0] = 3\n    print(record.n)"))
+
     def test_redirected_slice_iteration_names_the_element_and_marks_the_loop(self):
         source = """fn visit(data: mut [2]u8, chunk: mut []u8) {
     chunk = data
