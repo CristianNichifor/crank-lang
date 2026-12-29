@@ -85,3 +85,8 @@ offline builds. Repeating the add restores a missing cache from the
 registry and checks it against the lock. A modified cache stops updates.
 Use one project writer at a time. Consumer permissions and unsafe policy
 remain in force. See [local dependency checks](local-dependencies.md).
+
+If the compiler pin changed while a cache was missing, restore the exact
+locked snapshot first. This leaves the manifest and lock untouched.
+After restoring all missing snapshots, run `crank lock --check`, review
+the changes and run `crank lock` before updating dependencies.

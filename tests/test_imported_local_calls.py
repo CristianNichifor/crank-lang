@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Binding, Checker, Fault, Node, Token, Ty, function_type
 from crank_lang.frontend.modules import compile_path
 from crank_lang.incremental.module_faults import FaultStore
 from crank_lang.incremental.module_store import WholeProgram
@@ -56,6 +56,43 @@ fn run(executor: task.Executor, act: fn(i64) -> i64) -> Error!void {
 }
 pub fn total(executor: task.Executor) { run(executor, work) catch |e| print(error_message(e)) }
 '''
+
+
+class CallScopeTests(unittest.TestCase):
+    def test_checking_a_call_probes_each_scope_at_most_once(self):
+        token = Token("id", "system_allocator", 0, 16, 1, 1)
+        checker = Checker(Node("program", token))
+        checker.trait_dispatch = {}
+        probes = []
+
+        class Scope(dict):
+            def get(self, name, default=None):
+                probes.append(name)
+                return super().get(name, default)
+
+            def __contains__(self, name):
+                probes.append(name)
+                return super().__contains__(name)
+
+        outer, inner = Scope(), Scope()
+        checker.scopes = [outer, inner]
+
+        def call(**attrs):
+            probes.clear()
+            head = Node("name", token, token.text, attrs=attrs)
+            return checker.call(Node("call", token, children=[head]))
+
+        self.assertEqual(call(), Ty("SystemAllocator"))
+        self.assertEqual(probes, [token.text, token.text])
+        outer[token.text] = Binding(function_type((), Ty("i32")), False)
+        inner[token.text] = Binding(function_type((), Ty("bool")), False)
+        self.assertEqual(call(), Ty("bool"))
+        self.assertEqual(probes, [token.text])
+        self.assertEqual(call(names_top_level=True), Ty("SystemAllocator"))
+        self.assertEqual(probes, [])
+        inner.clear()
+        self.assertEqual(call(), Ty("i32"))
+        self.assertEqual(probes, [token.text, token.text])
 
 
 class ImportedLocalCalls(unittest.TestCase):

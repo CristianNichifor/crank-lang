@@ -162,6 +162,22 @@ class GitPreviewTests(unittest.TestCase):
         self.assertEqual((self.app / ".crank-registry/prices/prices.crk").read_bytes(), SOURCE)
         self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), (config, lock))
 
+    def test_compiler_change_does_not_block_repair_of_multiple_missing_caches(self):
+        store = self.lose_two_caches()
+        lock = self.lock.read_bytes()
+        with patch("crank_lang.frontend.lockfile.compiler_identity", return_value="new compiler"):
+            plan = self.preview()
+            self.assertEqual([item["name"] for item in plan["pending_caches"]], ["prices"])
+            self.assertIn("crank lock --check", plan["diagnostics"][0])
+            self.install()
+            self.assertEqual(self.lock.read_bytes(), lock)
+            with redirect_stdout(io.StringIO()) as out:
+                registry.add_registry("prices", store, "1.0.0")
+            self.assertIn("crank lock --check", out.getvalue())
+            self.assertEqual(self.lock.read_bytes(), lock)
+            self.assertEqual(lock_command(self.app, check=True, out=lambda line: None), 1)
+        self.assertEqual(lock_command(self.app, check=True, out=lambda line: None), 0)
+
     def test_preview_lists_remaining_caches_on_restore_reuse_and_completion(self):
         with redirect_stdout(io.StringIO()):
             git_collection.add_git("taxes", REMOTE, NEXT)

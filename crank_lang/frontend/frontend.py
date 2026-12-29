@@ -6223,7 +6223,7 @@ class Checker(ViewTypes):
             size = size.substitute(mapping, self.current.token)
             if not size.terms: size = size.constant if ty.name == "@simd.Vector" else affine.concrete(size,self.current.token,affine.MAX_ARRAY)
         elem = self.substitute(ty.elem, mapping) if ty.elem else None
-        args = tuple(self.substitute(arg, mapping) for arg in ty.args)
+        args = tuple(self.substitute(arg, mapping) for arg in ty.args) if ty.args else ()
         # A type the mapping leaves as it was is that type: nothing new to build.
         if not args or type(size) not in (int, type(None)):
             result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
@@ -6482,8 +6482,14 @@ class Checker(ViewTypes):
             checked = closures.specialise_call(self, n, self.fallible_expected(expected, success, template.attrs["return"]))
             if checked is not None: return checked
             callee = n.children[0]
-        if callee.kind == "name" and "names_top_level" not in callee.attrs and any(callee.value in scope for scope in self.scopes):
-            binding = self.lookup(callee.value, callee)
+        # Resolve the original name once, innermost scope first. A member
+        # rewritten to a trait dispatcher below is never a local call.
+        binding = None
+        if callee.kind == "name" and "names_top_level" not in callee.attrs:
+            for scope in reversed(self.scopes):
+                binding = scope.get(callee.value)
+                if binding is not None: break
+        if binding is not None:
             owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty
             if owned.name == "fn" and owned.size == "own":
                 from crank_lang.frontend import closures_escaping
@@ -6492,19 +6498,14 @@ class Checker(ViewTypes):
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
-        if self.trait_dispatch and callee.kind == "member":
-            from crank_lang.frontend.traits import resolve_call
-            resolve_call(self, n)
-        if callee.kind == "name" and "names_top_level" not in callee.attrs and any(callee.value in scope for scope in self.scopes):
-            binding = self.lookup(callee.value, callee)
-            if is_function_type(binding.ty):
-                callee.attrs["resolved"] = binding.ty
-                return self.indirect_call(n, binding.ty)
             if binding.ty.name == "ref" and binding.ty.elem is not None and is_function_type(binding.ty.elem):
                 self.fail("E101", f"{callee.value} is a reference to a function value, and only the value can be called", n,
                           "Bind the value, as in let f = handlers[0]; a function returns it as fn(...), not as ref fn(...).")
             # In an imported module a local may have the name of a function of the entry, which that module cannot see.
             if callee.value in self.functions: self.fail("E101", f"Unknown function {callee.value}", n)
+        if self.trait_dispatch and callee.kind == "member":
+            from crank_lang.frontend.traits import resolve_call
+            resolve_call(self, n)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         if name == "error_message" or name == "error_name":

@@ -44,6 +44,17 @@ class StreamingCountTests(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
             self.assertNotIn("search: ", run.stderr)
 
+    def test_display_limit_discards_the_tail_but_still_checks_for_nul(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "long").write_bytes(b"miss\nfirst hit\n" + b"x" * 300000)
+            (root / "early").write_bytes(b"hit\0" + b"x" * 300000)
+            (root / "binary").write_bytes(b"hit\n" + b"x" * 300000 + b"\0")
+            run = crank("run", "--steps", "2000000", "--memory-limit", "256KiB",
+                        APPLICATION / "main.crk", "--", "-m", "1", "hit", cwd=root)
+            self.assertEqual((run.returncode, run.stdout), (0, "long:2:7: first hit\n"), run.stderr)
+            self.assertNotIn("search: ", run.stderr)
+
     def test_count_uses_bounded_storage_even_for_a_long_matching_line(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -163,6 +174,18 @@ class SearchTests(unittest.TestCase):
             self.assert_answer(root, ["-c", "-m", "1", "needle"], 0, "exact:1\nlong:1\nsplit:1\n", "", interpreted=False)
             self.assert_answer(root, ["-c", "-m", "0", "needle"], 1, "", "", interpreted=False)
 
+    def check_display_across_blocks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            # The first match crosses a read and the second ends at EOF
+            # exactly on a block boundary, without a final newline.
+            prefix = "é".encode() + b"x" * 65532
+            (root / "split").write_bytes(prefix + b"needle\r\n" + b"y" * 65524 + b"needle")
+            (root / "binary").write_bytes(b"needle\nneedle\n" + b"x" * 131072 + b"\0")
+            expected = (f"split:1:65534: {prefix.decode()}needle\r\n"
+                        f"split:2:65525: {'y' * 65524}needle\n")
+            self.assert_answer(root, ["-m", "2", "needle"], 0, expected, "", interpreted=False)
+
     def test_max_count_resets_per_file_and_checks_the_binary_tail(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -182,6 +205,7 @@ class SearchTests(unittest.TestCase):
         self.check_quiet_status_and_filters()
         self.check_list_handles_split_match_and_later_binary_chunk()
         self.check_count_across_blocks()
+        self.check_display_across_blocks()
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX permission checks")
     def test_a_tree_with_unreadable_and_odd_files(self):

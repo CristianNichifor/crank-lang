@@ -94,7 +94,7 @@ class _Edit:
                 "after": lockfile.bytes_digest(self.after)}
 
 
-def _prepare_add(name, path, update, origin, *, stage=None):
+def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
     """Validate a candidate once, before choosing whether to publish it."""
     entry = Path.cwd() / "main.crk"
     project, lock, config = lockfile.lock_place(entry)
@@ -199,19 +199,27 @@ def _prepare_add(name, path, update, origin, *, stage=None):
         entry_line = "" if name in roots_before else f'write {name} = "{lockfile.relative_root(root, project) or root.as_posix()}" in [collections], then '
         raise ValueError(f"{name} links C code into the program: {'; '.join(read_inputs(root).texts())}. After reviewing it, "
                          f"{entry_line}{acceptance(package, name, config)}, and run crank lock")
+    diagnostics = []
     if previous is not None and lockfile._parse_lock(lock, previous.decode("utf-8"))[0] != lockfile.compiler_identity():
-        raise ValueError("compiler pin changed, review and run crank lock first")
+        # A compiler refresh needs all roots present. Permit only a verified
+        # missing snapshot to be restored without publishing any edits.
+        if not (restoring and replay and lockfile.snapshot_revision(name, old[name])):
+            raise ValueError("compiler pin changed, review and run crank lock first")
+        diagnostics.append("Compiler pin changed. After restoring all caches, run crank lock --check "
+                           "and review the changes before running crank lock.")
     # The inventory used for checking may omit pending roots. A replay
     # never publishes that inventory or normalizes the lock's original bytes.
     proposed = previous if replay else text.encode("utf-8")
-    return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name], pending
+    return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name], pending, diagnostics
 
 
-def add_command(name, path, *, update=False, origin=None):
-    manifest, lock, _, pin, _ = _prepare_add(name, path, update, origin)
+def add_command(name, path, *, update=False, origin=None, restoring=False):
+    manifest, lock, _, pin, _, diagnostics = _prepare_add(name, path, update, origin, restoring=restoring)
     if manifest.changed or lock.changed:
         _publish(manifest.path, manifest.before, manifest.after, lock.path, lock.before, lock.after)
     print(f"{name} {pin['tree']}")
+    for message in diagnostics:
+        print(message)
     return 0
 
 
@@ -219,7 +227,7 @@ def _preview(name, path, update, *, diff=False):
     return _preview_report(*_prepare_add(name, path, update, None), diff=diff)
 
 
-def _preview_report(manifest, lock, old, pin, pending, *, diff=False):
+def _preview_report(manifest, lock, old, pin, pending, diagnostics, *, diff=False):
     changes = []
     for field, kind in (("files", "source"), ("inputs", "c_input")):
         before, after = old[field] if old else {}, pin[field]
@@ -229,6 +237,8 @@ def _preview_report(manifest, lock, old, pin, pending, *, diff=False):
     report = {"status": "changed" if manifest.changed or lock.changed else "current",
               "manifest": manifest.report(), "lock": lock.report(), "changes": changes,
               "previous_tree": old["tree"] if old else None, "tree": pin["tree"]}
+    if diagnostics:
+        report["diagnostics"] = diagnostics
     if pin["origin"] and pin["origin"].startswith(("git+", "registry+")):
         report["pending_caches"] = [dict(name=name, kind=kind, revision=value)
                                     for name, (kind, value) in sorted(pending.items())]
@@ -273,6 +283,8 @@ def preview_command(args):
             for item in result["pending_caches"]:
                 command = lockfile.restore_command(**item)
                 print(lockfile.plain(f"  Still missing {item['name']}. Restore with {command}"))
+        for message in result["diagnostics"]:
+            print(message)
         for key in ("manifest", "lock"):
             item = result[key]
             if item["changed"]:
@@ -354,7 +366,7 @@ def preview_snapshot(name, kind, origin, update, snapshot, *, diff=False):
             snapshot(repo, stage)
             if action == "restore":
                 _check_cache(stage, pin)
-            plan = _prepare_add(name, str(root), update, origin, stage=stage)
+            plan = _prepare_add(name, str(root), update, origin, stage=stage, restoring=action == "restore")
     report = _preview_report(*plan, diff=diff)
     report.update(cache=action, origin=origin, previous_origin=pin["origin"] if pin else None)
     if action != "reuse":
@@ -402,7 +414,7 @@ def install_snapshot(name, kind, origin, update, snapshot):
         try:
             stage.rename(root)
             try:
-                return add_command(name, str(root), update=update, origin=origin)
+                return add_command(name, str(root), update=update, origin=origin, restoring=action == "restore")
             except BaseException:
                 root.rename(stage)
                 raise

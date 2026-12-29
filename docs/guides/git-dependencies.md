@@ -26,6 +26,11 @@ fetch. To adopt a different commit, supply its ID and append `--update`.
 Changed cache files stop the update. Keep local edits elsewhere and
 restore the reviewed snapshot before proceeding.
 
+If the compiler pin changed while a cache was missing, restore the exact
+locked snapshot first. This leaves the manifest and lock untouched.
+After restoring all missing snapshots, run `crank lock --check`, review
+the changes and run `crank lock` before updating dependencies.
+
 ## Preview a pinned commit
 
 Run the preview from the consumer directory. Add `--update` when switching

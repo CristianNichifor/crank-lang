@@ -376,6 +376,46 @@ class LoopFrame:
         return self.targets[kind]
 
 
+class _Reachability:
+    """Keep only callee and literal type names across C emission requests.
+
+    HostUses supplies the edges on a miss. Its full answers include source
+    nodes, which cannot be shared with another request. A new root set always
+    traverses the graph again, even if every function was unchanged.
+    """
+    def __init__(self, graph, contents, question):
+        self.graph, self.ir = graph, graph.ir
+        self.contents, self.question = contents, question
+        self.rows = {}
+
+    def targets(self, name):
+        if name in self.rows: return self.rows[name]
+        functions = self.ir.functions
+        fn = functions[name]
+        row = self.contents.kept(self.question, fn, functions)
+        if row is None:
+            targets = tuple(edge.target for edge in self.graph.direct(name)[1])
+            row = targets, tuple(self.graph.made.get(name, ()))
+            self.contents.keep(self.question, fn, row, functions)
+        elif row[1]:
+            self.graph.made[name] = set(row[1])
+        self.rows[name] = row[0]
+        return row[0]
+
+    def reachable(self, roots):
+        pending = [name for name in dict.fromkeys(roots) if name in self.ir.functions]
+        seen = set(pending)
+        while pending:
+            for target in self.targets(pending.pop()):
+                if target not in seen:
+                    seen.add(target)
+                    pending.append(target)
+        return seen
+
+    def made_in(self, functions):
+        return self.graph.made_in(functions)
+
+
 class _Survey:
     """What one walk of each function tells the setup, and the table scan after emission.
 
@@ -638,11 +678,12 @@ class CBackend(NativeBoundsFacts):
         self._survey = _Survey(self._contents)
         self.arena_enabled = self._survey.uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
-            used = self._survey.without_unused_arena(self.ir, graph=self.host_uses())
+            used = self._survey.without_unused_arena(self.ir, graph=self.host_uses(setup=True))
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
             if self.ir is self.program:
-                self.ir = without_unused_library(self.ir, graph=self._host_uses)
+                graph = self.host_uses(setup=True) if self._contents is not None else self._host_uses
+                self.ir = without_unused_library(self.ir, graph=graph)
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
@@ -715,12 +756,18 @@ class CBackend(NativeBoundsFacts):
         self.function_symbols = symbols
         self.typed_void_results, self.typed_word_results = void_results, word_results
 
-    def host_uses(self):
+    def host_uses(self, *, setup=False):
         # Both arena and library pruning can inspect the same program. Keep
         # their graph for directory detection if pruning left the IR intact.
         if self._host_uses is None or self._host_uses.ir is not self.ir:
             from crank_lang.semantics.host_uses import HostUses
-            self._host_uses = HostUses(self.ir)
+            graph = HostUses(self.ir)
+            # Imports and custom cleanup edges also depend on other declarations.
+            # Before and after pruning, key by each graph's own function names.
+            if self._contents is not None and graph.drops.plans is None and not self.ir.imported:
+                question = "program edges" if setup else "emitted edges"
+                graph = _Reachability(graph, self._contents, question)
+            self._host_uses = graph
         return self._host_uses
 
     def fail(self, n, detail):

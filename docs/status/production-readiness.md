@@ -8,8 +8,9 @@ covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371),
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
-[#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451) and
-[#452–453](#ci-coverage-for-452-and-453) for later changes.
+[#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
+[#452–453](#ci-coverage-for-452-and-453) and [evidence through #458](#evidence-through-458)
+for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -38,6 +39,46 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #458
+
+Each result applies to its linked revision and workload. The full qualification
+above remains specific to #290.
+
+- **Borrowing.** [Shared fields in generic records](../reference/stored-views.md#reference-fields)
+  let a [map iterator](../reference/map.md#iteration) lend a key and value together
+  (#442). The [#456 ordered map fixture](../../tests/pass/map-ordered.crk) returns
+  a pair or key through an immutable local iterator and mutates the map after
+  the last use of the loan.
+- **Linux connections.** The [first](https://github.com/CristianNichifor/crank-lang/actions/runs/52383985519)
+  and [second](https://github.com/CristianNichifor/crank-lang/actions/runs/52384705068)
+  loopback trials checked one million replies before and after a 60-second idle hold.
+  The [turnover run](https://github.com/CristianNichifor/crank-lang/actions/runs/52397469571)
+  replaced 10,000 clients three times and checked every reply after each refill.
+  These echo trials leave sustained HTTP throughput and fairness at that scale open.
+- **Compiler.** In [#457](https://github.com/CristianNichifor/crank-lang/actions/runs/52473448963),
+  paired KV store edits through hosted C went from 142 to 138 ms. A separate
+  sustained run measured a median of 221.6 ms across 18 edits and reversals,
+  above the 200 ms target. Cold time fell 3.4% on KV but rose 5.4% on
+  `edit-reuse`, above the 1% overhead target.
+- **KV startup.** [#458](https://github.com/CristianNichifor/crank-lang/actions/runs/52476915267)
+  sized the [scan window](../../applications/kv/README.md) from the open log.
+  Small native KV ran faster in all 20 pairs on one x64 host. Process medians
+  fell from 1.956 to 1.395 ms. Three separate pairs showed median minor faults
+  falling from 449 to 163 and peak RSS from 3,196 to 2,160 KiB. Medium and large
+  timing ratios were 0.992 (0.990–1.000) and 0.985 (0.913–1.015).
+
+In the [#457 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52473448962),
+each fresh session opened the entry and an import, made a semantic edit, then
+requested a definition followed by references. Answers matched fresh analysis.
+Each cell shows one base and one candidate observation in milliseconds.
+Opening took longer on all three projects.
+
+| Project | Open | First definition | First references |
+| --- | ---: | ---: | ---: |
+| Formatter | 1,506 → 1,662 | 260 → 143 | 718 → 284 |
+| Build tool | 1,258 → 1,348 | 214 → 212 | 577 → 405 |
+| KV | 678 → 707 | 114 → 84 | 426 → 341 |
 
 ## CI coverage for #452 and #453
 

@@ -404,15 +404,42 @@ class TrialTests(unittest.TestCase):
                 trials.trial('split-once', engine, cases, {arm: Path(arm) for arm in trials.ARMS}, {},
                              [case.name for case in focused])
                 self.assertCountEqual([c.args[2].name for c in timed.call_args_list],
-                                      [*programs.SIZES, 'first-byte', 'last-byte', 'miss-8', 'miss-7-9'])
+                                      [*programs.SIZES, 'first-byte', 'last-byte', 'miss-8', 'miss-7-9',
+                                       'miss-33', 'miss-135'])
 
     def test_split_misses_straddle_one_word_without_checksum_work(self):
-        _, _, exact, mixed = trials.focused_cases('split-once', repeats=3)
+        _, _, exact, mixed, *_ = trials.focused_cases('split-once', repeats=3)
         for case, widths in [(exact, [8, 8]), (mixed, [7, 9])]:
             self.assertEqual(len(case.data), 3 * 18 - 1)
             self.assertEqual(list(map(len, case.data.split(b'\n'))), widths * 3)
             self.assertEqual(case.data.replace(b'\n', b''), b'x' * 48)
             self.assertEqual(case.stdout, b'0 6 0 0 0 0\n')
+
+    def test_split_iteration_and_checksum_controls_preserve_input_size(self):
+        cases = {case.name: case for case in trials.focused_cases('split-once', repeats=3)}
+        short, long = cases['miss-33'], cases['miss-135']
+        self.assertEqual(short.data, cases['last-byte'].data.replace(b'=', b'x'))
+        group = b'x'.join(short.data.split(b'\n')[:4])
+        self.assertEqual(long.data, b'\n'.join([group] * 3))
+        self.assertEqual(len(long.data), len(short.data))
+        for case, width, count in [(short, 33, 12), (long, 135, 3)]:
+            self.assertEqual(list(map(len, case.data.split(b'\n'))), [width] * count)
+            self.assertEqual(case.stdout, b'0 %d 0 0 0 0\n' % count)
+
+    def test_split_deltas_use_each_revision_and_skip_incomplete_inputs(self):
+        def cell(before, after):
+            return {'samples_ms': {'base': [before], 'candidate': [after]}, 'metric': 'guest_ms',
+                    'median_ratio': 1, 'interval95': (1, 1), 'candidate_faster_rounds': 0, 'ratios': [1]}
+        sizes = {'first-byte': cell(3, 5), 'last-byte': cell(7, 4), 'miss-33': cell(2, 3),
+                 'miss-135': cell(1, 1)}
+        engine = {**cell(1, 1), 'other_sizes': sizes}
+        report = {'host': {'git_head': 'new'}, 'base_sha': 'old', 'complete': True,
+                  'workloads': {'split-once': {'engines': {'direct-wasm': engine}}}}
+        summary = trials.summary(report)
+        self.assertIn('| direct-wasm | base | +4.000 | +5.000 | +1.000 |', summary)
+        self.assertIn('| direct-wasm | candidate | -1.000 | +1.000 | +2.000 |', summary)
+        del sizes['miss-135']
+        self.assertNotIn('Split-once at equal input size', trials.summary(report))
 
     def test_scan_modules_are_distinct_for_both_engines_and_revisions(self):
         with tempfile.TemporaryDirectory() as work:

@@ -416,7 +416,11 @@ It queues 256 reads of a 64,002-byte JSON value and a final PUT of
 a unique marker. Once the first reply starts, the client leaves the
 socket unread. Another connection must observe a 404 for the marker
 both before and after the four-second traffic window. Every active peer
-must still make progress in every interval. The driver drains and
+must still make progress in every interval. Between the two 404 checks,
+a second active peer creates a distinct item before the timed reads and
+the first peer verifies its value after them. The write acknowledgement
+time in `active_put_us` and cross-peer check in `active_visible_before_drain`
+stay separate from the timed read samples. The driver drains and
 checks all 256 replies, checks the PUT acknowledgement, and reads back
 the marker from the other connection. The same shutdown check follows.
 
@@ -442,9 +446,9 @@ the window. The interval starts at `offset_us` from the window start and
 lasts `us` microseconds. The summaries identify the peer and window for
 the longest gap by depth. This includes client scheduling and pacing.
 
-After shutdown a fresh process
-must read every original value, the large value, every queued marker
-and the final PUT. Check for 15 reopened items with one window or 22
+After shutdown a fresh process must read every original value, the
+large value, each active write, every queued marker and the final PUT.
+Check for 16 reopened items with one window or 30
 with eight windows, and verify that every expected window passed.
 The marker tests observable ordering. It cannot identify which kernel
 buffer filled or establish a production capacity limit.

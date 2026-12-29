@@ -122,7 +122,7 @@ fn open_file(root: ref core_host.DirectoryAccess, file: []u8) -> fs.Error!core_h
 type Totals { lines: u64, unread: u64 }
 
 // A zero limit still checks readability, but never needs text for display.
-fn stream_only(wanted: options.Options) -> bool {
+fn without_lines(wanted: options.Options) -> bool {
     return wanted.count or wanted.files_only or wanted.quiet or wanted.max_count == 0
 }
 
@@ -131,9 +131,11 @@ fn stream_only(wanted: options.Options) -> bool {
 fn window(wanted: options.Options) -> mem.Error!Buffer(u8) {
     mut space = system_allocator()
     mut size: usize = 0
-    if stream_only(wanted) {
+    if without_lines(wanted) {
         size = HELD_BYTES
         if wanted.max_count > 0 and wanted.text.len > size / 2 { size = 2 * wanted.text.len }
+    } else if wanted.max_count < int.max_value(u64) {
+        size = HELD_BYTES
     }
     return buffer.fill(mut space, size, 0 as u8)
 }
@@ -182,6 +184,50 @@ fn count_matches(input: mut core_host.FileAccess, wanted: options.Options, block
     }
 }
 
+// Keep only the selected lines and the unfinished line while checking
+// the whole file. A late NUL or read failure must suppress every row.
+type Row { number: u64, column: u64, end: usize }
+type Matches { text: Buffer(u8), rows: Buffer(Row) }
+
+fn collect(input: mut core_host.FileAccess, wanted: options.Options, block: mut []u8) -> fs.Error!Matches {
+    mut space = system_allocator()
+    mut text = buffer.reserve(u8, mut space, 0) catch fail fs.Error.ReadTooLarge
+    mut rows = buffer.reserve(Row, mut space, 0) catch fail fs.Error.ReadTooLarge
+    mut number: u64 = 1
+    mut start: usize = 0
+    while true {
+        let used = try fs.read_up_to(mut input, mut block)
+        if option.is_some(bytes.index_of(block[0..used], 0)) {
+            // Keep reporting later read errors as the whole-file path does.
+            if used == block.len {
+                while try fs.read(mut input, mut block) != 0 {}
+            }
+            buffer.truncate(mut rows, 0)
+            break
+        }
+        mut from: usize = 0
+        while rows.len as u64 < wanted.max_count and (from < used or text.len > start) {
+            let end = option.unwrap_or(bytes.index_of_from(block[0..used], '\n', from), used)
+            buffer.append(mut text, block[from..end]) catch fail fs.Error.ReadTooLarge
+            // A full final block needs one more read to establish EOF.
+            if end == used and used == block.len { break }
+            match find.find(text, wanted.text, start) {
+                option.Option.Some(at) {
+                    let column = find.count_characters(text[start..at]) + 1
+                    buffer.push(mut rows, Row { number, column, end: text.len }) catch fail fs.Error.ReadTooLarge
+                    start = text.len
+                }
+                option.Option.None { buffer.truncate(mut text, start) }
+            }
+            if end == used { break }
+            number += 1
+            from = end + 1
+        }
+        if used < block.len { break }
+    }
+    return Matches { text: move text, rows: move rows }
+}
+
 fn unread(host: ref core_host.Host, output: mut Output, folder: []u8, file: []u8, why: str) -> Failure!Totals {
     try say_unread(host, mut output, folder, file, why)
     return Totals { lines: 0, unread: 1 }
@@ -189,7 +235,7 @@ fn unread(host: ref core_host.Host, output: mut Output, folder: []u8, file: []u8
 
 fn search_open(host: ref core_host.Host, output: mut Output, wanted: options.Options, folder: []u8, file: []u8,
     input: mut core_host.FileAccess, block: mut []u8) -> Failure!Totals {
-    if stream_only(wanted) {
+    if without_lines(wanted) {
         let lines = count_matches(mut input, wanted, mut block) catch |why| {
             return unread(host, mut output, folder, file, error_message(why))
         }
@@ -203,6 +249,18 @@ fn search_open(host: ref core_host.Host, output: mut Output, wanted: options.Opt
         try add(mut output, "\n")
         if output.held.len >= HELD_BYTES { try flush(host, mut output) }
         return Totals { lines, unread: 0 }
+    }
+    if wanted.max_count < int.max_value(u64) {
+        let found = collect(mut input, wanted, mut block) catch |why| {
+            return unread(host, mut output, folder, file, error_message(why))
+        }
+        mut start: usize = 0
+        for row in found.rows {
+            try say_line(host, mut output, folder, file, row.number, row.column, found.text[start..row.end])
+            if output.held.len >= HELD_BYTES { try flush(host, mut output) }
+            start = row.end
+        }
+        return Totals { lines: found.rows.len as u64, unread: 0 }
     }
     mut space = system_allocator()
     let text = fs.read_all(mut input, mut space) catch |why| {
