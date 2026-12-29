@@ -2,8 +2,10 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Fault, compile_source
+from crank_lang.frontend.generic_data import GenericData
 from crank_lang.frontend.modules import ParseCache, compile_path
 from crank_lang.ir.ir import lower
 
@@ -98,6 +100,19 @@ fn main() {}
                 else:
                     self.assertEqual(issues, [])
                     self.assertEqual(checker.data.instances, {})
+
+    def test_changing_argument_cycles_fail_before_field_expansion(self):
+        head = """trait Allowed {}
+impl Allowed for bool {}
+type Nest(comptime T: Type) { value: T }
+type Wrap(comptime K: Type, comptime T: Type) where K: Allowed { key: ref K, child: """
+        for tail in ("Wrap(bool, Nest(T)) }",
+                     "Relay(T) }\ntype Relay(comptime T: Type) { wrap: Wrap(bool, Nest(T)) }"):
+            with self.subTest(tail=tail), patch.object(
+                    GenericData, "applied_fields", side_effect=AssertionError("expanded a cyclic declaration")):
+                issue, = compile_source(head + tail + "\nfn main() {}")[3]
+                self.assertEqual((issue.code, issue.token.line), ("E121", 4))
+                self.assertIn("Wrap", issue.message)
 
     def test_editing_imported_bound_matches_fresh_check(self):
         with tempfile.TemporaryDirectory() as folder:
