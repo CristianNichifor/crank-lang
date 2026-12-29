@@ -118,6 +118,34 @@ class InitialStoreTests(unittest.TestCase):
                 self.assertEqual(bool(expected), valid)
                 self.assertEqual(self.query(self.server, method), expected)
 
+    def test_navigation_then_private_edit_rechecks_pinned_bytes_before_reuse(self):
+        library = self.main.parent / "lib"
+        library.mkdir()
+        helper = library / "helper.crk"
+        original = b"pub fn amount() -> i32 { return 7 }\n"
+        helper.write_bytes(original)
+        self.worker.write_text('import "ext:helper"\npub fn value() -> i32 { return helper.amount() }\n')
+        self.config.write_text('[collections]\next = "lib"\n')
+        self.assertEqual(lock_command(self.main.parent, out=lambda _: None), 0)
+        warm, ordinary = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        for server in (warm, ordinary):
+            self.open(server, self.main)
+            self.open(server, self.worker)
+            self.assertTrue(self.query(server, "references"))
+        self.assertFalse(warm.reference_stores.held)
+        self.assertIn(str(self.main), warm.stores.held)
+        # Disk text is still identical after universal newline decoding.
+        for data, valid in ((original.replace(b"\n", b"\r\n"), False), (original, True)):
+            helper.write_bytes(data)
+            text = self.worker.read_text().replace("amount()", "amount() + 1") if not valid else self.worker.read_text()
+            for server in (warm, ordinary):
+                server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": text}]}})
+            self.assertEqual(warm.published, ordinary.published)
+            self.assertEqual(any(group for files in warm.published.values() for group in files.values()), not valid)
+            for method in ("definition", "references"):
+                self.assertEqual(self.query(warm, method), self.query(ordinary, method))
+
     def test_malformed_dependency_fallback_reuses_untouched_parses(self):
         from crank_lang.frontend import modules
         from crank_lang.incremental import module_store

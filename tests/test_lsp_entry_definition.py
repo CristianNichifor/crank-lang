@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.tooling.lsp_index import IndexStore
-from crank_lang.tooling.lsp_server import Server
+from crank_lang.tooling.lsp_server import Inbox, Server, _idle
 from crank_lang.tooling.lsp_store import Superseded
 
 
@@ -79,6 +79,40 @@ class EntryDefinitionTests(unittest.TestCase):
             self.assertEqual(checked.count(self.main), 1)
             self.assertIn(self.worker, checked)
             self.assertFalse(self.store.captured)
+
+    def test_immediate_definition_after_private_edit_precedes_idle_indexing(self):
+        # The client waits for diagnostics before asking about the caller.
+        # Deliver its request at the idle boundary without timing a thread.
+        self.change(self.worker.read_text().replace("7", "8"))
+        self.assertIsNone(self.store.opening)
+        request = {"method": "textDocument/definition", "params": {
+            "textDocument": {"uri": self.main.as_uri()}, "position": {"line": 2, "character": 24}}}
+        inbox = Inbox()
+        checked, original = [], IndexStore._recheck
+
+        def record(index, store, path, *args):
+            checked.append((store.entry, path))
+            return original(index, store, path, *args)
+
+        def arrival(seconds):
+            inbox.put(request)
+            return False
+
+        with patch.object(IndexStore, "_recheck", record):
+            with patch.object(inbox, "quiet", arrival):
+                _idle(self.warm, inbox)
+            self.assertEqual(checked, [])
+            self.assertTrue(inbox.messages)
+            expected = self.fresh.handle(request)
+            self.assertTrue(expected)
+            self.assertEqual(self.warm.handle(inbox.take()), expected)
+            self.assertEqual(checked, [(self.main, self.main)])
+            # When the client rests, finish the rest of the graph once.
+            with patch.object(inbox, "quiet", return_value=True):
+                _idle(self.warm, inbox)
+            self.assertIn((self.main, self.worker), checked)
+            self.query("references")
+            self.assertEqual(checked.count((self.main, self.main)), 1)
 
     def test_move_replaces_capture_and_a_fault_never_uses_it(self):
         self.query()

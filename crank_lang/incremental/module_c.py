@@ -32,7 +32,7 @@ import zlib
 from sys import getsizeof
 from itertools import count
 
-from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.backend import CBackend, _BodySearch
 from crank_lang.backends.c.emission_fragments import CEmission, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
 from crank_lang.incremental import program_join
 from crank_lang.support.compiler_profile import active
@@ -333,7 +333,7 @@ class _Recorder(_FragmentRecorder):
             text = unpacked(found.text)
             self.texts[self._hit_key] = text
             self.reused.add(self._hit_key)
-            return found if text is found.text else type(found)(text, found.helpers, found.uses_process, found.uses_network)
+            return found if text is found.text else type(found)(text, found.helpers, found.uses_process, found.uses_network, found.markers)
         name = function.value
         if self.environment is None: reason = "a mode that keeps no text"
         elif self._changed_dependency is not None:
@@ -353,6 +353,7 @@ class _Recorder(_FragmentRecorder):
 
     def capture(self, body):
         pending = self._pending
+        recorded = None
         super().capture(body)
         reason, self.reason = self.reason, None
         if pending is not None and pending[0] not in self.staged:
@@ -363,9 +364,12 @@ class _Recorder(_FragmentRecorder):
             self.texts[pending[0]] = body.text
             kept = tuple(shared.setdefault(pair, pair) for pair in fragment.dependencies
                          if "dependencies" not in FORGET and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
-            self.staged[pending[0]] = type(fragment)(fragment.body, kept, () if "types" in FORGET else fragment.types,
+            recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network,
+                                  _BodySearch.matches(body.text))
+            self.staged[pending[0]] = type(fragment)(recorded, kept, () if "types" in FORGET else fragment.types,
                                                      () if "selections" in FORGET else fragment.selections)
         if reason: REASONS[reason] += 1
+        return recorded  # this request can use the matches too
 
 
 class NotChecked(Exception):
@@ -451,7 +455,7 @@ class Emission:
                 if size <= remaining:
                     remaining -= size
                 else:
-                    body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network)
+                    body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network, body.markers)
                     fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
             kept.fragments[key] = fragment
             names = found.get(texts[key])

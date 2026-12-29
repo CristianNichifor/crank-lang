@@ -64,3 +64,72 @@ class ColdChecks(unittest.TestCase):
         after = {"projects": {"formatter": {"cold_profile": profile}}}
         with self.assertRaisesRegex(ValueError, "matching edit kinds"):
             list(cold.comparison(before, after))
+
+
+class StdioTrace(unittest.TestCase):
+    def test_wait_intersects_idle_collection_and_counts_repeated_checks(self):
+        events = [
+            ("edit", "handle", None, 0, 3),
+            ("idle", "_idle", None, 3, 11),
+            ("idle", "finish_analyses", None, 3, 6),
+            ("idle", "_recheck", "main.crk", 3, 5),
+            ("idle", "collect", None, 6, 11),
+            ("definition", "handle", None, 12, 16),
+            ("definition", "_recheck", "main.crk", 12, 14),
+            ("definition", "_recheck", "main.crk", 14, 15),
+        ]
+        rows = [(phase, kind, path, start * 10**6, stop * 10**6)
+                for phase, kind, path, start, stop in events]
+        report = cold.stdio_report(rows, 7 * 10**6, 17 * 10**6)
+        self.assertEqual(report["definition_ms"], 10)
+        self.assertEqual(report["outside_handlers_and_idle_ms"], 2)
+        idle = report["inclusive"]["idle"]
+        self.assertEqual(idle["collect"], {"calls": 1, "ms": 5, "during_request_ms": 4})
+        self.assertEqual(idle["finish_analyses"]["during_request_ms"], 0)
+        self.assertEqual(report["inclusive"]["definition"]["_recheck"]["by_module"], {"main.crk": 2})
+        with self.assertRaisesRegex(AssertionError, "one edit"):
+            cold.stdio_report(rows[1:], 0, 100)
+
+    def test_only_the_semantic_interval_is_traced_and_hooks_are_restored(self):
+        from crank_lang.tooling import lsp_server
+        from crank_lang.tooling.lsp_index import IndexStore
+
+        root = Path("formatter")
+        def handle(server, message):
+            IndexStore._recheck(None, None, root / "main.crk", [], None)
+            return "answer"
+
+        with (patch.object(lsp_server.Server, "handle", handle),
+              patch.object(IndexStore, "_recheck", return_value=None),
+              patch.object(lsp_server, "_idle", lambda *_: lsp_server.gc.collect()),
+              patch.object(lsp_server.gc, "collect", return_value=0)):
+            with cold.trace_stdio(root) as events:
+                for method in ("textDocument/didOpen", "textDocument/didChange", *cold.NAVIGATION):
+                    self.assertEqual(lsp_server.Server.handle(None, {"method": method}), "answer")
+                    lsp_server._idle(None, None)
+            self.assertIs(lsp_server.Server.handle, handle)
+        self.assertEqual([row[:3] for row in events], [
+            ("edit", "_recheck", "main.crk"), ("edit", "handle", None),
+            ("idle", "collect", None), ("idle", "_idle", None),
+            ("definition", "_recheck", "main.crk"), ("definition", "handle", None)])
+
+    def test_only_definition_opens_the_client_window(self):
+        import json
+        from tools.bench import benchmark_lsp
+
+        def start(client, *, command, timeout):
+            self.assertEqual(command[1:4], ["-m", "tools.bench.profile_lsp_cold", "formatter"])
+            Path(command[-1]).write_text(json.dumps([
+                ["edit", "handle", None, 0, 10], ["definition", "handle", None, 22, 38]]))
+
+        def replay(*args, client_factory):
+            client = client_factory(timeout=30)
+            for method in ("initialize", *cold.NAVIGATION, "shutdown"):
+                self.assertEqual(client.request(method, {}), "reply")
+
+        with (patch.object(benchmark_lsp.Client, "__init__", start),
+              patch.object(benchmark_lsp.Client, "request", return_value="reply"),
+              patch.object(benchmark_lsp, "edit_before_navigation", replay),
+              patch.object(cold, "perf_counter_ns", side_effect=[20, 40])):
+            report = cold.profile_stdio(Path("formatter"), {}, {}, {}, "edit", {}, (), 30)
+        self.assertEqual(report["definition_ms"], 20 / 1e6)

@@ -77,8 +77,8 @@ def remember_diagnostics(message, published):
 
 class Client:
     """Minimal scripted JSON-RPC client over the server's stdio."""
-    def __init__(self, cwd=ROOT, timeout=30):
-        self.process = subprocess.Popen([sys.executable, str(ROOT / "crank"), "lsp"], cwd=cwd,
+    def __init__(self, cwd=ROOT, timeout=30, *, command=None):
+        self.process = subprocess.Popen(command or [sys.executable, str(ROOT / "crank"), "lsp"], cwd=cwd,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.next_id = 0
         self.timeout = timeout
@@ -310,9 +310,9 @@ def time_change(client, uri, version, text):
     return time.perf_counter() - start
 
 
-def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout):
+def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout, *, client_factory=None):
     """Use a fresh server once, with no request to warm the importer after opening."""
-    client = Client(timeout=timeout)
+    client = (client_factory or Client)(timeout=timeout)
     try:
         opened = start_project(client, initialize, entry, imported)
         uri = imported["textDocument"]["uri"]
@@ -423,13 +423,17 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
             workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout)
     if profile_cold:
         from tools.bench.profile_lsp_cold import profile
-        # Spend the one instrumented replay on the literal when requested.
+        # Profile the literal when requested, keeping both traces out of timing samples.
         # semantic_edit already checked its fresh answers against the original.
         text = semantic_source(workload.name, original) if semantic else moved
         answers = expected["repair" if semantic else "valid"]
         extra["cold_profile"] = profile(workload, initialize, entry_document, imported, text,
                                         navigation, answers)
         extra["cold_profile"]["edit_kind"] = "literal" if semantic else "comment"
+        if semantic:
+            from tools.bench.profile_lsp_cold import profile_stdio
+            extra["cold_profile"]["stdio"] = profile_stdio(
+                workload, initialize, entry_document, imported, text, navigation, answers, timeout)
     return {"edited_file": edited_name, "parity": "passed", "before_navigation": cold, **extra,
             **opened, "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
@@ -525,7 +529,7 @@ def main():
     parser.add_argument("--semantic-edit", action="store_true",
                         help="also measure one literal edit before navigation per project with --projects")
     parser.add_argument("--profile-formatter", action="store_true",
-                        help="profile one cold formatter edit (literal with --semantic-edit, otherwise comment)")
+                        help="profile a cold formatter edit (also trace stdio with --semantic-edit)")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per response for --projects")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()

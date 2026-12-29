@@ -203,6 +203,51 @@ fn main() { }
                                 f'    try task_scope tasks = task.scope(ex, task.Policy.join_all) {{ {body} }}\n}}\n', encoding='utf-8')
                 checked(path)
 
+    def test_pairs_lend_the_map_through_a_local_iterator(self):
+        types = """import "core:map"
+fn first(counts: ref map.Map(u64)) -> map.Error!map.Pair(u64) {
+    let rows = map.pairs(counts)
+    for row in rows { return row }
+    fail map.Error.KeyNotFound
+}
+fn first_key(counts: ref map.Map(u64)) -> []u8 {
+    let rows = map.pairs(counts)
+    for row in rows { return row.key }
+    return ""
+}
+"""
+        start = """    mut heap = system_allocator()
+    mut counts = try map.new(u64, mut heap, 1)
+    try map.set(mut counts, "a", 1)
+"""
+        main = 'fn main() -> map.Error!void {\n' + start
+        path = self.root / 'main.crk'
+        path.write_text(types + main + """
+    let pair = try first(counts)
+    assert(pair.key == first_key(counts) and pair.value == 1)
+    try map.set(mut counts, "a", 2)
+}
+""", encoding='utf-8')
+        run = self.crank('run', '--backend', 'interpreter', path)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.refused('E713', 'fn escape() -> map.Error!map.Pair(u64) {\n' + start +
+                     '    return try first(counts)\n}\nfn main() {}\n', types)
+        for code, fetch, use in [('E715', 'try first(counts)', 'held.value'), ('E172', 'first_key(counts)', 'held')]:
+            self.refused(code, main + f'    let held = {fetch}\n' +
+                         '    try map.set(mut counts, "a", 2)\n    print(' + use + ')\n}\n', types)
+
+    def test_record_with_inline_storage_still_lends_itself(self):
+        self.refused('E713', """
+type Mixed { n: u64, source: ref u64 }
+type Number { value: ref u64 }
+fn field(row: ref Mixed) -> Number { return Number { value: ref row.n } }
+fn escape(n: ref u64) -> Number {
+    let row = Mixed { n: 1, source: ref n }
+    return field(row)
+}
+fn main() {}
+""", '')
+
     def test_only_an_argument_that_can_carry_a_reference_lends(self):
         types = TYPES + """type Size { n: u64, on: bool }
 fn pick(a: ref Options, b: ref Options, first: bool) -> Pick { if first { return Pick { item: ref a } } return Pick { item: ref b } }

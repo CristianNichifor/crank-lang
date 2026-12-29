@@ -52,7 +52,7 @@ from crank_lang.backends.shared.build_files import TOOLS, release_source_name, u
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, c_error_data, checked_forms, compiler_process, runtime_files
 from crank_lang.backends.c.range_sums import range_sums
-from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
+from crank_lang.backends.c.os_host import OS_HOST_C, OS_HOST_SYMBOLS
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
@@ -468,6 +468,13 @@ class _Survey:
         self.add(ir.functions)
         return without_unused_random(ir) if any(self.functions[name][4] for name in ir.functions) else ir
 
+    def arena_candidates(self, functions):
+        """Owned functions whose region or authority use still needs checking."""
+        for name, function in functions.items():
+            row = self.functions.get(name)
+            # Later passes can replace functions or introduce new ones.
+            if row is None or row[0] is not function or row[1]: yield function
+
     def with_tables(self, functions):
         """The functions that may read a static table, in their order."""
         for function in functions:
@@ -639,7 +646,14 @@ class CBackend(NativeBoundsFacts):
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
+        before_destruction = self.ir.functions
         self.ir, self.destruction = with_destruction_functions(self.ir)
+        if not self.arena_enabled and self.ir.functions is not before_destruction:
+            # The negative covered only the functions present before this pass.
+            # Check new definitions and replacements without revisiting survivors.
+            changed = {name: fn for name, fn in self.ir.functions.items() if before_destruction.get(name) is not fn}
+            if changed:
+                self.arena_enabled = backend_arena.uses_arena(replace(self.ir, functions=changed))
         if self._host_uses is not None and self._host_uses.ir is not self.ir:
             self._host_uses = None
         if _producer_owned and not self.arena_enabled:
@@ -647,7 +661,8 @@ class CBackend(NativeBoundsFacts):
             # authority/fixed-region call the narrower walks would recognize.
             self.authority_enabled = self.region_enabled = False
         else:
-            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir, self._contents)
+            candidates = self._survey.arena_candidates(self.ir.functions) if _producer_owned else None
+            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir, self._contents, functions=candidates)
         self.region_only = profile == "freestanding" and self.region_enabled
         self.external_functions = {fn.value for fn in self.ir.tests}
         # Internal functions a caller-supplied native entry references; they
@@ -4783,6 +4798,7 @@ class CBackend(NativeBoundsFacts):
         if self.watch_stack is None: self.watch_stack = watches_stack(self, profile=self.profile)
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
+        search = _BodySearch(bodies)
         native_modules = {}
         self.debug_functions = {}
         self.debug_texts = {}  # function -> its body, and the same with names for a debugger
@@ -4917,7 +4933,7 @@ class CBackend(NativeBoundsFacts):
                     self.lines.insert(-1, "    __builtin_unreachable();")
                 body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
-                    self._function_emission_reuse.capture(
+                    cached = self._function_emission_reuse.capture(
                         fn, signature, body, self.helpers, uses_process=self._body_uses_process,
                         uses_network=self._body_uses_network,
                         disabled=(self.region_enabled or self.arena_enabled
@@ -4931,7 +4947,7 @@ class CBackend(NativeBoundsFacts):
             if self.audit_ir:
                 from crank_lang.tooling.bounds_report import verify_emitted_checks
                 verify_emitted_checks(fn, body, self.index_sites, self.kept_checks[first_check:])
-            bodies.append(body)
+            search.append(body, cached)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
         changing = {fn.value for parts in native_modules.values() for fn, body, _ in parts
@@ -4970,17 +4986,17 @@ class CBackend(NativeBoundsFacts):
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             startup = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
-            if any(LISTEN_CALL in body for body in bodies):
+            if search.has(LISTEN_CALL):
                 # Before anything else: the grant leaves the environment (c_listener_runtime.h).
-                hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp);\n#endif\n" if uses_os_host(bodies) else ""
+                hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp);\n#endif\n" if search.os_host() else ""
                 startup = "\n#ifdef UNI_LISTEN_START\n" + hide + "    uni_listen_start();\n#endif\n" + startup
-            if any(SERVE_CALL in body for body in bodies):
+            if search.has(SERVE_CALL):
                 startup = "\n#ifdef UNI_SERVE_START\n    uni_serve_start();\n#endif\n" + startup
             if self.profile == "hosted":
                 # Register once in main, even when the workload allocates nothing.
                 startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
                 startup += "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
-            if uses_os_host(bodies):
+            if search.os_host():
                 bodies.append("#ifndef __wasm__\n#if defined(_WIN32) && defined(_MSC_VER)\n"
                               "int wmain(int argc, unsigned short **argv, unsigned short **envp) {\n"
                               "    uni_os_envp = envp;\n#else\nint main(int argc, char **argv) {\n#endif\n"
@@ -5113,9 +5129,9 @@ void crank_run_guarded(void (*test)(void)) {
                             else "c_network_grants.h")
             if getattr(self, "wasi_socket", False) != "grants":
                 header += "\n" + self.listener_runtime(self.runtime_text(grant_header), bodies, has_grant_group or has_fibers)
-            elif any(LISTEN_CALL in body for body in bodies):
+            elif search.has(LISTEN_CALL):
                 header += "\n" + LISTEN_ABSENT
-            if getattr(self, "wasi_socket", False) == "grants" and any(SERVE_CALL in body for body in bodies): header += "\n" + SERVE_ABSENT
+            if getattr(self, "wasi_socket", False) == "grants" and search.has(SERVE_CALL): header += "\n" + SERVE_ABSENT
             # -std=c11 hides unsetenv unless this precedes the first include.
             if getattr(self, "listens", False): header = "#define _DEFAULT_SOURCE 1\n" + header
             # Expose accept4 on Linux and kevent64 on Darwin before libc headers.
@@ -5143,8 +5159,8 @@ void crank_run_guarded(void (*test)(void)) {
             header += "\n" + self.runtime_text("c_files_runtime.h")
         # Token-aware stdin can be the only input. It needs poll and pread
         # declarations on Linux, without the file runtime or any file grant.
-        timed_file = getattr(self, "uses_files", False) and any("uni_file_read_cancel(" in body for body in bodies)
-        timed_stdin = any("uni_stdin_read_cancel(" in body for body in bodies)
+        timed_file = getattr(self, "uses_files", False) and search.has("uni_file_read_cancel(")
+        timed_stdin = search.has("uni_stdin_read_cancel(")
         if timed_file or timed_stdin:
             if not getattr(self, "uses_files", False):
                 header = "#if defined(__linux__) && !defined(__wasm__)\n#define _DEFAULT_SOURCE 1\n#endif\n" + header
@@ -5218,7 +5234,7 @@ void crank_run_guarded(void (*test)(void)) {
             windows_directories += "\n" + self.runtime_text("c_dir_windows.h")
             header += "\n" + directories.replace('#include "c_dir_windows.h"', windows_directories)
         # Inspect emitted bodies so cached function emission retains the dependency.
-        self.uses_random = any("uni_random_fill(" in body for body in bodies)
+        self.uses_random = search.has("uni_random_fill(")
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
@@ -5235,9 +5251,9 @@ void crank_run_guarded(void (*test)(void)) {
             # A program that stops children need not start any: it may only hold an empty process.Children.
             if any(f"uni_process_{part}(" in body for body in bodies for part in ("start", "stop", "wait_any")):
                 header += self.runtime_text("c_process_children.h") + "\n"
-        if any("uni_enlarge(" in body for body in bodies):
+        if search.has("uni_enlarge("):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
-        if uses_os_host(bodies):
+        if search.os_host():
             header += OS_HOST_C
         structs = ""
         if self.c_records:
@@ -5262,11 +5278,11 @@ void crank_run_guarded(void (*test)(void)) {
         declared = "\n".join([*(v[1] for v in self.types.values()), *tables.values()]) + "\n"
         access_helpers = self.access_helpers() + "\n"
         helpers = access_helpers+self.helper_source()+"\n"
-        emitted = [declared, helpers, *signatures, *bodies]
+        emitted = [declared, helpers, *signatures]
         self.small_integers = frozenset(name for name, c_name in _SMALL_INTEGERS.items()
-                                        if any(c_name in text for text in emitted))
+                                        if any(c_name in text for text in emitted) or search.has(c_name))
         support=small_integer_typedefs(self.small_integers)+declared+self.layout_assertions()+"\n"+helpers
-        prints_floats = "uni_float(" in support or any("uni_float(" in body for body in bodies)
+        prints_floats = "uni_float(" in support or search.has("uni_float(")
         # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
         # multiply, which on wasm32 calls __multi3.
         if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
@@ -5445,6 +5461,49 @@ static __attribute__((unused)) int uni_net_serve_read(int operation, const uni_u
 static __attribute__((unused)) int uni_net_serve_write(const uni_u64 *table, uni_u64 words, uni_u64 name, const uni_u8 *from, uni_u64 len) {
     (void)table; (void)words; (void)name; (void)from; (void)len; return -5; }
 """
+
+
+class _BodySearch:
+    """Substring queries over the current bodies, including wrappers appended after the functions.
+
+    A module fragment records only the matches, usually an empty tuple. Its
+    facts apply to the exact body before atomic lowering. Other emitters and
+    queries outside this list always have the ordinary text search available.
+    """
+    markers = (LISTEN_CALL, SERVE_CALL, *OS_HOST_SYMBOLS, "uni_file_read_cancel(",
+               "uni_stdin_read_cancel(", "uni_random_fill(", "uni_enlarge(",
+               "uni_float(", *_SMALL_INTEGERS.values())
+
+    @classmethod
+    def matches(cls, text):
+        return tuple(marker for marker in cls.markers if marker in text)
+
+    def __init__(self, bodies):
+        self.bodies = bodies
+        self.present = set()
+        # Ordinary, legacy and parallel emission have no marker index.
+        # Share their body list until the first indexed function arrives.
+        self.unchecked = bodies
+        self.functions = 0
+
+    def append(self, text, cached):
+        if cached is not None and text is cached.text and getattr(cached, "markers", None) is not None:
+            if self.unchecked is self.bodies:
+                self.unchecked = self.bodies.copy()
+            self.present.update(cached.markers)
+        elif self.unchecked is not self.bodies:
+            self.unchecked.append(text)
+        self.bodies.append(text)
+        self.functions += 1
+
+    def has(self, marker):
+        if self.unchecked is self.bodies or marker not in self.markers:
+            return any(marker in text for text in self.bodies)
+        return (marker in self.present or any(marker in text for text in self.unchecked)
+                or any(marker in text for text in self.bodies[self.functions:]))
+
+    def os_host(self):
+        return any(self.has(symbol) for symbol in OS_HOST_SYMBOLS)
 
 
 def stack_watch_source():

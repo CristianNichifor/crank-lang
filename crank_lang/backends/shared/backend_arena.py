@@ -269,13 +269,15 @@ def uses_allocator_authority(ir):
     return _region_and_authority(ir.functions.values(), True, False)[1]
 
 
-def uses_regions_and_authority(ir, contents=None):
+def uses_regions_and_authority(ir, contents=None, *, functions=None):
     """(uses_fixed_regions(ir), uses_allocator_authority(ir)).
 
-    contents is emitted_c._FunctionContents of a session, which may know the answer of a function already."""
-    if contents is None: return _region_and_authority(ir.functions.values(), False, False)
+    contents is emitted_c._FunctionContents of a session, which may know the answer of a function already.
+    The C setup survey may exclude functions already known to use neither feature."""
+    if functions is None: functions = ir.functions.values()
+    if contents is None: return _region_and_authority(functions, False, False)
     region = authority = False
-    for function in ir.functions.values():
+    for function in functions:
         found = contents.kept("regions", function)
         if found is None:
             found = _region_and_authority((function,), False, False)

@@ -11,6 +11,7 @@ class _Body:
     helpers: frozenset
     uses_process: bool = False
     uses_network: bool = False
+    markers: tuple | None = None  # exact substring matches, when recorded by module_c
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,7 +393,7 @@ class _EmissionTransaction:
 
     def capture(self, function, signature, body, helpers, *, disabled=False, uses_process=False, uses_network=False):
         if self.fragments is not None:
-            self.fragments.capture(_Body(body, frozenset(helpers), uses_process, uses_network))
+            return self.fragments.capture(_Body(body, frozenset(helpers), uses_process, uses_network))
 
 
 @dataclass(frozen=True, slots=True)

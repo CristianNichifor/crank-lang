@@ -989,6 +989,17 @@ class Origins:
         # A reference returned through a ref or mut parameter can point at a
         # scalar field of a view record, whose read alone names only its views.
         parameter = function.attrs["params"][index]
+        # An immutable local made entirely of shared references (e.g. map.Pairs)
+        # has no inline storage that a returned record can borrow. Its fields
+        # lend their referents, already in actual_origins. A bare ref result
+        # could still name the local itself, so keep that case conservative.
+        if owner in self.view_records and parameter.attrs.get("readonly"):
+            local = self.info[owner]
+            ty = parameter.attrs["type"]
+            if (local["kind"] == "local" and not local["mutable"] and local["type"] == ty
+                    and self.view_record(ty) and self.view_record(function.attrs["return"])
+                    and all(f.attrs["type"].name == "ref" for f in self.ir.records[ty.name].children)):
+                return False
         # So can a reference field of a returned record.
         if (owner in self.view_records and self.points_into(function.attrs["return"])
                 and (parameter.attrs.get("readonly") or parameter.attrs["mutable"])):
