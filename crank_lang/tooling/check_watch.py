@@ -142,6 +142,7 @@ class Watch:
         for _ in range(SETTLES):
             if not last: break
             self.sleep(SETTLE)
+            if self.closed(): raise Closed
             now = self.files.changed(read)
             quiet = quiet + 1 if now == last else 0
             last = now
@@ -172,9 +173,11 @@ class Watch:
     def round(self, number, changed):
         with session_request():
             for _ in range(RETRIES):
+                if self.closed(): raise Closed
                 _as_a_new_process()
                 self.files.forget(changed)
                 with self.files: answer = self.check(self.stored)
+                if self.closed(): raise Closed
                 moved = self.changed_during_round()
                 if not moved: break
                 # Files changed under the check, so it may have seen half of an edit.
