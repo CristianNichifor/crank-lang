@@ -72,6 +72,22 @@ class ImportedReferenceFields(TestCase):
         self.entry.write_text(MAIN)
         self.verify()
 
+    def test_bad_slice_argument_points_to_the_imported_reference_field(self):
+        self.verify()
+        self.consumer.write_text(CONSUMER.replace("Pick(Buffer(u8))", "Pick([]u8)"))
+        self.rejected("E172")
+        diagnostic, = self.store.check().diagnostics
+        self.assertEqual(Path(diagnostic.token.file), self.consumer)
+        self.assertIn("value cannot borrow a slice", diagnostic.message)
+        self.assertIn("already borrows", diagnostic.hint)
+        (_, field), = diagnostic.notes
+        self.assertEqual((Path(field.file), field.line, field.text), (self.provider, 1, "value"))
+        self.provider.write_text("\n" + DECLARATION)
+        self.rejected("E172")
+        self.assertEqual(self.store.check().diagnostics[0].notes[0][1].line, 2)
+        self.consumer.write_text(CONSUMER)
+        self.verify()
+
     def test_shared_field_edit_invalidates_both_specializations(self):
         self.verify()
         self.provider.write_text(DECLARATION.replace('value: ref item', 'value: item'))
