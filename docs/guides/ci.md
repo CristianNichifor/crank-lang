@@ -263,6 +263,11 @@ python3 scripts/ci_host_evidence.py --linux "$linux_run" --macos "$macos_run" \
   --windows "$windows_run" > ../host-evidence.json
 ```
 
+Use `python3 scripts/ci_host_evidence.py --discover` to select the newest
+manual run on each host at the checked-out dev commit. A failed or pending
+run stays visible even when an older run passed. The report separates
+time waiting for a runner from execution time when timestamps are available.
+
 The command downloads job logs and artifacts to temporary storage. Run it
 within the 14-day artifact retention period. It checks the workflow results,
 checkout commits and archive digests. It verifies Linux receipts against
