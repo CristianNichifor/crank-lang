@@ -142,10 +142,17 @@ def add_registry(name, registry, constraint, *, update=False, preview=False, dif
         origin = f"registry+{version}#{license_id}"
 
     def snapshot(repo, stage):
-        selected = release or Path(registry).resolve() / name / version
-        sources = selected / "sources"
-        raw = metadata(selected)
-        _plain(sources, True)
+        try:
+            selected = release or Path(registry).resolve() / name / version
+            sources = selected / "sources"
+            raw = metadata(selected)
+            _plain(sources, True)
+        except OSError as error:
+            if version != locked:
+                raise
+            command = lockfile.restore_command(name, "registry", locked)
+            raise OSError(f"Cannot restore .crank-registry/{name} from the supplied registry ({error}). "
+                          f"Use a directory containing the locked release with {command}") from error
         tree = _copy_sources(sources, stage, publishing=False)
         if raw != _metadata(name, version, license_id, tree):
             raise ValueError(f"registry metadata or digest mismatch for {name} {version}")
