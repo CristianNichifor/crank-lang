@@ -302,6 +302,47 @@ fn alternate(comptime T: Type, fn1: ref fn(i32) -> T, fn2: ref fn(i32) -> T) -> 
                 for value in values:
                     self.assertIn(value, conflict.hint)
 
+    def test_partial_comptime_call_explains_both_arities(self):
+        for template, arguments, explicit, inferred, counts, names in [
+            (FIRST, 'first(u8, xs)', 'first(u8, 2, xs)', 'first(xs)', '3 arguments (1 with comptime inference)', 'T, N'),
+            ('fn apply(comptime T: Type, comptime U: Type, x: T, f: ref fn(T) -> U) -> U { return f(x) }\n',
+             'apply(i32, x, fn (n) { return n })', 'apply(i32, i32, x, fn (n) { return n })',
+             'apply(x, fn (n) { return n })', '4 arguments (2 with comptime inference)', 'T, U'),
+        ]:
+            with self.subTest(arguments=arguments):
+                source = template + 'fn main() { let xs = [2]u8 { 1, 2 } let x: i32 = 3 print(CALL) }'
+                issue, = compile_source(source.replace("CALL", arguments))[3]
+                self.assertEqual(issue.code, "E108")
+                self.assertIn(counts, issue.message)
+                self.assertIn(names, issue.hint)
+                self.assertIn("omit them together", issue.hint)
+                self.assertEqual([token.line for _, token in issue.notes], [1])
+                for fixed in (explicit, inferred):
+                    self.assertEqual(compile_source(source.replace("CALL", fixed))[3], [])
+
+    def test_instance_checked_call_does_not_suggest_omitting_types(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'main.crk'
+            path.write_text(FOR_MUT + 'fn main() { fill() }')
+            issue, = compile_path(path)[2]
+            self.assertEqual(issue.code, 'E108')
+            self.assertNotIn('inference', issue.message)
+            self.assertNotIn('omit', issue.hint)
+            self.assertIn('C, c, z', issue.notes[0][0])
+
+    def test_argument_count_marks_the_declaration_and_first_excess_argument(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'main.crk'
+            lib = path.with_name('lib.crk')
+            lib.write_text('pub fn add(left: i32, right: i32) -> i32 { return left + right }')
+            for args in ('1', '1, 2, 3, 4'):
+                path.write_text('import lib.{add}\nfn main() { print(add(' + args + ')) }')
+                issue, = compile_path(path)[2]
+                self.assertEqual((issue.code, issue.token.line), ('E108', 2))
+                self.assertIn('add declared here with parameters left, right', issue.notes[0][0])
+                self.assertEqual(Path(issue.notes[0][1].file).resolve(), lib.resolve())
+                self.assertEqual([t.text for _, t in issue.notes[1:]], [] if args == '1' else ['3'])
+
     def test_rules(self):
         box = 'type Box(comptime U:Type) { value:U }\n'
         for source, want in [

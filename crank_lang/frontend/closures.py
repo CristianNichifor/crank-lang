@@ -448,7 +448,7 @@ def _infer_types(checker, template, n, expected):
     callee, args, params = n.children[0], n.children[1:], template.attrs["params"]
     pairs = checker.inference_pairs(template, params, args)
     if pairs is None:
-        checker.fail("E108", f"{callee.value} expects {len(params)} arguments, found {len(args)}", n)
+        checker.argument_count_error(template, args, n)
     unbound, mapping, sources = {p.value for p in params if p.attrs["comptime"]}, {}, {}
 
     def bind(declared, got, p, arg):
