@@ -151,7 +151,12 @@ class CheckedModule(PlainData):
         self._infer(ir, permissions, program_starters(ir) if self.analysed and unit._spells((PROGRAM_START,)) else ())
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
-        if ir.source_native_only_token is not None: raise WholeProgram("native only")
+        if ir.source_native_only_token is not None:
+            # Only the hosted scalar import trial can keep native evidence,
+            # and only when it points at a declaration in the entry itself.
+            if not (unit.store.scalar_imports and not unit.number and unit.store.keep_lowered
+                    and any(fn.token == ir.source_native_only_token for fn in ir.foreign_functions.values())):
+                raise WholeProgram("native only")
         self.asks_arenas = bool(unit.number) and not ir.arena_parameters.isdisjoint(self.nodes)
         self.keep(unit)
         if unit.store.keep_lowered: self.lowered, self.checker = ir, checker  # read by program_join.check_kept, never written

@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
-from crank_lang.frontend.frontend import Fault, in_source_order, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
+from crank_lang.frontend.frontend import Fault, RAW_POINTER_TYPES, VOID, in_source_order, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
 from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, parse_import, COLLECTION_ROOTS, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.frontend.target_files import asked, file_target
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
@@ -39,7 +39,7 @@ _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
 
 
-def _scalar_export(node):
+def _scalar_interface(node, *, importing=False):
     """Only plain value parameters and results, before entry adaptation.
 
     The ordinary checker still owns symbol validation and diagnostics.
@@ -47,9 +47,12 @@ def _scalar_export(node):
     from crank_lang.frontend.c_interop import c_scalar
 
     attrs = node.attrs
-    if node.kind != "fn" or _FOREIGN.intersection(attrs) != {"c_export"}: return False
+    mark = "foreign" if importing else "c_export"
+    if node.kind != "fn" or _FOREIGN.intersection(attrs) != {mark}: return False
+    if importing and (node.children or attrs.get("foreign_abi") != "C"): return False
     if any(attrs.get(key) for key in ("using", "constraints", "bounds", "mut_return")): return False
-    return c_scalar(attrs["return"]) and all(
+    if not (c_scalar(attrs["return"]) or importing and attrs["return"] == VOID): return False
+    return all(
         not param.attrs.get("comptime") and not param.attrs.get("mutable")
         and not param.attrs.get("readonly") and c_scalar(param.attrs["type"])
         for param in attrs["params"])
@@ -101,6 +104,7 @@ class ModuleStore:
     # Fixed for the store lifetime because unchanged files skip parsing.
     scalar_exports = False
     entry_exports = False
+    scalar_imports = False
     # Optional source of private syntax trees. A hit also replays the
     # parser's task marker for this file. Imports are always resolved anew.
     parse_cache = None
@@ -238,6 +242,7 @@ class ModuleStore:
         if file_target(path): raise WholeProgram("file for one target")
         source, text = self._text(path)
         known = self.modules.get(path)
+        interface = None
         if known is not None and known.source == text: spellings = known.spellings
         else:
             if _WHOLE.search(source) and (found := _WHOLE.search(_COMMENT.sub("", source))): raise WholeProgram(found[1])
@@ -254,9 +259,20 @@ class ModuleStore:
                     raise WholeProgram("C interface")
                 if self.entry_exports:
                     if not _entry_interface(interface): raise WholeProgram("C interface")
-                elif not self.scalar_exports or not all(map(_scalar_export, interface)):
+                elif not (self.scalar_exports or self.scalar_imports) or not all(
+                        _scalar_interface(node, importing=self.scalar_imports) for node in interface):
                     raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
+        if self.scalar_imports:
+            # The entry is always read first. A foreign function changes
+            # pointer erasure in the entire program, including warm imports.
+            if path == self.entry:
+                self._has_imports = bool(interface if interface is not None else known.lowered.foreign_functions)
+            # Task reachability also needs the complete foreign call graph.
+            if self._has_imports and (
+                    path in self.tasks or any(name in {"base:ptr", "base:c"} for name, _ in spellings)
+                    or any(_names_word(name, source) for name in RAW_POINTER_TYPES | {"CFn", "NativeAllocator"})):
+                raise WholeProgram("C interface")
         return self._follow(path, spellings, loader)
 
     def _follow(self, path, spellings, loader):
