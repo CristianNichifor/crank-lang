@@ -237,10 +237,12 @@ class Ownership:
         roots={n.value} if n.kind=="name" and n.value in self.env and self.affine(self.env[n.value][0]) else set()
         for c in expression_children(n): roots |= self.roots(c)
         return roots
+    def move_notes(self,name,sites=None):
+        site=(self.moved if sites is None else sites).get(name)
+        return () if site is None else ((f"{name!r} {site[1]} here",site[0]),)
     def fail(self,n,msg,moved=None,hint=""):
         """E160. For a dead binding, moved names it and the note points to where it gave up its value."""
-        site=self.moved.get(moved)
-        raise Fault("E160",msg,n.token,hint,notes=() if site is None else ((f"{moved!r} {site[1]} here",site[0]),))
+        raise Fault("E160",msg,n.token,hint,notes=self.move_notes(moved))
     def borrowed_transfer(self,n,name):
         self.fail(n,f"Cannot move borrowed binding {name!r}",
                   hint="Use a ref or mut parameter if the next call only needs access. "
@@ -405,29 +407,36 @@ class Ownership:
             self.expr(c)
             self.protecting.append([c,None])
         del self.protecting[previous:]
-    def join(self,a,b):
+    def branch_conflict(self,name,live,first_moves,code,message,renewed_message,hint=""):
+        token=self.declared.get(name,next(iter(self.declared.values()))).token
+        # A replacement can make only one path live again. Its earlier move need not be the conflict.
+        if name in self.renewed: raise Fault(code,renewed_message,token)
+        # A later arm can contain a move followed by return. Take the move from the arm
+        # whose binding is dead at the join, even if the other arm was checked last.
+        raise Fault(code,message,token,hint,notes=self.move_notes(name,None if live else first_moves))
+    def join(self,a,b,first_moves=None):
         if self.must_consume is not None:
             for name,(ty,live,borrowed) in a.items():
                 if name in b and live!=b[name][1] and not borrowed and self.must_consume(ty):
-                    raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly"
-                                if name not in self.renewed else f"{name!r} must be consumed, but it holds a value on only one path",
-                                self.declared.get(name,next(iter(self.declared.values()))).token)
+                    self.branch_conflict(name,live,first_moves,"E331",
+                        f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
+                        f"{name!r} must be consumed, but it holds a value on only one path",
+                        "Consume it on the other path too, or transfer it once after the paths rejoin.")
         if self.has_drop is not None:
             # E332: with no conditional move, each Cleanup value is statically live or moved at every point.
             for name,(ty,live,borrowed) in a.items():
                 if name in b and live!=b[name][1] and not borrowed and self.has_drop(ty):
-                    raise Fault("E332",f"{name!r} has a Cleanup impl and is moved on only one path; move it on every path or on none"
-                                if name not in self.renewed else
-                                f"{name!r} has a Cleanup impl and holds a value on only one path; it needs one on every path or on none",
-                                self.declared.get(name,next(iter(self.declared.values()))).token)
+                    self.branch_conflict(name,live,first_moves,"E332",
+                        f"{name!r} has a Cleanup impl and is moved on only one path; move it on every path or on none",
+                        f"{name!r} has a Cleanup impl and holds a value on only one path; it needs one on every path or on none")
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
-    def after_branches(self,yes,no,body,other):
+    def after_branches(self,yes,no,body,other,first_moves=None):
         """The state after an if: that of the branches whose end is reached."""
         if yes==no: self.env=yes; return  # The usual case: neither branch ended an outer binding.
         leaves=diverges(body)
         if leaves!=diverges(other): self.env=no if leaves else yes
         elif leaves: self.env={name:(ty,live and no[name][1],borrowed) for name,(ty,live,borrowed) in yes.items()}
-        else: self.join(yes,no)
+        else: self.join(yes,no,first_moves)
     def spent(self,loop):
         """The owners from outside a loop that its body has moved by now, each with the place of the move."""
         if len(self.ended)==loop.mark: return {}
@@ -599,7 +608,7 @@ class Ownership:
                 # Neither saved state is written again: the else branch takes the copy made above.
                 self.block(n.attrs["body"]); yes=self.env; first=dict(self.moved)
                 self.env=branch_initial; self.block(n.attrs["else"])
-                no=self.env; self.after_branches(yes,no,n.attrs["body"],n.attrs["else"])
+                no=self.env; self.after_branches(yes,no,n.attrs["body"],n.attrs["else"],first)
                 # Both branches may move a binding: report the first move in source order.
                 if self.env is not no:
                     for name,site in first.items():
