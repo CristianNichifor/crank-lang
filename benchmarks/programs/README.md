@@ -55,7 +55,8 @@ host. The pinned Blood executable requires the Linux host described above.
 
 ## Optional linear scaling check
 
-After validation, run the `linear` phase with the same selection, tools
+The competitor workflow runs this check on the ports group after measurement.
+To repeat it after validation, run the `linear` phase with the same selection, tools
 and output directory. The selection must include `hash-mix`. For example,
 after the full validation above run
 

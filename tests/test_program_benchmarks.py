@@ -807,7 +807,9 @@ class CompetitorWorkflowTests(unittest.TestCase):
         commands = re.findall(r'(?m)^ +python tools/bench/benchmark_programs.py (.+)$', programs)
         selection = '--workloads "${workloads[@]}" --output "$out/programs"'
         selection += ' --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE"'
-        self.assertEqual(commands, [f'validate {selection}', f'measure {selection} --samples 5'])
+        self.assertEqual(commands, [f'validate {selection}', f'measure {selection} --samples 5',
+                                    f'linear {selection} | tee -a "$GITHUB_STEP_SUMMARY"'])
+        self.assertIn("if: matrix.group == 'ports'", programs)
         self.assertIn('node --test tools/bench/benchmark_programs_wasm.test.mjs', programs)
         self.assertIn('name: benchmark-programs-${{ matrix.group }}', programs)
         self.assertIn('/bench/host.txt', programs)

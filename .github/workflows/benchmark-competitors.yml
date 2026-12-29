@@ -25,6 +25,7 @@ on:
       - tools/bench/benchmark_programs_wasm.mjs
       - tools/bench/benchmark_programs_wasm.test.mjs
       - tests/test_program_benchmarks.py
+      - tests/test_linear_workload.py
       - tests/test_competitor_ports.py
       - tests/test_kv_effects.py
       - tests/test_kv_benchmark.py
@@ -137,6 +138,15 @@ jobs:
           zig version
           python tools/bench/benchmark_programs.py validate --workloads "${workloads[@]}" --output "$out/programs" --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE"
           python tools/bench/benchmark_programs.py measure --workloads "${workloads[@]}" --output "$out/programs" --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE" --samples 5
+      - name: Check hash-mix scaling on the validated binaries
+        if: matrix.group == 'ports'
+        timeout-minutes: 10
+        env:
+          WORKLOADS: ${{ matrix.workloads }}
+        run: |
+          out="$RUNNER_TEMP/bench"
+          read -r -a workloads <<< "$WORKLOADS"
+          python tools/bench/benchmark_programs.py linear --workloads "${workloads[@]}" --output "$out/programs" --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Config arena
         if: ${{ !cancelled() && matrix.group == 'config' && github.event_name != 'pull_request' }}
         timeout-minutes: 12
