@@ -45,10 +45,15 @@ and files with a NUL byte are passed over. With a file argument,
 folder walk. A different name gives status 1. An error opening the
 explicit path still gives status 2.
 
-Line display reads one file at a time into memory to check it for
-NUL bytes before printing anything from it. Lines of at least 64 KiB
-are written directly from that file buffer after flushing earlier
-output. If the destination blocks, the search waits before continuing.
+By default, line display reads one file at a time into memory. With a
+positive `--max-count` below 18446744073709551615, it reads in 64 KiB
+blocks and keeps selected lines and one unfinished line. After the last
+requested line, it checks the remaining bytes without saving them. A
+long line before the limit can still require memory proportional to its
+length. Both paths check for NUL bytes and read errors before printing
+anything from the file. Lines of at least 64 KiB go directly to stdout
+after earlier output is flushed. If the destination blocks, the search
+waits before continuing.
 
 From the sample folder, `search -l -n "*.txt" pump` prints
 `log/monday.txt` once even though two lines match. This mode reuses
