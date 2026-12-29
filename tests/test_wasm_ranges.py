@@ -96,6 +96,15 @@ class PrivateShiftTests(unittest.TestCase):
         self.assertNotIn(GUARD, after)
         self.assertEqual(after, looped(local_get(0) + LOAD + local_get(1) + op("shr_u") + DROP))
 
+    def test_a_store_before_a_decided_branch_or_emptied_arm_stays(self):
+        check = local_get(1) + i32(32) + op("ge_u")
+        store = local_get(0) + i32(7) + STORE
+        for body in (check + store + br_if(0) + check + GUARD,
+                     local_get(0) + store + IF + check + GUARD + END):
+            with self.subTest(body=body):
+                after = drop_decided_checks(looped(body), None, shift_bound=(1, 32))
+                self.assertEqual(after, looped(store))
+
     def test_every_call_must_pass_a_literal_in_range(self):
         for kind, width in (("i32", 32), ("i64", 64)):
             for arg in (const(-1, kind), const(width, kind), local_get(0),

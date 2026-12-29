@@ -350,6 +350,12 @@ def _discard(out, value):
     return kept + out[position:end - 1]
 
 
+def _discard_condition(out, condition):
+    # The condition can wait on the stack across unrelated loads or
+    # writes before its consumer. Only replace its own instruction span.
+    out[condition[_START]:condition[_END]] = _discard(out, condition)
+
+
 def _skip_arm(instructions, at):
     """Index of the else or end that closes the region at runs in."""
     depth = 0
@@ -535,9 +541,7 @@ def _walk(instructions, arity, shift_bound=None):
             if not condition[_HIGH]:
                 # The arm never runs. Its else, if any, always does.
                 other = _skip_arm(instructions, at)
-                # A guard can leave its condition on the stack across
-                # unrelated loads or writes. Only discard the condition.
-                out[start:condition[_END]] = _discard(out, condition)
+                _discard_condition(out, condition)
                 changed = True
                 at = other + 1
                 if instructions[other][0] == ELSE:
@@ -586,7 +590,7 @@ def _walk(instructions, arity, shift_bound=None):
                 if frame.otherwise is not None and frame.opener == here - 1:
                     # Nothing is left of the arm.
                     out.pop()
-                    out[frame.start:] = _discard(out, frame.condition)
+                    _discard_condition(out, frame.condition)
                     changed = True
                     continue
             elif not live:
@@ -598,7 +602,7 @@ def _walk(instructions, arity, shift_bound=None):
         elif op == BR_IF:
             condition = pop()
             if not condition[_HIGH]:
-                out[condition[_START]:] = _discard(out, condition)
+                _discard_condition(out, condition)
                 changed = True
                 continue
             leave(immediate)
