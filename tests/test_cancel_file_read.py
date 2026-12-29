@@ -14,7 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'runtime/c/c_cancel_file_read.h'
 
 HARNESS = r'''
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -116,6 +120,12 @@ static void cancellation_in_flight(void) {
     struct sigaction action = {.sa_handler = interrupt_wait};
     assert(sigemptyset(&action.sa_mask) == 0);
     assert(sigaction(SIGUSR1, &action, NULL) == 0);
+    /* Both reader threads inherit the launcher signal mask. The two
+       interruption checks below need this signal to reach the reader. */
+    sigset_t interrupts;
+    assert(sigemptyset(&interrupts) == 0);
+    assert(sigaddset(&interrupts, SIGUSR1) == 0);
+    assert(pthread_sigmask(SIG_UNBLOCK, &interrupts, NULL) == 0);
     atomic_store(&polling, 0);
     assert(pthread_create(&thread, NULL, blocked_read, &reading) == 0);
     assert(pthread_create(&other, NULL, blocked_read, &second) == 0);
