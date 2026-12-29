@@ -172,6 +172,13 @@ def focused_cases(workload, repeats=8192):
         for name, widths in [('miss-8', (8, 8)), ('miss-7-9', (7, 9))]:
             block = b'\n'.join(b'x' * width for width in widths)
             yield programs.split_once_case(name, b'\n'.join([block] * repeats))
+        # Replace the last '=' with a non-match. Both scans still visit
+        # the last byte, but a miss skips the two checksums. Then replace
+        # three out of four LFs to reduce iterator steps at fixed size.
+        miss = body + b'x'
+        for name, joiner in [('miss-33', b'\n'), ('miss-135', b'x')]:
+            block = joiner.join([miss] * 4)
+            yield programs.split_once_case(name, b'\n'.join([block] * repeats))
         return
     if workload not in ('word-count', 'group-by', 'kv', 'log-summary'):
         return
@@ -383,6 +390,29 @@ def summary(report):
                 lines.append(f"| {name} | {size} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
                              f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
                              f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+    split = report['workloads'].get('split-once', {}).get('engines', {})
+    contrasts = [('last-byte', 'first-byte'), ('last-byte', 'miss-33'), ('miss-33', 'miss-135')]
+    inputs = {name for pair in contrasts for name in pair}
+    rows = []
+    for key, engine in split.items():
+        sizes = engine.get('other_sizes', {})
+        if not inputs.issubset(sizes):
+            continue
+        for arm in ARMS:
+            medians = {name: statistics.median(sizes[name]['samples_ms'][arm]) for name in inputs}
+            deltas = ' | '.join(f'{medians[a] - medians[b]:+.3f}' for a, b in contrasts)
+            rows.append(f'| {key} | {arm} | {deltas} |')
+    if rows:
+        lines.extend(['', '### Split-once at equal input size', '',
+                      'Differences of separate input medians in ms. Positive means the first input took longer. '
+                      'Each comparison includes the whole program.', '',
+                      '- Search moves the separator to the end with the same checksum payload.',
+                      '- Matching the final byte adds a checksum over 32 bytes per line and updates hit counters.',
+                      '- Iteration uses four times as many lines without any hits. The longer lines also '
+                      'scan three extra payload bytes per group of four.', '',
+                      '| Engine | Revision | Search (last-byte minus first-byte) | '
+                      'Match and checksum (last-byte minus miss-33) | Iteration (miss-33 minus miss-135) |',
+                      '|---|---|---:|---:|---:|', *rows])
     artifacts = []
     for name, result in report['workloads'].items():
         for key, engine in result['engines'].items():
