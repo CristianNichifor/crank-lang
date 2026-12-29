@@ -298,7 +298,7 @@ def preview_command(args):
     return 0 if result["ok"] else 1
 
 
-def _check_cache(root, pin):
+def _check_cache(root, pin, *, installed=None):
     # An update may replace this directory only when every file belongs to the pin.
     pending = [root]
     files = {}
@@ -314,7 +314,16 @@ def _check_cache(root, pin):
             else:
                 raise ValueError("unexpected collection cache entry")
     if files != pin["files"] or lockfile.tree_digest(files) != pin["tree"]:
-        raise ValueError("collection cache differs from crank.lock")
+        message = "collection cache differs from crank.lock"
+        # A staged tree can also disagree with the lock. Only an installed
+        # cache can contain local edits that need setting aside.
+        if installed is not None:
+            revision = lockfile.snapshot_revision(installed, pin)
+            if revision:
+                command = lockfile.restore_command(installed, *revision)
+                message += (f". Preserve local changes by moving {pin['path']} outside the project, "
+                            f"then restore the pinned cache with {command}")
+        raise ValueError(message)
 
 
 def _snapshot_target(name, kind, origin, update):
@@ -337,7 +346,7 @@ def _snapshot_target(name, kind, origin, update):
         if not (pin["origin"] or "").startswith(kind + "+") or pin["path"] != root.relative_to(project).as_posix():
             raise ValueError("existing pin is not a matching cache for this collection")
         if root.exists():
-            _check_cache(root, pin)
+            _check_cache(root, pin, installed=name)
             if pin["origin"] == origin:
                 return root, pin, "reuse"
         if pin["origin"] != origin and not update:
@@ -409,7 +418,7 @@ def install_snapshot(name, kind, origin, update, snapshot):
         if root.exists():
             if not pin:
                 raise ValueError("cache appeared during add")
-            _check_cache(root, pin)
+            _check_cache(root, pin, installed=name)
             root.rename(previous)
         try:
             stage.rename(root)

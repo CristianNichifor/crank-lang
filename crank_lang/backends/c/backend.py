@@ -2681,11 +2681,28 @@ class CBackend(NativeBoundsFacts):
         self.lines.append("#if defined(__SSE2__) && defined(__has_builtin)")
         self.lines.append("#if __has_builtin(__builtin_ia32_psadbw128)")
         self.line(f"typedef char {vector} __attribute__((vector_size(16)));")
-        self.line(f"for (; {index} < ({length} & ~(uni_u64)7); {index} += 8) {{")
+        # Keep short slices scalar. Otherwise read the last eight bytes in
+        # bounds and shift away the zero to seven bytes already counted.
+        # On x86 these are the low bytes. The shift is at most 56 bits
+        # and is zero for a length divisible by eight.
+        last, word = self.fresh("last"), self.fresh("word")
+        self.line(f"if ({length} >= 8) {{")
         self.indent += 1
+        self.line(f"uni_u64 {last} = {length} - 8;")
         self.line(f"{vector} {chunk} = {{0}};")
+        self.line(f"for (; {index} < {last}; {index} += 8) {{")
+        self.indent += 1
         self.line(f"__builtin_memcpy(&{chunk}, ({value}).data + {index}, 8);")
-        self.line(f"{total} += (uni_u64)__builtin_ia32_psadbw128({chunk}, ({vector}){{0}})[0];")
+        add = f"{total} += (uni_u64)__builtin_ia32_psadbw128({chunk}, ({vector}){{0}})[0];"
+        self.line(add)
+        self.indent -= 1
+        self.line("}")
+        self.line(f"uni_u64 {word};")
+        self.line(f"__builtin_memcpy(&{word}, ({value}).data + {last}, 8);")
+        self.line(f"{word} >>= 8 * ({index} - {last});")
+        self.line(f"__builtin_memcpy(&{chunk}, &{word}, 8);")
+        self.line(add)
+        self.line(f"{index} = {length};")
         self.indent -= 1
         self.line("}")
         self.lines.extend(("#endif", "#endif"))

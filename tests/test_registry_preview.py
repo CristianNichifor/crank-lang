@@ -127,6 +127,33 @@ class RegistryPreviewTests(unittest.TestCase):
                 registry.add_registry("math", self.store, "^1.0.0", update=True, preview=True)
         self.assertEqual(self.state(), before)
 
+    def test_offline_recovery_preserves_edits_and_replays_the_locked_version(self):
+        self.apply_plan(self.preview())
+        original = self.config.read_bytes(), self.lock.read_bytes()
+        self.publish("1.1.0")
+        offline = self.store.rename(self.root / "offline")
+        edited = self.cache / "numbers.crk"
+        edited.write_bytes(b"// keep this edit")
+        command = "crank add math --registry DIRECTORY --version 1.0.0"
+        report = self.preview(error=command)
+        self.assertIn("moving .crank-registry/math outside the project", report["diagnostics"][0])
+        with chdir(self.app), self.assertRaises(ValueError) as damaged:
+            registry.add_registry("math", self.store, "^1.0.0")
+        self.assertEqual(report["diagnostics"], [str(damaged.exception)])
+        saved = self.cache.rename(self.root / "local edits")
+        report = self.preview(error=command)
+        self.assertIn("Cannot restore .crank-registry/math", report["diagnostics"][0])
+        with chdir(self.app), self.assertRaises(OSError) as missing:
+            registry.add_registry("math", self.store, "^1.0.0")
+        self.assertIn(command, str(missing.exception))
+        self.assertFalse(self.cache.exists())
+        self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), original)
+        with chdir(self.app), redirect_stdout(io.StringIO()):
+            registry.add_registry("math", offline, "1.0.0")
+        self.assertEqual((saved / "numbers.crk").read_bytes(), b"// keep this edit")
+        self.assertEqual(edited.read_bytes(), self.source.read_bytes())
+        self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), original)
+
     def test_origin_only_change_is_visible_in_the_diff(self):
         self.apply_plan(self.preview())
         self.publish("1.1.0")
@@ -150,7 +177,8 @@ class RegistryPreviewTests(unittest.TestCase):
         self.store.rename(self.root / "original")
         self.source.write_bytes(b"// replaced\n")
         self.publish("1.0.0")
-        self.preview(error="differs from crank.lock")
+        mismatch = self.preview(error="differs from crank.lock")
+        self.assertNotIn("moving", mismatch["diagnostics"][0])
 
     def test_restore_after_compiler_change_preserves_lock_until_explicit_refresh(self):
         self.apply_plan(self.preview())

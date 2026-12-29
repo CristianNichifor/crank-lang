@@ -263,7 +263,11 @@ class GzipToolTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["bad.gz", "out"])
         # A file with the name of the unfinished one belongs to somebody else.
         (self.root / "out.part").write_bytes(b"mine")
-        self.assertEqual(self.tool("compress", "bad.gz", "out")[0], 2)
+        for source in ("bad.gz", "-"):
+            with self.subTest(source=source):
+                self.assertEqual(self.tool("compress", source, "out"),
+                                 (2, b"", b"gzip_tool: out.part: file already exists\n"))
+                self.assertEqual((self.root / "out").read_bytes(), b"old")
         self.assertEqual((self.root / "out.part").read_bytes(), b"mine")
 
     def test_a_folder_is_refused_before_any_work(self):
@@ -279,7 +283,8 @@ class GzipToolTests(unittest.TestCase):
             while not (self.root / "late.part").exists() and time.monotonic() < limit: time.sleep(0.01)
             (self.root / "late").mkdir()
             (self.root / "late/file").touch()
-            run.communicate(b"content", timeout=60)
+            _, errors = run.communicate(b"content", timeout=60)
+        self.assertTrue(errors.startswith(b"gzip_tool: late: "), errors)
         self.assertEqual(run.returncode, 2)
         self.assertEqual([path.name for path in self.root.iterdir()], ["late"])
 
@@ -299,10 +304,14 @@ class GzipToolTests(unittest.TestCase):
         for how in ("error", "full", "broken"):
             for number in range(1, calls + 1):
                 (self.root / "out").write_bytes(b"old")
-                status = run(f"{how}:{number}").returncode
+                result = run(f"{how}:{number}")
+                status = result.returncode
                 # The last call is the sync, which a full disk does not stop.
                 self.assertEqual(status, 0 if how == "full" and number == calls else 2, (how, number))
-                if status: self.assertEqual((self.root / "out").read_bytes(), b"old")
+                if status:
+                    why = b"file sync failed" if number == calls else b"file write failed"
+                    self.assertEqual(result.stderr, b"gzip_tool: out: " + why + b"\n")
+                    self.assertEqual((self.root / "out").read_bytes(), b"old")
                 self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["in", "out"], (how, number))
 
     def test_usage(self):
@@ -343,7 +352,7 @@ class GzipToolTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 output.write_bytes(b"old")
                 run = subprocess.run(command, cwd=self.root, capture_output=True, env=stopping(stopper, mode), timeout=120)
-                diagnostic = b"gzip_tool: input.gz: file write failed\n" if status else b""
+                diagnostic = b"gzip_tool: output: file write failed\n" if status else b""
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (status, b"", diagnostic))
                 self.assertTrue(output.read_bytes() == expected)
                 self.assertFalse((self.root / "output.part").exists())

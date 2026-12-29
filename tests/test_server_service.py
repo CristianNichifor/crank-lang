@@ -355,6 +355,90 @@ class SlowReader(unittest.TestCase):
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "failed"])
 
 
+class Turnover(unittest.TestCase):
+    def test_first_read_includes_replacement_time_and_requires_the_right_value(self):
+        peer = Mock()
+        peer.recv.return_value = service.oracle.answer(200, service.value(0))
+        clock = Mock(side_effect=[0, 3_000_000, service.SECOND])
+
+        def replace():
+            self.assertEqual(clock.call_count, 1)
+            return peer
+
+        with patch.object(service, "WINDOW_SECONDS", 1), patch.object(service.time, "monotonic_ns", clock):
+            row, samples = service.traffic(12, None, [0], Mock(), replace=replace)
+        peer.sendall.assert_called_once_with(service.GET % 0)
+        self.assertEqual(samples, [3_000_000])
+        self.assertEqual(row["batches_per_second"], [1])
+
+    def test_replacements_have_separate_latency_and_progress(self):
+        for count in (0, 1):
+            def traffic(index, peer, start, ready, number, replace=None):
+                self.assertIsNone(number)
+                samples = [90_000] if replace else [1000]
+                return {"depth": 1, "peer": index, "verified_replies": 1,
+                        "batches_per_second": [count if replace else 1],
+                        "batch_us": service.percentiles(samples)}, samples
+
+            window = {"number": 1}
+            expected = nullcontext() if count else self.assertRaisesRegex(AssertionError, "no verified replacement")
+            with self.subTest(count=count), patch.object(service, "traffic", traffic), expected:
+                service.sustained([Mock()], window, Mock())
+            self.assertEqual(window["by_depth"]["1"]["batch_us"]["p99"], 1)
+            self.assertEqual(window["turnover"]["batch_us"]["p99"], 90)
+            self.assertEqual(window["verified_replies"], 1)
+
+    def test_idle_ring_is_verified_on_both_sides_of_each_window(self):
+        peers = [Mock() for _ in range(service.CLIENTS + 2)]
+        scenario = {"expected_windows": 2, "connections": len(peers), "windows": []}
+        checkpoint = Mock()
+
+        def run(active, window, replace):
+            self.assertEqual(active, peers[:service.CLIENTS])
+            window.update(clients=[], turnover={"verified_replies": 8, "batch_us": {"p99": 30}})
+
+        with patch.object(service, "service", return_value=nullcontext((Mock(), peers))), \
+                patch.object(service, "exchange") as exchange, patch.object(service, "sustained", run), \
+                patch.object(service, "stop") as stop, patch.object(service, "reopen") as reopen, \
+                redirect_stdout(StringIO()):
+            service.turnover("program", scenario, checkpoint)
+        probes = [call(peer, service.GET % 0, service.oracle.answer(200, service.value(0)))
+                  for peer in peers[service.CLIENTS:]]
+        self.assertEqual(exchange.call_args_list[service.CLIENTS:], probes * 4)
+        self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "passed"])
+        self.assertEqual(checkpoint.call_count, 4)
+        stop.assert_called_once()
+        reopen.assert_called_once()
+
+    def test_replacements_rotate_without_leaving_open_sockets_after_failure(self):
+        readers = [Mock() for _ in range(service.CLIENTS)]
+        old = [Mock(), Mock()]
+        fresh = [Mock(), Mock(), Mock()]
+        for peer in old + fresh:
+            peer.recv.return_value = b""
+        peers = readers + old
+        scenario = {"expected_windows": 1, "connections": len(peers), "windows": []}
+
+        def run(active, window, replace):
+            self.assertEqual(active, readers)
+            for socket in fresh:
+                self.assertIs(replace(), socket)
+            self.assertEqual(peers[service.CLIENTS:], [fresh[2], fresh[1]])
+            raise TimeoutError("late response")
+
+        with patch.object(service, "service", return_value=nullcontext((Mock(), peers))), \
+                patch.object(service, "exchange") as exchange, patch.object(service, "sustained", run), \
+                patch.object(service.socket, "create_connection", side_effect=fresh), self.assertRaises(TimeoutError):
+            service.turnover("program", scenario, Mock())
+        self.assertEqual(exchange.call_count, len(peers))
+        self.assertEqual(scenario["windows"][0]["status"], "failed")
+        for peer in old + fresh:
+            peer.close.assert_called_once()
+        for peer in old + fresh[:1]:
+            peer.shutdown.assert_called_once_with(service.socket.SHUT_WR)
+            peer.recv.assert_called_once_with(1)
+
+
 class ServiceReports(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
@@ -365,6 +449,7 @@ class ServiceReports(unittest.TestCase):
         self.enterContext(patch.object(service, "host_info", return_value={"sha": "a" * 40}))
         self.enterContext(patch.object(service, "timeout", return_value=nullcontext()))
         self.pressure = self.enterContext(patch.object(service, "backpressure"))
+        self.turnover = self.enterContext(patch.object(service, "turnover"))
         self.build = self.enterContext(patch("tests.test_http_service.compile_service"))
         self.exercise = self.enterContext(patch.object(service, "exercise", side_effect=self.success))
 
@@ -394,6 +479,16 @@ class ServiceReports(unittest.TestCase):
         self.assertEqual(data["status"], "passed")
         self.assertEqual([row["trial"] for row in data["trials"]], [1, 2, 3])
         self.assertTrue(all(row["status"] == "passed" for row in data["trials"]))
+
+    def test_turnover_failure_keeps_completed_pressure_results(self):
+        self.turnover.side_effect = TimeoutError("replacement")
+        self.assertEqual(self.invoke("--sustained"), 1)
+        data = self.report()
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(data["backpressure"]["status"], "passed")
+        self.assertEqual(data["turnover"]["status"], "failed")
+        self.assertEqual(data["turnover"]["expected_windows"], 8)
+        self.assertIn("replacement", data["reason"])
 
     def test_sustained_failure_keeps_ordinary_trials_but_fails_report(self):
         self.pressure.side_effect = TimeoutError("slow reader")

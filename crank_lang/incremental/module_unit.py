@@ -305,12 +305,16 @@ class ModuleUnit(ModuleLoader):
         if path == self.path and path not in self.modules:
             return super().visit(path, entry=self.number == 0, import_token=import_token)
         self.asked.append(path)
-        known = self.store.module(path)
-        for below in (*known.reach, path): self._adopt(self.store.modules[below])
+        # A previous import may have brought this module and all of its
+        # dependencies. Keep the direct edge above even on that path.
+        if path not in self.adopted:
+            known = self.store.module(path)
+            for below in known.reach:
+                if below not in self.adopted: self._adopt(self.store.modules[below])
+            self._adopt(known)
         return self.modules[path]
 
     def _adopt(self, module):
-        if module.path in self.adopted: return
         self.adopted[module.path] = module
         if any(name == "base:simd" for name, _ in module.spellings):
             self.has_simd = True
@@ -332,7 +336,8 @@ class ModuleUnit(ModuleLoader):
         self.adapt_entry()
         own = self.units
         direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]
-        for file in direct: self.named |= {file, *self.store.modules[file].named}
+        self.named.update(direct)
+        for file in direct: self.named.update(self.store.modules[file].named)
         self.taken = self._reached(own)
         units = [module.take(name) for module in self.adopted.values() for name in module.forms if name in self.taken]
         program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])

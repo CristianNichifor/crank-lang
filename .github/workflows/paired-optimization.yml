@@ -14,6 +14,7 @@ on:
       - examples/expression-evaluator.crk
       - benchmarks/programs/group-by/main.crk
       - benchmarks/programs/binary-trees/main.crk
+      - benchmarks/programs/hash-mix/main.crk
       - benchmarks/programs/nbody/main.crk
       - crank_lang/backends/c/backend.py
       - applications/kv/commands.crk

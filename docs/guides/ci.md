@@ -263,6 +263,11 @@ python3 scripts/ci_host_evidence.py --linux "$linux_run" --macos "$macos_run" \
   --windows "$windows_run" > ../host-evidence.json
 ```
 
+Use `python3 scripts/ci_host_evidence.py --discover` to select the newest
+manual run on each host at the checked-out dev commit. A failed or pending
+run stays visible even when an older run passed. The report separates
+time waiting for a runner from execution time when timestamps are available.
+
 The command downloads job logs and artifacts to temporary storage. Run it
 within the 14-day artifact retention period. It checks the workflow results,
 checkout commits and archive digests. It verifies Linux receipts against
@@ -763,17 +768,18 @@ runs automatically on pull requests.
 
 ### KV timing control
 
-For a noisy compiler comparison, select **private edit evidence** on the
-revision to investigate and enable `kv_control`. The manual run compares
-the revision with its first parent, then runs the same revision on both
-sides. Both experiments use the same runner. Each reverses launch order
-on alternate rounds and checks fresh answers before reporting a result.
+The **private edit evidence** workflow runs KV controls on Linux x64 and
+ARM64 for pull requests that touch the compiler paths listed in the workflow.
+Each host compares the PR merge commit with its first parent, then runs the
+merge commit on both sides. Each trial reverses launch order on alternate
+rounds and checks fresh answers before reporting a result. To repeat both
+controls manually, select the revision to investigate and enable `kv_control`.
 
 Compare the median and range of six paired changes per request. A similar
 spread in the same-revision run is a reason to repeat the measurement.
 The two experiments run sequentially, so subtracting one result from the
-other would assume the host load stayed constant. The ordinary PR job
-still checks two matched rounds.
+other would assume the host load stayed constant. The separate paired PR job
+still checks two matched rounds across five projects on x64.
 
 ### Competitor benchmarks
 

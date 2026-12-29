@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, uleb
+from crank_lang.backends.shared.wasm_binary import OP, call_indirect, const, local_get, local_set, uleb
 from crank_lang.backends.direct_wasm.wasm_code import CALL, decode
 from crank_lang.backends.direct_wasm.wasm_inline import Function, inline_calls
 
@@ -133,6 +133,33 @@ class InlineLeavesUnit(unittest.TestCase):
         self.assertEqual(calls(looping.code), [])
         self.assertEqual(calls(recursive.code), [3])
         self.assertEqual(calls(hot_large.code), [4])
+
+    def test_loop_heat_reaches_one_private_single_site_caller(self):
+        def loop(code):
+            return OP["loop"] + b"\x40" + code + OP["end"]
+
+        def call(index):
+            return OP["call"] + uleb(index)
+
+        # The parser and handler have loops of their own, so neither
+        # can disappear by the ordinary single-call-site expansion.
+        def parser_calls(handler, root, *, keep=(), extra=None):
+            code = {0: loop(b""), 1: loop(b"") + call(0) * 2,
+                    2: loop(b"") + handler, 3: root}
+            if extra is not None:
+                code[4] = loop(b"") + extra
+            functions = {index: Function((), None, [], raw) for index, raw in code.items()}
+            inline_calls(functions, {3, *keep})
+            return calls(functions[1].code)
+
+        hot = loop(call(2))
+        self.assertEqual(parser_calls(call(1), hot), [])
+        self.assertEqual(parser_calls(call(1), call(2)), [0, 0])
+        self.assertEqual(parser_calls(call(1), hot, keep=(1,)), [0, 0])
+        self.assertEqual(parser_calls(call(1), hot + call(1)), [0, 0])
+        self.assertEqual(parser_calls(call(1) + call(2), hot), [0, 0])
+        self.assertEqual(parser_calls(call(1) + const(0, "i32") + call_indirect(0), hot), [0, 0])
+        self.assertEqual(parser_calls(call(4), hot, extra=call(1)), [0, 0])
 
     def test_loops_calls_and_large_functions_stay_calls(self):
         loop = Function((), None, [], OP["loop"] + b"\x40" + OP["end"])

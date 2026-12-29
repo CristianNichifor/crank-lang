@@ -188,7 +188,7 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.scope_for([path]), 'sort')
             self.assertEqual(trials.scope_for([direct, path]), 'direct+sort+cross')
         for path in trials.SCAN_PATHS:
-            self.assertEqual(trials.scope_for([path]), 'scan')
+            self.assertEqual(trials.scope_for([path]), 'scan+cross')
             self.assertEqual(trials.scope_for([direct, path]), 'direct+scan+cross')
         for path in trials.HARNESS:
             self.assertEqual(trials.scope_for([path]), 'all')
@@ -206,8 +206,9 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by',
                                                                  'split-once', 'word-count', 'kv', 'sort', 'expressions')])
-        self.assertEqual(cells('cross'), [(name, key) for name in ('group-by', 'binary-trees')
-                                         for key in programs.WASM])
+        self.assertEqual(cells('cross'), [(name, key) for name in ('group-by', 'binary-trees', 'hash-mix',
+                                                                       'log-summary', 'split-once')
+                                         for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('sort'), [('sort', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
@@ -300,6 +301,28 @@ class TrialTests(unittest.TestCase):
         del cells['direct-wasm']
         self.assertNotIn('Direct/Clang', trials.summary(report))
 
+    def test_cross_host_large_pairs_keep_independent_seeds_and_full_samples(self):
+        report = {'host': {'git_head': 'new'}, 'base_sha': 'old', 'workloads': {}, 'complete': True}
+        case = programs.Case('large', b'3', b'answer')
+        with patch.object(programs, 'execute', return_value=({}, {'guest_ms': 1})) as execute:
+            for name in trials.CROSS_HOST:
+                pair = trials.candidate_engine_pair(name, Path('candidate'), case, {})
+                self.assertIn(f'/{name}/large/', pair['seed'])
+                self.assertEqual(len(pair['ratios']), 10)
+                report['workloads'][name] = {'engines': {}, 'candidate_engine_pair': pair}
+            self.assertEqual(execute.call_count, len(trials.CROSS_HOST) * 20)
+        summary = trials.summary(report)
+        for name in trials.CROSS_HOST:
+            self.assertIn(f'| {name} | 1.000 | 1.000–1.000 | 0/10 |', summary)
+
+    def test_hash_mix_uses_standard_valid_and_invalid_counts(self):
+        with patch.object(programs, 'hash_mix_output', side_effect=lambda n: str(n).encode()):
+            cases = trials.trial_cases('hash-mix')
+            self.assertEqual(set(cases), {case.name for case in programs.hash_mix()})
+        self.assertEqual(cases['too-large'].status, 1)
+        self.assertEqual(cases['zero'].stdout, b'0')
+        self.assertEqual(cases['large'].stdout, b'2000000')
+
     def test_tree_engine_pair_uses_only_the_candidate_and_reverses_order(self):
         calls = []
         case = trials.trial_cases('binary-trees')['large']
@@ -311,7 +334,7 @@ class TrialTests(unittest.TestCase):
             return {}, {'guest_ms': 4 if engine == 'clang-wasm' else 6, 'process_ms': 100}
 
         with patch.object(programs, 'execute', side_effect=execute):
-            pair = trials.tree_engine_pair(Path('candidate'), case, {})
+            pair = trials.candidate_engine_pair('binary-trees', Path('candidate'), case, {})
         self.assertEqual(pair['orders'].count(('clang-wasm', 'direct-wasm')), 5)
         self.assertEqual(pair['orders'].count(('direct-wasm', 'clang-wasm')), 5)
         self.assertEqual(calls, [engine for order in pair['orders'] for engine in order])
@@ -334,7 +357,7 @@ class TrialTests(unittest.TestCase):
 
         with patch.object(programs, 'run_case', side_effect=run):
             with self.assertRaises(ValueError):
-                trials.tree_engine_pair(Path('candidate'), case, {'node': 'node'})
+                trials.candidate_engine_pair('binary-trees', Path('candidate'), case, {'node': 'node'})
         self.assertEqual(len(calls), 20)
 
     def test_every_workload_checks_and_pairs_all_standard_sizes(self):
@@ -445,14 +468,14 @@ class TrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / 'out'
             dirs = {arm: Path(work) / arm for arm in trials.ARMS}
-            for name in ('log-summary', 'split-once', 'sort', 'packets', *trials.CROSS_HOST):
+            for name in ('sort', 'packets', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm, directory in dirs.items():
                         path = programs.artifact(directory, engine)
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(f'{name}-{arm}-{engine}'.encode())
                     trials.save_scan_modules(name, engine, dirs, output)
-            for name in ('log-summary', 'split-once', 'sort', 'packets', *trials.CROSS_HOST):
+            for name in ('sort', 'packets', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm in trials.ARMS:
                         path = output / name / arm / f'{engine}.wasm'

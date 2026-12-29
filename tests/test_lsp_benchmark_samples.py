@@ -104,6 +104,29 @@ class EditorSampleTests(unittest.TestCase):
                 bench.semantic_edit("kv", {}, {}, open_document("file", old), {}, ({}, {"locations": [1]}), 30)
             measure.assert_not_called()
 
+    def test_references_first_repeats_match_each_total_to_one_fresh_server(self):
+        from tools.bench import benchmark_lsp as bench
+
+        old, _ = bench.SEMANTIC_EDITS["kv"]
+        answers = ({}, {})
+        def session(opened, edit, query):
+            return dict(open_ms=opened, edit_ms=edit, definition_ms=1, references_ms=query - 1,
+                        navigation_ms=query, samples=1, navigation_order=list(bench.NAVIGATION[::-1]),
+                        parity="passed", server_exit=0)
+
+        runs = [session(50, 1, 2), session(1, 10, 2), session(1, 1, 100)]
+        with (patch.object(bench, "fresh_answers", return_value=answers),
+              patch.object(bench, "edit_before_navigation", side_effect=[{}, *runs]) as measure):
+            project = bench.semantic_edit("kv", {}, {}, open_document("file", old), {}, answers, 30, rounds=3)
+        self.assertEqual([c.kwargs for c in measure.call_args_list], [{}, *[{"references_first": True}] * 3])
+        self.assertEqual(bench.references_first_medians("kv", project, 3), (1, 1, 1, 1, 2, 53))
+        with self.assertRaisesRegex(ValueError, "expected 4"):
+            bench.references_first_medians("kv", project, 4)
+        for field, value in (("open_ms", -1), ("edit_ms", float("nan")), ("server_exit", 1),
+                             ("navigation_order", list(bench.NAVIGATION)), ("parity", "failed")):
+            with self.subTest(field=field), patch.dict(runs[-1], {field: value}), self.assertRaises(ValueError):
+                bench.references_first_medians("kv", project, 3)
+
     def test_one_round_has_no_later_samples(self):
         report = timing_summary([0.125])
         self.assertEqual(report["first_ms"], 125.0)

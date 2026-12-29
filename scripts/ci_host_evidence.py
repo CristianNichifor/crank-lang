@@ -1,9 +1,12 @@
 """Collect three complete manual dev runs from GitHub Actions for the current checkout.
 
+Use --discover to select the newest manual run per host at HEAD, even if it failed.
+Job timing separates creation-to-start delay from execution. Both can be absent.
 See docs/guides/ci.md. This verifies platform coverage only. It never dispatches jobs.
 """
 import argparse
 from contextlib import redirect_stdout
+from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
@@ -18,6 +21,50 @@ from scripts import check_release_evidence as evidence
 
 LINUX = "compiler correctness"
 FIELDS = "databaseId,workflowName,event,headBranch,headSha,status,conclusion,jobs,url"
+WORKFLOWS = {"Linux": LINUX, **{host: f"platforms {host}" for host in evidence.PLATFORMS}}
+
+
+def discover(commit):
+    """Select by revision and recency only. Never fall back to an older passing run."""
+    rows = json.loads(subprocess.check_output([
+        "gh", "run", "list", "--commit", commit, "--branch", "dev", "--event", "workflow_dispatch",
+        "--limit", "100", "--json", "databaseId,workflowName,event,headBranch,headSha,createdAt",
+    ], cwd=ROOT))
+    latest = {}
+    for row in rows:
+        if (row["event"], row["headBranch"], row["headSha"]) != ("workflow_dispatch", "dev", commit):
+            continue
+        key = row["workflowName"]
+        latest[key] = max(latest.get(key, ("", 0)), (row["createdAt"], row["databaseId"]))
+    missing = [host for host, workflow in WORKFLOWS.items() if workflow not in latest]
+    if missing:
+        raise ValueError(f"No manual dev run found at {commit} for {', '.join(missing)}")
+    return {host: latest[workflow][1] for host, workflow in WORKFLOWS.items()}
+
+
+def elapsed(start, end):
+    if start and end:
+        seconds = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+        if seconds >= 0:
+            return seconds
+    return None
+
+
+def job_timings(run):
+    """Match the run view by job ID, including partial reruns. Never infer a start from a cancellation."""
+    # The CLI run view omits job creation time. One jobs page covers each current matrix.
+    rows = json.loads(subprocess.check_output([
+        "gh", "api", "repos/{owner}/{repo}/actions/runs/" + str(run["databaseId"]) + "/jobs?per_page=100",
+    ], cwd=ROOT))["jobs"]
+    jobs = {row["id"]: row for row in rows}
+    result = []
+    for job in run["jobs"]:
+        row = jobs.get(job["databaseId"], {})
+        started = row.get("started_at") if row.get("steps") else None
+        result.append({"job": job["databaseId"], "name": job["name"], "status": evidence.status(job),
+                       "queue_seconds": elapsed(row.get("created_at"), started),
+                       "execution_seconds": elapsed(started, row.get("completed_at"))})
+    return result
 
 
 def validate_runs(commit, linux, platforms):
@@ -119,19 +166,39 @@ def collect(runs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for host in ("Linux", *evidence.PLATFORMS):
-        parser.add_argument("--" + host.lower(), type=int, required=True)
+    parser.add_argument("--discover", action="store_true", help="find manual dev runs matching HEAD")
+    for host in WORKFLOWS:
+        parser.add_argument("--" + host.lower(), type=int)
     args = parser.parse_args()
+    ids = {host: getattr(args, host.lower()) for host in WORKFLOWS}
+    supplied = sum(value is not None for value in ids.values())
+    if supplied != (0 if args.discover else len(ids)):
+        parser.error("use --discover or give all three run IDs")
+    timings, timing_errors = {}, {}
     try:
+        if args.discover:
+            ids = discover(evidence.git_oid(ROOT, "HEAD"))
         runs = {host: json.loads(subprocess.check_output(
-            ["gh", "run", "view", str(getattr(args, host.lower())), "--json", FIELDS], cwd=ROOT))
-                for host in ("Linux", *evidence.PLATFORMS)}
+            ["gh", "run", "view", str(ids[host]), "--json", FIELDS], cwd=ROOT))
+                for host in WORKFLOWS}
+        for host, run in runs.items():
+            if "jobs" not in run:
+                continue
+            try:
+                timings[host] = job_timings(run)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                # Timing is supplementary. Missing telemetry cannot replace or prevent receipt checks.
+                timing_errors[host] = str(error)
         # The CI aggregator prints shard balancing notices during validation.
         # Keep stdout a single report even when the timing inventory is stale.
         with redirect_stdout(sys.stderr):
             report = collect(runs)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         report = {"ok": False, "issues": [str(error)]}
+    if timings:
+        report["job_timings"] = timings
+    if timing_errors:
+        report["timing_errors"] = timing_errors
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

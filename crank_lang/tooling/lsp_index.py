@@ -108,14 +108,11 @@ class Moves:
 class Part:
     """What the check of one module resolved: file -> the occurrences there, in the order of the check."""
 
-    def __init__(self, files, closures, declarations, included):
+    def __init__(self, files, closures, declarations, included, reads):
         self.files, self.closures = files, closures
         self.included = included          # the same for the variants that its enums include, for each form of the declarations
         self.declarations = declarations  # file -> the Declarations that the places in it are from
-        self.reads = {}                   # file -> the files with an occurrence that points there
-        for file, items in files.items():
-            for _, _, _, target in items:
-                if target is not None: self.reads.setdefault(target[0], set()).add(file)
+        self.reads = reads                # file -> the files with an occurrence that points there
 
     def moved(self, now, forms):
         """This part with the places in the files as they are now. forms: those that the declarations may have in this state."""
@@ -138,7 +135,8 @@ class Part:
             return [(*move(start, end), hover, target_now(target)) for start, end, hover, target in items]
         for file in touched: files[file] = items_now(file, self.files[file])
         included = [{file: items_now(file, items) if file in moves else items for file, items in held.items()} for held in self.included]
-        return Part(files, closures, {file: now[file] for file in self.declarations}, included)
+        # Relocation changes offsets but never the files at either end.
+        return Part(files, closures, {file: now[file] for file in self.declarations}, included, self.reads)
 
 
 class _Sink(SymbolIndex):
@@ -534,7 +532,11 @@ class IndexStore:
         below(reach)
         own = Declarations(file, sink.sources[file], forms)
         declarations[file] = own
-        used = {*sink.occurrences, *(target[0] for items in sink.occurrences.values() for *_, target in items if target is not None)}
+        reads = {}
+        for source, items in sink.occurrences.items():
+            for target in {site[0] for _, _, _, site in items if site is not None}:
+                reads.setdefault(target, set()).add(source)
+        used = sink.occurrences.keys() | reads.keys()
         included = []
         for nodes in own.nodes:
             # A variant that an enum includes stands where the other enum declares it.
@@ -544,7 +546,7 @@ class IndexStore:
             included.append({name: items for name, items in made.occurrences.items() if name != file})
         used.update(*included)
         if not used <= declarations.keys(): raise NeedsWhole
-        part = Part(sink.occurrences, sink.closures, {name: declarations[name] for name in used}, included)
+        part = Part(sink.occurrences, sink.closures, {name: declarations[name] for name in used}, included, reads)
         return _Checked(module, part, own, generic, reach)
 
     def index(self, store, later, stop):

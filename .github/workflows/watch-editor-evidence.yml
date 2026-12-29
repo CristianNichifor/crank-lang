@@ -118,7 +118,7 @@ jobs:
           import json, os
           from pathlib import Path
           from tools.bench.profile_lsp_cold import comparison
-          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup
+          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Open through first valid edit in ms (base → candidate)")
@@ -149,11 +149,12 @@ jobs:
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
           print("### References first on a fresh server in ms (base → candidate)")
-          print("The same literal edit runs before both queries. Each server runs once.")
+          print("Medians across five fresh servers per project and revision. Totals use matched observations within each server.")
           print("| Project | Diagnostics | Open | References | Definition | Navigation | Open + edit + navigation |")
           print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-          for name, old, new in compare_first_edits(base, candidate, semantic=True, split=True, references_first=True):
-              cells = [f"{old[i]:.2f} → {new[i]:.2f}" for i in (1, 2, 4, 3, 5, 6)]
+          for name in base["projects"]:
+              old, new = [references_first_medians(name, report["projects"][name], 5) for report in (base, candidate)]
+              cells = [f"{old[i]:.2f} → {new[i]:.2f}" for i in (0, 1, 3, 2, 4, 5)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
           print("### Cold formatter breakdown in ms")

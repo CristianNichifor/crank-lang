@@ -194,9 +194,13 @@ A mismatch or missing required coverage fails the job. Inspect
 or `results/kv.json` for its underlying measurements. A run interrupted
 before the report is written can still have partial artifacts.
 
-Pull requests run two jobs in parallel. Each artifact includes its own
+Pull requests run four jobs in parallel. Each artifact includes its own
 revision and host in `host.txt`. Compare the two revisions within each job.
 
+- `private-edits-control-x64-*` and `private-edits-control-arm64-*` contain
+  `comparison.json` for the PR against its base and `control.json` for the PR
+  against itself. Each runner performs both trials. Read `control-summary.md`
+  for six paired rounds per trial, with the same sample counts on each host.
 - `private-edits-paired-*` contains the uninstrumented comparison. The job
   alternates revision order across two rounds for KV, the edit-reuse workload,
   the generated project, the formatter and the build tool. `paired.json`

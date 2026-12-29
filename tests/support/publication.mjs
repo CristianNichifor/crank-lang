@@ -96,7 +96,8 @@ async function run(failures, expected, message, published = false) {
   const result = Number(instance.exports[symbol]());
   assert.equal(result, message ? 2 : 0, errors);
   assert.deepEqual(events, expected.split(' '), failures.join(','));
-  assert.equal(errors, message ? application + ': ' + message + '\n' : '');
+  const location = compact ? '' : target + ': ';
+  assert.equal(errors, message ? application + ': ' + location + message + '\n' : '');
   assert.equal(source, undefined);
   assert.equal(existsSync(target + '.lock'), false);
   assert.equal(existsSync(temporary), failures.includes('remove'));
@@ -113,8 +114,7 @@ const beforeWrite = compact ? 'create sync' : 'create';
 const beforeSync = compact ? 'create sync write sync write' : 'create write';
 const beforeRename = beforeSync + ' sync close';
 const complete = beforeRename + (compact ? ' rename directory' : ' rename');
-await run(['write1', 'close'], beforeWrite + ' write close remove',
-          compact ? 'file write failed' : 'input.gz: file write failed');
+await run(['write1', 'close'], beforeWrite + ' write close remove', 'file write failed');
 if (compact) {
   await run(['write2', 'close'], beforeSync + ' close remove', 'file write failed');
   await run(['sync1'], 'create sync close remove', 'file sync failed');

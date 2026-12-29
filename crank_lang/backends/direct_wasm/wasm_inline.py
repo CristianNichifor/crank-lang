@@ -7,7 +7,7 @@ Three kinds of callee are expanded:
 - a leaf: at most MAX_LEAF_BYTES of code holding no call and no loop;
 - a hot loop leaf: at most MAX_HOT_LOOP_BYTES of code holding no call, expanded
   only where the call sits inside a loop, or the caller calls itself or is
-  called inside a loop;
+  called inside a loop, including one further private, single-site call;
 - a function with exactly one call site that no export or wrapper reaches,
   whatever its size, as long as it holds no loop. Expanding it moves code
   rather than copying it, and the function becomes unreferenced.
@@ -271,6 +271,17 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             elif not decoded.calls and decoded.size <= limit:
                 chosen[index] = (decoded, True)
         repeated = _called_in_loops([body(index) for index in alive if body(index)])
+        # A per-record handler may hand parsing to a private function that
+        # itself contains a loop. It cannot move into the handler, but can
+        # still benefit from expanding small scanning loops. Stop at one
+        # direct edge so a loop does not mark its entire call tree hot.
+        inherited = set()
+        for index in repeated & alive:
+            handler = body(index)
+            if handler is not None and index not in handler.calls:
+                inherited.update(target for target in handler.calls
+                                 if sites.get(target) == 1 and target not in keep)
+        repeated.update(inherited)
         changed = False
         for index in alive:
             function, decoded = functions[index], body(index)

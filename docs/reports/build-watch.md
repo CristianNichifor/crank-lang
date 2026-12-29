@@ -343,3 +343,14 @@ only the first query. Use `during_request_ms` for overlap with the client
 wait. Nested timers are inclusive. `repeat_passes` counts module checks
 and index rechecks beyond the first per file across edit, idle and query.
 Different importers can legitimately check the same file.
+
+## Repeating references before definition
+
+The editor workflow runs the same literal edit on five fresh servers per
+project and revision with references first. Each server checks diagnostics
+and both navigation answers against fresh analysis. The JSON keeps the
+first session in `semantic_references_first` and the others in
+`references_first_repeats`. The table takes the median of each column.
+For the combined column it adds open, edit and navigation times within
+each session before taking the median. Compare that column alongside
+the individual requests to catch work moving between them.

@@ -212,6 +212,31 @@ class ModuleStoreTests(unittest.TestCase):
         self.assertEqual(self.check(), ["main"])
         self.assertEqual(len(self.store.check().warnings), 3)
 
+    def test_shared_imports_are_adopted_once_but_keep_their_direct_edges(self):
+        self.write("deep.crk", "pub fn number() -> i32 { return 7 }\n")
+        for stem in ("left", "right"):
+            self.write(stem + ".crk", f"import deep.{{number}}\npub fn {stem}_value() -> i32 {{ return number() }}\n")
+        main = ("import left.{left_value}\nimport right.{right_value}\nimport deep.{number}\n"
+                "fn main() { print(left_value() + right_value() + number()) }\n")
+        self.write("main.crk", main)
+        self.assertEqual(self.check(), ["deep", "left", "right", "main"])
+        self.write("main.crk", "// edit\n" + main)
+        with patch.object(ModuleUnit, "_adopt", autospec=True, side_effect=ModuleUnit._adopt) as adopted:
+            self.assertEqual(self.check(), ["main"])
+        # Cache verification checks a fresh graph too. Each entry unit
+        # must adopt the shared leaf once and retain the direct import.
+        entries = {}
+        for call in adopted.call_args_list:
+            unit, module = call.args
+            if unit.path == self.store.entry:
+                entries.setdefault(unit, []).append(module.path.stem)
+        self.assertTrue(entries)
+        for unit, names in entries.items():
+            self.assertEqual(names, ["deep", "left", "right"])
+            entry = unit.store.modules[unit.path]
+            self.assertEqual([path.stem for path in entry.direct], ["left", "right", "deep"])
+        self.assertEqual(self.check(), [])
+
     def test_stable_reach_only_compares_replaced_modules(self):
         self.write("deep.crk", "pub fn number() -> i32 { return 7 }\n")
         self.write("middle.crk", "import deep.{number}\npub fn answer() -> i32 { return number() }\n")

@@ -9,6 +9,45 @@ from crank_lang.tooling.lsp_server import OverlayLoader, Server
 
 
 class WorkspaceLookupTests(unittest.TestCase):
+    def test_dependency_discovery_omits_bodies_only_for_unrelated_graphs(self):
+        from crank_lang.tooling.lsp_store import DiscoveryCache
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            main, worker, other, bridge = (root / f"{name}.crk" for name in ("main", "worker", "other", "bridge"))
+            worker.write_text("pub fn value() -> i32 { return 7 }\n")
+            other.write_text("pub fn value() -> i32 { return 8 }\n")
+            bridge.write_text("import worker.{value}\npub fn read() -> i32 { return value() }\n")
+            main.write_text('import "project:worker"\nimport "project:other"\n'
+                            'fn main() { print(worker.value() + other.value()) }\n')
+            server = Server(io.BytesIO(), stores=0)
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": main.as_uri(), "text": main.read_text()}}})
+            query = {"textDocument": {"uri": main.as_uri()}, "position": {"line": 2, "character": 26}}
+            seen = []
+            parse = DiscoveryCache.parse
+
+            def observe(cache, path, source):
+                tree = parse(cache, path, source)
+                if Path(path) == other:
+                    seen.append([node.children for node in tree.children if node.kind == "fn"])
+                return tree
+
+            with patch.object(DiscoveryCache, "parse", observe):
+                locations = server.references(query)
+            self.assertEqual(seen, [[[]]])
+            self.assertNotIn(other.as_uri(), {item["uri"] for item in locations})
+            self.assertIsNone(server.scanned[str(other)].program)
+            # A different entry can reach the same provider indirectly.
+            # Header discovery must never check a program stripped of bodies.
+            client = root / "client.crk"
+            client.write_text('import "project:bridge"\nfn use_value() -> i32 { return bridge.read() }\n')
+            server.parse_cache.preflight(client, client.read_text())
+            checked = server._analyse(str(client), server.documents, remember=False, scan_workspace=True,
+                                      required_source=str(worker), scan_sources={str(client): client.read_text()})
+            self.assertTrue(checked.loaded)
+            self.assertTrue(any(node.kind == "fn" and node.token.file == str(client) and node.children
+                                for node in checked.program.children))
+
     def test_discovery_only_excludes_absent_provider_until_query_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

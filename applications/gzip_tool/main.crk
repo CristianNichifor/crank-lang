@@ -174,6 +174,8 @@ fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Expa
                 try say_damage(errors, file, at, error_message(why))
                 return 1
             }
+            // Let finish discard the stage before reporting the destination.
+            Expanding.WriteFailed, Expanding.NoWriteRight { fail why }
             // All list inputs share stdout. Once it fails, do not open
             // another file or wait on a later stdin argument.
             Expanding.OutputFailed, Expanding.NoOutputRight {
@@ -212,6 +214,14 @@ where S: io_source.Source, T: io_sink.Sink {
     return try status(errors, from, expand(mut source, mut target, wanted, from))
 }
 
+fn stage_error(errors: ref core_host.Stream, to: []u8, why: fs.Error) -> Failure!i32 {
+    mut heap = system_allocator()
+    mut stage = try clone(mut heap, to)
+    try buffer.append(mut stage, ".part")
+    try say(errors, stage, error_message(why))
+    return 2
+}
+
 // The file gets its name when it is complete, so what had that name before is there
 // until then, and a damaged source leaves nothing behind.
 fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Options) -> Failure!i32 {
@@ -227,7 +237,9 @@ fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Optio
     try buffer.append(mut text, ".part")
     let part = try path.parse(mut heap, text)
     if from == "-" {
-        mut target = try dir.create_new(root, part)
+        mut target = dir.create_new(root, part) catch |why| {
+            return try stage_error(host.stderr, to, why)
+        }
         let result = from_source(host.stderr, mut host.stdin, mut target, wanted, from)
         return try finish(root, part, name, move target, result)
     }
@@ -239,7 +251,7 @@ fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Optio
     }
     mut target = dir.create_new(root, part) catch |why| {
         fs.discard(move source)
-        fail why
+        return try stage_error(host.stderr, to, why)
     }
     let result = from_source(host.stderr, mut source, mut target, wanted, from)
     fs.discard(move source)
@@ -276,7 +288,16 @@ fn run(host: mut core_host.Host) -> Failure!i32 {
     if wanted.command == options.Command.Compress or wanted.command == options.Command.Expand {
         let from = file_or_stream(arguments, wanted.files)
         let to = file_or_stream(arguments, wanted.files + from.len + 1)
-        if to != "-" { return try to_file(mut host, from, to, wanted) }
+        if to != "-" {
+            return to_file(mut host, from, to, wanted) catch |why| {
+                // Input errors and damage already have their own diagnostic and status.
+                match why {
+                    Failure.OutputFailed, Failure.NoOutputRight { fail why }
+                    _ { try say(host.stderr, to, error_message(why)) }
+                }
+                return 2
+            }
+        }
         return try to_target(host.anywhere, mut host.stdin, host.stderr, from, mut host.stdout, wanted)
     }
     mut worst: i32 = 0
