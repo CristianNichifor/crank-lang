@@ -1,4 +1,4 @@
-// CPU-bound fan-out for the threaded native executor (uni build --threads N).
+// CPU-bound fan-out for the threaded native executor (crank build --threads N).
 // Each scope spawns eight effect-free scalar tasks; the result is identical
 // for every thread count.
 
@@ -31,14 +31,14 @@ fn fan(executor: task.Executor, base: i64, rounds: i64) -> Error!i64 {
     return total
 }
 
-fn main(host: Host) {
-    let executor = task.parallel(host)
-    // Coarse: 16 scopes of 8 tasks of 4M rounds. Fine: 200000 scopes of 8 tasks of 1 round (spawn cost).
-    mut index: i64 = 0
-    mut coarse: i64 = 0
-    while index < 16 {
-        coarse += fan(executor, index * 8, 4000000) catch -1
-        index += 1
+fn workload(executor: task.Executor, scopes: i64, rounds: i64) -> Error!i64 {
+    mut total: i64 = 0
+    for index in 0..scopes {
+        total += try fan(executor, index * 8, rounds)
     }
-    print("coarse", coarse)
+    return total
+}
+
+fn main(host: Host) -> Error!void {
+    print("coarse", try workload(task.parallel(host), 16, 4000000))
 }
