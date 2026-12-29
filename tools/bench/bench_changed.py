@@ -181,8 +181,12 @@ def probe_edit_reuse(tree, work):
         'mode': 'measure', 'arm': 'session', 'work_dir': str(work.parent / 'shared-workload'),
         'workload': {'name': 'small', 'requested_lines': EDIT_LINES, 'modules': EDIT_MODULES},
         'scenarios': list(EDIT_SCENARIOS), 'fingerprint_ir': True}))
-    _run([sys.executable, '-I', '-S', in_tree(tree, 'crank_lang/incremental/semantic_session.py'),
-          in_tree(tree, 'tools/bench/benchmark_semantic_session.py'),
+    # Each tree supplies its own strict launcher. Before the bootstrap
+    # split, semantic_session.py was the only launcher for that worker.
+    launcher = in_tree(tree, 'crank_lang/incremental/compiler_bootstrap.py')
+    if not launcher.is_file():
+        launcher = in_tree(tree, 'crank_lang/incremental/semantic_session.py')
+    _run([sys.executable, '-I', '-S', launcher, in_tree(tree, 'tools/bench/benchmark_semantic_session.py'),
           '_worker', request, response], tree)
     record = json.loads(response.read_text())
     timed, static = {}, {}

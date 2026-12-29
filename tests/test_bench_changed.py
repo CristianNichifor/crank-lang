@@ -119,6 +119,36 @@ class MainWorkloadTests(unittest.TestCase):
 
 
 class EditReuseTests(unittest.TestCase):
+    def test_edit_probe_selects_the_strict_launcher_per_tree_and_keeps_session_metrics(self):
+        for layout, launcher in (('flat', 'semantic_session.py'),
+                                 ('packaged', 'semantic_session.py'),
+                                 ('packaged', 'compiler_bootstrap.py')):
+            with self.subTest(layout=layout, launcher=launcher), tempfile.TemporaryDirectory() as directory:
+                tree = Path(directory)
+                scripts = tree / 'crank_lang/incremental' if layout == 'packaged' else tree
+                worker = tree / 'tools/bench' if layout == 'packaged' else tree
+                for folder in (scripts, worker): folder.mkdir(parents=True, exist_ok=True)
+                (scripts / 'semantic_session.py').touch()
+                (scripts / launcher).touch()
+                client = worker / 'benchmark_semantic_session.py'
+                client.touch()
+                work = tree / 'work'
+                work.mkdir()
+
+                def fake_run(command, cwd):
+                    self.assertEqual(cwd, tree)
+                    self.assertEqual(command[:-2], [sys.executable, '-I', '-S', scripts / launcher, client, '_worker'])
+                    request, response = command[-2:]
+                    self.assertEqual(json.loads(request.read_text())['arm'], 'session')
+                    response.write_text(json.dumps({'samples': [{
+                        'scenario': 'unchanged', 'duration_ns': 2000000, 'ir_sha256': 'abc',
+                        'cache_after': {'hits': 1, 'misses': 2}}]}))
+
+                with mock.patch.object(bench_changed, '_run', fake_run):
+                    timed, evidence = bench_changed.probe_edit_reuse(tree, work)
+                self.assertEqual(timed, {'session unchanged ms': 2.0})
+                self.assertEqual(evidence, {'unchanged IR': 'abc', 'unchanged cache hits/misses': '1/2'})
+
     def test_both_arms_compile_the_same_workload_path(self):
         seen = []
 
