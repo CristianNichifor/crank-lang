@@ -681,7 +681,7 @@ fn main() {
             changes = set(watch.files.changed())
             self.assertIn(str(link), changes)
             watch.round(3, changes)
-            self.assertEqual([(r.status, r.incremental) for r in watch.rounds], [(0, False), (1, False), (0, False)])
+            self.assertEqual([(r.status, r.incremental) for r in watch.rounds], [(0, True), (1, True), (0, True)])
             self.assertEqual(printed(self.out), ["7"])
             self.compare(*options)
             record, = json.loads(receipt.read_text())["link_libraries"]
@@ -725,7 +725,7 @@ fn main() {
 
         compile_object(7)
         watch.round(3, {str(obj)})
-        self.assertEqual([(r.status, r.incremental) for r in watch.rounds], [(0, False), (1, False), (0, False)])
+        self.assertEqual([(r.status, r.incremental) for r in watch.rounds], [(0, True), (1, True), (0, True)])
         self.assertEqual(printed(self.out), ["7"])
         self.compare(*options)
         record, = json.loads(receipt.read_text())["foreign_objects"]
@@ -734,7 +734,7 @@ fn main() {
 
     @unittest.skipUnless(sys.platform == "linux" and all(shutil.which(tool) for tool in
                          ("clang", "ld.lld", "llvm-bcanalyzer")), "requires Linux and LLVM ThinLTO tools")
-    def test_foreign_bitcode_edits_rebuild_with_the_whole_program(self):
+    def test_foreign_bitcode_edits_reuse_checked_modules_and_relink(self):
         self.save("main.crk", 'extern "C" fn c_work() -> i32;\nfn main() { unsafe { print(c_work()) } }\n')
         bitcode = self.folder / "work.bc"
 
@@ -760,7 +760,7 @@ fn main() {
         steps.extend(self.spaced(lambda: compile_bitcode(6)))
         rounds = Script(self.entry, self.out, steps, "--target", "native", *options, incremental=True).play()
         self.assertEqual([(found.status, found.changed, found.incremental) for found in rounds],
-                         [(0, [], False), (1, ["work.bc"], False), (0, ["work.bc"], False)])
+                         [(0, [], True), (1, ["work.bc"], True), (0, ["work.bc"], True)])
         self.assertIn("E321", rounds[1].errors)
         self.assertEqual(retained, [initial])
         self.assertEqual(self.seen, [["5"], ["6"]])
