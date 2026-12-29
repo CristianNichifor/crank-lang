@@ -118,7 +118,7 @@ jobs:
           import json, os
           from pathlib import Path
           from tools.bench.profile_lsp_cold import comparison
-          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians, first_navigation_coverage
+          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians, first_navigation_coverage, navigation_and_undo
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Open through first valid edit in ms (base → candidate)")
@@ -164,6 +164,14 @@ jobs:
           for name in base["projects"]:
               old, new = [first_navigation_coverage(name, report["projects"][name], 5) for report in (base, candidate)]
               print(f"| {name} | {old[0]}/5 | {new[0]}/5 | {old[1]:.2f} | {new[1]:.2f} |")
+          print()
+          print("### Next edit after navigation in ms (base → candidate)")
+          print("Medians of five fresh servers. Combined time includes both edits and both navigation pairs, excluding open.")
+          print("| Project | Undo diagnostics | Undo navigation | Combined |")
+          print("| --- | ---: | ---: | ---: |")
+          for name in base["projects"]:
+              old, new = [navigation_and_undo(name, report["projects"][name], 5) for report in (base, candidate)]
+              print(f"| {name} | " + " | ".join(f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)) + " |")
           print()
           print("### Cold formatter breakdown in ms")
           print("Separate in-process run. The edit precedes the first definition and references requests.")
