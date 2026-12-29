@@ -59,6 +59,8 @@ be lost on power failure. Standard output may already contain the bytes before a
 
 Compression and expansion read files or standard input through
 `core:io_source.Source`. Both reuse a 64 KiB buffer with `core:io_chunks`.
+On each refill, [`io_source.read_once`](../../docs/reference/io-source.md)
+rejects a count larger than the buffer before the codec sees that chunk.
 Each output chunk goes through `core:io_sink.write_all`
 to a borrowed file or standard output. The tool still owns the file and
 syncs and closes it before renaming it. A write failure stops the codec
