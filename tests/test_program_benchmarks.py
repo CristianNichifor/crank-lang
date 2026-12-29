@@ -17,9 +17,9 @@ from tools.bench.benchmark_programs import (Case, binary_trees_output, check_out
 
 
 # Pin the intended workload partitions independently of the workflow and merger.
-GROUPS = {'kv': ('kv', 'expressions'), 'config': ('json', 'config-check', 'nbody'),
-          'trees': ('packets', 'binary-trees', 'sort'), 'logs': ('word-count', 'group-by', 'log-summary'),
-          'ports': ('hash-mix', 'split-once')}
+GROUPS = {'kv': ('kv',), 'config': ('json', 'config-check', 'nbody'),
+          'trees': ('packets', 'binary-trees', 'sort'), 'logs': ('word-count', 'expressions', 'log-summary'),
+          'ports': ('hash-mix', 'split-once', 'group-by')}
 NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
 WASM = ('clang-wasm', 'direct-wasm')
 ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
@@ -812,6 +812,16 @@ class CompetitorWorkflowTests(unittest.TestCase):
         self.assertIn('name: benchmark-programs-${{ matrix.group }}', programs)
         self.assertIn('/bench/host.txt', programs)
         self.assertIn('/bench/programs/*.json', programs)
+
+    def test_documented_groups_match_the_jobs(self):
+        root = Path(__file__).resolve().parents[1]
+        guide = (root / 'docs/guides/ci.md').read_text(encoding='utf-8')
+        programs = (root / 'benchmarks/programs/README.md').read_text(encoding='utf-8')
+        for group, workloads in GROUPS.items():
+            selection = ' '.join(f'`{name}`' for name in workloads)
+            self.assertIn(f'| `{group}` | {selection} |', guide)
+            for name in workloads:
+                self.assertIn(f'| {group} | `{name}` |', programs)
 
     def test_native_metrics_follow_timing_on_the_same_host(self):
         programs, aggregate = self.workflow.split('\n  bench:\n')

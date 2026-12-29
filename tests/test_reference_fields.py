@@ -119,6 +119,27 @@ fn main() {
                         'context Log { lines: mut u64 }\nfn main() { }\n', encoding='utf-8')
         checked(path)
 
+    def test_generic_reference_diagnostic_marks_the_nested_slice_and_its_lender(self):
+        from crank_lang.frontend.frontend import compile_source
+        diagnostic, = compile_source("""type Names { keys: []u8 }
+type Pick(comptime T: Type) { item: ref T }
+fn inspect(row: Pick(Names)) {}
+fn main() {}
+""")[3]
+        self.assertEqual(diagnostic.code, "E172")
+        self.assertIn("item cannot borrow a type containing a slice", diagnostic.message)
+        self.assertIn("Pass it separately", diagnostic.hint)
+        self.assertEqual(diagnostic.token.text, "row")
+        self.assertEqual([(t.text, t.line) for _, t in diagnostic.notes], [("item", 2), ("keys", 1)])
+
+    def test_written_reference_to_slice_has_one_site(self):
+        from crank_lang.frontend.frontend import compile_source
+        diagnostic, = compile_source("type Pick(comptime T: Type) { item: ref []T }\nfn main() {}\n")[3]
+        self.assertEqual(diagnostic.code, "E172")
+        self.assertEqual(diagnostic.token.text, "item")
+        self.assertEqual(diagnostic.notes, ())
+        self.assertIn("slice field", diagnostic.hint)
+
     def test_unused_generic_references_require_storable_nested_fields(self):
         from crank_lang.frontend.frontend import compile_source
         for held in ('Oops!u8', 'ByteBuilder', 'u8'):

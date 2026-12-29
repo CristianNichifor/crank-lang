@@ -11,6 +11,7 @@ forward_temporaries()     a value written to a local once and read once, later
                           read; the local goes.
 narrow_extended_locals()  an i64 local that only ever holds a widened i32 and
                           is only read to be wrapped again holds the i32.
+                          A preserved high half that stays zero needs no mask.
 join_temporaries()        a temporary whose last use is a copy is written to the
                           copy's local at once, and the test of a checked sum
                           reads the operand that is at hand.
@@ -179,14 +180,16 @@ def narrow_extended_locals(code, params, locals_):
 
     A frame cell that holds the address of a slice keeps the upper half of its
     word: `address; i64.extend_i32_u; local.get L; HIGH_HALF; i64.and; i64.or;
-    local.set L`. Where all other reads of L are wrapped nothing sees that
-    half, so the four instructions between the widening and the write go."""
+    local.set L`. L starts at zero. If each write zero-extends or preserves
+    its upper half this way, the upper half stays zero even around a loop.
+    The four instructions preserving it can go even when a full-width read
+    requires keeping L as i64."""
     try:
         instructions = decode(code)
     except Unsupported:
         return code, locals_
     count = len(instructions)
-    extended, refused = {}, set()
+    extended, refused, wide_reads, masked = {}, set(), set(), set()
     for at, (op, local, _) in enumerate(instructions):
         if not LOCAL_GET <= op <= LOCAL_TEE or local < params or local in refused:
             continue
@@ -194,16 +197,19 @@ def narrow_extended_locals(code, params, locals_):
             refused.add(local)
         elif op == LOCAL_GET:
             if at + 1 == count or instructions[at + 1][0] != _WRAP and not _keeps_high_half(instructions, at, local):
-                refused.add(local)
+                wide_reads.add(local)
         else:
             before = instructions[at - 1][0] if at else None
             if before == _I64_OR and at > 4 and _keeps_high_half(instructions, at - 4, local):
+                masked.add(local)
                 before = _EXTEND_U
             if before not in (_EXTEND_S, _EXTEND_U) or extended.setdefault(local, before) != before:
                 refused.add(local)
+    eligible = set(extended) - refused
     chosen = {local: params + len(locals_) + index
-              for index, local in enumerate(sorted(set(extended) - refused))}
-    if not chosen:
+              for index, local in enumerate(sorted(eligible - wide_reads))}
+    unmask = eligible & masked & wide_reads
+    if not chosen and not unmask:
         return code, locals_
     out, skip = [], 0
     for at, item in enumerate(instructions):
@@ -211,6 +217,9 @@ def narrow_extended_locals(code, params, locals_):
             skip -= 1
             continue
         op, local, _ = item
+        if op == LOCAL_GET and local in unmask and _keeps_high_half(instructions, at, local):
+            skip = 3  # keep the unsigned widening and the original i64 write
+            continue
         if LOCAL_GET <= op <= LOCAL_TEE and local in chosen:
             renamed = [op, chosen[local], bytes((op,)) + _encode_u32(chosen[local])]
             if op == LOCAL_GET and instructions[at + 1][0] != _WRAP:

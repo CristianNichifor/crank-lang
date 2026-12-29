@@ -18,11 +18,11 @@ WASM = ('direct-wasm', 'clang-wasm')
 PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
                'sort', 'group-by', 'log-summary', 'config-check', 'kv', 'hash-mix', 'split-once')
 PROGRAM_GROUPS = {
-    'kv': ('kv', 'expressions'),
+    'kv': ('kv',),
     'config': ('json', 'config-check', 'nbody'),
     'trees': ('packets', 'binary-trees', 'sort'),
-    'logs': ('word-count', 'group-by', 'log-summary'),
-    'ports': ('hash-mix', 'split-once'),
+    'logs': ('word-count', 'expressions', 'log-summary'),
+    'ports': ('hash-mix', 'split-once', 'group-by'),
 }
 PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 PR_WASM_ROUNDS = 5

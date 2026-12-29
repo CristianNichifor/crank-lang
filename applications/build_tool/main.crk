@@ -85,7 +85,7 @@ type Build {
     host: ref core_host.Host,
     plan: ref read.Plan,
     state: path.Path,
-    records: map.Map(digest.Record),
+    records: Buffer(option.Option(digest.Record)),
     // For each target what those that need it see of it.
     results: Buffer(u64),
     ran: Buffer(bool),
@@ -108,24 +108,30 @@ fn files_digest(host: ref core_host.Host, before: u64, files: []model.Word) -> B
     return result
 }
 
-fn is_fresh(build: ref Build, at: usize, inputs: u64) -> bool {
-    let record = map.get(build.records, build.plan.targets[at].name.text) catch return false
-    let outputs = files_digest(build.host, digest.START, build.plan.targets[at].outputs) catch return false
-    return record.inputs == inputs and record.outputs == outputs
+// A target with no outputs contributes its inputs to targets that need it.
+fn seen(target: ref model.Target, inputs: u64, outputs: u64) -> u64 {
+    if target.outputs.len == 0 { return inputs }
+    return outputs
+}
+
+fn fresh_result(build: ref Build, at: usize, inputs: u64) -> option.Option(u64) {
+    let target = ref build.plan.targets[at]
+    if target.command.len == 0 { return option.Option.Some(inputs) }
+    match build.records[at] {
+        option.Option.None { return option.Option.None }
+        option.Option.Some(record) {
+            if record.inputs != inputs { return option.Option.None }
+            let outputs = files_digest(build.host, digest.START, target.outputs) catch return option.Option.None
+            if record.outputs != outputs { return option.Option.None }
+            return option.Option.Some(seen(target, inputs, outputs))
+        }
+    }
 }
 
 fn save(build: ref Build) -> Failure!void {
     mut heap = system_allocator()
     mut text = try buffer.reserve(u8, mut heap, 4096)
-    for target in build.plan.targets {
-        let record = map.get(build.records, target.name.text) catch continue
-        try format.append_u64(mut text, record.inputs)
-        try buffer.push(mut text, ' ')
-        try format.append_u64(mut text, record.outputs)
-        try buffer.push(mut text, ' ')
-        try buffer.append(mut text, target.name.text)
-        try buffer.push(mut text, '\n')
-    }
+    try digest.write_state(mut text, build.plan.names, build.records)
     try dir.replace_file(build.host.files, build.state, text)
 }
 
@@ -169,12 +175,14 @@ fn look_at(build: mut Build, at: usize, inputs: mut u64) -> Failure!Before {
             }
         }
     }
-    if target.command.len == 0 or is_fresh(build, at, inputs) {
-        build.results[at] = try seen(build, at, inputs)
-        return Before.Fresh
+    match fresh_result(build, at, inputs) {
+        option.Option.Some(result) {
+            build.results[at] = result
+            return Before.Fresh
+        }
+        // A command that fails may leave the outputs as they were.
+        option.Option.None { build.records[at] = option.Option.None }
     }
-    // A command that fails may leave the outputs as they were.
-    let _known = map.remove(mut build.records, target.name.text)
     build.ran[at] = true
     return Before.Stale
 }
@@ -190,8 +198,8 @@ fn take_down(build: mut Build, at: usize, inputs: u64) -> Failure!bool {
             }
         }
     }
-    try map.add(mut build.records, target.name.text, digest.Record { inputs, outputs })
-    build.results[at] = try seen(build, at, inputs)
+    build.records[at] = option.Option.Some(digest.Record { inputs, outputs })
+    build.results[at] = seen(target, inputs, outputs)
     return true
 }
 
@@ -203,14 +211,6 @@ fn make(build: mut Build, at: usize) -> Failure!bool {
         Before.Unreadable { return false }
         Before.Stale { return try run_command(build.host, build.plan.targets[at]) and try take_down(mut build, at, inputs) }
     }
-}
-
-// What the targets that need this one go by: its outputs. One without any, such as a
-// run of tests, is seen by what goes into it.
-fn seen(build: ref Build, at: usize, inputs: u64) -> map.Error!u64 {
-    let target = ref build.plan.targets[at]
-    if target.outputs.len == 0 { return inputs }
-    return (try map.get(build.records, target.name.text)).outputs
 }
 
 fn say_problems(host: ref core_host.Host, file: []u8, problems: ref Buffer(model.Problem)) -> Failure!void {
@@ -259,13 +259,13 @@ fn wanted(host: ref core_host.Host, plan: ref read.Plan, names: ref Buffer(Buffe
     return option.Option(Buffer(usize)).Some(move result)
 }
 
-fn read_records(host: ref core_host.Host, state: ref path.Path) -> Failure!map.Map(digest.Record) {
+fn read_records(host: ref core_host.Host, state: ref path.Path, names: ref map.Map(usize)) -> Failure!Buffer(option.Option(digest.Record)) {
     mut heap = system_allocator()
     let saved = dir.read_file(host.files, mut heap, state) catch |why| {
-        if why == fs.Error.NotFound { return try map.new(digest.Record, mut heap, 0) }
+        if why == fs.Error.NotFound { return try digest.read_state(mut heap, names, "") }
         fail why
     }
-    return try digest.read_state(mut heap, saved)
+    return try digest.read_state(mut heap, names, saved)
 }
 
 fn build_all(build: mut Build, order: []usize) -> Failure!i32 {
@@ -379,8 +379,10 @@ fn dry_run(build: mut Build, order: []usize) -> Failure!i32 {
             let inputs = files_digest(build.host, recipe, target.inputs) catch |bad| {
                 match bad { BadFile.Unreadable { at: _, why } { fail why } }
             }
-            runs = target.command.len > 0 and !is_fresh(build, at, inputs)
-            if !runs { build.results[at] = try seen(build, at, inputs) }
+            match fresh_result(build, at, inputs) {
+                option.Option.Some(result) { build.results[at] = result }
+                option.Option.None { runs = true }
+            }
         }
         build.ran[at] = runs
         if runs and target.command.len > 0 {
@@ -430,7 +432,7 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
             mut build = Build {
                 host: ref host,
                 plan: ref plan,
-                records: try read_records(host, state),
+                records: try read_records(host, state, plan.names),
                 state: move state,
                 results: try buffer.fill(mut heap, plan.targets.len, 0 as u64),
                 ran: try buffer.fill(mut heap, plan.targets.len, false),

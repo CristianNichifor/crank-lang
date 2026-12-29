@@ -310,6 +310,56 @@ class InitialStoreTests(unittest.TestCase):
             self.open(Server(io.BytesIO()), self.main)
             attempt.assert_not_called()
 
+    def test_cancel_during_generated_helper_lookup_drops_partial_join_and_retries(self):
+        self.worker.write_text(self.worker.read_text() + 'pub error Failure { Missing = "missing" }\n')
+        self.main.write_text(self.main.read_text() + 'fn show() { print(error_name(worker.Failure.Missing)) }\n')
+        self.open(self.server, self.main)
+        later = self.server.analyses.unfinished(str(self.main))
+        store = later.store
+        sink = store.opening_parts[self.worker][1][0]
+        self.assertIsNone(sink.stop)
+        original = sink.site
+        cancelled = False
+
+        def cancel_at_parameter(token, name):
+            nonlocal cancelled
+            if name == "e": cancelled = True
+            return original(token, name)
+
+        self.server.superseded = lambda: cancelled
+        with patch.object(sink, "site", cancel_at_parameter), self.assertRaises(Superseded):
+            self.query(self.server, "references")
+        self.assertTrue(cancelled)
+        self.assertIsNone(sink.stop)
+        self.assertIsNone(later.made)
+        self.assertFalse(store.index.sound)
+        self.assertFalse(store.captured)
+        self.server.superseded = None
+        self.open(self.control, self.main)
+        self.assertEqual(self.query(self.server, "references"), self.query(self.control, "references"))
+
+    def test_repeat_definition_uses_current_request_during_target_lookup(self):
+        self.open(self.server, self.main)
+        answer = self.query(self.server, "definition")
+        store = self.server.stores.held[str(self.main)][0]
+        sink = store.captured[self.main][0]
+        self.assertIsNone(sink.stop)
+        original = sink.site
+        cancelled = False
+
+        def cancel_at_target(token, name):
+            nonlocal cancelled
+            cancelled = True
+            return original(token, name)
+
+        self.server.superseded = lambda: cancelled
+        with patch.object(sink, "site", cancel_at_target), self.assertRaises(Superseded):
+            self.query(self.server, "definition")
+        self.assertIsNone(sink.stop)
+        self.assertFalse(store.captured)
+        self.server.superseded = None
+        self.assertEqual(self.query(self.server, "definition"), answer)
+
     def test_superseded_navigation_can_resume(self):
         self.open(self.server, self.main)
         self.server.superseded = lambda: True

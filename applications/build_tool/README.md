@@ -80,6 +80,12 @@ of files do not count. What was there is in `build.targets.state`, written after
 step that a crash cannot cut in two. Without that file everything is made again. The digests have
 64 bits (FNV-1a) and keep off accidents, not an attacker.
 
+On load, each saved name selects a slot in the current plan. If several
+valid lines name one target, the last wins. A save walks the plan's borrowed
+name and index pairs in declaration order. It skips missing records and
+drops names that no longer appear in the plan. This costs one optional
+record per target, even on an empty first build.
+
 The tool reserves the selected target file's name followed by `.state` for its own records.
 For example, with `--file dir/tasks`, declaring `dir/tasks.state` as an input or output
 is an error before any command runs. Choose a different path for generated files.

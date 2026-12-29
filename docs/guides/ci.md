@@ -37,6 +37,12 @@ behind them.
   seconds after removing two repeated planning costs (43 and 61 seconds).
   The hashed configuration class also builds its two native programs once
   per architecture instead of once on each of six shards.
+  In [#443](https://github.com/CristianNichifor/crank-lang/actions/runs/52479882981)
+  and [#458](https://github.com/CristianNichifor/crank-lang/actions/runs/52476915314),
+  the map compaction fixture ran on four shards, standard programs created six
+  separate toolchain caches and client tests built their fixture on 17 shards
+  per architecture. Each class now shares one setup per architecture. The six
+  standard programs still build in separate output directories.
   Every job and the aggregate compute the same division from the same checkout,
   and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
@@ -779,11 +785,16 @@ implementations of its workloads serially on one runner.
 
 | Group | Workload names for `--workloads` |
 | --- | --- |
-| `kv` | `kv` `expressions` |
+| `kv` | `kv` |
 | `config` | `json` `config-check` `nbody` |
 | `trees` | `packets` `binary-trees` `sort` |
-| `logs` | `word-count` `group-by` `log-summary` |
-| `ports` | `hash-mix` `split-once` |
+| `logs` | `word-count` `expressions` `log-summary` |
+| `ports` | `hash-mix` `split-once` `group-by` |
+
+KV runs alone because its repeated file operations can dominate a runner.
+The other groups balance validation, launches and full builds. To review
+the split, compare the stage durations in the job logs. They include
+warmups and setup outside the timed samples.
 
 #### Hosts and pins
 

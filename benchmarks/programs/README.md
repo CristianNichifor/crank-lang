@@ -34,7 +34,7 @@ python3 tools/bench/benchmark_programs.py measure --all-workloads \
 ```
 
 For a smaller run, replace `--all-workloads` in both commands with
-`--workloads kv expressions` or another selection from the table below.
+`--workloads kv` or another selection from the table below.
 The [two-program driver](../../tools/bench/benchmark_competitor_ports.py)
 runs both phases for `hash-mix` and `split-once` with the full compiler
 set. It accepts the same two environment variables or explicit paths.
@@ -62,7 +62,6 @@ run on the same host.
 | Group | Workload | What the reference checks |
 | --- | --- | --- |
 | kv | `kv` | [Mixed store commands](../../applications/kv/README.md#competitor-comparison), output, exit status and final files |
-| kv | `expressions` | Signed sum of expression lines generated from arithmetic trees, overflow and syntax errors |
 | config | `json` | Counts, character totals, number sum and depth for the supported JSON subset |
 | config | `config-check` | [Configuration schema](../../applications/config_check/README.md#competitor-comparison), exact text diagnostics and byte limits |
 | config | `nbody` | Five-body energy before and after the requested steps, scaled by a billion and truncated toward zero |
@@ -70,10 +69,11 @@ run on the same host.
 | trees | `binary-trees` | Stretch, repeated and long-lived tree checks against analytic node counts |
 | trees | `sort` | Total and distinct counts, extremes and a digest over sorted distinct integers |
 | logs | `word-count` | Printable ASCII words, distinct count, highest frequency and sum of squared counts |
-| logs | `group-by` | Per-key aggregation, total, highest group sum and squared frequencies |
+| logs | `expressions` | Signed sum of expression lines generated from arithmetic trees, overflow and syntax errors |
 | logs | `log-summary` | [Per-service totals](../../applications/log_summary/README.md#competitor-comparison), ordering and malformed lines |
 | ports | `hash-mix` | Four 32-bit and 64-bit mixing results after 10,000, 200,000 or 2,000,000 iterations |
 | ports | `split-once` | Counts, lengths and byte sums for 32, 2,048 or 32,768 binary lines split at the first equals sign |
+| ports | `group-by` | Per-key aggregation, total, highest group sum and squared frequencies |
 
 ## Data and validation
 

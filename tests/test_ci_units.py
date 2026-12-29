@@ -216,6 +216,10 @@ class DivisionTests(unittest.TestCase):
         self.assertIn('test_csv_counts.CsvCountsTests', SHARED_FIXTURES)
         self.assertIn('test_kv_benchmark.WorkloadTests', SHARED_FIXTURES)
         self.assertIn('test_search.SearchTests', SHARED_FIXTURES)
+        # One checked map fixture, one toolchain cache and one client build.
+        self.assertIn('test_map_compaction.MapCompactionTests', SHARED_FIXTURES)
+        self.assertIn('test_standard_programs.StandardProgramTests', SHARED_FIXTURES)
+        self.assertIn('test_tls.ClientTests', SHARED_FIXTURES)
         # Read the method names without loading a compiler or running a fixture.
         names = []
         groups = {}

@@ -13,6 +13,7 @@ analysis:
 - Bodies are needed by refactorings, and the whole index by a rename: they never ask here.
 """
 from bisect import bisect_right
+from contextlib import contextmanager
 from copy import copy
 import os
 from types import SimpleNamespace
@@ -143,6 +144,13 @@ class _Sink(SymbolIndex):
         super().__init__(sources)
         self.file, self.texts, self.early, self.reached_bodies = file, texts, None, False
 
+    @contextmanager
+    def checking(self, stop):
+        """A captured sink can outlive the request that collected its spans."""
+        self.stop = stop
+        try: yield
+        finally: self.stop = None
+
     def own(self, program): return [node for node in program.children if not node.token.file or self._file(node.token) == self.file]
 
     def declared(self, program):
@@ -183,8 +191,8 @@ class _ReferenceUnit(ModuleUnit):
                 and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
         sink = _Sink(self.store.capture_sources, str(self.path), frozenset())
-        sink.stop = self.store.stop
-        checker, found = super().check(program, index_sink=sink, **options)
+        with sink.checking(self.store.stop):
+            checker, found = super().check(program, index_sink=sink, **options)
         if not found and sink.reached_bodies:
             # Lowering can consume the AST. Keep only independent declaration
             # forms and resolved spans, never the checker or its function bodies.
@@ -391,7 +399,7 @@ class IndexStore:
         self.naming = {}                    # digest of a text with such a word -> those that it uses
         self.joined = {}                    # file -> (the lists that were joined, the Declarations, the result)
 
-    def _texts(self, store):
+    def _texts(self, store, stop):
         # Keep names for the current text of each file, dropping past edits
         # even when this turn ultimately needs a whole-program index.
         previous, self.naming = self.naming, {}
@@ -401,6 +409,7 @@ class IndexStore:
             if held[2] in previous:
                 self.naming[held[2]] = previous[held[2]]
             elif held[2] not in self.naming:
+                if stop is not None and stop(): raise Superseded
                 names = store.parse_cache.cached_error_text_uses(path, held[2]) if store.parse_cache is not None else None
                 if names is None:
                     names = error_text_uses(ModuleStore._parse(store, path))
@@ -417,11 +426,11 @@ class IndexStore:
     def _recheck(self, store, path, expected, stop, sources):
         """Build a missing part separately, as for an open document with a lazy index."""
         sink = _Sink(sources, str(path), self.texts)
-        sink.stop = stop
         unit = ModuleUnit(store, path, ModuleStore._parse(store, path))
         try:
             program = unit.discover(path)
-            with unit.own_passes(program): checker, found = unit.check(program, index_sink=sink)
+            with sink.checking(stop), unit.own_passes(program):
+                checker, found = unit.check(program, index_sink=sink)
         except (Fault, WholeProgram, RecursionError): raise NeedsWhole from None
         # The store said something else, or the check ended before the bodies: then the ordinary one leaves out all bodies.
         if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
@@ -437,17 +446,16 @@ class IndexStore:
         if self.faulty: return None
         if stop is not None and stop(): raise Superseded
         if isinstance(store, OpeningStore) and store.opening is not None:
-            self.texts = self._texts(store)
+            self.texts = self._texts(store, stop)
             store.take_opening(sources, entry_only=True)
             if not self.texts.isdisjoint(store.captured[store.entry][0].missing_texts):
                 return None  # The full join rechecks the affected declaration.
         captured = store.captured.get(store.entry) if store.captured else None
         if captured is None:
-            self.texts = self._texts(store)
+            self.texts = self._texts(store, stop)
             captured = self._recheck(store, store.entry, [], stop, sources)
             sink = captured[0]
             del sink.nodes, sink.early
-            sink.stop = None
             # A following references request can consume this same part.
             # Like reference captures, it lasts at most until the next refresh.
             store.captured = {store.entry: captured}
@@ -465,8 +473,9 @@ class IndexStore:
             if str(path) != target[0]: continue
             module = store.modules[path]
             if module.source != store.texts[path]: return None
-            if any(fn.kind == "fn" and sink.site(fn.token, fn.value) == target for fn in module.forms.values()):
-                return target
+            with sink.checking(stop):
+                if any(fn.kind == "fn" and sink.site(fn.token, fn.value) == target for fn in module.forms.values()):
+                    return target
         return None
 
     def _opening_helpers(self, captured):
@@ -498,7 +507,8 @@ class IndexStore:
         # Only now do we know the helpers used by the last importer.
         if captured is not None and not self.texts.isdisjoint(captured[0].missing_texts):
             if isinstance(store, OpeningStore) and path != store.entry and store.found is None:
-                captured = self._opening_helpers(captured)
+                with captured[0].checking(stop):
+                    captured = self._opening_helpers(captured)
             else:
                 captured = None
         if captured is None or store.found is not None:
@@ -512,6 +522,7 @@ class IndexStore:
         for nodes in own.nodes:
             # A variant that an enum includes stands where the other enum declares it.
             made = SymbolIndex(sink.sources)
+            made.stop = stop
             Server._index_declarations(SimpleNamespace(children=[n for n in nodes if any(where != file for where in (sink._file(member.token) for member in n.children))]), made)
             included.append({name: items for name, items in made.occurrences.items() if name != file})
         used.update(*included)
@@ -521,14 +532,15 @@ class IndexStore:
 
     def index(self, store, later, stop):
         """The ModuleIndex of the state that the store checked last."""
+        if stop is not None and stop(): raise Superseded
         found, faulty = store.found, None
         if found is not None:
             if found.stage not in {"found", "lower"}: raise NeedsWhole
             faulty = found.path
-        declarations, checked = {}, []
+        declarations, checked, parts = {}, [], []
         forms = (GENERIC, PLAIN) if found is None else (FAULTY,)
         if isinstance(store, OpeningStore): store.take_opening(later.texts)
-        texts = self._texts(store)
+        texts = self._texts(store, stop)
         if texts != self.texts:
             # Only _Sink.declared consults the graph-wide helper set during
             # a module check, and only for that module's own error enums.
@@ -537,11 +549,15 @@ class IndexStore:
                           if not any(node.attrs.get("error_enum") for node in held.own.nodes[FAULTY])}
             self.faulty, self.texts = None, texts
 
+        problem = self.faulty
+
         def below(reach):
             for path in reach:
                 if str(path) not in declarations: one(path)
 
         def one(path):
+            nonlocal problem
+            if stop is not None and stop(): raise Superseded
             file, module = str(path), store.modules.get(path)
             if path == faulty: held = self._still_faulty(store, path)
             else:
@@ -550,24 +566,33 @@ class IndexStore:
             if held is not None:
                 below(held.reach)
                 declarations[file] = held.own
-                try: held.now = held.now.moved(declarations, forms)
+                try: now = held.now.moved(declarations, forms)
                 except NeedsWhole:
-                    try: held.now = held.part.moved(declarations, forms)
+                    try: now = held.part.moved(declarations, forms)
                     except NeedsWhole: held = None
             if held is None:
                 if path == faulty:
                     expected = [d.code for d in found.diagnostics] if found.stage == "found" else []
                     held = self._check(later, path, None, declarations, expected, stop, below)
-                    self.faulty = (path, store.texts[path], store.targets[path][1]), held, [store.modules[other] for other in held.reach]
+                    problem = (path, store.texts[path], store.targets[path][1]), held, [store.modules[other] for other in held.reach]
                 else:
                     # For its importers a faulty module stands there as it was, with the places that it had.
                     if faulty is not None and faulty in module.reach: raise NeedsWhole
-                    held = self.sound[file] = self._check(later, path, module, declarations, [], stop, below)
+                    held = self._check(later, path, module, declarations, [], stop, below)
+                now = held.now
             declarations[file] = held.own
             checked.append(held)
+            parts.append(now)
         # The imports of a faulty entry may not be those that it had.
         if faulty != store.entry: below(store.modules[store.entry].reach)
         one(store.entry)
+        # Commit new parts and relocated spans together. A cancelled walk
+        # must not leave the next request looking at half of an edit.
+        if stop is not None and stop(): raise Superseded
+        for held, now in zip(checked, parts):
+            held.now = now
+            if held.module is not None: self.sound[held.own.file] = held
+        self.faulty = problem
         self.sound = {file: held for file, held in self.sound.items() if file in declarations}
         # A query may skip this file, so discard its previous declaration
         # forms here instead of waiting for the next join to replace them.
@@ -577,7 +602,7 @@ class IndexStore:
         # Without generic types a fault anywhere, or a text function that is not in use, changes what the end of the check does.
         if form == PLAIN and (found is not None or self.texts): raise NeedsWhole
         if found is not None: form = FAULTY
-        return ModuleIndex(later, self.joined, [held.now for held in checked], [held.own for held in checked], form)
+        return ModuleIndex(later, self.joined, parts, [held.own for held in checked], form)
 
 
 def _once(items):

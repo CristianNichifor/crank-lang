@@ -125,27 +125,51 @@ class GenericData(ViewTypes):
             self.fail("E130", f"{self.source_name(declaration)} expects {count} type arguments, found {len(ty.args)}", node)
         return declaration
 
-    def check_reference_target(self, target, node):
+    @staticmethod
+    def invalid_reference_target(node, reference, source, kind):
+        # The application, the ref field and the incompatible part of its
+        # target can be in three different modules.
+        notes = []
+        if reference.token != node.token:
+            notes.append((f"Reference field {reference.value} declared here", reference.token))
+        if source.token != reference.token and source.token != node.token:
+            notes.append(("The borrowed type contains this field or payload", source.token))
+        if kind == "slice":
+            hint = "A slice already borrows its elements. Pass it separately or store it directly in a slice field."
+        elif kind == "error":
+            hint = "Handle the error with try or catch before borrowing the successful value."
+        elif kind == "ref":
+            hint = "Borrow the underlying value directly instead of borrowing another reference."
+        else:
+            hint = "Pass the non-storable value separately and borrow only the data the record needs."
+        what = {"slice": "a slice", "error": "a fallible result", "ref": "another reference",
+                "dyn": "a trait view", "context": "a context"}.get(kind, kind)
+        if source is not reference: what = "a type containing " + what
+        raise Fault("E172", f"Reference field {reference.value} cannot borrow {what}",
+                    node.token, hint, notes=tuple(notes))
+
+    def check_reference_target(self, target, node, reference):
         # A non-storable field can be hidden behind ordinary records or
         # substituted enum payloads even when there is no concrete use.
         # Walk shared shapes once. Type parameters are checked on substitution.
-        pending, seen = [target], set()
+        pending, seen = [(target, reference)], set()
         while pending:
-            held = pending.pop()
+            held, source = pending.pop()
             if held in seen: continue
             seen.add(held)
             if held.name in {"buffer", "array"} and held.elem is not None:
-                pending.append(held.elem)
+                pending.append((held.elem, source))
                 continue
             declaration = self.value_declaration(held)
-            if (held.name in {"slice", "error", "ref", "ByteBuilder", "IO"}
-                    or (declaration is not None and declaration.kind == "context")):
-                self.fail("E172", "A reference field requires a storable pointee type", node)
+            if held.name in {"slice", "error", "ref", "ByteBuilder", "IO"}:
+                self.invalid_reference_target(node, reference, source, held.name)
+            if declaration is not None and declaration.kind == "context":
+                self.invalid_reference_target(node, reference, source, "context")
             if declaration is None or declaration.kind not in _DATA_DECLARATIONS: continue
             for field, part in self.value_fields(held):
                 if field.attrs.get("dyn_trait"):
-                    self.fail("E172", "A reference field requires a storable pointee type", node)
-                if part != VOID: pending.append(part)
+                    self.invalid_reference_target(node, reference, field, "dyn")
+                if part != VOID: pending.append((part, field))
 
     def check_argument(self, ty, parameters, node):
         if ty.name in _MACHINE_WORD_TYPES: return
@@ -181,7 +205,7 @@ class GenericData(ViewTypes):
             # Validate the written shape first (including generic arity).
             # stored_view checks pointees once all field shapes are known.
             if ty.elem.name in {"slice", "error", "ref"}:
-                self.fail("E172", "A reference field requires a storable pointee type", node)
+                self.invalid_reference_target(node, node, node, ty.elem.name)
             self.check_field_type(ty.elem, parameters, node)
             return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
@@ -229,23 +253,23 @@ class GenericData(ViewTypes):
         if ty.args: return self.applied_fields(ty)
         return [(field, field.attrs["type"]) for field in self.value_declaration(ty).children]
 
-    def stored_view(self, held, node):
+    def stored_view(self, held, node, field):
         """The view-carrying value that a container in held would store, such as Cursor(T)
         in Box(Buffer(Cursor(T))), or a record with a mut view, or None. Only generic types
         are entered: the frontend checks the fields of ordinary types and of each instance."""
-        seen, pending = set(), [held]
+        seen, pending = set(), [(field, held)]
         while pending:
-            held = pending.pop()
+            field, held = pending.pop()
             contained = held.name in {"array", "buffer", "error", "slice"}
             while held.name in {"array", "buffer", "error", "slice"}: held = held.elem
             if held.name == "ref":
                 # A nested application such as Pick([]T) can already be invalid
                 # inside an unused template, before concrete instances exist.
-                self.check_reference_target(held.elem, node)
+                self.check_reference_target(held.elem, node, field)
             if contained and self.view_value(held) or self.mut_view_record(held): return held
             if held in seen: continue
             seen.add(held)
-            pending.extend(ty for _, ty in self.applied_fields(held))
+            pending.extend(self.applied_fields(held))
         return None
 
     def refuse_stored_view(self, declaration, fields, node=None):
@@ -255,7 +279,7 @@ class GenericData(ViewTypes):
         for field, ty in fields:
             if enum and self.holds_reference(ty):
                 self.fail("E172", f"{ty} holds a reference and cannot be a payload", node or field)
-            held = self.stored_view(ty, node or field)
+            held = self.stored_view(ty, node or field, field)
             if held is not None:
                 what = "enum" if self.view_enum(held) else "record"
                 self.fail("E713", f"View-carrying {what} {held} cannot be stored in another value type", node or field)
@@ -567,9 +591,9 @@ class GenericData(ViewTypes):
             if ty.name in self.reference_templates:
                 # A concrete type can be discovered late, while checking or
                 # lowering a generic function, after declaration checking.
-                for _, held in self.applied_fields(Ty(ty.name, args=arguments)):
+                for field, held in self.applied_fields(Ty(ty.name, args=arguments)):
                     if held.name == "ref":
-                        self.check_reference_target(held.elem, node)
+                        self.check_reference_target(held.elem, node, field)
             if any(self.depends(arg, symbolic) for arg in arguments):
                 result = Ty(ty.name, args=arguments)
             else:

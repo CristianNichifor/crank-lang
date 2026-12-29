@@ -144,9 +144,12 @@ one-based line numbers. It resumes at the following line. The line reader
 uses a reusable 64 KiB buffer. JSON validation applies the nesting limit of
 `core:json`. A second reusable buffer holds the decoded filter string, then
 the complete output row including LF. It uses 64 KiB for a single value.
-In `--project` mode it uses 64 KiB per requested column plus two bytes,
-enough even if every pointer selects the whole input object. A slow
-consumer can delay the next read.
+For `--project` with one column it adds two bytes. With multiple columns
+it starts at 64 KiB. If a projection needs more space, the buffer grows
+once to 64 KiB per column plus two bytes, enough for every pointer to
+select the whole input object. The command retries that line before
+counting or writing it. A failed allocation stops the scan with status 2
+and no partial row. A slow consumer can delay the next read.
 
 By default, the query continues after every bad record. Use `--max-errors N`
 to stop after reporting N bad records, even while skipping output rows.
