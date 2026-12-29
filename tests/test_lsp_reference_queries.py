@@ -3,11 +3,47 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from crank_lang.tooling.lsp_server import Server
+from crank_lang.tooling.lsp_server import Server, uri_from_path
 
 
 class ReferenceQueryTests(unittest.TestCase):
+    def test_definition_then_references_reuses_only_the_current_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory).resolve() / "main.crk"
+            source = ("fn north() -> i32 { return 1 }\n"
+                      "fn south() -> i32 { return 2 }\n"
+                      "fn main() { print(north() + north() + south()) }\n")
+            main.write_text(source)
+            document = {"uri": main.as_uri()}
+            server = Server(io.BytesIO())
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {**document, "text": source}}})
+            position = {"line": 2, "character": 19}
+            params = {"textDocument": document, "position": position}
+            index = server.analysis(str(main)).index
+            with patch.object(index, "at", wraps=index.at) as lookup:
+                declaration = server.definition(params)
+                with patch("crank_lang.tooling.lsp_server.uri_from_path", wraps=uri_from_path) as uri:
+                    refs = server.references(params)
+                    uri.assert_called_once_with(str(main))
+                self.assertEqual(len(refs), 3)
+                self.assertEqual(refs[:1], declaration)
+                self.assertEqual(server.references({**params, "context": {"includeDeclaration": False}}), refs[1:])
+                lookup.assert_called_once()
+                position["character"] = 39
+                self.assertEqual(len(server.references(params)), 2)
+                self.assertEqual(lookup.call_count, 2)
+
+            # Same cursor, different target after an unsaved change.
+            edited = source.replace("+ south()", "+ north()")
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": document, "contentChanges": [{"text": edited}]}})
+            updated = server.references(params)
+            self.assertEqual(len(updated), 4)
+            self.assertEqual(updated[:1], declaration)
+
     def test_change_symbols_at_the_same_position_then_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

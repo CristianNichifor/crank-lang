@@ -787,6 +787,7 @@ class Analysis:
         self.pin_inputs = pin_inputs    # inputs for checking pins against current bytes
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
+        self._last_lookup = None
         self._checker, self._ir = checker, ir
         self._refused = refused       # told of a fault that only lowering finds, if this was not lowered to look for one
         self._bounds = None
@@ -846,6 +847,14 @@ class Analysis:
         from crank_lang.semantics.function_effects import effect_names
         names = ", ".join(effect_names(summary)) or "none tracked"
         return f"Inferred effects: {names}"
+
+    def occurrence(self, path, offset):
+        # Definition and references often arrive together. Keep only the
+        # last cursor lookup, scoped to this analysis and its fixed index.
+        last = self._last_lookup
+        if last is None or last[0] != path or last[1] != offset:
+            last = self._last_lookup = path, offset, self.index.at(path, offset)
+        return last[2]
 
     def line_index(self, path):
         lines = self._line_indexes.get(path)
@@ -1201,16 +1210,17 @@ class Server:
         return Path(path).read_text() if text is None else text
 
     def _location(self, analysis, file, start, end):
-        lines = self.lines_of(analysis, file)
-        return {"uri": uri_from_path(file),
-                "range": {"start": lines.position(start, self.encoding),
-                          "end": lines.position(end, self.encoding)}}
+        return self._site(uri_from_path(file), self.lines_of(analysis, file), start, end)
+
+    def _site(self, uri, lines, start, end):
+        return {"uri": uri, "range": {"start": lines.position(start, self.encoding),
+                                      "end": lines.position(end, self.encoding)}}
 
     def _occurrence(self, params, path=None):
         if path is None: path = path_from_uri(params["textDocument"]["uri"])
         analysis = self.analysis(path)
         offset = self.lines_of(analysis, path).offset(params["position"], self.encoding)
-        return path, analysis, offset, analysis.index.at(path, offset)
+        return path, analysis, offset, analysis.occurrence(path, offset)
 
     def _before_the_fault(self, path, offset):
         """Find a previously resolved name that is still at this position."""
@@ -1282,7 +1292,16 @@ class Server:
                         found.setdefault((file, start, end), other)
         if scan_workspace and target[0] != path:
             self.navigated_import = path, target[0]
-        return [self._location(owner, *span) for span, owner in sorted(found.items(), key=lambda item: item[0])]
+        # A file can have many matches, sometimes contributed by different
+        # entries. Share the URI, but use each entry's own source positions.
+        locations, previous = [], None
+        for span in sorted(found):
+            file, start, end = span
+            owner = found[span]
+            if file != previous:
+                previous, uri = file, uri_from_path(file)
+            locations.append(self._site(uri, self.lines_of(owner, file), start, end))
+        return locations
 
     def _consistent_analyses(self, analysis, declaring_file):
         """This analysis and every other entry's that analysed the declaring file with the same text.

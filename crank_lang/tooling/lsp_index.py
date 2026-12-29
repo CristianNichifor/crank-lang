@@ -610,7 +610,8 @@ class ModuleIndex(SymbolIndex):
             if declaring_file is not None and file not in candidates and not self._may_list_imports(file):
                 continue
             items, mixed = self._of(file)
-            if items or mixed: yield file, [*items, *mixed]
+            if mixed: yield file, [*items, *mixed]
+            elif items: yield file, items
 
     def listed(self, file):
         items, mixed = self._of(file)
