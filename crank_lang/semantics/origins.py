@@ -1226,6 +1226,25 @@ class Origins:
             return False
         return place(node)
 
+    def temporary_ref_notes(self, node):
+        """Locate the temporary on the error path without evaluating the call again."""
+        if node.kind not in {"bind", "return"} or not node.children: return ()
+        call = node.children[0]
+        if call.kind == "prefix" and call.value == "try": call = call.children[0]
+        if call.kind != "call": return ()
+        name, arguments = self.ir.call_parts(call)
+        if name not in self.summaries: return ()
+        # Only parameters that can lend to this result matter. An unrelated
+        # expression passed by ref can safely end with the call.
+        for index in sorted(self.summaries[name]):
+            if index < 0: continue
+            parameter = self.ir.functions[name].attrs["params"][index]
+            actual = arguments[index]
+            if parameter.attrs.get("readonly") and not self.stable_ref_result_argument(actual, parameter.attrs["type"]):
+                return (("This argument uses temporary storage that ends with the call", actual.token),
+                        ("The result can borrow through this ref parameter", parameter.token))
+        return ()
+
     def returned_parameter(self, root, info):
         # A shared trait parameter copies the descriptor, but a scalar
         # loan returned by its methods still points into caller storage.
@@ -1251,6 +1270,9 @@ class Origins:
         if not self.enforce:
             return
         if not roots or roots & {TEMPORARY, CONTEXT, EXPIRED}:
+            if TEMPORARY in roots and not returned and (notes := self.temporary_ref_notes(node)):
+                self.fail("E171", "The borrowed result would outlive a temporary argument", node,
+                          "Bind the argument with let using the parameter’s value type, then pass that local by ref.", notes=notes)
             self.fail("E171", "A view must refer to stable local storage or a read-only slice parameter, not a temporary or context", node,
                       "" if returned else "Bind the value to a local of its own first, as in let text = name(), then view that local.")
         if returned:
@@ -1680,8 +1702,9 @@ class Origins:
                     else:
                         hint = ("Borrow from read-only parameters or static storage. "
                                 "A record with mut view fields may also borrow mut []T parameters.")
-                    self.fail("E713", "A returned record contains a view that cannot leave this function", node, hint,
-                              notes=self.storage_notes({root for root in roots if root >= 0 and not self.returned_parameter(root, self.info[root])}))
+                    notes = self.storage_notes({root for root in roots if root >= 0 and not self.returned_parameter(root, self.info[root])})
+                    if TEMPORARY in roots: notes += self.temporary_ref_notes(node)
+                    self.fail("E713", "A returned record contains a view that cannot leave this function", node, hint, notes=notes)
                 returns_view = result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result)
                 if returns_view:
                     if roots or result.name != "error": self.validate_view(roots, node, returned=True)

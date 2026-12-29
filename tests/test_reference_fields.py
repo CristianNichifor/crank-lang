@@ -119,6 +119,35 @@ fn main() {
                         'context Log { lines: mut u64 }\nfn main() { }\n', encoding='utf-8')
         checked(path)
 
+    def test_temporary_argument_notes_follow_only_the_generic_result_lender(self):
+        types = """type Pick(comptime T: Type) { value: ref T }
+fn pick(comptime T: Type, other: ref T, item: ref T) -> Pick(T) {
+    return Pick(T) { value: ref item }
+}
+"""
+        local = """fn main() {
+    let choice = pick(i32, 1, 2)
+    print(choice.value)
+}
+"""
+        returned = """fn choose(item: ref i32) -> Pick(i32) {
+    return pick(i32, 1, 2)
+}
+fn main() {}
+"""
+        for code, body, repair, hint in [
+                ("E171", local, local.replace("let choice", "let item: i32 = 2\n    let choice"), "with let"),
+                ("E713", returned, returned, "ref parameter")]:
+            with self.subTest(code=code):
+                found = self.refused(code, body, types)
+                self.assertEqual([(t.text, t.line) for _, t in found.notes], [("2", 6), ("item", 2)])
+                self.assertIn("temporary storage", found.notes[0][0])
+                self.assertIn(hint, found.hint)
+                # The unrelated first argument can still use a temporary.
+                path = self.root / 'main.crk'
+                path.write_text(types + repair.replace("1, 2)", "1, ref item)"))
+                checked(path)
+
     def test_generic_reference_diagnostic_marks_the_nested_slice_and_its_lender(self):
         from crank_lang.frontend.frontend import compile_source
         diagnostic, = compile_source("""type Names { keys: []u8 }
