@@ -14,7 +14,7 @@ from crank_lang.frontend import frontend
 from crank_lang.frontend.frontend import Checker, Fault, Node, Parser, Token, Ty, type_operand
 from crank_lang.frontend.modules import ModuleLoader
 from crank_lang.ir.ir import lower
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from tools.bench.edit_support import canonical_ir_sha256
 
 GOOD = """type Pair(comptime T: Type) { left: T, right: T }
 type Reading { celsius: i32, steady: bool }

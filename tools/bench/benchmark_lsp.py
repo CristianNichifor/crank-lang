@@ -26,6 +26,8 @@ and preserve the original definition and reference spans. All edit-first
 sessions record each JSON-RPC round trip and their combined duration.
 Either first query can warm the other. References-first repetitions start
 new processes, so the first query never reuses a previous round's index.
+Time the next edit and navigation pair after undo as well to expose work
+deferred until the following request.
 Definition, references and all diagnostics must match fresh analysis at every
 step, including after closing an invalid buffer. The navigation requests and
 oracle checks are outside the diagnostic interval. A parity failure exits nonzero.
@@ -312,7 +314,7 @@ def time_change(client, uri, version, text):
 
 
 def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout, *,
-                           client_factory=None, references_first=False):
+                           client_factory=None, references_first=False, undo=False):
     """Use a fresh server once, with no request to warm the importer after opening."""
     client = (client_factory or Client)(timeout=timeout)
     try:
@@ -322,12 +324,21 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
         requests_ms = {}
         queries = require_parity(client, navigation, expected, f"{uri} edit before navigation",
                                  requests_ms=requests_ms, references_first=references_first)
+        following = {}
+        if undo:
+            # The semantic_edit oracle already checked the original answers
+            # against the edited ones. Keep both pairs on the same server.
+            restored = time_change(client, uri, 3, imported["textDocument"]["text"])
+            again = require_parity(client, navigation, expected, f"{uri} undo",
+                                   references_first=references_first)
+            following = {"undo_edit_ms": round(restored * 1000, 3),
+                         "undo_navigation_ms": round(again * 1000, 3)}
         exit_code = client.close()
     finally:
         client.stop()
     if exit_code:
         raise AssertionError(f"{uri}: language server exited with {exit_code}")
-    return {**opened, "samples": 1, "navigation_order": list(requests_ms),
+    return {**opened, **following, "samples": 1, "navigation_order": list(requests_ms),
             "edit_ms": round(edit * 1000, 3),
             "definition_ms": requests_ms["textDocument/definition"],
             "references_ms": requests_ms["textDocument/references"],
@@ -352,10 +363,10 @@ def semantic_edit(name, initialize, entry, imported, navigation, original_answer
         raise AssertionError(f"{name}: semantic edit changed diagnostics or navigation")
     args = initialize, entry, imported, changed, navigation, expected, timeout
     result = {"semantic_before_navigation": edit_before_navigation(*args),
-              "semantic_references_first": edit_before_navigation(*args, references_first=True)}
+              "semantic_references_first": edit_before_navigation(*args, references_first=True, undo=True)}
     if rounds > 1:
         result["references_first_repeats"] = [
-            edit_before_navigation(*args, references_first=True) for _ in range(rounds - 1)]
+            edit_before_navigation(*args, references_first=True, undo=True) for _ in range(rounds - 1)]
     return result
 
 
@@ -538,6 +549,19 @@ def first_navigation_coverage(name, project, rounds):
     """Count complete navigation pairs within 200 ms, excluding open and edit."""
     values = [row[4] for row in _references_first_timings(name, project, rounds)]
     return sum(value <= 200 for value in values), max(values)
+
+
+def navigation_and_undo(name, project, rounds):
+    """Match the first and following edit in each process before taking medians."""
+    first = _references_first_timings(name, project, rounds)
+    sessions = [project["semantic_references_first"], *project.get("references_first_repeats", [])]
+    rows = []
+    for (edit, _, _, _, navigation, _), session in zip(first, sessions, strict=True):
+        undo, again = session.get("undo_edit_ms"), session.get("undo_navigation_ms")
+        if any(value is None or not isfinite(value) or value < 0 for value in (undo, again)):
+            raise ValueError(f"{name}: invalid undo timing")
+        rows.append((undo, again, edit + navigation + undo + again))
+    return tuple(statistics.median(column) for column in zip(*rows))
 
 
 def compare_first_edits(base, candidate, *, semantic=False, split=False, references_first=False):

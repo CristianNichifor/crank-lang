@@ -9,7 +9,7 @@ from unittest.mock import patch
 from crank_lang.frontend import generic_data
 from crank_lang.ir import ir
 from crank_lang.backends.c.backend import CBackend
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from tools.bench.edit_support import canonical_ir_sha256
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.frontend.modules import _compile_path_owned, compile_path
 

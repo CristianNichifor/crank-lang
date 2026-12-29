@@ -11,6 +11,24 @@ INCREMENTAL = ROOT / "crank_lang/incremental"
 
 
 class CompilerBootstrapTests(unittest.TestCase):
+    def test_profile_helpers_preserve_driver_pins_and_receipt_bytes(self):
+        from unittest.mock import patch
+        from tools.bench import benchmark_scalability as scaling
+        with tempfile.TemporaryDirectory() as folder:
+            driver = Path(folder) / "probe.py"
+            driver.write_bytes(b"first")
+            with patch.object(scaling, "pins", side_effect=lambda: {"sources": {"tracked": "same"}}):
+                before = scaling.driver_pins(driver)
+                driver.write_bytes(b"second")
+                after = scaling.driver_pins(driver)
+            self.assertEqual(before["sources"], {"tracked": "same", "probe.py": scaling.sha256(b"first")})
+            self.assertNotEqual(before, after)
+            receipt = Path(folder) / "receipts/driver.json"
+            scaling.write_json(receipt, {"z": 2, "a": 1}, sort_keys=True)
+            self.assertEqual(receipt.read_text(), '{\n  "a": 1,\n  "z": 2\n}\n')
+            scaling.write_json(receipt, {"z": 2, "a": 1})
+            self.assertEqual(receipt.read_text(), '{\n  "z": 2,\n  "a": 1\n}\n')
+
     def test_edit_tools_do_not_require_the_session_driver(self):
         # The private-edit worker imports the evidence tools before it
         # selects a compiler tree. Avoid accidentally loading either tree.

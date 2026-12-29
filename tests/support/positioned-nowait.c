@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -19,6 +21,22 @@ static int attempts, hints, pauses, ordinary, failure, hint_error, success_on;
 static uint8_t bytes[70000];
 static int sequential, queries, query_error;
 static off_t cursor;
+static int wake_fd, signal_during_wait, interrupted_wait, signal_during_read;
+
+/* Use a real sticky descriptor and inject the signal at a known boundary.
+   The deadline clock remains deterministic even when ppoll is interrupted. */
+static int fake_ppoll(struct pollfd *fds, nfds_t count, const struct timespec *timeout,
+                      const sigset_t *mask) {
+    assert(!mask && count == 1 && fds->fd == wake_fd && fds->events == POLLIN);
+    assert(timeout && !timeout->tv_sec && timeout->tv_nsec >= 0 && timeout->tv_nsec <= 1000000);
+    if (timeout->tv_nsec) {
+        ++pauses;
+        now += timeout->tv_nsec;
+        if (signal_during_wait) assert(!eventfd_write(wake_fd, 1));
+        if (interrupted_wait) { errno = EINTR; return -1; }
+    }
+    return poll(fds, count, 0);
+}
 
 static int fake_clock(clockid_t clock, struct timespec *out) {
     assert(clock == CLOCK_MONOTONIC);
@@ -41,6 +59,7 @@ static ssize_t fake_readv(int file, const struct iovec *iov, int count, off_t at
     assert(file == 17 && at == (sequential ? -1 : 23) && flags == RWF_NOWAIT);
     assert(count == 1 && iov->iov_base == bytes && iov->iov_len == sizeof(bytes));
     ++attempts;
+    if (signal_during_read) assert(!eventfd_write(wake_fd, 1));
     if (attempts == success_on) {
         if (sequential) ++cursor;
         bytes[0] = 42;
@@ -95,6 +114,7 @@ static ssize_t fake_read(int file, void *data, size_t count) {
 #define uni_monotonic_ns() now
 #define uname fake_host
 #define fstat fake_stat
+#define ppoll fake_ppoll
 #define preadv2 fake_readv
 #define posix_fadvise fake_hint
 #define nanosleep fake_sleep
@@ -108,6 +128,7 @@ static ssize_t fake_read(int file, void *data, size_t count) {
 
 static void reset(void) {
     sequential = queries = query_error = 0;
+    signal_during_wait = interrupted_wait = signal_during_read = 0;
     cursor = 61;
     release = "5.11.0";
     failure = EAGAIN;
@@ -161,7 +182,50 @@ static void cursor_reads(void) {
     assert(cursor == 61 && attempts == 1 && queries == 1 && hints == 1 && !ordinary);
 }
 
+static void private_wake_reads(void) {
+    const uint64_t position = 23;
+    const struct timespec end = {0, 900000};
+    for (int stream_mode = 0; stream_mode < 2; ++stream_mode) {
+        const uint64_t *at = stream_mode ? NULL : &position;
+        for (int mode = 0; mode < 5; ++mode) {
+            reset();
+            sequential = stream_mode;
+            uni_cancel_read_wake wake;
+            assert(!uni_cancel_read_open(&wake));
+            /* The synthetic file is 17. Keep it distinct from the real wake. */
+            if (wake.descriptor == 17) {
+                wake.descriptor = dup(17);
+                assert(wake.descriptor >= 0);
+                assert(!close(17));
+            }
+            wake_fd = wake.descriptor;
+            signal_during_wait = mode == 0;
+            interrupted_wait = mode == 1;
+            signal_during_read = mode == 2 || mode == 3;
+            success_on = mode == 3 ? 1 : 0;
+            int got = uni_cancel_file_input_until(&wake, 17, bytes, sizeof(bytes), at, &end);
+            assert(attempts == 1 && !ordinary);
+            if (mode == 3) {
+                /* Completed bytes win, the next reader still sees cancellation. */
+                assert(got == 1 && bytes[0] == 42 && cursor == 61 + stream_mode);
+            } else {
+                int expected = mode == 1 || mode == 4 ? UNI_CANCEL_READ_DEADLINE : UNI_CANCEL_READ_CANCELLED;
+                assert(got == expected && !bytes[0] && cursor == 61);
+            }
+            if (signal_during_read) assert(!pauses && !queries && !hints);
+            else assert(pauses == 1 && queries == stream_mode && hints == 1 && now == 900000);
+            if (signal_during_read || signal_during_wait) {
+                assert(uni_cancel_file_input_until(&wake, 17, bytes, sizeof(bytes), at, &end)
+                       == UNI_CANCEL_READ_CANCELLED);
+                assert(attempts == 1);
+            }
+            uni_cancel_read_close(&wake);
+        }
+    }
+}
+
 int main(void) {
+    private_wake_reads();
     cursor_reads();
     reset();
     assert(timed(0) == -2 && !attempts && !ordinary);

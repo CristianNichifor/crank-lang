@@ -20,7 +20,7 @@ class IncrementalCallReuseTests(unittest.TestCase):
                 from crank_lang.frontend.modules import ModuleLoader
                 from crank_lang.ir.ir import lower
                 from crank_lang.frontend.frontend import Fault
-                from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+                from tools.bench.edit_support import canonical_ir_sha256
                 helper = root / 'helper.crk'
                 source = ('module helper\nexport fn step(comptime N:usize,x:i32)->i32 '
                           'where N<=8 { return x+N as i32 }')
@@ -65,7 +65,7 @@ class IncrementalCallReuseTests(unittest.TestCase):
                               'root = Path(__file__).parent\n' + textwrap.dedent(r'''
                 import copy
                 from tools.bench.benchmark_scalability import generate_workload, mutate
-                from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+                from tools.bench.edit_support import canonical_ir_sha256
                 from crank_lang.backends.c.backend import CBackend
                 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
                 from crank_lang.frontend.frontend import Fault

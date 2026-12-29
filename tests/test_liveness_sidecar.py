@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from tools.bench.edit_support import canonical_ir_sha256
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.immutable_ir import freeze_function
 from crank_lang.ir.ir import _lower_owned_fresh

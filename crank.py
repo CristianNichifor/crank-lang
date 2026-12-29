@@ -3,7 +3,6 @@
 from contextlib import ExitStack
 from pathlib import Path
 import argparse
-import base64
 import io
 import json
 import os
@@ -62,7 +61,6 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
              memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False, owned=False):
     """owned: compiled comes from _compile_path_owned, and the caller reads no tree of it afterwards."""
     from crank_lang.frontend.frontend import compile_source, Fault, error_messages, reject_foreign_features
-    from crank_lang.ir.ir import _lower_owned_with_native_evidence, lower_with_native_evidence
     start = time.perf_counter()
     if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
     else:
@@ -70,6 +68,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         parser = None
     typed = native_evidence = None
     if not diagnostics:
+        from crank_lang.ir.ir import _lower_owned_with_native_evidence, lower_with_native_evidence
         checker.program_only = action in PROGRAM_ACTIONS
         checker.include_tests = action in {"check", "test"}
         permissions = getattr(checker, "permissions", None)
@@ -234,7 +233,11 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     result["action"]=action
     raw=b"".join(chunks)
     result["stdout"]=raw.decode("utf-8",errors="replace")
-    result["stdout_base64"]=base64.b64encode(raw).decode()
+    if raw:
+        import base64
+        result["stdout_base64"] = base64.b64encode(raw).decode()
+    else:
+        result["stdout_base64"] = ""
     result["milliseconds"] = round((time.perf_counter() - start) * 1000, 3)
     return result
 
@@ -360,7 +363,9 @@ def show_failures(failed):
 
 def display(result, failures=True):
     if result.get("action")=="run":
-        sys.stdout.buffer.write(base64.b64decode(result.get("stdout_base64","")))
+        if encoded := result.get("stdout_base64"):
+            import base64
+            sys.stdout.buffer.write(base64.b64decode(encoded))
         sys.stdout.buffer.flush()
     else:
         for line in result["output"]: print(line)

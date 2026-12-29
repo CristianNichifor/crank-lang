@@ -4942,8 +4942,10 @@ class CBackend(NativeBoundsFacts):
                           *(c_error_function(error, c_string) for error in self.surface.errors)])
 
     def generate(self):
+        measure = getattr(self._function_emission_reuse, "generation_timer", None)
         if self.watch_stack is None: self.watch_stack = watches_stack(self, profile=self.profile)
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
+        if measure: measure("signatures")
         bodies = []
         search = _BodySearch(bodies)
         native_modules = {}
@@ -4966,9 +4968,6 @@ class CBackend(NativeBoundsFacts):
                 self.parallel_file_writes, self.parallel_io, self.windows_files, self.windows_slice_abi)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
-            helper_accumulator = self.helpers
-            if self._function_emission_reuse is not None:
-                self.helpers = set()
             signature = signatures[index].removesuffix(";")
             cached = None
             if self._function_emission_reuse is not None and not self.audit_ir:
@@ -4987,6 +4986,9 @@ class CBackend(NativeBoundsFacts):
                     self.uses_files = self.uses_process = True
             else:
                 if self._function_emission_reuse is not None:
+                    # Only a miss needs an isolated set to record this body.
+                    # Hits contribute their saved helpers directly above.
+                    helper_accumulator, self.helpers = self.helpers, set()
                     self._body_uses_process = self._body_uses_network = False
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
@@ -5085,9 +5087,8 @@ class CBackend(NativeBoundsFacts):
                         uses_network=self._body_uses_network,
                         disabled=(self.region_enabled or self.arena_enabled
                                   or self.authority_enabled or self.provider_enabled))
-            if self._function_emission_reuse is not None:
-                emitted_helpers = set(self.helpers)
-                self.helpers = helper_accumulator | emitted_helpers
+                    helper_accumulator.update(self.helpers)
+                    self.helpers = helper_accumulator
             atomic = self.atomic_body(fn, signature)
             if atomic is not None:
                 body = self.lower_atomic(fn, body, atomic)
@@ -5097,6 +5098,7 @@ class CBackend(NativeBoundsFacts):
             search.append(body, cached)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
+        if measure: measure("bodies")
         changing = {fn.value for parts in native_modules.values() for fn, body, _ in parts
                     if any(f"uni_dir_{call}(" in body for call in ("create", "change", "rename"))} if getattr(self, "uses_dirs", False) else ()
         if changing:
@@ -5300,7 +5302,7 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
-            if timed_file or self.file_read_deadlines or (getattr(self, "reads_at", False)
+            if timed_file or self.task_file_cancel_experiment or self.file_read_deadlines or (getattr(self, "reads_at", False)
                                                          and search.has("uni_file_read_at_cancel(")):
                 header = ("#if defined(__linux__) && !defined(__wasm__) && !defined(_GNU_SOURCE)\n"
                           "#define _GNU_SOURCE 1\n#endif\n" + header)
@@ -5399,12 +5401,12 @@ void crank_run_guarded(void (*test)(void)) {
             for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
                 header += self.runtime_text(runtime) + "\n"
             header += "#else\n" + self.runtime_text("c_process_runtime.h") + "\n#endif\n"
-            if any("uni_process_pipeline(" in body for body in bodies):
+            if search.has("uni_process_pipeline("):
                 header += self.runtime_text("c_process_pipeline.h") + "\n"
-            if any("uni_process_inherit(" in body for body in bodies):
+            if search.has("uni_process_inherit("):
                 header += self.runtime_text("c_process_inherit.h") + "\n"
             # A program that stops children need not start any: it may only hold an empty process.Children.
-            if any(f"uni_process_{part}(" in body for body in bodies for part in ("start", "stop", "wait_any")):
+            if any(search.has(marker) for marker in ("uni_process_start(", "uni_process_stop(", "uni_process_wait_any(")):
                 header += self.runtime_text("c_process_children.h") + "\n"
         if search.has("uni_enlarge("):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
@@ -5446,6 +5448,7 @@ void crank_run_guarded(void (*test)(void)) {
         if self.debug_lines: runtime += HIDDEN_LOCAL
         prelude = runtime + support
         if self.debug_lines: self.macro_words = macro_words(prelude)
+        if measure: measure("runtime and declarations")
         # The order of a unit comes from its source alone: specialisations are
         # created in the order in which the program meets them.
         for parts in native_modules.values():
@@ -5463,8 +5466,6 @@ void crank_run_guarded(void (*test)(void)) {
         def referenced(text): return referenced_names(text, named, generated)
         if self._function_emission_reuse is not None:
             referenced = self._function_emission_reuse.references(named, referenced)
-            keep_support = getattr(fragments, "keep_support", None)
-            if keep_support is not None: keep_support(runtime, definitions.values())
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.
@@ -5529,11 +5530,16 @@ void crank_run_guarded(void (*test)(void)) {
                              for fn, signature in zip(self.ir.functions.values(), signatures)
                              if fn.value in shared and fn.value not in header_inline}
         needs |= {name: referenced(text) for name, text in shared_signatures.items()}
+        if self._function_emission_reuse is not None:
+            keep_support = getattr(fragments, "keep_support", None)
+            if keep_support is not None:
+                keep_support(runtime, definitions.values(), shared_signatures.values(), native_entry)
         # The declaration and the body of each function that its callers inline.
         inline_functions = {fn.value: ("", self.debug_names(fn, native_linkage(fn, body))) for parts in native_modules.values()
                             for fn, body, _ in parts if fn.value in header_inline}
         inline_functions |= {fn.value: (signature + ";", self.debug_names(fn, body)) for fn, body, signature in capability_inline}
         needs |= {name: references[name] if name in references else referenced(body) for name, (_, body) in inline_functions.items()}
+        if measure: measure("native references and linkage")
         def prologue(names, given=frozenset()):
             """What a text that refers to names needs before it and given does not hold.
 
@@ -5572,12 +5578,15 @@ void crank_run_guarded(void (*test)(void)) {
         self.native_entry = self.with_debug_lines(prologue(entry_references, given)[0] + native_entry)
         # A harness that replaces the entry needs what its own text uses.
         self.declare_shared_for = lambda text: self.with_debug_lines(prologue(referenced(text), given)[0])
+        if measure: measure("native units")
         written = {name: (signature, self.placed(fn, body))
                    for (name, fn), signature, body in zip(self.ir.functions.items(), signatures, bodies)}
         ordered = [written[name] for name in function_order(self.ir, self.function_symbols)]
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(
             [signature for signature, _ in ordered] + [body for _, body in ordered] + bodies[function_body_count:])+"\n"
-        return self.with_debug_lines(source),manifest
+        source = self.with_debug_lines(source)
+        if measure: measure("source assembly")
+        return source, manifest
 
 _DECLARED_TYPES = re.compile(r"\buni_(?:type|cfn)_\w+").findall
 # Only function symbols use u_ in a native unit's name table. Looking
@@ -5633,7 +5642,8 @@ class _BodySearch:
     markers = (LISTEN_CALL, SERVE_CALL, *OS_HOST_SYMBOLS, "uni_file_read_cancel(",
                "uni_stdin_read_cancel(", "uni_random_fill(", "uni_enlarge(",
                "uni_float(", *_SMALL_INTEGERS.values(), "uni_stream_write_cancel(",
-               "uni_file_read_at_cancel(")
+               "uni_file_read_at_cancel(", "uni_process_pipeline(", "uni_process_inherit(",
+               "uni_process_start(", "uni_process_stop(", "uni_process_wait_any(")
 
     bits = {marker: 1 << index for index, marker in enumerate(markers)}
 

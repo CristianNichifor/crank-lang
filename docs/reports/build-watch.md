@@ -361,3 +361,20 @@ first session in `semantic_references_first` and the others in
 For the combined column it adds open, edit and navigation times within
 each session before taking the median. Compare that column alongside
 the individual requests to catch work moving between them.
+
+## Follow-up edit and native build attribution
+
+The references-first replay immediately restores the original literal after
+the first navigation pair. It records `undo_edit_ms` through the restored
+diagnostics and `undo_navigation_ms` for the next pair. Both versions
+must match fresh answers. Combine the two edit times and two navigation
+times within each session before taking the median. Compare the total
+alongside first navigation to detect a collection pause shifted to the next
+edit. The total excludes opening and shutdown.
+
+The hosted native replay records one extra save in `profiled_edit` after
+the timed pairs. It records calls and inclusive nanoseconds for native
+tool identity, dependency discovery, object validation and compilation,
+linking, cache publication, installation and receipts. Recovery saves also
+record these stages. Some intervals overlap or run inside the object build.
+Compare a stage across revisions without adding it to its parent.

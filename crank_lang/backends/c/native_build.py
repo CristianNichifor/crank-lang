@@ -130,8 +130,30 @@ def host_target():
     return {"Darwin": MACHO, "Windows": COFF}.get(platform.system(), ELF)
 
 
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
 def content_key(value):
-    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return sha256(_canonical(value)).hexdigest()
+
+
+def _unit_keys(base):
+    """Reuse the toolchain and dependency prefix within this build only.
+
+    Match content_key({"base": base, "name": name, "source": source}) byte
+    for byte. Sorted keys put base first. Join the two JSON objects at
+    their braces without copying the (potentially large) source again.
+    """
+    prefix = sha256(_canonical({"base": base})[:-1])
+    prefix.update(b",")
+
+    def key(name, source):
+        digest = prefix.copy()
+        digest.update(memoryview(_canonical({"name": name, "source": source}))[1:])
+        return digest.hexdigest()
+
+    return key
 
 
 def tool_identity(compiler):
@@ -786,6 +808,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         if "linker" in link_identity: TOOLS[0].ran(link_identity["linker"]["path"])
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
+    unit_key = _unit_keys(base)
     if shared is not None: shared.prepare(command, compiler_identity, dependencies, cache)
     sharing = shared is not None and shared.reason is None
     include = f'#include "{header.name}"\n'
@@ -850,7 +873,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 if stop.is_set():
                     break  # a sequential build would not reach later units
                 source = body if name in {"runtime", "program", "stack watch"} else include + body
-                key = content_key({"base": base, "name": stable_name, "source": source})
+                key = unit_key(stable_name, source)
                 canonical_object = canonical_cache / (key + ".o")
                 reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name)
                 entry = {"name": name, "key": key, "reused": reused,

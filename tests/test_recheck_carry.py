@@ -16,7 +16,7 @@ PRELUDE = '''
     from crank_lang.backends.c.backend import CBackend
     from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
     from crank_lang.frontend.frontend import Fault
-    from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+    from tools.bench.edit_support import canonical_ir_sha256
     from unittest.mock import patch
 
     SHAPES = (
@@ -145,7 +145,7 @@ class RecheckCarryTests(unittest.TestCase):
 
     def test_session_preserves_borrower_diagnostic_notes(self):
         self.client(f'''
-            from tools.bench.benchmark_semantic_session import compile_fresh_stable
+            from tools.bench.edit_support import compile_fresh_stable
             main.write_bytes(Path({str(ROOT / 'tests/reject/stored-view-outlive.crk')!r}).read_bytes())
             session = FunctionReuseSession()
             for compile_source in (session.compile, compile_fresh_stable):

@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.frontend.frontend import Fault
 from tools.bench import edit_stress as stress
-from tools.bench.benchmark_semantic_session import compile_fresh_stable
+from tools.bench.edit_support import compile_fresh_stable
 
 MAIN = """fn twice(value: u64) -> u64 { return value * 2 }
 fn main() -> void { print(twice(21)) }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 import json
 import os
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import crank  # noqa: E402
-from crank_lang.backends.c import backend, build_facts  # noqa: E402
+from crank_lang.backends.c import backend, build_facts, native_build  # noqa: E402
 from crank_lang.backends.c.native_build import digest_file, host_target  # noqa: E402
 from crank_lang.tooling.build_watch import Rounds, captured  # noqa: E402
 from tools.bench.benchmark_scalability import generate_workload, mutate  # noqa: E402
@@ -164,6 +165,43 @@ class Arm:
         return snapshot, stats
 
 
+def _timed(function, record):
+    def measured(*args, **kwargs):
+        start = perf_counter_ns()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            record["inclusive_ns"] += perf_counter_ns() - start
+            record["calls"] += 1
+    return measured
+
+
+def profile_save(arm, number, *args, **kwargs):
+    """Instrument one separate save. Never include these times in the paired medians.
+
+    The benchmark runs one compiler job and links a single executable.
+    Tool identity runs concurrently with the dependency scan, and the
+    objects scope includes both, so inclusive times must not be added.
+    """
+    stages = {}
+    with ExitStack() as stack:
+        for module, name in (
+            (native_build, "build_objects"),
+            (native_build, "dependency_identity"),
+            (native_build, "tool_identity"),
+            (native_build, "cached_object_valid"),
+            (native_build, "_compile_object"),
+            (backend, "_link_reusing"),
+            (native_build, "publish_cache"),
+            (arm.watch, "install"),
+            (backend, "_with_build_facts"),
+        ):
+            stages[name] = record = {"calls": 0, "inclusive_ns": 0}
+            stack.enter_context(patch.object(module, name, _timed(getattr(module, name), record)))
+        snapshot, stats = arm.sample(number, *args, **kwargs)
+    return snapshot, {**stats, "stages": stages}
+
+
 def published_digests(output):
     """Include sidecars, object and link receipts, excluding private object files."""
     files = {path for path in output.iterdir() if path.is_file()}
@@ -196,7 +234,7 @@ def verify_recovery(folder, work):
     evidence = {}
 
     def pair(number, stage, expected, saved=()):
-        results = {name: arm.sample(number, saved=saved) for name, arm in arms.items()}
+        results = {name: profile_save(arm, number, saved=saved) for name, arm in arms.items()}
         check_parity(*(results[name][0] for name in ARMS), f"{expected}\n".encode())
         facts = {name: checked_facts(arm.output, entry.parent, arm.watch.files.runtime)
                  for name, arm in arms.items()}
@@ -209,6 +247,7 @@ def verify_recovery(folder, work):
             "inputs": facts["fresh"]["inputs"],
             "outputs": {name: facts[name]["outputs"] for name in ARMS},
             "objects_reused": {name: results[name][1]["objects_reused"] for name in ARMS},
+            "stages": {name: results[name][1]["stages"] for name in ARMS},
         }
 
     pair(1, "initial", work.expected)
@@ -287,6 +326,13 @@ def benchmark(folder, *, samples, lines, modules, recovery=False):
             rows.append({"edit": amount, "order": order, **{name: measured[name][1] for name in ARMS}})
         report = {"format": FORMAT, "source_lines": work.lines, "worker_modules": modules,
                   "samples": rows, "parity_comparisons": len(rows) + 1}
+        # Use a distinct body so this save does not just exercise a
+        # cached link. Both arms have the same warm history.
+        amount = samples + 1
+        edit = leaf, edit_source(original, amount)
+        profiled = {name: profile_save(arm, amount + 1, edit) for name, arm in arms.items()}
+        check_parity(*(profiled[name][0] for name in ARMS), f"{work.expected + amount}\n".encode())
+        report["profiled_edit"] = {"edit": amount, **{name: profiled[name][1] for name in ARMS}}
         if recovery:
             leaf.write_text(original, encoding="utf-8")
             report["recovery"] = verify_recovery(folder, work)
@@ -341,6 +387,13 @@ def main():
             times = [row[field] for row in rows]
             print(f"{arm:>11} {field:>22} {median(times):8.2f} ms "
                   f"[{min(times):.2f}, {max(times):.2f}]")
+    print("Separate verified warm save, inclusive ms (nested and overlapping)")
+    print(f"{'Stage':>22} {'fresh':>10} {'incremental':>12}")
+    profile = report["profiled_edit"]
+    for stage in profile["fresh"]["stages"]:
+        fresh, incremental = [profile[name]["stages"][stage] for name in ARMS]
+        if fresh["calls"] or incremental["calls"]:
+            print(f"{stage:>22} {fresh['inclusive_ns']/1e6:10.2f} {incremental['inclusive_ns']/1e6:12.2f}")
 
 
 if __name__ == "__main__":

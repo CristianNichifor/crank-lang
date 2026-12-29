@@ -3746,8 +3746,10 @@ license = "MIT"
 - **Incremental native builds.** On hosted Linux, `build --watch
   --watch-compiler incremental` can reuse checked modules with pinned C
   inputs. The watcher checks the lock and current manifests on each round.
-  It can join private scalar C function declarations in dependencies with
-  supported entry exports. The ordinary compiler handles unsupported
+  It can join private C function declarations in dependencies with
+  supported entry exports. Imported parameters can be scalar values or
+  read-only or mutable slices of numeric C scalars. Results must be scalar
+  or void. Slices of booleans or records require whole-program checking. The ordinary compiler handles unsupported
   interfaces, conflicting C symbols and linked projects with permission
   tables. Both paths retain the same input checks and link order.
 - **Evidence.** `module.native.json` and `build.json` record each input with its library,

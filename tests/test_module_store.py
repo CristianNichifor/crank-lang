@@ -177,8 +177,8 @@ class ImplementationReachTests(unittest.TestCase):
         self.dep.forms["method"] = Node("fn", None, "method", [body], attrs)
         with patch.object(module_unit, "copy_form", wraps=module_unit.copy_form) as copy:
             first = self.dep.take("method")
-            # Three nodes, two lists, one tuple and one dictionary.
-            self.assertEqual(copy.call_count, 7)
+            # Two non-leaf nodes, two lists, one tuple and one dictionary.
+            self.assertEqual(copy.call_count, 6)
         self.assertIs(first.attrs["meta"][0], ty)
         self.assertIsInstance(first.attrs["meta"], tuple)
         first.attrs["params"][0].attrs["type"] = None
@@ -190,6 +190,22 @@ class ImplementationReachTests(unittest.TestCase):
         self.assertIs(second.attrs["params"][0].attrs["type"], ty)
         self.assertEqual(second.attrs["meta"][1]["flags"], [False, True])
         self.assertEqual((second.children[0].attrs, second.children[0].children), ({}, []))
+
+    def test_generic_body_copies_plain_children_without_recursive_dispatch(self):
+        names = [Node("name", None, f"v{i}") for i in range(32)]
+        nested = Node("name", None, ["private"])
+        body = Node("call", None, children=[*names, nested])
+        with patch.object(module_unit, "copy_form", wraps=module_unit.copy_form) as copy:
+            result = module_unit.copy_form(body)
+            # Just the call, the last child and its mutable value.
+            self.assertEqual(copy.call_count, 3)
+        for old, new in zip(names, result.children):
+            self.assertEqual(new.value, old.value)
+            self.assertIsNot(new, old)
+            self.assertIsNot(new.attrs, old.attrs)
+            self.assertIsNot(new.children, old.children)
+        result.children[-1].value.append("changed")
+        self.assertEqual(nested.value, ["private"])
 
     def test_shared_type_arguments_are_walked_once_without_recursive_hashing(self):
         class Counted(tuple):

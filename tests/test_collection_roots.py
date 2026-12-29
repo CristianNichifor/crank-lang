@@ -156,7 +156,7 @@ class CollectionRootTests(unittest.TestCase):
         client = self.write('client.py', textwrap.dedent('''
             from pathlib import Path
             from crank_lang.incremental.semantic_session import SemanticSession
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             folder = Path(__file__).resolve().parent
             entry = folder / 'app/src/main.crk'
             session = SemanticSession(max_entries=4)

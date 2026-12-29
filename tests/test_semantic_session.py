@@ -18,7 +18,7 @@ class SemanticSessionTests(unittest.TestCase):
         shutil.copytree(ROOT / 'examples/compiler-workload', workload)
         self.client('''
             from crank_lang.backends.c.backend import CBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
             from crank_lang.frontend.frontend import Fault
             from crank_lang.ir.ir import lower
@@ -144,7 +144,7 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             from crank_lang.semantics.affine import Affine
             from crank_lang.frontend.frontend import Ty
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             path = root / 'main.crk'
             path.write_text('type Pair {left:i32,right:i32} '
                             'fn main()->i32 {let pair=Pair{left:7,right:9} return pair.left+pair.right}')
@@ -250,7 +250,7 @@ class SemanticSessionTests(unittest.TestCase):
             from crank_lang.backends.c.backend import CBackend
             from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
             from crank_lang.backends.shared.resource_profile import prepare_freestanding
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             path = root / 'main.crk'; path.write_text('fn main()->i32{return 7}')
             session = SemanticSession(max_entries=1)
             first = session.compile(path)
@@ -296,7 +296,7 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_edit_of_an_imported_constant_rechecks_the_dependent_module(self):
         self.client('''
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             from crank_lang.frontend.frontend import Fault
             from crank_lang.ir.ir import lower
             from crank_lang.frontend.modules import compile_path

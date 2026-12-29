@@ -39,12 +39,13 @@ _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
 
 
-def _scalar_interface(node, *, importing=False):
-    """Only plain value parameters and results, before entry adaptation.
+def _value_interface(node, *, importing, slices=False):
+    """Check admissibility before adaptation, and again on the kept IR.
 
-    The ordinary checker still owns symbol validation and diagnostics.
+    Only linked watch admits numeric slice arguments. The ordinary checker
+    still validates the declaration, symbol, unsafe calls and loans.
     """
-    from crank_lang.frontend.c_interop import c_scalar
+    from crank_lang.frontend.c_interop import c_scalar, foreign_slice
 
     attrs = node.attrs
     mark = "foreign" if importing else "c_export"
@@ -52,10 +53,14 @@ def _scalar_interface(node, *, importing=False):
     if importing and (node.children or attrs.get("foreign_abi") != "C"): return False
     if any(attrs.get(key) for key in ("using", "constraints", "bounds", "mut_return")): return False
     if not (c_scalar(attrs["return"]) or importing and attrs["return"] == VOID): return False
-    return all(
-        not param.attrs.get("comptime") and not param.attrs.get("mutable")
-        and not param.attrs.get("readonly") and c_scalar(param.attrs["type"])
-        for param in attrs["params"])
+    for param in attrs["params"]:
+        if param.attrs.get("comptime") or param.attrs.get("readonly"): return False
+        ty = param.attrs["type"]
+        # The empty layout table excludes slices of C records, whose
+        # definition may belong to a different unit.
+        if importing and slices and foreign_slice(ty, {}): continue
+        if param.attrs.get("mutable") or not c_scalar(ty): return False
+    return True
 
 
 def _entry_interface(nodes):
@@ -105,6 +110,7 @@ class ModuleStore:
     scalar_exports = False
     entry_exports = False
     scalar_imports = False
+    slice_imports = False
     dependency_imports = False
     manifest_inputs = False
     c_inputs = ()
@@ -257,6 +263,9 @@ class ModuleStore:
                 raise WholeProgram("C interface")
             self.c_inputs = tuple(brought)
 
+    def admits_import(self, node):
+        return _value_interface(node, importing=True, slices=self.slice_imports)
+
     def _read(self, path, loader):
         asked(path)
         if not self.exists(path): raise WholeProgram("missing module")
@@ -281,7 +290,7 @@ class ModuleStore:
                 if self.permissions is not None: raise WholeProgram("C interface")
                 if path != self.entry:
                     if not (self.dependency_imports and self.scalar_imports and
-                            all(_scalar_interface(node, importing=True) for node in interface)):
+                            all(map(self.admits_import, interface))):
                         raise WholeProgram("C interface")
                 elif self.entry_exports:
                     # A linked watch can also name C providers. Keep imports
@@ -290,12 +299,12 @@ class ModuleStore:
                     exports = interface
                     if self.scalar_imports:
                         exports = [node for node in interface if "foreign" not in node.attrs]
-                        if not all(_scalar_interface(node, importing=True)
+                        if not all(self.admits_import(node)
                                    for node in interface if "foreign" in node.attrs):
                             raise WholeProgram("C interface")
                     if exports and not _entry_interface(exports): raise WholeProgram("C interface")
                 elif not (self.scalar_exports or self.scalar_imports) or not all(
-                        _scalar_interface(node, importing=self.scalar_imports) for node in interface):
+                        _value_interface(node, importing=self.scalar_imports, slices=self.slice_imports) for node in interface):
                     raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         if self.scalar_imports:

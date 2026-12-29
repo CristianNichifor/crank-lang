@@ -55,7 +55,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
     def test_new_native_evidence_disables_existing_replay_before_lookup(self):
         self.client('''
             from crank_lang.backends.c.emitted_c import CEmissionSession
-            from tools.bench.benchmark_semantic_session import compile_fresh_stable, canonical_ir_sha256
+            from tools.bench.edit_support import compile_fresh_stable, canonical_ir_sha256
             from crank_lang.backends.c.backend import CBackend
             from crank_lang.frontend.frontend import Fault, reject_foreign_features
             pure = 'fn main()->i32 { return 7 }\\n'

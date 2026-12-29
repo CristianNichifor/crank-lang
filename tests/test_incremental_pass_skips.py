@@ -44,7 +44,7 @@ class IncrementalPassSkipTests(unittest.TestCase):
             from crank_lang.frontend.modules import ModuleLoader
             from crank_lang.ir.ir import lower
             from crank_lang.backends.c.backend import CBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             from unittest.mock import patch
             from crank_lang.frontend import frontend; from crank_lang.semantics import ownership, liveness, origins, arena_provenance; from crank_lang.ir import ir_verify
 

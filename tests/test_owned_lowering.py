@@ -45,7 +45,7 @@ class OwnedLoweringTests(unittest.TestCase):
 
     def test_forward_recursive_and_multiple_generic_instances_keep_ir_and_c_order(self):
         from crank_lang.backends.c.backend import CBackend
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
 
         source = '''
             fn main()->i32 {
@@ -94,7 +94,7 @@ class OwnedLoweringTests(unittest.TestCase):
 
     def test_default_and_owned_paths_match_module_ir_and_c_bundle(self):
         from crank_lang.backends.c.backend import CBackend
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
         from crank_lang.frontend.modules import compile_path
 
         helpers = '''
@@ -234,7 +234,7 @@ class OwnedLoweringTests(unittest.TestCase):
 
     def test_owned_scalar_error_returns_avoid_copy_with_exact_output_parity(self):
         from crank_lang.backends.c.backend import CBackend
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
         from crank_lang.interpreter.runtime import Interpreter
 
         source = '''
@@ -351,7 +351,7 @@ class OwnedLoweringTests(unittest.TestCase):
             lower(failed_checker)
 
     def test_native_only_source_disables_transfer_but_still_consumes_checker(self):
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
         from crank_lang.frontend.frontend import native_only_feature_token
 
         source = '''

@@ -41,6 +41,11 @@ _DECODED = {}
 def decode(code):
     """Return [opcode, immediate, raw bytes] per instruction: a new list each
     call, whose items callers share and must replace, never change."""
+    return list(_instructions(code))
+
+
+def _instructions(code):
+    """Borrow the cached tuple for a read-only pass. Its rows are shared too."""
     code = bytes(code)
     cached = _DECODED.get(code)
     if cached is None:
@@ -48,7 +53,7 @@ def decode(code):
         if len(_DECODED) >= 8:
             _DECODED.pop(next(iter(_DECODED)))
         _DECODED[code] = cached
-    return list(cached)
+    return cached
 
 
 def _remember(code, instructions):
@@ -233,37 +238,40 @@ def _decode(code, structural=False):
 def tee_pairs(code):
     """code with each local.set immediately followed by local.get of the same
     local merged into one local.tee. No branch can land between the two."""
+    if isinstance(code, bytes) and (LOCAL_SET not in code or LOCAL_GET not in code):
+        return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     from crank_lang.backends.shared.wasm_binary import LOCATION_MARK_BIT, is_line_mark
-    kept, index, count, changed = [], 0, len(instructions), False
-    while index < count:
-        op, immediate, raw = instructions[index]
-        if op == LOCAL_SET:
-            # The line marks of a debug build stand between statements and are
-            # no code: the pair is merged across them, and they go in front.
-            after = index + 1
-            while after + 1 < count and is_line_mark(instructions[after][2], instructions[after + 1][2]):
-                after += 2
-            if after < count and instructions[after][0] == LOCAL_GET and instructions[after][1] == immediate:
-                # Storage transitions describe the completed write.
-                after_write = []
-                for mark in range(index + 1, after, 2):
-                    if instructions[mark][2][5] & (LOCATION_MARK_BIT >> 28):
-                        after_write += instructions[mark:mark + 2]
-                    else:
-                        kept += instructions[mark:mark + 2]
-                kept.append([LOCAL_TEE, immediate, bytes([LOCAL_TEE]) + raw[1:]])
-                kept += after_write
-                index = after + 1
-                changed = True
-                continue
-        kept.append(instructions[index])
-        index += 1
-    if not changed:
+    kept, start, count = [], 0, len(instructions)
+    for index, (op, immediate, raw) in enumerate(instructions):
+        if op != LOCAL_SET:
+            continue
+        # The line marks of a debug build stand between statements and are
+        # no code: the pair is merged across them, and they go in front.
+        after = index + 1
+        while after + 1 < count and is_line_mark(instructions[after][2], instructions[after + 1][2]):
+            after += 2
+        if after == count or instructions[after][0] != LOCAL_GET or instructions[after][1] != immediate:
+            continue
+        # Only marks and a local.get can be consumed here, so no local.set
+        # visited by the loop can overlap a previous replacement.
+        kept.extend(instructions[start:index])
+        after_write = []
+        for mark in range(index + 1, after, 2):
+            # Storage transitions describe the completed write.
+            if instructions[mark][2][5] & (LOCATION_MARK_BIT >> 28):
+                after_write += instructions[mark:mark + 2]
+            else:
+                kept += instructions[mark:mark + 2]
+        kept.append([LOCAL_TEE, immediate, bytes([LOCAL_TEE]) + raw[1:]])
+        kept += after_write
+        start = after + 1
+    if not start:
         return bytes(code)
+    kept.extend(instructions[start:])
     merged = b''.join([item[2] for item in kept])
     _remember(merged, kept)
     return merged
@@ -285,7 +293,7 @@ def remove_local_copies(code):
     if it writes a Crank local stored in memory.
     """
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     reads = Counter(local for op, local, _ in instructions if op == LOCAL_GET)
@@ -402,8 +410,10 @@ def fold_offsets(code):
     offset added to an address, which cannot. A store's value is skipped by
     stack depth over straight-line instructions only, so no branch can land
     inside a rewritten sequence."""
+    if _I32_ADD not in code:
+        return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     kept = []
@@ -466,11 +476,15 @@ def forward_loads(code):
     `if (result i32) T else i32.const 0 end; i32.eqz; br_if` falls through
     only after T ran to its end, so when T holds no branch the records at the
     end of T hold after it."""
+    # These bytes are required opcodes. A hit inside an immediate only
+    # sends us through the ordinary instruction checks.
+    if LOCAL_GET not in code or (0x28 not in code and 0x29 not in code and _I32_LOAD8_U not in code):
+        return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
-    facts, frames, out, changed = {}, [], bytearray(), False
+    facts, frames, kept, start = {}, [], [], 0
 
     def kill(dead):
         for key in dead:
@@ -495,20 +509,18 @@ def forward_loads(code):
             key = (bases, load[0], load[2][1:])
             source = facts.get(key)
             if source is not None:
-                out += bytes([LOCAL_GET]) + _encode_u32(source)
-                changed = True
-            else:
-                out += b''.join(item[2] for item in instructions[index:index + span])
+                # Copy unchanged spans only when a load actually forwards.
+                kept.extend(instructions[start:index])
+                kept.append([LOCAL_GET, source, bytes([LOCAL_GET]) + _encode_u32(source)])
+                start = index + span
             index += span
             target = instructions[index] if index < count else None
             if target is not None and target[0] in (LOCAL_SET, LOCAL_TEE):
-                out += target[2]
                 index += 1
                 kill([known for known, value in facts.items() if target[1] in known[0] or target[1] == value])
                 if target[1] not in bases and key not in facts:
                     facts[key] = target[1]
             continue
-        out += raw
         index += 1
         if op == BLOCK or op == IF:
             frames.append([dict(facts), False, False, None, immediate if op == IF else None])
@@ -542,7 +554,12 @@ def forward_loads(code):
                 facts[((instructions[index - 3][1],), _FULL_STORES[op], raw[1:])] = instructions[index - 2][1]
         elif op == LOCAL_SET or op == LOCAL_TEE:
             kill([known for known, value in facts.items() if immediate in known[0] or immediate == value])
-    return bytes(out) if changed else code
+    if not start:
+        return code
+    kept.extend(instructions[start:])
+    forwarded = b''.join([item[2] for item in kept])
+    _remember(forwarded, kept)
+    return forwarded
 
 
 _OR_ARM = 4
@@ -561,7 +578,7 @@ def flatten_or(code):
     if _OR_SHAPE not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     out, flags, changed = [], [], False
@@ -624,7 +641,7 @@ def mask_tests(code):
     if _EQ_THEN_OR not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
 
@@ -683,7 +700,7 @@ def _checked_byte(instructions, index):
     The slice descriptor is at P: its i64 length is checked against the index
     C, then the byte at data + C is loaded and kept in V."""
     span = len(_CHECKED_BYTE)
-    if index + span > len(instructions):
+    if index + span > len(instructions) or instructions[index + 1][0] != LOCAL_TEE:
         return None
     window = instructions[index:index + span]
     if any(item[0] != op for item, op in zip(window[:-1], _CHECKED_BYTE[:-1])):
@@ -712,7 +729,7 @@ def reuse_checked_byte_loads(code):
     if _CHECKED_BYTE_GUARD not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     reads = {}
@@ -794,7 +811,7 @@ def drop_masked_range_checks(code):
     if _MASKED_SET[0] not in code and _MASKED_SET[1] not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     out, index, count, changed = bytearray(), 0, len(instructions), False
@@ -956,7 +973,7 @@ def thread_width_chains(code):
     if _WIDTH_ARM not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     reads = {}
@@ -1188,7 +1205,7 @@ def complement_tests(code):
     if b"\x45" not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     out, changed = [], False

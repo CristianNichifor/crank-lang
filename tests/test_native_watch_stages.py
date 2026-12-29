@@ -1,0 +1,82 @@
+"""Native object identities and isolated watch attribution, without a compiler."""
+from hashlib import sha256
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.c import native_build
+from tools.bench import benchmark_build_watch as bench
+
+
+class NativeWatchStageTests(unittest.TestCase):
+    def test_exact_key_for_each_source_and_each_new_build_identity(self):
+        for tool in ("cc", "clang"):
+            base = {"tool": {"target": "abc", "path": tool}, "command": ["-I", "a,b"],
+                    "dependencies": [("header", "a" * 64), ("日本語", "b" * 64)]}
+            unit_key = native_build._unit_keys(base)
+            for name, body in (("x", ""), ("x", "}"), ('a"b', '\n☃\\'), ("x", "")):
+                serialized = json.dumps({"source": body, "name": name, "base": base},
+                                        sort_keys=True, separators=(",", ":")).encode()
+                self.assertEqual(unit_key(name, body), sha256(serialized).hexdigest())
+
+    def test_stage_totals_are_inclusive_and_separate_from_save_stats(self):
+        stats = {"objects_reused": 2}
+        def install(output):
+            return output
+        arm = SimpleNamespace(watch=SimpleNamespace(install=install))
+
+        def sample(number, *, saved):
+            self.assertEqual((number, saved), (7, ("edit",)))
+            self.assertEqual(native_build.cached_object_valid("a"), ("a", "a"))
+            return "answer", stats
+        arm.sample = sample
+
+        def validate(file):
+            return arm.watch.install(file), arm.watch.install(file)
+
+        with (patch.object(native_build, "cached_object_valid", validate),
+              patch.object(bench, "perf_counter_ns", side_effect=[10, 11, 13, 14, 17, 18])):
+            answer, profiled = bench.profile_save(arm, 7, saved=("edit",))
+            self.assertIs(native_build.cached_object_valid, validate)
+        self.assertIs(arm.watch.install, install)
+        self.assertEqual(answer, "answer")
+        self.assertNotIn("stages", stats)
+        self.assertEqual(profiled["objects_reused"], 2)
+        stages = profiled["stages"]
+        self.assertEqual(stages["install"], {"calls": 2, "inclusive_ns": 5})
+        self.assertEqual(stages["cached_object_valid"], {"calls": 1, "inclusive_ns": 8})
+        self.assertEqual(stages["publish_cache"], {"calls": 0, "inclusive_ns": 0})
+
+    def test_profile_parity_is_checked_outside_the_timed_schedule(self):
+        def sample(number, edit=None):
+            value = 0 if edit is None else edit[1]
+            return bench.Snapshot({}, {}, (0, f"{value}\n".encode(), b""), ""), {"save_to_running_ms": number}
+        fake = SimpleNamespace(watch=SimpleNamespace(install=None), sample=sample)
+        work = SimpleNamespace(source=Path("entry"), lines=5, expected=0)
+        with (patch.object(bench, "generate_workload", return_value=work),
+              patch.object(bench, "Arm", return_value=fake),
+              patch.object(Path, "read_text", return_value="original"),
+              patch.object(bench, "edit_source", side_effect=lambda _, amount: amount) as edit):
+            report = bench.benchmark(Path("."), samples=2, lines=5, modules=1)
+            self.assertEqual(len(report["samples"]), 2)
+            self.assertEqual(report["parity_comparisons"], 3)
+            self.assertEqual(report["profiled_edit"]["edit"], 3)
+            for name in bench.ARMS:
+                self.assertIn("stages", report["profiled_edit"][name])
+                self.assertNotIn("stages", report["samples"][0][name])
+            edit.side_effect = lambda _, amount: 0 if amount == 3 else amount
+            with self.assertRaisesRegex(ValueError, "executable gave"):
+                bench.benchmark(Path("."), samples=2, lines=5, modules=1)
+
+    def test_failing_save_always_uninstalls_probes(self):
+        def install():
+            raise ValueError("publication failed")
+        arm = SimpleNamespace(watch=SimpleNamespace(install=install))
+        arm.sample = lambda n: arm.watch.install()
+        original = native_build.tool_identity
+        with self.assertRaisesRegex(ValueError, "publication failed"):
+            bench.profile_save(arm, 1)
+        self.assertIs(native_build.tool_identity, original)
+        self.assertIs(arm.watch.install, install)

@@ -11,7 +11,6 @@ import argparse
 from dataclasses import asdict
 import json
 from pathlib import Path
-import subprocess
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -21,25 +20,13 @@ from tools.bench.edit_support import canonical_ir_sha256, compile_fresh
 from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
 from crank_lang.support.compiler_profile import CompilerProfiler
 
-ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = tuple(scaling.EDIT_SCENARIOS)
 FORMAT = "unified.semantic-session-profile.v1"
 MODULE_FORMAT = "crank.module-lowering-profile.v1"
 
 
-def _pins():
-    result = scaling.pins()
-    result["sources"][Path(__file__).name] = scaling.sha256(Path(__file__).read_bytes())
-    return result
-
-
 def _cache(session):
     return {"hits": session.hits, "misses": session.misses, "size": session.size}
-
-
-def _git_status():
-    return subprocess.run(["git", "status", "--porcelain=v1"], cwd=ROOT,
-                          capture_output=True, text=True, check=True).stdout
 
 
 def _expected_cache(index):
@@ -51,15 +38,10 @@ def _expected_cache(index):
     )[index]
 
 
-def _write(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
-
-
 def run(output_dir, *, name="small", lines=None, modules=None, module=False):
     runtime = require_runtime("Profile driver requires strict source bootstrap")
     runtime.validate()
-    status_before = _git_status()
+    status_before = scaling.checkout_status()
     destination = Path(output_dir).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Profile output must be absent or empty: {destination}")
@@ -68,7 +50,7 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
     receipt_dir = destination / "receipts"
     profile_dir.mkdir()
     receipt_dir.mkdir()
-    before_pins = _pins()
+    before_pins = scaling.driver_pins(__file__)
     runtime.validate()
     compiler = asdict(runtime.identity)
     work = destination / "work"
@@ -118,7 +100,7 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
                 raise ValueError(f"{scenario}: incomplete compiler profile")
             if scaling.inventory(work / "bench") != sources:
                 raise ValueError(f"{scenario}: source changed during profile")
-            pins_after = _pins()
+            pins_after = scaling.driver_pins(__file__)
             if pins_after != before_pins:
                 raise CompilerDrift("Source/compiler pins changed during profile")
             receipts.append({
@@ -135,12 +117,12 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
                 "profile_sha256": scaling.sha256(profile_path.read_bytes()),
                 "git_status": status_before,
             })
-            _write(receipt_dir / f"{scenario}.json", receipts[-1])
+            scaling.write_json(receipt_dir / f"{scenario}.json", receipts[-1], sort_keys=True)
         runtime.validate()
-        after_pins = _pins()
+        after_pins = scaling.driver_pins(__file__)
         if after_pins != before_pins:
             raise CompilerDrift("Source/compiler pins changed during profiling")
-        status_after = _git_status()
+        status_after = scaling.checkout_status()
         if status_after != status_before:
             raise CompilerDrift("Git worktree changed during profiling")
         workload_record = {"name": workload.name, "requested_lines": workload.requested_lines,
@@ -149,7 +131,7 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
         result = {"format": schema, "phase": "profile", "workload": workload_record,
                   "compiler": compiler, "pins": before_pins, "receipts": receipts,
                   "git_status_before": status_before, "git_status_after": status_after}
-        _write(destination / "profile.json", result)
+        scaling.write_json(destination / "profile.json", result, sort_keys=True)
         return result
     finally:
         session.close()

@@ -25,7 +25,7 @@ class ReplayPreflightTests(unittest.TestCase):
         self.client(r'''
             from unittest.mock import patch
             from crank_lang.backends.c.backend import CBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from tools.bench.edit_support import canonical_ir_sha256, compile_fresh_stable
             from crank_lang.frontend.frontend import Fault
             from crank_lang.ir.immutable_ir import freeze_functions
             from crank_lang.incremental.incremental_functions import FunctionReuseSession
@@ -186,7 +186,7 @@ class ReplayPreflightTests(unittest.TestCase):
         self.client(r'''
             from unittest.mock import patch
             from crank_lang.backends.c.backend import CBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from tools.bench.edit_support import canonical_ir_sha256, compile_fresh_stable
             from crank_lang.ir.immutable_ir import freeze_functions
             from crank_lang.incremental.incremental_functions import FunctionReuseSession
             from crank_lang.incremental import incremental_functions as reuse

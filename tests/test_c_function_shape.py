@@ -7,7 +7,7 @@ import unittest
 from crank_lang.backends.c.backend import CBackend, SINGLE_CALL_INLINE_NODES
 from crank_lang.semantics.arena_provenance import walk
 from crank_lang.semantics.interface_facts import calls_growth
-from tools.bench.benchmark_semantic_session import compile_fresh_stable
+from tools.bench.edit_support import compile_fresh_stable
 
 SOURCE = """
     import "base:mem"

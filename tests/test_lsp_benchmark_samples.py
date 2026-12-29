@@ -87,7 +87,7 @@ class EditorSampleTests(unittest.TestCase):
                 self.assertEqual(len(text), len(changed))
                 fresh.assert_called_once_with({}, ("entry", open_document(filename, changed)), "query")
                 args = {}, "entry", original, changed, "query", answers, 30
-                self.assertEqual(measure.call_args_list, [call(*args), call(*args, references_first=True)])
+                self.assertEqual(measure.call_args_list, [call(*args), call(*args, references_first=True, undo=True)])
                 self.assertEqual(set(results), {"semantic_before_navigation", "semantic_references_first"})
                 self.assertEqual(original["textDocument"]["text"], text)
 
@@ -103,6 +103,37 @@ class EditorSampleTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "changed diagnostics or navigation"):
                 bench.semantic_edit("kv", {}, {}, open_document("file", old), {}, ({}, {"locations": [1]}), 30)
             measure.assert_not_called()
+
+    def test_undo_rechecks_answers_and_includes_work_after_first_navigation(self):
+        from tools.bench import benchmark_lsp as bench
+
+        client = Mock(published={})
+        client.diagnostics_for.return_value = []
+        client.close.return_value = 0
+        answers = dict(zip(bench.NAVIGATION, ([1], [2])))
+        for mismatch in (False, True):
+            client.request.side_effect = [{}, {"result": [2]}, {"result": [1]},
+                                          {"result": [2]}, {"result": [7 if mismatch else 1]}]
+            with patch.object(bench.time, "perf_counter", side_effect=range(15)):
+                def run():
+                    return edit_before_navigation({}, open_document("entry", ""),
+                                                  open_document("import", "base"), "changed", {}, ({}, answers),
+                                                  30, client_factory=lambda **kw: client,
+                                                  references_first=True, undo=True)
+                if mismatch:
+                    with self.assertRaisesRegex(AssertionError, "undo.*differs"):
+                        run()
+                else:
+                    session = run()
+                    self.assertEqual((session["undo_edit_ms"], session["undo_navigation_ms"]), (1000, 2000))
+                    client.notify.assert_called_with("textDocument/didChange", {
+                        "textDocument": {"uri": "import", "version": 3}, "contentChanges": [{"text": "base"}]})
+        project = dict(semantic_references_first=session, references_first_repeats=[
+            dict(session, edit_ms=50, undo_edit_ms=300), dict(session, edit_ms=500, undo_edit_ms=20)])
+        self.assertEqual(bench.navigation_and_undo("kv", project, 3), (300, 2000, 4520))
+        del session["undo_navigation_ms"]
+        with self.assertRaisesRegex(ValueError, "undo"):
+            bench.navigation_and_undo("kv", project, 3)
 
     def test_first_navigation_target_counts_pairs_and_keeps_slow_outlier(self):
         from tools.bench import benchmark_lsp as bench
@@ -133,7 +164,7 @@ class EditorSampleTests(unittest.TestCase):
         with (patch.object(bench, "fresh_answers", return_value=answers),
               patch.object(bench, "edit_before_navigation", side_effect=[{}, *runs]) as measure):
             project = bench.semantic_edit("kv", {}, {}, open_document("file", old), {}, answers, 30, rounds=3)
-        self.assertEqual([c.kwargs for c in measure.call_args_list], [{}, *[{"references_first": True}] * 3])
+        self.assertEqual([c.kwargs for c in measure.call_args_list], [{}, *[{"references_first": True, "undo": True}] * 3])
         self.assertEqual(bench.references_first_medians("kv", project, 3), (1, 1, 1, 1, 2, 53))
         with self.assertRaisesRegex(ValueError, "expected 4"):
             bench.references_first_medians("kv", project, 4)

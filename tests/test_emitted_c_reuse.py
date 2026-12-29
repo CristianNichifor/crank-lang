@@ -28,7 +28,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from crank_lang.frontend.modules import ModuleLoader
             from crank_lang.ir.ir import lower
             from crank_lang.backends.c.backend import CBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             from pathlib import Path
 
             def emitted(result):
@@ -151,7 +151,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from crank_lang.incremental import query_graph
             from crank_lang.backends.c.backend import CBackend
             from tools.bench.benchmark_scalability import generate_workload, mutate
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from tools.bench.edit_support import canonical_ir_sha256, compile_fresh_stable
             from crank_lang.backends.c.emitted_c import CEmission, CEmissionSession
             from crank_lang.ir.immutable_ir import _ImageBuilder
             from unittest.mock import patch
@@ -281,7 +281,7 @@ class EmittedCReuseTests(unittest.TestCase):
     def test_private_backend_skips_resource_scans_only_for_arena_free_ir(self):
         self.client('''
             from crank_lang.backends.c import backend
-            from tools.bench.benchmark_semantic_session import compile_fresh_stable
+            from tools.bench.edit_support import compile_fresh_stable
             from crank_lang.backends.c.emitted_c import CEmissionSession
             from unittest.mock import patch
 

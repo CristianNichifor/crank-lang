@@ -5,7 +5,7 @@ import unittest
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.incremental import module_c
-from tools.bench.benchmark_semantic_session import compile_fresh_stable
+from tools.bench.edit_support import compile_fresh_stable
 from tools.bench.module_edit import ModuleEditSession
 
 

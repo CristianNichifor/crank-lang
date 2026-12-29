@@ -26,8 +26,8 @@ answer that the emitter keeps from one body for the next (result_bounds) brings 
 
 A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
 types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
-generate() makes it for a clean build. Name scans of the resulting runtime and definitions can be reused
-when both their complete text and the table of names agree.
+generate() makes it for a clean build. Name scans of the runtime, definitions, shared signatures and entry
+can be reused when both their complete text and the table of names agree.
 """
 from collections import Counter
 from functools import cached_property
@@ -258,10 +258,11 @@ class _Recorder(_FragmentRecorder):
         self.previous_records, self.records = held.records, {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
 
-    def keep_support(self, runtime, definitions):
-        """Keep exact text keys only for the runtime and definitions, never unpacked bodies."""
+    def keep_support(self, runtime, definitions, signatures=(), entry=None):
+        """Share one text budget across support scans, never retaining unpacked bodies."""
         if self.environment is None: return
-        self.support = (runtime, *definitions)
+        self.support = (runtime, *definitions, *signatures)
+        if entry is not None: self.support += (entry,)
 
     # Hits and dependency misses already have the exact key. Only a
     # missing key needs this index, after any environment change.
@@ -420,6 +421,19 @@ def keep(store):
     return store
 
 
+def _generation_timer(profiler):
+    """Split a profiled replay without changing the existing C generation scope."""
+    from time import perf_counter_ns
+    prior = perf_counter_ns()
+
+    def record(part):
+        nonlocal prior
+        now = perf_counter_ns()
+        profiler.add_counter("C generation ns: " + part, now - prior)
+        prior = now
+    return record
+
+
 class Emission:
     """One C request for a joined program, with emitter setup chosen by the caller."""
 
@@ -455,7 +469,9 @@ class Emission:
                 source, manifest = backend.generate()
             else:
                 with profiler.scope("C generation"):
-                    source, manifest = backend.generate()
+                    transaction.generation_timer = _generation_timer(profiler)
+                    try: source, manifest = backend.generate()
+                    finally: del transaction.generation_timer
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)
             result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,

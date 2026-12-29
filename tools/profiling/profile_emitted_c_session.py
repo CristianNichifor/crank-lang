@@ -11,10 +11,8 @@ from __future__ import annotations
 import argparse
 import cProfile
 from dataclasses import asdict
-import json
 from pathlib import Path
 import pstats
-import subprocess
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -24,26 +22,9 @@ from tools.bench.edit_support import (
 )
 from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
 
-ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "unified.emitted-c-session-profile.v1"
 SCENARIOS = ("cold", "unchanged", "leaf-body")
 MAX_FUNCTIONS = 60
-
-
-def _git_status():
-    return subprocess.run(["git", "status", "--porcelain=v1"], cwd=ROOT,
-                          capture_output=True, text=True, check=True).stdout
-
-
-def _pins():
-    result = scaling.pins()
-    result["sources"][Path(__file__).name] = scaling.sha256(Path(__file__).read_bytes())
-    return result
-
-
-def _write(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
 
 def _profile_rows(profile):
@@ -60,14 +41,14 @@ def _profile_rows(profile):
 def run(output_dir, *, lines=10_000, modules=40, module=False):
     runtime = require_runtime("Profile driver requires strict source bootstrap")
     runtime.validate()
-    status_before = _git_status()
+    status_before = scaling.checkout_status()
     destination = Path(output_dir).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Profile output must be absent or empty: {destination}")
     destination.mkdir(parents=True, exist_ok=True)
     profile_dir = destination / "profiles"
     profile_dir.mkdir()
-    pins_before = _pins()
+    pins_before = scaling.driver_pins(__file__)
     compiler = asdict(runtime.identity)
     work = destination / "work"
     workload = scaling.generate_workload(work, "hosted-10k", lines=lines, modules=modules)
@@ -125,7 +106,7 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
             if scaling.inventory(work / "bench") != sources:
                 raise ValueError(f"{scenario}: source changed during profile")
             profile_path = profile_dir / f"{scenario}.json"
-            _write(profile_path, {
+            scaling.write_json(profile_path, {
                 "format": schema, "scenario": scenario,
                 "profiled_call": profiled_call,
                 "cprofile_is_timing_benchmark": False,
@@ -133,7 +114,7 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
                 "ir_sha256": candidate_ir, "emitted_bundle_sha256": candidate_bundle,
                 "functions_by_cumulative_time": _profile_rows(profiler),
                 **verification,
-            })
+            }, sort_keys=True)
             receipts.append({"scenario": scenario, "profile": str(profile_path),
                              "profile_sha256": scaling.sha256(profile_path.read_bytes()),
                              "sources": sources, "ir_sha256": candidate_ir,
@@ -142,8 +123,8 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
             del candidate
 
         runtime.validate()
-        pins_after = _pins()
-        status_after = _git_status()
+        pins_after = scaling.driver_pins(__file__)
+        status_after = scaling.checkout_status()
         if pins_after != pins_before or status_after != status_before:
             raise CompilerDrift("Compiler or checkout changed during profiling")
         report = {"format": schema, "phase": "profile",
@@ -152,7 +133,7 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
                   "compiler": compiler, "pins_before": pins_before,
                   "pins_after": pins_after, "receipts": receipts,
                   "git_status_before": status_before, "git_status_after": status_after}
-        _write(destination / "profile.json", report)
+        scaling.write_json(destination / "profile.json", report, sort_keys=True)
         return report
     finally:
         if session is not None:

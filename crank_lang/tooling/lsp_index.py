@@ -26,12 +26,27 @@ from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT
 from crank_lang.tooling.lsp_store import BufferStore, Later, NeedsWhole, Superseded, error_text_uses
 
 
+# Captures are cloned before lowering. Keep the fields read by signatures,
+# outlines, completion, error helpers and the comptime action. In particular
+# compiler metadata can point back into whole bodies and other declarations.
+_HEADER = frozenset(("display_name", "return", "mut_result", "mut_return", "foreign",
+                     "using", "constraints", "variant_record", "type_params", "error_enum", "error_text"))
+_PARAMETER = frozenset(("type", "mutable", "readonly", "comptime", "dyn_trait", "dyn_mut"))
+_MEMBER = frozenset(("type", "named_fields", "private", "message"))
+
+
+def _member(node, keys):
+    return Node(node.kind, node.token, node.value, [], {k: v for k, v in node.attrs.items() if k in keys})
+
+
 def _outside(node):
-    """A declaration as it is now, without its body."""
-    attrs = dict(node.attrs)
-    if "params" in attrs: attrs["params"] = [Node(p.kind, p.token, p.value, [], dict(p.attrs)) for p in attrs["params"]]
-    members = [Node(m.kind, m.token, m.value, [], dict(m.attrs)) for m in node.children] if node.kind in {"type", "enum"} else []
-    return Node(node.kind, node.token, node.value, members, attrs)
+    """The declaration information visible to an editor at this stage."""
+    header = _member(node, _HEADER)
+    if "params" in node.attrs:
+        header.attrs["params"] = [_member(param, _PARAMETER) for param in node.attrs["params"]]
+    if node.kind in {"type", "enum"}:
+        header.children = [_member(member, _MEMBER) for member in node.children]
+    return header
 
 
 # In which form the ordinary index finds the declarations: of a program with a fault, of a sound one with generic types, and of
@@ -181,7 +196,12 @@ class _Sink(SymbolIndex):
         # A generic check anywhere selects GENERIC for the whole graph.
         # A plain module may still have a generic importer, so keep both.
         if generic: return self.early, checked
-        return self.early, checked, [*map(_outside, self.own(program))]
+        # Both views read the same post-check records here. Share those
+        # snapshots within this capture only. Functions in the generic
+        # view use early headers, and generated nodes can differ in order.
+        records = {id(node): header for node, header in zip(self.nodes, checked) if node.kind != "fn"}
+        plain = [records.get(id(node)) or _outside(node) for node in self.own(program)]
+        return self.early, checked, plain
 
     # Code actions require whole analysis. These callbacks contribute
     # neither spans nor declarations to a module index.

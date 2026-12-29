@@ -41,7 +41,7 @@ sys.path.insert(0, ROOT)
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emitted_c import CEmissionSession
 from crank_lang.incremental.incremental_functions import _FrozenTree
-from tools.bench.benchmark_semantic_session import (
+from tools.bench.edit_support import (
     _emitted_bundle_sha256, canonical_ir_sha256, compile_fresh_stable)
 
 work = Path(__file__).parent / 'work'

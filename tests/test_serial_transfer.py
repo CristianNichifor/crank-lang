@@ -99,7 +99,7 @@ class SerialTransferTests(unittest.TestCase):
     def test_both_modes_lower_to_the_same_program(self):
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.interpreter.runtime import Interpreter
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
 
         results = []
         for owned in (False, True, True):

@@ -329,11 +329,10 @@ def join(store):
         if None in getattr(held.ir, "requests", ()): raise Unsupported("copy asked outside a function")
         if held.ir.native_providers or getattr(held.ir, "c_inputs", ()): raise Unsupported("C interface")
         if held.ir.foreign_functions:
-            from crank_lang.incremental.module_store import _scalar_interface
             if (not store.scalar_imports or store.permissions is not None
                     or (held is not entry.kept and not store.dependency_imports)
                     or held.ir.source_native_only_token is None
-                    or not all(_scalar_interface(fn, importing=True) for fn in held.ir.foreign_functions.values())):
+                    or not all(map(store.admits_import, held.ir.foreign_functions.values()))):
                 raise Unsupported("C interface")
             with_imports.append(held.ir)
     # 1. Functions as written, module by module; then what the compiler made for them; then the tests.

@@ -106,7 +106,7 @@ class CompilerWorkReportTests(unittest.TestCase):
                          totals["c_function_bytes"])
         # The total is the compiler's own emission of the same input.
         from crank_lang.backends.c.backend import CBackend
-        from tools.bench.benchmark_semantic_session import compile_fresh_stable
+        from tools.bench.edit_support import compile_fresh_stable
         source, _ = CBackend(compile_fresh_stable(INPUT), profile="hosted").generate()
         self.assertEqual(len(source.encode()), totals["c_source_bytes"])
 
