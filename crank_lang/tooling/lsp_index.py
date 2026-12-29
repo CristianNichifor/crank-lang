@@ -195,17 +195,8 @@ class _Sink(SymbolIndex):
 class _ReferenceUnit(ModuleUnit):
     """Observe the module check before lowering consumes declaration bodies."""
 
-    capture_enums = False
-
     def check(self, program, **options):
         if self.store.capture_only is not None and self.path != self.store.capture_only:
-            return super().check(program, **options)
-        # Skip enum modules without local text calls when another module
-        # might need the generated helpers. A spelling is only a reason
-        # to try capture. IndexStore checks the actual declarations below.
-        if (self.store.may_name_errors and not self.capture_enums
-                and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
-                and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
         sink = _Sink(self.store.capture_sources, str(self.path), frozenset())
         with sink.checking(self.store.stop):
@@ -231,14 +222,6 @@ class _CaptureStore(BufferStore):
         super().clear_capture()
         self.capture_only = None
 
-    def _start(self):
-        super()._start()
-        if self.unit_type is ModuleUnit:
-            return
-        # A caller anywhere in this graph can need the text functions. A
-        # spelling in a comment merely sends an enum to the separate pass.
-        self.may_name_errors = any(not self.held[path][3].isdisjoint(TEXT_INTRINSICS) for path in self.sources)
-
     def _text(self, path):
         # Record each read once, including implicit modules discovered
         # during checking after the initial import traversal.
@@ -261,10 +244,6 @@ class _CaptureStore(BufferStore):
 
 
 class _OpeningUnit(_ReferenceUnit):
-    # A later importer can require error helpers for earlier dependencies.
-    # Their declaration headers can usually be added without another check.
-    capture_enums = True
-
     def check(self, program, **options):
         answer = super().check(program, **options)
         if self.path in self.store.captured:
@@ -535,7 +514,7 @@ class IndexStore:
                     return target
         return None
 
-    def _opening_helpers(self, captured):
+    def _dependency_helpers(self, captured):
         sink, forms, generic, reach = captured
         completed = self._helper_forms(sink, forms)
         if completed is not None: return sink, completed, generic, reach
@@ -595,9 +574,13 @@ class IndexStore:
                     pass  # The entry must be checked against the new positions.
         # Only now do we know the helpers used by the last importer.
         if captured is not None and not self.texts.isdisjoint(captured[0].missing_texts):
-            if isinstance(store, OpeningStore) and path != store.entry and store.found is None:
+            # Opening and workspace scans capture dependency spans before
+            # later importers have declared all their error text helpers.
+            # Complete only headers here. A visible generated binding or a
+            # missing entry helper still needs the actual body check.
+            if path != store.entry and store.found is None:
                 with captured[0].checking(stop):
-                    captured = self._opening_helpers(captured)
+                    captured = self._dependency_helpers(captured)
             else:
                 captured = None
         if captured is None or store.found is not None:
