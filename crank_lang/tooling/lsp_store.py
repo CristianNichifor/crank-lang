@@ -160,6 +160,7 @@ class BufferStore(FaultStore):
     def __init__(self, entry, buffers):
         super().__init__(entry)
         self.buffers, self.from_buffers = buffers, set()
+        self.error_names = {}  # helper names from pristine parses, by decoded text digest
         self.turn, self.index = 0, None  # turn: counts the checks, as a Later belongs to one of them; index: lsp_index.IndexStore
 
     def check_modules(self):

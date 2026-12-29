@@ -172,6 +172,29 @@ class InitialStoreTests(unittest.TestCase):
                 self.assertEqual(self.query(self.server, method), expected)
             self.assertEqual(store.index.texts, {helper} if helper else set())
 
+    def test_references_first_reuses_helper_names_for_an_unopened_importer(self):
+        self.worker.write_text(self.worker.read_text()
+                               + 'type Box(comptime T: Type) { x: T }\n'
+                               + 'pub error Failure { Missing = "missing" }\n'
+                               + 'fn describe() { print(error_message(Failure.Missing)) }\n')
+        checks = self.main.parent / "checks.crk"
+        checks.write_text('import "project:worker"\nfn extra() -> i32 { return worker.value() }\n')
+        self.server = Server(io.BytesIO(), stores=2)
+        fresh = Server(io.BytesIO(), stores=0)
+        for server in (self.server, fresh):
+            self.open(server, self.main)
+            self.open(server, self.worker)
+        expected = self.query(fresh, "references")
+        self.assertIn(checks.as_uri(), {item["uri"] for item in expected})
+        # The opening check already parsed worker. Even if no syntax is
+        # cached, neither entry should need another parse for helper names.
+        with patch.object(self.server.parse_cache, "cached_error_text_uses", return_value=None) as lookup:
+            self.assertEqual(self.query(self.server, "references"), expected)
+        self.assertNotIn(self.worker, [call.args[0] for call in lookup.call_args_list])
+        store = self.server.reference_stores.held[str(checks)][0]
+        self.assertEqual(store.rechecked, [str(checks)])
+        self.assertEqual(store.index.naming[store.held[self.worker][2]], {"error_message"})
+
     def test_references_first_adds_only_missing_enum_headers_and_tracks_a_move(self):
         self.worker.write_text(self.worker.read_text()
                                + 'pub error Failure { Missing = "missing", Gone = "gone" }\n'
