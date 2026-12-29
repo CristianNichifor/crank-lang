@@ -117,6 +117,20 @@ def _unfinished(states):
     return any(seen is None or S_ISREG(seen[0]) and seen[3] == 0 for seen, _ in states)
 
 
+def _same_edit(last, now):
+    # Replacing a complete file with identical bytes at the same resolved
+    # location need not restart the timer. Keep the longer wait for empty
+    # files and the usual stamp comparison for directories and the driver.
+    if last.keys() != now.keys(): return False
+    for path, state in now.items():
+        previous = last[path]
+        if previous == state: continue
+        seen, value = state
+        if not (value and value[0] == "file" and value == previous[1] and seen[3] and previous[0][3]):
+            return False
+    return True
+
+
 class Watch:
     """check(stored) -> (status, output, errors) is one ordinary check. sleep and closed can be replaced by a test."""
 
@@ -143,8 +157,11 @@ class Watch:
             if not last: break
             self.sleep(SETTLE)
             if self.closed(): raise Closed
-            now = self.files.changed(read)
-            quiet = quiet + 1 if now == last else 0
+            # A second atomic replacement can reuse the original stamp.
+            # Verify paths already observed changing even on a cheap poll.
+            now = self.files.changed(read, verify=last)
+            stable = now == last if self.files.any_save else _same_edit(last, now)
+            quiet = quiet + 1 if stable else 0
             last = now
             if quiet >= (GONE if _unfinished(now.values()) else 1): break
         return set(last)
