@@ -29,6 +29,54 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.kv_io_pair(dirs, case),
                              {'base': {'unavailable': 'missing strace'}, 'candidate': {'pread64': 0}})
 
+    def test_kv_peak_rss_alternates_fresh_stores_and_checks_each_native_process(self):
+        from tools.bench import competitor_resources as resources
+
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        programs_by_path = {programs.artifact(path, 'unified-release'): arm for arm, path in dirs.items()}
+        case = programs.kv_case('medium', {}, b'set k value\nget k\n')
+        calls = []
+
+        def run(command, *, input_path, cwd, **kwargs):
+            calls.append(programs_by_path[command[0]])
+            self.assertEqual(tuple(command[1:]), case.args)
+            self.assertEqual(input_path.read_bytes(), case.data)
+            store = cwd / programs.KV_STORE
+            self.assertEqual(store.read_bytes(), case.files[0][1])
+            store.write_bytes(case.final_files[0][1] if wrong != 'store' else b'wrong')
+            return SimpleNamespace(returncode=1 if wrong == 'status' else case.status,
+                                   stdout=b'wrong' if wrong == 'stdout' else case.stdout, stderr=b'',
+                                   usage=dict.fromkeys(resources.FIELDS, 0), peak_rss_kib=len(calls))
+
+        with patch.object(trials, 'sys', SimpleNamespace(platform='linux')), \
+                patch.object(resources.benchmark_rss, 'run_with_peak_rss', side_effect=run):
+            wrong = None
+            result = trials.kv_peak_rss(dirs, case)
+            self.assertEqual(result['method'], resources.METHOD)
+            self.assertEqual(calls, [arm for order in result['orders'] for arm in order])
+            self.assertEqual(len(calls), 6)
+            self.assertEqual(calls[:2], calls[2:4][::-1])
+            self.assertEqual(calls[:2], calls[4:])
+            for arm in trials.ARMS:
+                self.assertEqual(result['samples_kib'][arm], [i for i, key in enumerate(calls, 1) if key == arm])
+            for wrong, message in [('stdout', 'stdout differs'), ('status', 'expected status'),
+                                   ('store', 'expected final files')]:
+                with self.assertRaisesRegex(ValueError, message):
+                    trials.kv_peak_rss(dirs, case)
+
+    def test_kv_peak_rss_omits_partial_samples_on_unavailable_hosts(self):
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        case = programs.kv_case('large', {}, b'')
+        with patch('tools.bench.competitor_counts.resource_sample',
+                   side_effect=[{'peak_rss_kib': 1024}, FileNotFoundError('missing collector')]) as run:
+            with patch.object(trials, 'sys', SimpleNamespace(platform='darwin')):
+                self.assertIn('Linux wait4', trials.kv_peak_rss(dirs, case)['unavailable'])
+                run.assert_not_called()
+            with patch.object(trials, 'sys', SimpleNamespace(platform='linux')):
+                result = trials.kv_peak_rss(dirs, case)
+                self.assertEqual(set(result), {'unavailable'})
+                self.assertIn('missing collector', result['unavailable'])
+
     def test_compaction_requires_exact_sorted_image_even_for_equivalent_stores(self):
         adjacent, disordered = trials.compact_cases(4)
         oracle = programs.kv_oracle
@@ -45,6 +93,8 @@ class TrialTests(unittest.TestCase):
     def test_compaction_pairs_and_traces_are_native_only(self):
         compact = list(trials.compact_cases(4))
         batch = {key: programs.kv_case(key, {}, b'') for key in (*trials.EDGES['kv'], 'large')}
+        memory = [{'samples_kib': {'base': [2048, 1024, 1024], 'candidate': [0, 1152, 1152]}},
+                  {'unavailable': 'missing collector'}]
         calls = {arm: {'pread64': n} for arm, n in zip(trials.ARMS, (7, 4))}
         with tempfile.TemporaryDirectory() as work, patch.object(trials.shutil, 'which', side_effect=str), \
                 patch.object(trials, 'revision', return_value='before'), \
@@ -54,13 +104,20 @@ class TrialTests(unittest.TestCase):
                 patch.object(trials, 'compact_cases', return_value=compact), \
                 patch.object(trials, 'build', return_value={}), \
                 patch.object(programs, 'execute', return_value=({}, {'process_ms': 2, 'guest_ms': 1})), \
+                patch.object(trials, 'kv_peak_rss', side_effect=memory) as rss, \
                 patch.object(trials, 'kv_io_pair', return_value=calls) as trace:
             output = Path(work)
             trials.run(output, 'kv', output)
             record = json.loads((output / 'paired.json').read_text())['workloads']['kv']
             self.assertEqual([call.args[1] for call in trace.call_args_list], [batch['medium'], *compact])
             self.assertEqual(record['compact_io_calls'], {case.name: calls for case in compact})
-            self.assertIn('pread64 4', (output / 'summary.md').read_text())
+            self.assertEqual([call.args[1] for call in rss.call_args_list], [batch['medium'], batch['large']])
+            self.assertEqual(record['peak_rss'], dict(zip(('medium', 'large'), memory)))
+            summary = (output / 'summary.md').read_text()
+            self.assertIn('pread64 4', summary)
+            self.assertIn('| medium | 1,024 | 1,152 | +128 |', summary)
+            self.assertIn('| large | unavailable | — | — |', summary)
+            self.assertIn('large — missing collector', summary)
             for case in compact:
                 self.assertEqual(record['inputs'][case.name], case.metadata())
                 for engine, cell in record['engines'].items():
