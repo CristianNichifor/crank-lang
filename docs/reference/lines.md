@@ -1,7 +1,7 @@
 # Reading lines with bounded storage
 
 Import `"core:lines"` to read LF-delimited bytes from a standard input
-stream, an open file or any type implementing `lines.Source`. A source's
+stream, an open file, `io_source.Memory` or any type implementing `lines.Source`. A source's
 `fill` writes into the supplied slice and returns the number of bytes
 written. A short read is allowed. Zero means EOF. For raw byte reads,
 [caller-owned sources](io-source.md) use the separate
@@ -19,6 +19,10 @@ other bytes, including any CR in CRLF.
 advancing the reader. A `TooLong` result means the reader has discarded one
 whole line through its LF or EOF. Call again to resume. The reader buffers
 ahead, so continue through the same reader while processing the source.
+For in-memory input, `source.used` includes those buffered bytes.
+A custom fill that reports more bytes than the available space fails
+with `lines.Error.InvalidReadCount` before advancing the end position.
+This check accounts for partial lines already in the buffer.
 
 ```crk test
 import "core:lines"

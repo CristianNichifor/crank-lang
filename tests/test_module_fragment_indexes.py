@@ -203,6 +203,17 @@ class FragmentIndexTests(unittest.TestCase):
         self.assertEqual(self.recorder.hits, 1)
         self.assertEqual((self.fragments.key_walks, self.fragments.dependency_walks), (0, 0))
 
+    def test_first_request_uses_the_pending_key_and_skips_the_previous_index(self):
+        self.fragments.clear()
+        with patch.object(self.recorder, "_digest", wraps=self.recorder._digest) as digest:
+            self.assertIsNone(self.recorder.lookup(self.fn, "sig"))
+            digest.assert_called_once_with("caller")
+        self.assertEqual(self.recorder.reason, "new, or not kept by the last request")
+        self.assertEqual(self.fragments.key_walks, 0)
+        self.recorder._functions.read["target"] = None
+        self.recorder.capture(self.body)
+        self.assertEqual(self.recorder.staged["caller", "sig", 1].dependencies, (self.pair,))
+
     def test_misses_share_indexes_and_kept_pairs(self):
         for signature in ("new", "another"):
             self.assertIsNone(self.recorder.lookup(self.fn, signature))

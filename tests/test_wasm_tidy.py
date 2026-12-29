@@ -102,6 +102,47 @@ class RewriteTests(unittest.TestCase):
     def test_a_loop_keeps_its_back_edge(self):
         self.same(BLOCK + LOOP + local_get(0) + br_if(1) + call(1) + br(0) + END + END)
 
+    def test_guarded_byte_mask_only_drops_on_private_fallthrough(self):
+        mask = const(255, "i32") + OP["i32.and"]
+        byte = local_get(0) + memory_op("i32.load8_u", offset=500)
+        def guard(low=48, span=9, load=byte):
+            return (load + const(low, "i32") + OP["i32.sub"] + mask + local_tee(1)
+                    + const(span, "i32") + OP["i32.gt_u"] + br_if(1))
+        prefix = BLOCK + LOOP
+        # The accepted digit survives a nested error check before its only use.
+        tail = local_get(0) + IF + TRAP + END + local_get(1) + local_set(0) + br(0) + END + END
+        for low, span in ((48, 9), (200, 55), (255, 0)):
+            code = prefix + guard(low, span) + tail
+            self.assertEqual(clean(code)[0], code.replace(mask, b""))
+        for check in (guard(200, 56), guard(-1), guard(48, -1),
+                      guard(load=local_get(0) + memory_op("i32.load8_s")), guard(load=local_get(0))):
+            self.same(prefix + check + tail)
+        self.same(prefix + guard() + tail + local_get(1), results=1)
+        self.same(prefix + guard() + br(0) + END + END + local_get(1), results=1)
+
+    @unittest.skipUnless(NODE, "Node.js is required")
+    def test_guarded_byte_range_in_wasm(self):
+        code = (BLOCK + local_get(0) + memory_op("i32.load8_u") + const(48, "i32") + OP["i32.sub"]
+                + const(255, "i32") + OP["i32.and"] + local_tee(1) + const(9, "i32") + OP["i32.gt_u"]
+                + br_if(0) + local_get(1) + RETURN + END + const(-1, "i32"))
+        folded = clean(code, params=1, locals_=("i32",), results=1)[0]
+        self.assertLess(len(folded), len(code))
+        module = Module()
+        module.declare_memory(1, export="memory")
+        index = module.declare_function(("i32",), "i32", "digit")
+        module.define_function(index, ("i32",), folded)
+        script = """
+const assert = require("node:assert/strict");
+const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
+const bytes = new Uint8Array(e.memory.buffer);
+for (let n = 0; n < 256; n++) {
+    bytes[65535] = n;
+    assert.equal(e.digit(65535), n >= 48 && n <= 57 ? n - 48 : -1);
+}
+assert.throws(() => e.digit(65536), WebAssembly.RuntimeError);
+"""
+        subprocess.run([NODE, "-e", script], input=module.encode(), timeout=10, check=True)
+
     def test_guarded_loop_exits_keep_their_destination(self):
         # The digit guard in group-by, and the same shape targeting a continue.
         condition = local_get(0) + const(9, "i32") + OP["i32.gt_u"]

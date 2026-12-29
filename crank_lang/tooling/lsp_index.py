@@ -413,6 +413,16 @@ class IndexStore:
         self.naming = {}                    # digest of a text with such a word -> those that it uses
         self.joined = {}                    # file -> (the lists that were joined, the Declarations, the result)
 
+    def borrow_opening(self, store, source, stop):
+        """Share checked parts with a new entry, keeping its relocation cursors private."""
+        for path, module in store.modules.items():
+            if stop is not None and stop(): raise Superseded
+            held = source.sound.get(str(path))
+            if held is None or held.module.graph_version is not module.graph_version: continue
+            part = self.sound[str(path)] = copy(held)
+            part.module = module
+        self.texts = source.texts
+
     def _texts(self, store, stop):
         # Keep names for the current text of each file, dropping past edits
         # even when this turn ultimately needs a whole-program index.

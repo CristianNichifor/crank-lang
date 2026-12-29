@@ -143,7 +143,10 @@ same server.
 The sustained run also starts a fresh process with 1,000 places for
 `extended_turnover`. Over eight windows every one of the 988 rotating
 places must be replaced at least once. The twelve persistent readers
-keep the same progress requirement. Both sizes check orderly shutdown
+keep the same progress requirement. Linux also runs `linux_turnover` at
+10,000 places and must replace all 9,988 rotating connections. Each window
+checks all connections before and after the paced reads. Only the Linux
+10,000-place replacement worker uses a 2.5 ms tick. All sizes check orderly shutdown
 and read all thirteen stored values after restart. These measurements
 describe loopback service at the configured limits. They do not establish
 the maximum number of HTTP clients.

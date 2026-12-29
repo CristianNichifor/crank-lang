@@ -476,7 +476,7 @@ buffer filled or establish a production capacity limit.
 Relevant pull requests use one pressure window. For eight consecutive
 windows with the same process, data directory and thirteen connections,
 enable `sustained` on dispatch. This gives 32 seconds of paced reads
-separated by drains. The HTTP step limit rises from four to six minutes.
+separated by drains. The HTTP step limit rises from four to nine minutes.
 
 ```sh
 gh workflow run server-contract.yml --ref BRANCH -f sustained=true
@@ -499,6 +499,19 @@ The harness checks for 1,200 descriptors per process before this trial,
 temporarily raising its soft limit if needed within the host's hard limit.
 An insufficient limit marks the trial unavailable and fails the step.
 The earlier trials remain in the artifact.
+
+On Linux, `sustained` also requires `linux_turnover` at 10,000 connections.
+The scale preflight checks memory, descriptor and epoll limits. The HTTP
+trial uses one source address and budgets 22,800 ports and, when exposed,
+connection tracking entries for 10,000 clients and up to 12,800 replacements.
+The twelve persistent readers keep their 10 ms pace. Only this tier's
+replacement worker uses a 2.5 ms tick.
+
+Each of eight windows must show 10,000 HTTP replies in both
+`verified_before` and `verified_after`. Check for 9,988 distinct replacements,
+9,999 idle closures and 13 values read after restart. A resource shortage
+marks the tier unavailable and fails the run. The separate `scale` option
+measures the echo fixture, which does not exercise the HTTP application.
 
 ## macOS and Windows
 

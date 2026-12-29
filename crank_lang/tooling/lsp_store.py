@@ -226,6 +226,7 @@ class Stores:
 class Later:
     """The Analysis of a state that a store checked, made when something asks for it."""
 
+    opening_importer = None     # weak reference until the first index lookup
     stop = None                 # as in SymbolIndex
     checks = lambda self: None  # told that modules are checked again, which leaves garbage
 
@@ -277,9 +278,20 @@ class Later:
         if not self.loaded: return Analysis(self.sources, None, SymbolIndex(self.sources), self.grouped)
         if self.store.turn != self.turn: raise NeedsWhole
         self.checks()
-        if self.store.index is None: self.store.index = IndexStore()
+        index = self.store.index
         try:
-            return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
+            if index is None:
+                index = IndexStore()
+                importer = self.opening_importer() if self.opening_importer is not None else None
+                if importer is not None and importer.index is not None:
+                    # Keep borrowed parts private until the full join has
+                    # validated their declarations for this entry.
+                    index.borrow_opening(self.store, importer.index, self.stop)
+                else:
+                    self.store.index = index
+            answer = ModuleAnalysis(self, index.index(self.store, self, self.stop))
+            self.store.index = index
+            return answer
         finally:
             self.store.clear_capture()
 

@@ -13,6 +13,7 @@ can run is removed or moved:
   dropped;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
+- byte masks made redundant by an unsigned range guard on a loaded byte;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
 
@@ -372,6 +373,42 @@ def _fold(instructions):
     return out
 
 
+_BYTE_MASK = const(255, 'i32') + b'\x71'  # i32.and
+
+
+def _guarded_bytes(instructions):
+    """Remove a byte mask from (byte - low) & 255 > span before br_if.
+
+    A byte below low wraps to at least 256 - low with the mask, and to
+    an even larger unsigned value without it. Both take the branch when
+    low + span fits in a byte. Only the rejected value can differ, so the
+    tee's sole read must be confined to the fallthrough before the next
+    enclosing end or else. No branch can enter the middle of that region.
+    """
+    reads = {}
+    for at, (op, slot, _) in enumerate(instructions):
+        if op == LOCAL_GET:
+            reads[slot] = at if slot not in reads else -1
+    ends, remove = [len(instructions)], set()
+    for at in range(len(instructions) - 1, -1, -1):
+        op = instructions[at][0]
+        if op == END:
+            ends.append(at)
+        elif op == ELSE:
+            ends[-1] = at
+        elif op in _OPENERS:
+            ends.pop()
+        elif op == BR_IF and at >= 8 and instructions[at - 1][0] == _I32_GT_U:
+            byte, low, sub, mask, bit_and, tee, span = instructions[at - 8:at - 1]
+            if (byte[0] == 0x2d and low[0] == _I32_CONST and sub[0] == _I32_SUB
+                    and mask[2] + bit_and[2] == _BYTE_MASK and tee[0] == LOCAL_TEE
+                    and span[0] == _I32_CONST and at < reads.get(tee[1], -1) < ends[-1]):
+                start, width = _signed_leb(low[2]), _signed_leb(span[2])
+                if start >= 0 and width >= 0 and start + width < 256:
+                    remove.update((at - 5, at - 4))
+    return [item for at, item in enumerate(instructions) if at not in remove] if remove else instructions
+
+
 def _tidied(instructions, results, arity):
     instructions = _drop_unreachable(instructions)
     gets = sum([item[0] == LOCAL_GET for item in instructions])
@@ -406,7 +443,10 @@ def tidy(code, params, results, locals_, arity):
         instructions = decode(code)
     except Unsupported:
         return code, locals_
-    return _compact_locals(_tidied(instructions, results, arity), params, locals_)
+    instructions = _tidied(instructions, results, arity)
+    if _BYTE_MASK in code:
+        instructions = _guarded_bytes(instructions)
+    return _compact_locals(instructions, params, locals_)
 
 
 _TYPE_ORDER = {'i32': 0, 'i64': 1, 'f32': 2, 'f64': 3, 'v128': 4}

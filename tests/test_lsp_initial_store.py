@@ -113,6 +113,76 @@ class InitialStoreTests(unittest.TestCase):
             self.assertTrue(expected)
             self.assertEqual(self.query(self.server, method), expected)
 
+    def test_opening_a_dependency_checks_its_entry_and_shares_current_parts(self):
+        helper = self.worker.with_name("helper.crk")
+        helper.write_text("pub fn amount() -> i32 { return 7 }\n")
+        self.worker.write_text('import "project:helper"\npub fn value() -> i32 { return helper.amount() }\n')
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        self.open(server, self.main)
+        with patch.object(server, "_analyse", side_effect=AssertionError("unexpected whole check")):
+            self.open(server, self.worker)
+        for file in (self.main, self.worker): self.open(fresh, file)
+        main = server.stores.held[str(self.main)][0]
+        worker = server.stores.held[str(self.worker)][0]
+        self.assertEqual(worker.rechecked, [str(self.worker)])
+        self.assertEqual(server.published, fresh.published)
+        self.assertEqual(self.query(server, "references"), self.query(fresh, "references"))
+        before, after = main.index.sound[str(helper)], worker.index.sound[str(helper)]
+        self.assertIsNot(before, after)
+        self.assertIs(before.part, after.part)
+        self.assertIsNot(before.module, after.module)
+        # A private dependency edit must still refresh both graphs.
+        for instance in (server, fresh):
+            self.open(instance, helper, "// moved\n" + helper.read_text())
+        params = {"textDocument": {"uri": self.worker.as_uri()}, "position": {"line": 1, "character": 39}}
+        expected = fresh.definition(params)
+        self.assertEqual(expected[0]["range"]["start"]["line"], 1)
+        self.assertEqual(server.definition(params), expected)
+
+    def test_cancelled_dependency_opening_never_publishes_unjoined_parts(self):
+        self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        for instance in (server, fresh):
+            self.open(instance, self.main)
+            self.open(instance, self.worker)
+        # Let main finish indexing while the new entry still waits.
+        server.analyses[str(self.main)]
+        later = server.analyses.unfinished(str(self.worker))
+        worker = later.store
+        self.assertIsNone(worker.index)
+        donor = server.stores.held[str(self.main)][0].index
+        original = dict(donor.sound)
+        borrowed = []
+        borrow = IndexStore.borrow_opening
+
+        def observe(index, *args):
+            borrowed.append(index)
+            return borrow(index, *args)
+
+        server.superseded = lambda: bool(borrowed and borrowed[0].sound)
+        with patch.object(IndexStore, "borrow_opening", observe), self.assertRaises(Superseded):
+            later.analysis()
+        self.assertTrue(borrowed[0].sound)
+        self.assertIsNone(worker.index)
+        self.assertIsNone(later.made)
+        self.assertFalse(worker.captured)
+        self.assertEqual(donor.sound, original)
+        server.superseded = None
+        self.assertEqual(self.query(server, "references"), self.query(fresh, "references"))
+        self.assertFalse(later.whole)
+        self.assertIsNot(worker.index, borrowed[0])
+
+    def test_opening_an_import_with_failing_entry_tests_uses_ordinary_diagnostics(self):
+        self.worker.write_text('import "core:bytes"\n' + self.worker.read_text() + 'test "entry" { missing() }\n')
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        for instance in (server, fresh):
+            self.open(instance, self.main)
+            self.open(instance, self.worker)
+        self.assertTrue(fresh.published[str(self.worker)][str(self.worker)])
+        self.assertEqual(server.published, fresh.published)
+        self.assertIn(str(self.main), server.stores.held)
+        self.assertNotIn(str(self.worker), server.stores.held)
+
     def test_same_cursor_edit_retargets_before_first_navigation(self):
         self.worker.write_text(self.worker.read_text() + "pub fn other() -> i32 { return 9 }\n")
         for server in (self.server, self.control):

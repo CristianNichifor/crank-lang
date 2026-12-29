@@ -1166,6 +1166,20 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
+    def _opening_importer(self, path):
+        """The first project's importer when its unchanged dependency opens next."""
+        if (self.stores.refresh != 2 or self.stores.limit < 2 or len(self.documents) != 2
+                or len(self.stores.held) != 1 or path in self.stores.held):
+            return None
+        from crank_lang.tooling.lsp_index import OpeningStore
+        store, _ = next(iter(self.stores.held.values()))
+        file = Path(path)
+        if (isinstance(store, OpeningStore) and store.modules_checked and file.parent == store.entry.parent
+                and file in store.modules and store.modules[file].reach
+                and store.sources[file] == self.documents[path]):
+            return store
+        return None
+
     def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False, first_factory=None):
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
@@ -1180,6 +1194,14 @@ class Server:
             if initial:
                 from crank_lang.tooling.lsp_index import OpeningStore
                 first_factory = OpeningStore
+            importer = self._opening_importer(path) if opening and self.initial_store else None
+            if importer is not None:
+                # Promote the file to entry zero. Its own tests and permissions
+                # are checked again, and the store validates each dependency.
+                from functools import partial
+                from crank_lang.tooling.lsp_index import FirstEditStore
+                first_factory = partial(FirstEditStore, sibling=importer)
+                initial = True
             make = initial or (can_start_store is not None and path not in self.stores.held and can_start_store())
             checked = self.stores.check(path, self.documents, make, saved, first_factory=first_factory)
             if initial and (checked is None or checked[0].diagnostics):
@@ -1192,6 +1214,9 @@ class Server:
         if checked is not None:
             self.count_garbage()
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
+            if importer is not None and later.store.index is None:
+                from weakref import ref
+                later.opening_importer = ref(importer)
             later.checks = self.count_garbage
             later.stop = lambda: self.superseded is not None and self.superseded()
             if later.loaded: self.last_good[path] = later

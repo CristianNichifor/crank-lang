@@ -347,14 +347,15 @@ class _Recorder(_FragmentRecorder):
         elif self._changed_dependency is not None:
             kind = self._changed_dependency
             reason = "a function that it read changed" if type(kind) is str else f"a fact that it read changed: {kind[0]}"
-        else:
-            content = self._digest(name)
-            if content is None: reason = "content without a canonical form"
-            elif self.changed: reason = "a fact of the program changed"
-            elif (before := self.known.get(name)) is None: reason = "new, or not kept by the last request"
-            elif before[1] != signature: reason = "its signature changed"
-            elif before[2] != content[0]: reason = "its content changed"
-            else: reason = "a fact that it read changed: none"
+        # A miss with canonical content already has the complete key in
+        # _pending. A cold request has no earlier keys to index or compare.
+        elif self._pending is None: reason = "content without a canonical form"
+        elif self.changed: reason = "a fact of the program changed"
+        elif not self.previous or (before := self.known.get(name)) is None:
+            reason = "new, or not kept by the last request"
+        elif before[1] != signature: reason = "its signature changed"
+        elif before[2] != self._pending[0][2]: reason = "its content changed"
+        else: reason = "a fact that it read changed: none"
         self.reason = reason
         self.emitted_functions.append((str(function.token.file), name))
         return None
@@ -370,8 +371,11 @@ class _Recorder(_FragmentRecorder):
         elif pending is not None:
             fragment, shared = self.staged[pending[0]], self.shared
             self.texts[pending[0]] = body.text
-            kept = tuple(shared.setdefault(pair, pair) for pair in fragment.dependencies
-                         if "dependencies" not in FORGET and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
+            dependencies = fragment.dependencies
+            if FORGET:
+                dependencies = (pair for pair in dependencies if "dependencies" not in FORGET
+                                and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
+            kept = tuple(shared.setdefault(pair, pair) for pair in dependencies)
             recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network, _MarkerFacts())
             self.staged[pending[0]] = type(fragment)(recorded, kept, () if "types" in FORGET else fragment.types,
                                                      () if "selections" in FORGET else fragment.selections)

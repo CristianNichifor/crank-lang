@@ -373,7 +373,7 @@ class Turnover(unittest.TestCase):
 
     def test_replacements_have_separate_latency_and_progress(self):
         for count in (0, 1):
-            def traffic(index, peer, start, ready, number, replace=None):
+            def traffic(index, peer, start, ready, number, replace=None, tick_ns=service.TICK_NS):
                 self.assertIsNone(number)
                 samples = [90_000] if replace else [1000]
                 return {"depth": 1, "peer": index, "verified_replies": 1,
@@ -387,6 +387,21 @@ class Turnover(unittest.TestCase):
             self.assertEqual(window["by_depth"]["1"]["batch_us"]["p99"], 1)
             self.assertEqual(window["turnover"]["batch_us"]["p99"], 90)
             self.assertEqual(window["verified_replies"], 1)
+
+    def test_incomplete_occupancy_records_only_verified_peers(self):
+        window = {}
+        with patch.object(service, "exchange", side_effect=[None, AssertionError("short reply")]), \
+                self.assertRaisesRegex(AssertionError, "short reply"):
+            service.confirm_occupancy([Mock(), Mock(), Mock()], window, "verified_before")
+        self.assertEqual(window["verified_before"], 1)
+
+    def test_linux_replacement_tick_skips_late_rounds(self):
+        times = [0, 3_000_000, 3_000_000, 5_000_000, 6_000_000, service.SECOND]
+        with patch.object(service, "WINDOW_SECONDS", 1), patch.object(service, "exchange"), \
+                patch.object(service.time, "monotonic_ns", side_effect=times), patch.object(service.time, "sleep") as sleep:
+            row, _ = service.traffic(12, None, [0], Mock(), replace=Mock(), tick_ns=service.LINUX_REPLACE_NS)
+        sleep.assert_called_once_with(0.002)
+        self.assertEqual(row["verified_replies"], 2)
 
     def test_idle_ring_is_verified_on_both_sides_of_each_window(self):
         old = [Mock(), Mock()]
@@ -410,8 +425,14 @@ class Turnover(unittest.TestCase):
                 redirect_stdout(StringIO()):
             service.turnover("program", scenario, checkpoint)
         between = [fresh[0], old[1]]
-        probes = [call(peer, service.GET % 0, service.oracle.answer(200, service.value(0)))
-                  for peer in old + between + between + [fresh[2], fresh[1]]]
+        probes = []
+        for ring in (old, between, between, [fresh[2], fresh[1]]):
+            probes.extend(call(peer, service.GET % i, service.oracle.answer(200, service.value(i)))
+                          for i, peer in enumerate(peers[:service.CLIENTS]))
+            probes.extend(call(peer, service.GET % 0, service.oracle.answer(200, service.value(0))) for peer in ring)
+        for window in scenario["windows"]:
+            self.assertEqual(window["verified_before"], len(peers))
+            self.assertEqual(window["verified_after"], len(peers))
         self.assertEqual(exchange.call_args_list[service.CLIENTS:], probes)
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "passed"])
         self.assertEqual(checkpoint.call_count, 4)
@@ -440,7 +461,7 @@ class Turnover(unittest.TestCase):
                 patch.object(service, "exchange") as exchange, patch.object(service, "sustained", run), \
                 patch.object(service.socket, "create_connection", side_effect=fresh), self.assertRaises(TimeoutError):
             service.turnover("program", scenario, Mock())
-        self.assertEqual(exchange.call_count, len(peers))
+        self.assertEqual(exchange.call_count, service.CLIENTS + len(peers))
         self.assertEqual(scenario["windows"][0]["status"], "failed")
         for peer in old + fresh:
             peer.close.assert_called_once()
@@ -493,6 +514,7 @@ class ServiceReports(unittest.TestCase):
         self.assertEqual([row["trial"] for row in data["trials"]], [1, 2, 3])
         self.assertTrue(all(row["status"] == "passed" for row in data["trials"]))
 
+    @patch.object(service.sys, "platform", "darwin")
     def test_extended_turnover_keeps_baseline_and_requires_a_complete_rotation(self):
         def run(program, scenario, checkpoint):
             scenario.update(distinct_replaced=scenario["connections"] - service.CLIENTS,
@@ -513,6 +535,47 @@ class ServiceReports(unittest.TestCase):
         self.assertEqual(stage["idle_closed"], 999)
         limits.assert_called_once_with(1000, stage)
         self.assertEqual(self.turnover.call_count, 2)
+        self.assertNotIn("linux_turnover", data)
+
+    @patch.object(service.sys, "platform", "linux")
+    def test_linux_sustained_requires_full_ten_thousand_and_preserves_smaller_runs(self):
+        def preflight(size, scenario):
+            self.assertEqual(size, 10_000)
+            scenario["limits"] = {"blockers": [], "usable_ports": 28_000, "conntrack_available": None}
+
+        def run(program, scenario, checkpoint):
+            count = scenario["connections"]
+            scenario.update(distinct_replaced=count - service.CLIENTS, idle_closed=count - 1, reopened_items=13)
+
+        self.turnover.side_effect = run
+        with patch.object(service, "descriptors", return_value=nullcontext()) as limits, \
+                patch.object(service.server_scale_limits, "preflight", preflight):
+            self.assertEqual(self.invoke("--sustained"), 0)
+        data = self.report()
+        stage = data["linux_turnover"]
+        self.assertEqual(stage["status"], "passed")
+        self.assertEqual(stage["distinct_replaced"], 9988)
+        self.assertEqual(stage["idle_closed"], 9999)
+        self.assertEqual(stage["reopened_items"], 13)
+        self.assertEqual(stage["limits"]["http_port_budget"], 22800)
+        self.assertEqual(stage["replacement_tick_ns"], 2_500_000)
+        self.assertEqual([entry.args[0] for entry in limits.call_args_list], [1000, 10_000])
+        self.assertEqual(data["extended_turnover"]["status"], "passed")
+
+    @patch.object(service.sys, "platform", "linux")
+    def test_linux_preflight_blocks_insufficient_turnover_room_before_opening(self):
+        for ports, tracking in ((22799, None), (28232, 22799)):
+            def preflight(size, scenario):
+                scenario["limits"] = {"blockers": [], "usable_ports": ports, "conntrack_available": tracking}
+
+            with self.subTest(ports=ports), patch.object(service, "extended_turnover") as baseline, \
+                    patch.object(service.server_scale_limits, "preflight", preflight):
+                self.assertEqual(self.invoke("--sustained"), 1)
+                baseline.assert_called_once()
+                data = self.report()
+                self.assertEqual(data["linux_turnover"]["status"], "unavailable")
+                self.assertEqual(data["extended_turnover"]["status"], "passed")
+                self.assertIn("need 22800", data["reason"])
 
     def test_missing_one_replacement_fails_only_the_extended_stage(self):
         def run(program, scenario, checkpoint):

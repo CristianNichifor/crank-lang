@@ -6,6 +6,7 @@ import "core:fs"
 import "core:host" as system
 import "core:io"
 import "core:io_sink"
+import "core:io_source"
 import "core:json"
 import "core:lines"
 import "core:option"
@@ -412,25 +413,19 @@ test "a nonmatching record still validates its suffix" {
     assert(false)
 }
 
-type Records { at: usize }
-
-impl lines.Source for Records {
-    fn fill(self: mut Records, into: mut []u8) -> lines.Error!usize {
-        let data = view("{\"k\":\"x\",\"v\":7}\n?\n{\"k\":\"x\",\"v\":null}")
-        mut count: usize = 0
-        while count < into.len and self.at < data.len {
-            into[count] = data[self.at]
-            self.at += 1
-            count += 1
-        }
-        return count
-    }
+fn records() -> [36]u8 {
+    let data = view("{\"k\":\"x\",\"v\":7}\n?\n{\"k\":\"x\",\"v\":null}")
+    mut bytes = [36]u8 { repeat 0 }
+    assert_equal(data.len, bytes.len)
+    for i in 0..data.len { bytes[i] = data[i] }
+    return bytes
 }
 
 test "the same scan can send projections and diagnostics to caller storage" {
     let q = try query("k\x00x\x00v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 24)
     mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [7]u8 { repeat 0 }
@@ -558,8 +553,9 @@ test "scalar filters require one complete JSON scalar and valid pointers" {
 
 test "a limit stops before the next record or refill" {
     let q = try query("--limit\x0001\x00k\x00x\x00v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 16)
     mut decoded = try buffer.fill(mut heap, 16, 0 as u8)
     mut values = [2]u8 { repeat 0 }
@@ -569,7 +565,7 @@ test "a limit stops before the next record or refill" {
     let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
     assert_equal(output.out[0..output.used], view("7\n"))
     assert_equal(errors.used, 0)
-    assert_equal(input.at, 16)
+    assert_equal(input.used, 16)
     assert_equal(counts.lines, 1)
     assert_equal(counts.matched, 1)
     assert_equal(counts.emitted, 1)
@@ -590,8 +586,9 @@ test "limit keeps literal fields and accepts only positive decimal u64 counts" {
 
 test "skip counts only complete rows across refills and preserves diagnostics" {
     let q = try query("--limit\x001\x00--skip\x001\x00k\x00x\x00v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 24)
     mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [7]u8 { repeat 0 }
@@ -630,8 +627,9 @@ test "skipped projections validate every path without staging the discarded outp
 
 test "the error limit reports the last bad line and stops before another refill" {
     let q = try query("--max-errors\x001\x00--limit\x002\x00k\x00x\x00v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 18)
     mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [2]u8 { repeat 0 }
@@ -640,15 +638,16 @@ test "the error limit reports the last bad line and stops before another refill"
     mut errors = io_sink.Memory { out: messages[0..], used: 0 }
     let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
     try report_counts(mut errors, ref counts)
-    assert_equal(input.at, 18)
+    assert_equal(input.used, 18)
     assert_equal(output.out[0..output.used], view("7\n"))
     assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\nlines=2 matched=1 emitted=1 errors=1\n"))
 }
 
 test "an overlong line ends recovery at the error limit while skipping" {
     let q = try query("--skip\x001\x00--limit\x001\x00--max-errors\x001\x00--project\x00/k\x00x\x00-\x00/v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 6)
     mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [1]u8 { repeat 0 }
@@ -656,7 +655,7 @@ test "an overlong line ends recovery at the error limit while skipping" {
     mut output = io_sink.Memory { out: values[0..], used: 0 }
     mut errors = io_sink.Memory { out: messages[0..], used: 0 }
     let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
-    assert_equal(input.at, 18)
+    assert_equal(input.used, 18)
     assert_equal(counts.lines, 1)
     assert_equal(counts.errors, 1)
     assert_equal(output.used, 0)
@@ -746,8 +745,9 @@ test "a failed output row reports its physical line and stops before the next re
 
 test "projection growth retries one line and reuses the storage across errors" {
     let q = try query("--project\x00/k\x00x\x00-\x00/v\x00/v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 24)
     mut decoded = try buffer.fill(mut heap, 5, 0 as u8)
     mut values = [18]u8 { repeat 0 }
@@ -766,8 +766,9 @@ test "projection growth retries one line and reuses the storage across errors" {
 
 test "projection growth failure stops before any row or record diagnostic" {
     let q = try query("--project\x00/k\x00x\x00-\x00/v\x00/v\x00")
-    mut input = Records { at: 0 }
     mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
     mut reader = try lines.reader(mut heap, 16)
     mut small = try arena(mut heap, 128)
     mut decoded = try buffer.fill(mut small, 5, 0 as u8)
@@ -777,7 +778,7 @@ test "projection growth failure stops before any row or record diagnostic" {
     mut errors = io_sink.Memory { out: messages[0..], used: 0 }
     scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
         assert_equal(why, Failure.OutOfMemory)
-        assert_equal(input.at, 16)
+        assert_equal(input.used, 16)
         assert_equal(output.used, 0)
         assert_equal(errors.used, 0)
         return
@@ -813,6 +814,41 @@ test "a partial projection reports the confirmed prefix and stops before another
         assert_equal(output.calls, 2)
         assert_equal(input.at, 16)
         assert_equal(errors.out[0..errors.used], view("jsonl_query: line 1 (1 B confirmed): output write failed\n"))
+        return
+    }
+    assert(false)
+}
+
+type BadRefill { calls: usize }
+
+impl lines.Source for BadRefill {
+    fn fill(self: mut BadRefill, into: mut []u8) -> lines.Error!usize {
+        self.calls += 1
+        if self.calls == 1 {
+            into[0] = '{'
+            return 1
+        }
+        // The entire buffer has room for 8, but the opening brace is still live.
+        assert_equal(into.len, 7)
+        return 8
+    }
+}
+
+test "an oversized refill fails before consuming the partial JSON record" {
+    let q = try query("k\x00x\x00v\x00")
+    mut input = BadRefill { calls: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 8)
+    mut decoded = try buffer.fill(mut heap, 8, 0 as u8)
+    mut values = [1]u8 { repeat 0 }
+    mut messages = [96]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
+        assert_equal(why, Failure.StreamReported)
+        assert_equal(input.calls, 2)
+        assert_equal(output.used, 0)
+        assert_equal(errors.out[0..errors.used], view("jsonl_query: line 1: input source reported more bytes than requested\n"))
         return
     }
     assert(false)
