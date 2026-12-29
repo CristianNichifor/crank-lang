@@ -97,10 +97,13 @@ class HighHalfTests(unittest.TestCase):
         self.assertEqual(narrow_extended_locals(code, 2, ("i64",)),
                          (call(1) + local_set(3) + local_get(3) + call(2), ("i64", "i32")))
 
-    def test_a_read_of_the_whole_word_keeps_it(self):
-        code = call(1) + WIDEN + self.KEEP + local_set(2) + local_get(2) + WRAP + call(2)
-        self.assertEqual(narrow_extended_locals(code + local_get(2) + call(3), 2, ("i64",)),
-                         (code + local_get(2) + call(3), ("i64",)))
+    def test_whole_word_read_keeps_i64_but_only_merges_a_possible_nonzero_upper_half(self):
+        reads = local_get(2) + WRAP + call(2) + local_get(2) + call(3)
+        code = call(1) + WIDEN + self.KEEP + local_set(2) + reads
+        self.assertEqual(narrow_extended_locals(code, 2, ("i64",)),
+                         (call(1) + WIDEN + local_set(2) + reads, ("i64",)))
+        nonzero = i64(1 << 32) + local_set(2) + code
+        self.assertEqual(narrow_extended_locals(nonzero, 2, ("i64",)), (nonzero, ("i64",)))
         other = code.replace(i64(-1 << 32), i64(-1 << 31))
         self.assertEqual(narrow_extended_locals(other, 2, ("i64",)), (other, ("i64",)))
 
