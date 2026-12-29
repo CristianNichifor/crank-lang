@@ -334,7 +334,14 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
             self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
             return result.stdout
 
+        def lock_consumer():
+            result = subprocess.run([*cli, 'lock'], cwd=root / 'right', env=env,
+                                    text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            return (root / 'right/crank.lock').read_bytes()
+
         self.check_member_environment(root, moved, env)
+        initial_pin = lock_consumer()
         workspace('check')
         self.assertEqual(workspace('run').splitlines(), ['1', '2 1'])
         workspace('test')
@@ -352,8 +359,10 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
         leaf = root / 'left/src/leaf.crk'
         original = leaf.read_bytes()
         leaf.write_bytes(original.replace(b'return 1', b'return 3'))
+        self.assertNotEqual(lock_consumer(), initial_pin)
         check_build('3')
         leaf.write_bytes(original)
+        self.assertEqual(lock_consumer(), initial_pin)
         check_build('1')
         docs = json.loads(workspace('doc', '--json'))
         self.assertEqual([m['member'] for m in docs['members']], ['left', 'right'])
