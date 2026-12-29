@@ -20,7 +20,7 @@ ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
 SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
 CROSS_PROGRAMS = ('group-by', 'binary-trees', 'hash-mix')
-CROSS_HOST = (*CROSS_PROGRAMS, 'log-summary', 'split-once')
+CROSS_HOST = (*CROSS_PROGRAMS, 'log-summary', 'split-once', 'sort', 'nbody')
 CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_PROGRAMS)
 DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
 KV_WINDOW = 1152 * 1024  # applications/kv/store.crk
@@ -524,7 +524,7 @@ def save_native_evidence(directory, engine, output, tools):
 
 
 def save_scan_modules(name, engine, dirs, output):
-    if name in ('sort', 'packets', *CROSS_HOST) and engine in programs.WASM:
+    if name in ('packets', *CROSS_HOST) and engine in programs.WASM:
         for arm, directory in dirs.items():
             dest = output / name / arm
             dest.mkdir(parents=True, exist_ok=True)

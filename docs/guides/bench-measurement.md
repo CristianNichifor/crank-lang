@@ -99,6 +99,16 @@ artifact's `nbody/base` and `nbody/candidate` folders alongside the C
 reference disassembly in `nbody/c`. The separate Cachegrind workflow
 reports executed instructions on the medium input.
 
+### Direct Wasm on x64 and ARM64
+
+Changes to the Direct Wasm backend select group-by, binary-trees,
+hash-mix, log-summary, split-once, sort and nbody on both hosts.
+The paired workflow saves both revisions of each Wasm module.
+For each large input it also alternates the candidate's Direct and
+Clang modules for ten pairs. A Direct/Clang ratio below one favors
+Direct on that host. Check the separate base and candidate timings
+to see whether a backend change helped. Compare hosts separately.
+
 ### Paired KV command trials
 
 Changes to the KV commands, main program, store, record or checksum
