@@ -312,6 +312,40 @@ class HumanEvaluationTests(unittest.TestCase):
                 "forward": {"sheets": 1, "observed": 0}, "reverse": {"sheets": 1, "observed": 1}},
             "timed": 0, "skipped": 0, "sheets_with_gaps_by_task": gaps})
 
+    def test_coverage_counts_eligible_readers_and_excludes_explicit_skips_from_scores(self):
+        sheets = []
+        args = ["cohort", "--consented", "--coverage", "--suite", "workflows", "--rename", "trial_lime"]
+        for n, grade in enumerate(("correct", "incorrect", "na", "unknown", "correct")):
+            slot = 1 if n % 2 == 0 else 3
+            sheet = self.ranking_sheet(str(n), {"offset-edit": dict(
+                explanation_before_feedback="yes", owner=grade,
+                first_check_ok="no" if n < 3 else "", first_correct_patch="none" if n < 2 else "",
+                files_changed="42" if n == 4 else "", tokens_before="9" if n == 4 else "",
+                tokens_after="8" if n == 4 else "")}, slot=slot)
+            sheets.append(sheet)
+            args.extend(["--assignment", str(slot), str(sheet.parent)])
+        evaluate.record(sheets[-1], "offset-edit", "skipped", "", [])
+        with patch.object(evaluate.subprocess, "check_output", return_value="a" * 40), \
+                patch.object(evaluate.subprocess, "run") as diff, redirect_stdout(io.StringIO()) as out:
+            diff.return_value.returncode = 0
+            evaluate.main(args)
+        counts = json.loads(out.getvalue())["coverage"]
+        empty = dict.fromkeys((*evaluate.RATES, "skipped"), 0)
+        self.assertEqual(counts["offset-edit"], dict(empty, completion=2, first_patch=2,
+                                                     first_check=3, owner=2, skipped=1))
+        self.assertEqual(counts["lookup-repair"], empty)
+        task = evaluate.score(sheets)["variants"]["current"]["tasks"]["offset-edit"]
+        self.assertEqual(task["explanations"]["owner"], {**evaluate.ratio(1, 2), "na": 1, "unknown": 1})
+        self.assertEqual(task["measures"]["files_changed"]["observed"], 0)
+        self.assertEqual(task["measures"]["tokens"]["observed"], 0)
+        self.assertEqual(task["measures"]["trial"]["skipped"], 1)
+        rates = evaluate.rank(sheets, 2)["variants"]["current"]["rankings"]
+        for measure, entries in rates.items():
+            self.assertEqual(entries[0]["observed"], counts["offset-edit"][measure])
+        for private in ("correct", "unknown", "private", "trial_lime", str(self.root),
+                        *(evaluate.read_sheet(path)[0]["anonymous_id"] for path in sheets)):
+            self.assertNotIn(private, out.getvalue())
+
     def test_cohort_refuses_mixed_or_repeated_blank_assignments(self):
         first = self.ranking_sheet("first", {}).parent
         library = self.ranking_sheet("library", {}, slot=2).parent

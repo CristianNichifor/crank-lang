@@ -235,7 +235,7 @@ For one suite and variant, list each consented session directory with
 its planned slot. Use the same checkout and held-out name as for packing.
 
 ```sh
-python3 "$tool" cohort --consented --suite workflows --rename trial_lime \
+python3 "$tool" cohort --consented --coverage --suite workflows --rename trial_lime \
   --assignment 1 ../workflows-a --assignment 3 ../workflows-b
 ```
 
@@ -247,6 +247,15 @@ tasks and counts sheets with gaps per task. Use `audit` for individual gaps.
 A difference in participation between orders is worth reporting. Never
 fill in missing observations to balance the counts. Check reader independence
 separately. Different IDs alone cannot establish it.
+
+Add `--coverage` to see how many distinct reader IDs would contribute to
+each task and measure in an unpaired ranking before viewing success rates.
+The counts include zeroes and groups below the ranking threshold. Keep
+them private. Explicit skips appear separately. A first compiler check can
+count even when behavior remains unverified. Only correct and incorrect
+answers count toward a question. Use these counts to identify where the
+planned reader threshold has yet to be met. Respect each reader’s decision
+to skip and keep the original threshold.
 
 ### Aggregate consented sheets
 
@@ -280,10 +289,12 @@ Where recordings exist, `measures.trial` reports median elapsed
 milliseconds and observation counts separately for complete and incomplete
 tasks, both overall and per task. The failed-check rate counts rejected
 patches across all attempts. The diagnostic histogram counts the first
-error per rejected patch. Skips are reported separately and excluded
-from completion and timing. Earlier human sheets still contribute to
-their original measures and never supply inferred timings. A median
-based on one observation reveals that duration.
+error per rejected patch. A sheet with only skips counts toward participation
+and the skip total. Both scoring and ranking exclude skipped tasks from
+all other measures even if the evaluator recorded an explanation before
+the reader declined. Earlier human sheets still contribute to their
+original measures and never supply inferred timings. A median based on
+one observation reveals that duration.
 
 The report omits IDs, experience and notes. A very small group can
 still reveal an individual's results. Review group sizes and consent
