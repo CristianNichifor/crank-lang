@@ -175,7 +175,7 @@ jobs:
           out="$RUNNER_TEMP/measurements"
           echo '### Base navigation profile' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$out/navigation-base.json" --compare "$out/navigation.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Compare ordinary opening with initial module checking
+      - name: Compare the candidate's default editor opening with the initial store disabled
         shell: bash
         run: |
           python tools/bench/profile_lsp_opener.py --output "$RUNNER_TEMP/measurements/opener.json" \

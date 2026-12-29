@@ -1,4 +1,4 @@
-"""CI experiment for one initial open using the editor's existing module stores.
+"""Compare default editor opening against disabling its initial store on the same revision.
 
     python3 tools/bench/profile_lsp_opener.py --output outputs/lsp-cold.json
 
@@ -19,7 +19,6 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from crank_lang.tooling.lsp_server import LineIndex, read_message, uri_from_path
-from crank_lang.tooling.lsp_store import Later
 from tools.bench.benchmark_lsp import (
     NAVIGATION, PROJECTS, ROOT, active_diagnostics, fresh_answers, open_document,
     remember_diagnostics, semantic_source,
@@ -27,22 +26,30 @@ from tools.bench.benchmark_lsp import (
 from tools.bench.profile_lsp_navigation import NavigationServer
 
 
-class OpenStoreServer(NavigationServer):
-    """Offer one initial entry to the same diagnostic path as a typed edit."""
+def opening_server(arm, root):
+    server = NavigationServer(root)
+    if arm == "baseline":
+        server.initial_store = False
+    elif arm != "open_store":
+        raise ValueError(f"unknown opening policy {arm}")
+    elif server.initial_store is not True:
+        raise AssertionError("the candidate must use the enabled production default")
+    return server
 
-    attempted = False
 
-    def _update_diagnostics(self, path, targets, **options):
-        attempt = (options.get("opening") and not self.attempted
-                   and Path(path) == self.workload / "main.crk")
-        if attempt:
-            self.attempted = True
-            options["can_start_store"] = lambda: True
-        super()._update_diagnostics(path, targets, **options)
-        if attempt and not isinstance(self.analyses.unfinished(path), Later):
-            # The ordinary analysis already answered. Do not retry a refused
-            # module graph when its dependency opens in the next message.
-            self.stores.held.pop(path, None)
+def opening_path(arm, timing):
+    attempted = "main.crk" in timing["diagnostic_starts"]
+    # A store may complete with diagnostics and still be discarded in
+    # favour of the ordinary analysis. Only the initial document is open.
+    checked = "main.crk" in timing["diagnostic_rechecks"]
+    held = timing["retained"]["open"]["stores"]
+    if arm == "baseline" and (attempted or checked or held):
+        raise AssertionError("disabled initial store was used")
+    if arm == "open_store" and not attempted:
+        raise AssertionError("eligible entry store was never attempted")
+    if attempted:
+        return "store" if checked and held else "fallback"
+    return "ordinary"
 
 
 def retained(server):
@@ -69,8 +76,7 @@ def peak_rss_kib():
 
 
 def replay(arm, root, initialize, entry, imported, changed, navigation, expected):
-    factory = {"baseline": NavigationServer, "open_store": OpenStoreServer}[arm]
-    server = factory(root)
+    server = opening_server(arm, root)
     server.handle({"method": "initialize", "params": initialize})
     stages = {}
 
@@ -101,11 +107,7 @@ def replay(arm, root, initialize, entry, imported, changed, navigation, expected
         timing["retained"] = retained(server)
         stages[method.split("/")[-1]] = timing
 
-    initial = "ordinary"
-    if arm == "open_store":
-        if not server.attempted:
-            raise AssertionError("entry store was never attempted")
-        initial = "store" if "main.crk" in stages["entry"]["diagnostic_rechecks"] else "fallback"
+    initial = opening_path(arm, stages["entry"])
     opened = stages["entry"]["total_ms"] + stages["dependency"]["total_ms"]
     edit = stages["edit"]["total_ms"]
     queries = stages["definition"]["total_ms"] + stages["references"]["total_ms"]
@@ -153,17 +155,20 @@ def main():
             shutil.copytree(ROOT / "applications" / name, root)
             projects[name] = compare(root, edited, anchor)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    report = {"format": "crank.lsp-opener.v1", "projects": projects}
+    report = {"format": "crank.lsp-opener.v1", "projects": projects,
+              "policies": {"baseline": "disabled", "open_store": "production default"}}
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("### Initial editor store experiment\n")
-    print("One fresh process per arm. Times in ms include both opens, the edit, definition and references. "
-          "Peak RSS covers the process. All diagnostics and locations matched fresh analysis.\n")
-    print("| Project | Entry path | Open | Edit | Navigation | Total | Peak KiB |")
-    print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+    print("### Initial editor store on the candidate revision\n")
+    print("The control disables the initial store. The default uses the production opening policy. "
+          "Each runs once in a fresh process. Times in ms cover both opens, the edit, definition and references. "
+          "Peak RSS covers the process. Diagnostics were empty and edited locations matched fresh analysis.\n")
+    print("| Project | Policy | Entry path | Open | Edit | Navigation | Total | Peak KiB |")
+    print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
     for name, rows in projects.items():
         for arm in ("baseline", "open_store"):
             row = rows[arm]
-            print(f"| {name} | {row['entry_path']} | {row['open_ms']:.2f} | {row['edit_ms']:.2f} | "
+            policy = report["policies"][arm]
+            print(f"| {name} | {policy} | {row['entry_path']} | {row['open_ms']:.2f} | {row['edit_ms']:.2f} | "
                   f"{row['navigation_ms']:.2f} | {row['total_ms']:.2f} | {row['peak_rss_kib'] or '—'} |")
 
 

@@ -1,4 +1,4 @@
-"""Small notification and accounting checks for the CI-only opener experiment."""
+"""Check the policy control and accounting for the initial editor store."""
 import io
 import json
 from pathlib import Path
@@ -22,37 +22,52 @@ class OpenerTests(unittest.TestCase):
         self.documents = [opener.open_document(path.as_uri(), path.read_text())
                           for path in (self.main, self.worker)]
 
-    def test_only_the_entry_gets_a_store_on_open(self):
-        server = opener.OpenStoreServer(self.root)
-        for document in self.documents:
-            server.handle({"method": "textDocument/didOpen", "params": document})
-        self.assertTrue(server.attempted)
-        self.assertEqual(list(server.stores.held), [str(self.main)])
-        self.assertEqual(opener.retained(server)["open"]["modules"], 2)
-        self.assertFalse(any(items for group in server.published.values() for items in group.values()))
+    def test_control_only_disables_the_initial_store(self):
+        control, candidate = SimpleNamespace(initial_store=True), SimpleNamespace(initial_store=True)
+        with patch.object(opener, "NavigationServer", side_effect=[control, candidate]):
+            self.assertIs(opener.opening_server("baseline", self.root), control)
+            self.assertIs(opener.opening_server("open_store", self.root), candidate)
+        self.assertIs(control.initial_store, False)
+        self.assertIs(candidate.initial_store, True)
+        # Enabling the candidate in the harness would conceal a policy change.
+        with (patch.object(opener, "NavigationServer", return_value=SimpleNamespace(initial_store=False)),
+              self.assertRaisesRegex(AssertionError, "production default")):
+            opener.opening_server("open_store", self.root)
 
-    def test_refused_store_falls_back_once_and_releases_the_slot(self):
-        from crank_lang.incremental.module_unit import WholeProgram
-        from crank_lang.tooling.lsp_store import BufferStore
-        server = opener.OpenStoreServer(self.root)
-        baseline = opener.NavigationServer(self.root)
-        with patch.object(BufferStore, "check_resident", side_effect=WholeProgram("test")) as refused:
-            for document in self.documents:
-                for target in (server, baseline):
-                    target.handle({"method": "textDocument/didOpen", "params": document})
-        refused.assert_called_once()
-        self.assertFalse(server.stores.held)
-        self.assertEqual(server.output.getvalue(), baseline.output.getvalue())
+    def test_a_refused_attempt_differs_from_an_inactive_control(self):
+        notice = {"diagnostic_starts": [], "diagnostic_rechecks": {}, "retained": {"open": {"stores": 0}}}
+        self.assertEqual(opener.opening_path("baseline", notice), "ordinary")
+        with self.assertRaisesRegex(AssertionError, "never attempted"):
+            opener.opening_path("open_store", notice)
+        notice["diagnostic_starts"].append("main.crk")
+        self.assertEqual(opener.opening_path("open_store", notice), "fallback")
+        notice["diagnostic_rechecks"]["main.crk"] = 1
+        self.assertEqual(opener.opening_path("open_store", notice), "fallback")
+        with self.assertRaisesRegex(AssertionError, "disabled"):
+            opener.opening_path("baseline", notice)
+
+    def test_notification_records_starts_even_when_no_store_answers(self):
+        server = opener.NavigationServer(self.root)
+        def handle(*args):
+            server.stores.check(str(self.main), {}, make=True)
+            server.stores.check(str(self.worker), {}, make=False)
+            return None, 0, {}
+        with (patch.object(server, "_timed_handle", side_effect=handle),
+              patch.object(server.stores, "check", return_value=None)):
+            notice = server.notify("textDocument/didOpen", self.documents[0])
+        self.assertEqual(notice["diagnostic_starts"], ["main.crk"])
+        self.assertEqual(notice["diagnostic_rechecks"], {})
 
     def test_retention_rejects_an_extra_store(self):
-        server = opener.OpenStoreServer(self.root)
+        server = opener.NavigationServer(self.root)
         server.reference_stores.held = {"a": None, "b": None}
         with self.assertRaisesRegex(AssertionError, "references stores"):
             opener.retained(server)
 
     def fake(self):
         empty = SimpleNamespace(held={}, limit=1)
-        server = Mock(stores=empty, reference_stores=empty, output=io.BytesIO(), attempted=True)
+        stores = SimpleNamespace(held={str(self.main): (SimpleNamespace(modules={}), 1)}, limit=1)
+        server = Mock(stores=stores, reference_stores=empty, output=io.BytesIO(), initial_store=True)
         durations = iter([1, 2, 4])
 
         def notify(method, message):
@@ -60,7 +75,8 @@ class OpenerTests(unittest.TestCase):
             packet = json.dumps({"method": "textDocument/publishDiagnostics",
                                  "params": {"uri": uri, "diagnostics": []}}).encode()
             server.output.write(f"Content-Length: {len(packet)}\r\n\r\n".encode() + packet)
-            return {"total_ms": next(durations), "diagnostic_rechecks": {"main.crk": 1}}
+            return {"total_ms": next(durations), "diagnostic_starts": ["main.crk"],
+                    "diagnostic_rechecks": {"main.crk": 1}}
 
         server.notify.side_effect = notify
         server.measure.side_effect = [(["definition"], {"total_ms": 8}), (["use"], {"total_ms": 16})]
@@ -69,7 +85,7 @@ class OpenerTests(unittest.TestCase):
     def test_combined_cost_includes_every_stage_once_and_parity_is_required(self):
         expected = dict(zip(opener.NAVIGATION, (["definition"], ["use"])))
         args = ("open_store", self.root, {}, *self.documents, "changed", {}, expected)
-        with (patch.object(opener, "OpenStoreServer", side_effect=lambda _: self.fake()),
+        with (patch.object(opener, "NavigationServer", side_effect=lambda _: self.fake()),
               patch.object(opener, "peak_rss_kib", return_value=123)):
             result = opener.replay(*args)
             self.assertEqual(result["entry_path"], "store")

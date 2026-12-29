@@ -27,7 +27,8 @@ the earlier stages. In CI, the base checkout takes the candidate report
 as --compare. Only the candidate must reuse its importer from the first
 request. The combined totals include open notifications and navigation,
 then one or all moving edits with their notifications and navigation.
-Each notification records diagnostic_rechecks by open entry. Counts cover
+Each notification records diagnostic_starts for requested new stores, even
+when they fall back, and diagnostic_rechecks by open entry. Counts cover
 only completed incremental checks. A missing entry means no incremental
 answer, while zero means the store answered without rechecking a module.
 """
@@ -188,16 +189,19 @@ class NavigationServer(Server):
         # during this notification, never stale work from a retained store
         # or a later reference request. Both checkouts expose Stores.check.
         original = self.stores.check
-        counts = {}
+        counts, starts = {}, []
 
-        def check(entry, *args, **kwargs):
-            result = original(entry, *args, **kwargs)
+        def check(entry, buffers, make, *args, **kwargs):
+            if make:
+                starts.append(entry)
+            result = original(entry, buffers, make, *args, **kwargs)
             if result is not None:
                 counts[entry] = counts.get(entry, 0) + len(result[0].modules)
             return result
 
         with patch.object(self.stores, "check", check):
             _, _, timing = self._timed_handle(method, params)
+        timing["diagnostic_starts"] = [Path(path).relative_to(self.workload).as_posix() for path in starts]
         timing["diagnostic_rechecks"] = {
             Path(path).relative_to(self.workload).as_posix(): count for path, count in sorted(counts.items())
         }
