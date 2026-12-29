@@ -2434,8 +2434,16 @@ class Parser:
                 self.diagnostics.append(e.diagnostic)
                 stmts.append(Node("error", e.diagnostic.token))
                 self.recover_statement(start, e.diagnostic.token.line)
+                if self.recovery_declaration(self.pos): break
         self.expect("}")
         return stmts
+    def recovery_declaration(self, at):
+        # A named function starts a declaration, unlike an anonymous fn expression.
+        text = self.tokens[at].text
+        if text in {"test", "extern"}: return self.tokens[at + 1].kind == "string"
+        if text == "pub" and self.tokens[at + 1].text == "(": return True
+        return (text in {"fn", "type", "enum", "trait", "impl", "error", "context", "const", "pub", "export", "keypolicy"}
+                and self.tokens[at + 1].kind == "id")
     def recover_statement(self, start, line):
         # An unfinished argument can have consumed the block's closing brace.
         # Conversely a bad field can leave a record's closing brace unread.
@@ -2445,9 +2453,12 @@ class Parser:
         while True:
             token = self.tokens[at]
             if token.kind == "eof": break
-            if at >= resume and token.line > line and token.text != "}": break
+            # A field on the next line still belongs to the broken record.
+            # If braces are missing, leave the next declaration to program().
+            if at > start and self.recovery_declaration(at): break
+            if at >= resume and token.line > line and depth == 0: break
             if token.text == "}":
-                if depth == 0: break
+                if depth == 0 or self.recovery_declaration(at + 1): break
                 depth -= 1
             elif token.text == "{": depth += 1
             at += 1
