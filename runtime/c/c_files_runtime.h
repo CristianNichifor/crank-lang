@@ -286,9 +286,24 @@ static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u
 #endif
 }
 #endif
+#if defined(__linux__) && !defined(UNI_FILE_DESCRIPTORS_ONLY) && !defined(UNI_FREESTANDING)
+#define UNI_TOKEN_FILE_WRITE 1
+#undef uni_file_write_cancel
+#define uni_file_write_cancel(fd,p,n,cancel) uni_file_output_token(fd,p,n,cancel)
+#endif
 /* Every byte or failure: short writes continue. */
-static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
+static inline int uni_file_output_token(uni_i32 file, const uni_u8 *data, uni_u64 count, uni_i64 cancel) {
+#ifdef UNI_TOKEN_FILE_WRITE
+    /* A live token encodes an absolute monotonic deadline. Never restart
+       its budget after EINTR or after accepting part of the input. */
+    uni_i64 limit = cancel >= 5 && (cancel & 1) ? cancel / 2 - 2 : -1;
+#else
+    (void)cancel;
+#endif
     while (count) {
+#ifdef UNI_TOKEN_FILE_WRITE
+        if (limit >= 0 && uni_monotonic_ns() >= limit) return -2;
+#endif
         unsigned chunk=count>0x40000000u ? 0x40000000u : (unsigned)count;
         long wrote=(long)uni_sys_write(file,data,chunk);
         if (wrote<0 && errno==EINTR) continue;
@@ -296,6 +311,9 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
         data+=wrote; count-=(uni_u64)wrote;
     }
     return 0;
+}
+static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
+    return uni_file_output_token(file,data,count,0);
 }
 /* The working directory has no descriptor. Reject its negative sentinel
    here because the Windows CRT invokes its invalid-parameter handler on it. */
