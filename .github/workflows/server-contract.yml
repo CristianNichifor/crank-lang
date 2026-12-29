@@ -10,6 +10,10 @@ on:
         description: Run eight HTTP windows per tier through 1,000 slots on macOS and 10,000 on Linux
         type: boolean
         default: false
+      http_occupancy:
+        description: Check one persistent HTTP service at 25k, 50k and 100k on hosted Linux (leave other inputs off)
+        type: boolean
+        default: false
       long_turnover:
         description: Run 32 HTTP windows at 10,000 slots on hosted Linux alone (leave other inputs off)
         type: boolean
@@ -39,10 +43,12 @@ on:
       - scripts/ci_server_scale.sh
       - tests/test_server_capacity.py
       - tests/test_server_service.py
+      - tests/test_server_http_occupancy.py
       - tests/test_http_service.py
       - applications/http_service/**
       - applications/kv/log/**
       - tools/bench/server_service.py
+      - tools/bench/server_http_occupancy.py
       - tools/bench/server_capacity.py
       - tests/support/server-*.c
       - runtime/c/c_listener_runtime.h
@@ -57,10 +63,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.scale || inputs.long_turnover) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
+        os: ${{ fromJSON((inputs.scale || inputs.long_turnover || inputs.http_occupancy) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.long_turnover && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
+    timeout-minutes: ${{ (inputs.long_turnover || inputs.http_occupancy) && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
     steps:
+      - name: Require a separate hosted Linux run for HTTP occupancy
+        if: inputs.http_occupancy && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || runner.environment != 'github-hosted')
+        run: exit 1
       - name: Require a separate hosted Linux run for long HTTP turnover
         if: inputs.long_turnover && (inputs.capacity || inputs.scale || inputs.sustained || runner.environment != 'github-hosted')
         run: exit 1
@@ -137,7 +146,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -148,6 +157,23 @@ jobs:
         with:
           name: service-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/service/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Measure staged HTTP occupancy
+        id: http_occupancy
+        if: github.event_name == 'workflow_dispatch' && inputs.http_occupancy && runner.os == 'Linux'
+        timeout-minutes: 12
+        env:
+          CRANK_HTTP_OCCUPANCY: ${{ inputs.http_occupancy }}
+          CRANK_SERVICE_RUNNER: ${{ runner.environment }}
+        run: python -m tools.bench.server_http_occupancy --output "$RUNNER_TEMP/http-occupancy/report.json"
+      - name: Keep HTTP occupancy and per-reader progress
+        if: always() && steps.http_occupancy.outcome != 'skipped' && steps.http_occupancy.outcome != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: http-occupancy-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/http-occupancy/
           if-no-files-found: error
           retention-days: 30
 

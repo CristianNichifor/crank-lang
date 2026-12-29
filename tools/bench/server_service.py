@@ -303,27 +303,33 @@ def stop(child, peers, trial):
 
 
 @contextmanager
-def service(program, folder, count, *args):
+def listener_process(program, folder, count, *args, peer_range="127.0.0.1/32"):
     """Only the child's inherited listener and loopback clients use this port."""
     family, address, _ = _listen.local_endpoint("127.0.0.1:0")
     with _listen.bound_listener(family, address, 0, count) as listener:
         port = listener.getsockname()[1]
         text = _listen.grant_text(listener.fileno(), count, address, port,
-                                  _listen.peer_ranges(["127.0.0.1/32"], address), count)
+                                  _listen.peer_ranges([peer_range], address), count)
         with _listen.start(program, list(args), folder, listener, text, _listen.SERVER_VARIABLE,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             listener.close()
             try:
-                with ExitStack() as stack:
-                    peers = []
-                    for _ in range(count):
-                        peer = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=8))
-                        peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        peers.append(peer)
-                    yield child, peers
+                yield child, port
             finally:
                 if child.poll() is None:
                     child.kill()
+
+
+@contextmanager
+def service(program, folder, count, *args):
+    with listener_process(program, folder, count, *args) as (child, port):
+        with ExitStack() as stack:
+            peers = []
+            for _ in range(count):
+                peer = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=8))
+                peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                peers.append(peer)
+            yield child, peers
 
 
 def pressure_window(peers, slow, window):
