@@ -73,11 +73,21 @@ fn smaller(data: []u8) -> u32 {
     return sum
 }
 fn main() {
-    mut bytes = [34]u8 { repeat 255 }
+    mut bytes = [70]u8 { repeat 255 }
     bytes[0] = 0
     for end in 1..bytes.len + 1 {
         assert_equal(total(bytes[1..end]), int.wrapping_sub(((end - 1) as u64) * 255, 1))
         assert_equal(smaller(bytes[1..end]), int.wrapping_sub(((end - 1) as u32) * 255, 1))
+    }
+    // Distinct bytes expose a shift that retains the wrong side of an overlap.
+    for i in 0..bytes.len { bytes[i] = (i + 1) as u8 }
+    for start in 0..8 {
+        for end in start..bytes.len + 1 {
+            let count = (end - start) as u64
+            let expected = count * ((start + end + 1) as u64) / 2
+            assert_equal(total(bytes[start..end]), int.wrapping_sub(expected, 1))
+            assert_equal(smaller(bytes[start..end]), int.wrapping_sub(expected as u32, 1))
+        }
     }
 }
 """)
