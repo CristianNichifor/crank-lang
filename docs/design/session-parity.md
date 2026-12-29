@@ -66,6 +66,25 @@ the first differing bundle component and keep the affected bundles in
 `bundles/`. Use `--replay outputs/module-stress/schedule.json` with a new
 output directory to reproduce the same edits.
 
+## Checking scalar C exports during edits
+
+Add `--scalar-exports` to the stress command above to append the same
+unused C export to every version of the entry for every compiler arm.
+The saved schedule includes the source change and selection. Replaying
+that schedule needs no additional flag. A cold fallback fails this check.
+
+`ModuleEditSession(scalar_exports=True)` admits entry functions taking
+and returning C scalar values by value for lowering and hosted C emission.
+The checker can reuse unchanged modules. Emission regenerates C bodies
+for programs with exports. Permissions tables, foreign inputs, imported
+exports and other C signatures still require the whole program. Ordinary
+sessions and native watch retain their original fallback.
+
+The aggregate fixture and a second entry with multiple exports exercise
+the library name, ordered bundle, IR, failed edit and recovery contracts in
+`tests/test_module_scalar_export_parity.py`. These checks cover source
+generation only. Native linking and artifact publication remain separate.
+
 ## C emission shared by both implementations
 
 `crank_lang/backends/c/emission_fragments.py` owns the C bundle type, content
@@ -141,7 +160,7 @@ checks.
 | `test_session_query_graph.py`, `test_emitted_fragment_queries.py`, `test_fragment_digests.py`, `test_function_content_facts.py` | `test_program_join.py` plants stale IR and missing specialization or record information. `test_module_c.py` exercises read tracking, invalidation of callers and side outputs, removed fragments and stale-text controls. `test_module_schedule.py` checks ordering, repeatable edits, failure and lost workers for the scheduled checker. | Exact demand-graph shape and provenance of cached summaries are specific to legacy replay. Keep the tests for shared emission transactions, canonical content and read tracking while their helpers are still in use. |
 | `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The benchmark adapter reacquires the entry on each request. `test_module_entry_alias.py` retargets a symlink between identical entry files with different imports, checks the new fault against a fresh compile, then verifies repaired and reverted IR and C. Other hosts must resolve their own entry paths. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
 | `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | The [native recovery replay](../reports/build-watch.md#native-recovery-after-a-public-edit) checks dependency and output digests through a stale caller, repair and reversal. Shared libraries and the full object reuse contract still need evidence when their callers migrate. The watch tests exercise the supported hosted executable path. |
-| `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. `test_module_fixture_parity.py` compares the connected fixture with fresh C bundles and Direct Wasm bytes across a body edit and reversal. It checks fallback, diagnostics and recovery when the aggregate fixture adds a C export. | `test_module_closure_copies.py` and `test_module_mutable_copies.py` check sibling callers, edits and reversals against fresh IR and C. The aggregate fixture needs a whole-program path for its C export. |
+| `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. `test_module_fixture_parity.py` compares the connected fixture with fresh C bundles and Direct Wasm bytes across a body edit and reversal. It checks fallback, diagnostics and recovery when the aggregate fixture adds a C export. | `test_module_closure_copies.py` and `test_module_mutable_copies.py` check sibling callers, edits and reversals against fresh IR and C. The aggregate fixture uses the whole program by default and has a separate scalar export trial. |
 | `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The [module profiles](../reports/semantic-session-profile.md#module-compiler-profiles) and [C benchmarks](../reports/semantic-session-benchmark.md#module-compiler-measurements) support opt-in comparison. The [semantic benchmark](../reports/semantic-session-benchmark.md#module-lowering-without-c-emission) also compares module lowering with fresh checking. Legacy metrics still have callers. |
 
 The focused module evidence also includes `test_module_faults.py` for repeated
@@ -242,7 +261,7 @@ copies in discovery order.
 | Class | Reproducer or boundary | Treatment |
 | --- | --- | --- |
 | Invalid or incomplete inputs | `test_module_c.py::test_invalidation_and_recovery_match_a_clean_build` covers parse and type errors, missing imports, unreadable sources and denied permissions. `test_module_schedule.py` covers import-cycle diagnostics. | Compare the fallback diagnostic with the ordinary compiler and keep checking after repair. Charge the fallback to that request. |
-| Valid C interop and native-only inputs | `tests/fixtures/session_aggregates/main.crk` has an `export extern "C"` declaration and currently requests the whole program with reason `C interface`. `test_module_store.py::test_a_type_of_the_native_target_below_needs_the_whole_program` covers target-specific native types. | Preserve the fixtures and keep the whole-program path. The aggregate fixture's successful legacy C emission establishes that the module refusal is a coverage gap. |
+| Valid C interop and native-only inputs | `tests/fixtures/session_aggregates/main.crk` has an `export extern "C"` declaration and by default requests the whole program with reason `C interface`. `test_module_store.py::test_a_type_of_the_native_target_below_needs_the_whole_program` covers target-specific native types. | Preserve the fixtures and keep the whole-program path. The [scalar trial](#checking-scalar-c-exports-during-edits) tests the aggregate fixture separately. |
 | Valid source needing whole-program facts | `ModuleStore` explicitly declines owning closures, target-specific files, cross-module task and arena relationships, and some permission-sensitive task deadlines. Tests for target files, task arenas and cross-module deadlines live in `test_module_store.py` and `test_build_watch.py`. | Record the actual refusal reason and preserve the ordinary answer. Support for nearby cases, such as typed channels or a deadline checked in its own module, must be counted separately. |
 | Join limitations after successful checking | `test_program_join.py::test_what_cannot_be_joined_is_counted_and_gives_no_program` plants a growing copy chain. Join guards also cover copies requested outside a function, incompatible data copy owners, the arena-pass answer and module-name collisions. | A checked store can still need fresh lowering and emission. Record the join reason and pin a reproducer when a valid workload reaches it. The planted chain tests the guard. |
 | Host or option exclusions | `build_watch.py` restricts its module path to hosted Linux executable builds with supported options. Shared libraries, C build inputs, several verifier and I/O options and multiple compiler jobs take the ordinary path. | Compare them through the supported entry point when migrating their callers. A fallback on every request provides no replacement performance evidence. |

@@ -258,6 +258,21 @@ class RunTests(unittest.TestCase):
             self.assertGreater(report["latency_ns"][arm]["cold"]["min"], 0)
             self.assertGreater(report["memory"][arm][1]["peak_kib"], 0)
 
+    def test_scalar_export_replay_exercises_both_module_contracts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.run_small(directory, cold=0, scalar_exports=True, verify_module_compile=True)
+            self.assertTrue(report["scalar_exports"])
+            self.assertEqual(report["failures"], [])
+            coverage = report["module_compile_verification"]
+            self.assertEqual(coverage["verified_ir"], 5)
+            self.assertEqual(coverage["fallback_bundles"], 0)
+            output = Path(directory) / "out" / "workers"
+            records = json.loads((output / "module-compile.result.json").read_text())["records"]
+            self.assertTrue(all(row["body_hits"] == 0 for row in records if row.get("ir_verified")))
+            for index in (3, 6):
+                self.assertTrue(records[index]["published_kept"])
+            self.assertEqual(records[2]["bundle"], records[4]["bundle"])
+
     def test_inspectable_replay_checks_repair_public_edits_and_reversal_outside_timing(self):
         with tempfile.TemporaryDirectory() as directory:
             schedule = small_schedule()
