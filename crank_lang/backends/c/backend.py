@@ -4589,8 +4589,14 @@ class CBackend(NativeBoundsFacts):
             if alias:
                 value = self.capture_place(value, ty, "collection", readonly=not n.attrs["mutable"])
             length = self.length(value, ty)
-            if alias:
+            protect_end = False
+            if self.loops and ty.name == "slice":
+                from crank_lang.semantics.arena_provenance import walk
+                protect_end = any(node.kind == "break" for stmt in n.attrs["body"] for node in walk(stmt))
+            if alias or protect_end:
                 length = self.temporary(Ty("usize"), length)
+            if protect_end:
+                self.line(f"UNI_SLICE_END({length});")
             def loop():
                 i = self.fresh("index")
                 total = self.wrapping_byte_sum(n)
