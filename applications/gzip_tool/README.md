@@ -41,6 +41,8 @@ gzip_tool: notes.txt.gz: byte 4711: the checksum of the content is wrong
 ```
 
 `OUT` is written as `OUT.part`. The tool refuses an existing `OUT.part` or a directory at `OUT`.
+If the stage already exists, the diagnostic names `OUT.part`. Write, sync, close and
+rename failures name `OUT`. Input errors and damage name the source.
 The tool opens a named input before creating `OUT.part` so a missing input that names the
 temporary file still produces a read error. It syncs and closes the completed file before
 renaming it over `OUT` (`dir.Publication.FileOnly`).
