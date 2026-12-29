@@ -129,8 +129,8 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_reference_values_are_not_storable_or_public_owner_abi(self):
         for source in (
-            # A record that is not generic may hold a reference (tests/test_reference_fields.py); these may not.
-            'type Stored(comptime T:Type){value:ref T}',
+            # Shared record fields may refer to a plain T. A borrowed target is still forbidden.
+            'type Stored(comptime T:Type){value:ref T} fn bad(s:ref Stored([]u8)){}',
             'type Stored{value:[2]ref i32}',
             'type Inner{value:ref i32} type Stored{inner:ref Inner}',
             'enum Stored{Value(ref i32)}',

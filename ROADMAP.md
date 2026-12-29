@@ -50,14 +50,13 @@ The [HTTP service](applications/http_service/README.md) and the
 [large-server design](docs/design/large-servers-design.md)). Its Linux table can reserve up to 1,000,000
 places on one thread. The [S3 macOS trial](docs/design/macos-server-decision.md)
 uses `kqueue` and the same behavior tests. The [loopback trials](docs/design/macos-server-decision.md#capacity-follow-up)
-reached 10,000 occupied slots on each tested host. The listener remains available
+reached 10,000 occupied slots on macOS and [one million on Linux](docs/guides/ci.md) with a 60-second idle hold and three replacement waves. These are isolated loopback echo tests. The listener remains available
 for native programs with up to eight clients.
 
 Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)
 since #355. A call can lend a field beside a disjoint reference field since #366.
 The [formatter and build tool measurements](docs/design/reference-field-applications.md)
-show where concrete reference fields simplify calls. Neither program needed a generic
-reference field. Revisit that extension when two real call sites require it.
+show where concrete reference fields simplify calls. The [generic map iterator](docs/reference/map.md#iteration) lends matching keys and values to CSV ranking and HTTP compaction. Both use shared reference fields in generic records.
 
 Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-design.md),
 [text for enum variants](docs/design/enum-text-design.md), and a keyed hash for `core:map`

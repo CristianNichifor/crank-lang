@@ -176,6 +176,28 @@ leaves a record that ends there with `return move p.items` or
 `let items = move p.items`. A function may return a
 borrow of a `ref` parameter, such as `fn payload(e: ref Entry) -> []u8`.
 
+### Borrowing through a generic record
+
+Declare the field as `ref T` and initialize it with `ref place`. The type
+argument names the value type. For example, `Pick(i32)` borrows an `i32`.
+Keep the owner unchanged until the [last use of the borrow](stored-views.md#reference-fields).
+
+```crk test
+type Pick(comptime T: Type) { item: ref T }
+
+fn pick(comptime T: Type, item: ref T) -> Pick(T) {
+    return Pick(T) { item: ref item }
+}
+
+test "borrow an element through a generic record" {
+    mut values = [2]i32 { 3, 5 }
+    let chosen = pick(i32, ref values[1])
+    assert_equal(chosen.item, 5)
+    values[1] = 8
+    assert_equal(values[1], 8)
+}
+```
+
 ### Slice parameters borrow the argument
 
 A read-only `[]T` parameter already borrows an array, a `Buffer(T)` or another

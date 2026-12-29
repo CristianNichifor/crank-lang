@@ -1,0 +1,6 @@
+// expect: E172
+// No instantiation can make a record containing a slice a legal referent.
+type Window(comptime T: Type) { items: []T }
+type Pick(comptime T: Type) { item: ref Window(T) }
+
+fn main() {}

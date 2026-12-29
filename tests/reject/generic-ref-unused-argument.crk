@@ -1,0 +1,6 @@
+// expect: E172
+type Pick(comptime T: Type) { item: ref T }
+type Wrapper(comptime T: Type) { item: T }
+type Outer(comptime T: Type) { value: Wrapper(Pick(T)) }
+
+fn main() {}

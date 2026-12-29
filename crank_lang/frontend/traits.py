@@ -732,9 +732,9 @@ def refuse_derived_references(checker):
         head = impl_self_type(fn)
         record = checker.data.templates.get(head.name) or checker.records.get(head.name)
         if record is None or record.kind != "type": continue
-        # A generic record names its references only through a plain record: ref T and Box(T) hold none.
-        field = next((f for f in record.children if f.attrs["type"].name == "ref" or f.attrs["type"].name in checker.records
-                      and not f.attrs["type"].args and checker.holds_reference(f.attrs["type"])), None)
+        # Check symbolic applications too. A nested record can already hold a
+        # reference before the first concrete use of the derived method.
+        field = next((f for f in record.children if checker.holds_reference(f.attrs["type"])), None)
         if field is None: continue
         ty = field.attrs["type"]
         what = "is a reference" if ty.name == "ref" else f"has type {show(checker, ty)}, which holds a reference"

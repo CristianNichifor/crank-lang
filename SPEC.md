@@ -1487,7 +1487,7 @@ expression that fails (E172). A mutable alias keeps the value it points into ali
 It is stored in no array, buffer, context or closure, and a record with a `mut []T`
 field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 
-A field of a record that is not generic may be a reference, `item: ref T`, to a storable
+A record field may be a shared reference, `item: ref T`, to a storable
 `T` that holds no view and no reference. The field is filled with `ref place` when the
 record is made, as in `Run { machine: ref m, options: ref o }`: a bare name, a temporary
 and a constant are refused, and the help shows the form (E714). It is fixed from then on
@@ -1607,9 +1607,9 @@ is a pointer payload, never a copy of T. Reference locals are immutable; shared
 copies keep the same roots. Projections and ref-parameter forwarding read the
 pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
 transfer through a reference are rejected. Whole `E!ref T` printing and equality
-are rejected; no pointer identity API is defined. A record that is not generic may
-hold a reference in a field ("reference fields" above). References cannot be stored in
-generic records, arrays, buffers or enum payloads or passed as generic storage
+are rejected; no pointer identity API is defined. Ordinary and generic records may
+hold a shared reference in a field ("reference fields" above). References cannot be stored in
+arrays, buffers or enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
 function with exactly one `mut` parameter may return `E!mut T`: each return is
 `return mut PLACE` rooted at that parameter (E393 otherwise, also for a second
@@ -4432,6 +4432,14 @@ until specialization. A function's own bounds determine the methods it may
 use on its type parameters.
 
 Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Defaults and integer data parameters are deferred.
+
+A generic record may declare a shared reference field, as in
+`type Pick(comptime T: Type) { item: ref T }`. The declaration must satisfy
+the reference field rules even if unused. The compiler checks requirements
+that depend on a type parameter after substitution. For example, `Pick(i32)`
+is valid and `Pick([]u8)` fails because the field would refer to a view
+(E172). A record may contain `pick: Pick(T)` by value. Neither a reference
+nor a record containing one can serve as a type argument (E172).
 
 A constructor may leave its type arguments out where its place already has a
 type: `return Option.Some(x)` in a function returning `Option(T)` or

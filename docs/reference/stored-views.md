@@ -266,8 +266,9 @@ origins of the whole, so a value over two texts pins both.
 
 ## Reference fields
 
-`type Run { machine: ref Machine, options: ref Options }`: a field of a record that is
-not generic may be a reference (slices 0 and 1 of
+A record can hold shared references, as in
+`type Run { machine: ref Machine, options: ref Options }`. The same rules apply
+to each instance of a generic record (slices 0 to 3 of
 [references in records](../design/references-in-records-design.md)).
 
 **A reference field borrows the place it names, as a whole, for as long as the record
@@ -275,7 +276,7 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
 
 - The field type is `ref T` for a storable `T` that holds no view and no reference
   (E172): nest that record by value instead. There is no `mut ref T`, no `[N]ref T`,
-  no reference in an enum payload, an error, a context, a generic record or an
+  no reference in an enum payload, an error, a context or an
   `extern "C"` type (E172, E310, E213).
 - The field is filled with `ref place`: a local, a parameter, a field path or an
   element, as in `Pick { item: ref list[0] }`. A bare name is E714 and its help shows
@@ -308,7 +309,7 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
   `let k = run.machine`, a pattern. Nothing is written, moved or lent `mut` through it
   (E110, E122, E103).
 - The record is a local, a parameter, a result, the value of an error union or a field of
-  another record that is not generic. It is no enum payload and no type argument, written
+  another record. It is no enum payload and no type argument, written
   or inferred, also not through a record that holds it, an alias or a distinct type
   (E172): that would be an optional reference, which is not part of the language. It is
   no element, no capture of a closure that escapes and no trait view (E713, E122, E228),
@@ -326,16 +327,31 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
   A reference field never points into its own record, so a write of `s.out` cannot reach what
   `s.env` shows. A place whose path starts with the other one overlaps (E112): `emit(mut s.out, s)`.
 
-Not built: generic records with a reference field, and a bare name as initialiser. Stricter than needed:
-a record over a place stays live to its last use even if it is set again in between,
-and `assert_equal` refuses a record that has an `Equal` impl written by hand.
+A bare name still cannot initialize a reference field. The borrow lasts
+through the record’s last use even if the record is reassigned in between.
+`assert_equal` refuses a record that has an `Equal` impl written by hand.
 
 An enum behind a reference is matched in a function that takes it by `ref`: `match borrow h.e`
 is E190, as for a local `let e = ref x`.
 
-Examples are in [`reference-fields`](../../tests/pass/reference-fields.crk) and
-[`reference-fields-owners`](../../tests/pass/reference-fields-owners.crk); each refused
-form is one `tests/reject/ref-field-*.crk` or `mut-field-*.crk`.
+### Generic reference fields
+
+In `type Pick(comptime T: Type) { item: ref T }`, the field borrows a
+value of the chosen type. For example, `Pick(Buffer(u8))` can borrow a
+buffer without copying its contents or taking ownership. The buffer
+cannot grow or move while the borrow is live.
+
+The compiler checks the declaration even if no code constructs a `Pick`.
+Each concrete instance must also satisfy the field rules. A slice is a
+valid type argument in many records, but `Pick([]u8)` would borrow a view
+and fails with E172. A wrapper may store `pick: Pick(T)` by value.
+`Option(Pick(i32))` and `Pick(ref i32)` both pass a reference through a
+type argument and fail with E172.
+
+Examples are in [`generic-reference-fields`](../../tests/pass/generic-reference-fields.crk),
+[`reference-fields`](../../tests/pass/reference-fields.crk) and
+[`reference-fields-owners`](../../tests/pass/reference-fields-owners.crk).
+The `tests/reject` directory includes examples of invalid fields and escapes.
 
 ## Lowering and cost
 

@@ -70,6 +70,7 @@ class GenericData(ViewTypes):
         self.program = program
         self.declarations = {}
         self.templates = {}
+        self.reference_templates = set()
         self.trait_dispatch = {}
         self.trait_supers = {}
         self.instances = {}
@@ -104,6 +105,8 @@ class GenericData(ViewTypes):
             self.declarations.setdefault(node.value, node)
             if node.attrs.get("type_params"):
                 self.templates[node.value] = node
+                if any(field.attrs["type"].name == "ref" for field in node.children):
+                    self.reference_templates.add(node.value)
 
     def fail(self, code, message, node):
         raise Fault(code, message, node.token)
@@ -121,6 +124,28 @@ class GenericData(ViewTypes):
         if count != len(ty.args):
             self.fail("E130", f"{self.source_name(declaration)} expects {count} type arguments, found {len(ty.args)}", node)
         return declaration
+
+    def check_reference_target(self, target, node):
+        # A non-storable field can be hidden behind ordinary records or
+        # substituted enum payloads even when there is no concrete use.
+        # Walk shared shapes once. Type parameters are checked on substitution.
+        pending, seen = [target], set()
+        while pending:
+            held = pending.pop()
+            if held in seen: continue
+            seen.add(held)
+            if held.name in {"buffer", "array"} and held.elem is not None:
+                pending.append(held.elem)
+                continue
+            declaration = self.value_declaration(held)
+            if (held.name in {"slice", "error", "ref", "ByteBuilder", "IO"}
+                    or (declaration is not None and declaration.kind == "context")):
+                self.fail("E172", "A reference field requires a storable pointee type", node)
+            if declaration is None or declaration.kind not in _DATA_DECLARATIONS: continue
+            for field, part in self.value_fields(held):
+                if field.attrs.get("dyn_trait"):
+                    self.fail("E172", "A reference field requires a storable pointee type", node)
+                if part != VOID: pending.append(part)
 
     def check_argument(self, ty, parameters, node):
         if ty.name in _MACHINE_WORD_TYPES: return
@@ -143,16 +168,22 @@ class GenericData(ViewTypes):
             declaration = self.declarations.get(ty.name)
             if declaration is None or declaration.kind not in _DATA_DECLARATIONS or ty.name in self.templates:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
-            if declaration.kind == "type" and self.holds_reference(ty):
-                # It would be an optional reference under another name (docs/reference/stored-views.md).
-                raise Fault("E172", f"{self.source_name(declaration)} holds a reference and cannot be a type argument", node.token,
-                            "Keep the record in a local or a parameter, or pass the values it refers to.")
+        # Check both written applications and the concrete records produced by
+        # inference. Either can hide a reference inside an optional value.
+        if ty.elem is None and ty.name not in parameters and ty.name not in _DATA_SCALARS and self.holds_reference(ty):
+            name = str(ty) if ty.args else self.display_type(ty, node)
+            raise Fault("E172", f"{name} holds a reference and cannot be a type argument", node.token,
+                        "Keep the record in a local or a parameter, or pass the values it refers to.")
 
     def check_field_type(self, ty, parameters, node, view_ok=False):
         if ty.name == "@simd.Vector": return
-        if ty.name == "ref" and node.kind == "field":
-            raise Fault("E172", "Only a record that is not generic can hold a reference", node.token,
-                        "Keep the reference in a parameter or a local, or declare the record for one type.")
+        if ty.name == "ref" and node.kind == "field" and view_ok:
+            # Validate the written shape first (including generic arity).
+            # stored_view checks pointees once all field shapes are known.
+            if ty.elem.name in {"slice", "error", "ref"}:
+                self.fail("E172", "A reference field requires a storable pointee type", node)
+            self.check_field_type(ty.elem, parameters, node)
+            return
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
@@ -198,7 +229,7 @@ class GenericData(ViewTypes):
         if ty.args: return self.applied_fields(ty)
         return [(field, field.attrs["type"]) for field in self.value_declaration(ty).children]
 
-    def stored_view(self, held):
+    def stored_view(self, held, node):
         """The view-carrying value that a container in held would store, such as Cursor(T)
         in Box(Buffer(Cursor(T))), or a record with a mut view, or None. Only generic types
         are entered: the frontend checks the fields of ordinary types and of each instance."""
@@ -207,6 +238,10 @@ class GenericData(ViewTypes):
             held = pending.pop()
             contained = held.name in {"array", "buffer", "error", "slice"}
             while held.name in {"array", "buffer", "error", "slice"}: held = held.elem
+            if held.name == "ref":
+                # A nested application such as Pick([]T) can already be invalid
+                # inside an unused template, before concrete instances exist.
+                self.check_reference_target(held.elem, node)
             if contained and self.view_value(held) or self.mut_view_record(held): return held
             if held in seen: continue
             seen.add(held)
@@ -218,7 +253,9 @@ class GenericData(ViewTypes):
         an enum that holds a view in one payload and owns storage in another."""
         enum = declaration is not None and declaration.kind == "enum"
         for field, ty in fields:
-            held = self.stored_view(ty)
+            if enum and self.holds_reference(ty):
+                self.fail("E172", f"{ty} holds a reference and cannot be a payload", node or field)
+            held = self.stored_view(ty, node or field)
             if held is not None:
                 what = "enum" if self.view_enum(held) else "record"
                 self.fail("E713", f"View-carrying {what} {held} cannot be stored in another value type", node or field)
@@ -262,6 +299,8 @@ class GenericData(ViewTypes):
                     raise Fault("E172", f"A record cannot hold mut {ty}", field.token,
                                 f"Only a view may be writable, as in {field.value}: mut []T or {field.value}: mut dyn Trait. "
                                 f"Write {field.value}: {ty} to store the value itself.")
+                if ty.name == "ref" and (declaration.kind != "type" or declaration.attrs.get("variant_record")):
+                    self.fail("E172", "Only a record can hold a reference", field)
                 if declaration.kind != "enum" or ty != VOID:
                     self.check_field_type(ty, parameters, field, view_ok=True)
 
@@ -525,6 +564,12 @@ class GenericData(ViewTypes):
             for argument in ty.args:
                 self.check_argument(argument, mapping.keys() | symbolic, node)
             arguments = tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args)
+            if ty.name in self.reference_templates:
+                # A concrete type can be discovered late, while checking or
+                # lowering a generic function, after declaration checking.
+                for _, held in self.applied_fields(Ty(ty.name, args=arguments)):
+                    if held.name == "ref":
+                        self.check_reference_target(held.elem, node)
             if any(self.depends(arg, symbolic) for arg in arguments):
                 result = Ty(ty.name, args=arguments)
             else:
@@ -721,9 +766,10 @@ class GenericData(ViewTypes):
     def run(self, reserved_names, *, _owned=False):
         if not self.templates and not self.program.attrs.get("has_simd"):
             return self.program, ()
-        self.check_templates(reserved_names)
+        # Reject cycles before following references through applied template fields.
         for _ in self.declaration_order(self.declarations, self.dependencies):
             pass
+        self.check_templates(reserved_names)
         for declaration in self.templates.values():
             self.refuse_stored_view(declaration, [(field, field.attrs["type"]) for field in declaration.children])
         # Only the unexposed no-cache parser path may consume declaration

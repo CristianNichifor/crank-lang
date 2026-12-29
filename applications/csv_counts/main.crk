@@ -287,15 +287,16 @@ fn run(input: ref core_host.Stream, output: ref core_host.Stream, width: mut Wid
     if partial { room = limit }
     mut names = try buffer.reserve(u8, mut heap, room * FIELD)
     mut rows = try buffer.reserve(Row, mut heap, room)
+    let pairs = map.pairs(counts)
     if partial {
         mut best = try priority_queue.new(Ranked, mut heap, limit)
-        for entry in counts { try offer(mut best, map.key_of(counts, entry), entry.value) }
+        for entry in pairs { try offer(mut best, entry.key, entry.value) }
         while priority_queue.len(best) > 0 {
             let item = try priority_queue.pop(mut best)
             try save(mut rows, mut names, item.key.data[0..item.key.size], item.count)
         }
     } else {
-        for entry in counts { try save(mut rows, mut names, map.key_of(counts, entry), entry.value) }
+        for entry in pairs { try save(mut rows, mut names, entry.key, entry.value) }
         let ranked = width.ranked
         sort_by.unstable(Row, mut rows, fn [ref names, copy ranked](a, b) {
                 let left = names[a.start..a.end]

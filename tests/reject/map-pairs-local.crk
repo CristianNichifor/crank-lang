@@ -1,0 +1,11 @@
+// expect: E713
+// The view borrows the map even if the table has no entries.
+import "core:map"
+
+fn escaped() -> map.Error!map.Pairs(u64) {
+    mut heap = system_allocator()
+    let counts = try map.new(u64, mut heap, 0)
+    return map.pairs(counts)
+}
+
+fn main() {}

@@ -1,0 +1,8 @@
+// expect: E172
+// A view-carrying record may be a type argument but cannot be a referent.
+type Window { items: []u8 }
+type Pick(comptime T: Type) { item: ref T }
+
+fn bad(p: ref Pick(Window)) {}
+
+fn main() {}

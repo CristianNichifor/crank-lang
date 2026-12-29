@@ -1,0 +1,14 @@
+// expect: E715
+// A replacement may free the value that an iterator still lends.
+import "core:map"
+
+fn main() -> map.Error!void {
+    mut heap = system_allocator()
+    mut counts = try map.new(u64, mut heap, 1)
+    try map.set(mut counts, "a", 1)
+    let pairs = map.pairs(counts)
+    for pair in pairs {
+        try map.set(mut counts, "a", 2)
+        print(pair.value)
+    }
+}

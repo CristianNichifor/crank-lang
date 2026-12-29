@@ -1,0 +1,6 @@
+// expect: E713
+// Storage in an array is forbidden even before T is known.
+type Pick(comptime T: Type) { item: ref T }
+type Two(comptime T: Type) { pair: [2]Pick(T) }
+
+fn main() {}

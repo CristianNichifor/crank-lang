@@ -10,6 +10,7 @@ A string-keyed table. Keys are valid UTF-8; the map stores their bytes, not a
 | `contains(V, m: ref Map(V), key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice matches no stored key. |
 | `get(V, m: ref Map(V), key) -> map.Error!ref V` | Any `V`. Borrows the stored value; `key not found` when absent. A typed `let n: i32 = try map.get(m, key)` or any value position copies a copyable value. |
 | `get_key_ref(V, m: ref Map(V), key) -> map.Error![]u8` | Borrows the stored key bytes. |
+| `pairs(V, m: ref Map(V)) -> Pairs(V)` | Borrows the map for read-only iteration over matching keys and values. |
 | `key_of(V, m: ref Map(V), entry) -> []u8` | The key of an entry from a `for` loop over the same map. |
 | `add(V, mut m, key, value) -> map.Error!void` | Any `V`. Validates the key first (`invalid UTF-8`); an existing key is `duplicate key`. The value is dropped once on every error. |
 | `set(V, mut m, key, value) -> map.Error!void` | Any `V`. Insert or overwrite. An overwritten value is dropped once, and every error drops the offered value once. |
@@ -38,6 +39,33 @@ until the first successful `take` or `remove`. These operations move the last
 entry into the removed one's place. `set`, `update` and growth keep the
 order of existing entries. Use `take_ordered` for every removal to retain insertion
 order. Reinserting an absent key always appends it.
+
+When a loop needs both fields, bind the result of `map.pairs` first.
+The loop gets the stored key bytes and a shared reference to the value
+from the same entry. It visits entries in the same order as `for entry in m`.
+No key or stored value is cloned. The map stays borrowed while the iterator
+or any loan from it is live.
+
+```crk test
+import "core:map"
+
+test "count the bytes represented by the entries" {
+    mut heap = system_allocator()
+    mut counts = try map.new(u64, mut heap, 2)
+    try map.set(mut counts, "a", 3)
+    try map.set(mut counts, "bc", 2)
+    let pairs = map.pairs(counts)
+    mut total: u64 = 0
+    for pair in pairs {
+        total += (pair.key.len as u64) * pair.value
+    }
+    assert_equal(total, 7)
+}
+```
+
+For a map of buffers, `view(pair.value)` borrows the stored bytes. See
+[HTTP compaction](../../applications/http_service/items.crk) and
+[CSV ranking](../../applications/csv_counts/main.crk).
 
 When at least two entries follow the removed entry, `take_ordered` shifts
 the suffix in place and scans the index once to adjust positions. This adds

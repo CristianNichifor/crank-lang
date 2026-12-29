@@ -195,7 +195,7 @@ fn main() {}
 
 ## Generic reference fields
 
-This uncalled declaration is E172 today. The formatter already knows its
+Before slice 3, even this unused declaration failed with E172. The formatter already knows its
 token type, the build tool already knows its plan and host types, and there
 are no call sites in either application that need this generalization.
 
@@ -211,5 +211,27 @@ live through statement cleanup. Binding BLOBs copies bytes into storage
 SQLite can retain, and row access copies a SQLite view whose storage is
 invalidated by stepping, resetting or finalizing. These are SQLite lifetime
 constraints. The wrapper provides no call site for a generic reference field.
-Together these applications support use of concrete reference fields. G3
-still lacks the two call sites required by its acceptance criterion.
+These three applications justify concrete reference fields.
+
+### Borrowing a key and value together
+
+[CSV counts](../../applications/csv_counts/main.crk) ranks unsigned counts,
+while [HTTP compaction](../../applications/http_service/items.crk) writes the
+contents of owning byte buffers. Each used to call `map.key_of` by passing
+both the map and its entry. That API relies on the caller choosing the
+right map. The [pairs view](../reference/map.md#iteration) binds the two
+at the source. It holds a shared reference to the original map. Each step
+returns the matching key slice and a shared reference to the value.
+Existing map iteration still returns the original entry.
+
+The concrete prototype required two nearly identical 14-line adapters.
+A callback using `Option(E)` passed the same type checks but added 21 lines
+in the applications for captures and error propagation. The generic version
+adds one binding per application, removes three manual key lookups and
+keeps ordinary loop control and error propagation. It avoids copying an
+owning buffer into a result. The HTTP writer still needs an explicit
+`view(entry.value)` when passing the buffer as bytes.
+
+The KV store is a separate case. Its read-only key scans can already
+iterate a borrowed map without this feature. Borrowing the store could
+change when it releases memory, so it was excluded from this comparison.

@@ -119,6 +119,19 @@ fn main() {
                         'context Log { lines: mut u64 }\nfn main() { }\n', encoding='utf-8')
         checked(path)
 
+    def test_unused_generic_references_require_storable_nested_fields(self):
+        from crank_lang.frontend.frontend import compile_source
+        for held in ('Oops!u8', 'ByteBuilder', 'u8'):
+            with self.subTest(held=held):
+                source = f"""error Oops {{ Bad }}
+type Inner {{ held: {held} }}
+enum Choice(comptime T: Type) {{ None, Some(T) }}
+type Pick(comptime T: Type) {{ item: ref Choice(Inner), other: ref T }}
+fn main() {{}}
+"""
+                diagnostics = compile_source(source)[3]
+                self.assertEqual([d.code for d in diagnostics], [] if held == 'u8' else ['E172'])
+
     def test_a_record_is_not_made_to_refer_to_itself(self):
         # The four holes of the design, and the fifth: a number that a ref parameter took by address.
         for body in ('fn tie(s: mut Slot) { s.r = ref s.box }\n',
@@ -143,7 +156,8 @@ fn main() {
                      'cannot be a type argument',
                  'fn same(comptime T: Type, x: T) -> T { return x }\nfn twice(o: ref Options) -> u64 { let p = same(Pick { item: ref o }) return 1 }\n':
                      'cannot be a type argument',
-                 'type Box(comptime T: Type) { item: ref T }\n': 'not generic'}
+                 'import "core:option"\ntype Box(comptime T: Type) { item: ref T }\n'
+                 'fn none() -> option.Option(Box(i32)) { return option.Option(Box(i32)).None }\n': 'cannot be a type argument'}
         for body, words in doors.items():
             with self.subTest(body=body):
                 imports, rest = ('import "core:option"\n', body.split('\n', 1)[1]) if body.startswith('import') else ('', body)

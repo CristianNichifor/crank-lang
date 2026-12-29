@@ -1,0 +1,12 @@
+// expect: E713
+// Crossing a generic constructor does not let a local escape.
+type Pick(comptime T: Type) { item: ref T }
+
+fn pick(comptime T: Type, x: ref T) -> Pick(T) { return Pick(T) { item: ref x } }
+
+fn bad() -> Pick(i32) {
+    let n: i32 = 1
+    return pick(n)
+}
+
+fn main() {}

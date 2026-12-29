@@ -178,8 +178,9 @@ E212 occurs at build time, before either Wasm engine runs.
   storage owners (#329, #337).
 - `applications/formatter` and `applications/build_tool` are written in Crank (#328).
 - [Reference fields](../reference/stored-views.md#reference-fields) hold a
-  read-only `ref T` in a nongeneric record and require an explicit `ref place`
-  initializer (#355). Calls can lend distinct fields beside reference fields
+  read-only `ref T` and require an explicit `ref place` initializer (#355).
+  [Generic records](../reference/stored-views.md#generic-reference-fields)
+  also support shared fields under the same lifetime rules. Calls can lend distinct fields beside reference fields
   while keeping the referents pinned (#366). A local read-only slice view can
   be reassigned, with every possible source still borrowed through its last use (#366).
 - A named error result must be read (E151). `let _ =` explicitly discards it

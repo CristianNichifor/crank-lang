@@ -1,0 +1,12 @@
+// expect: E715
+// A reference returned in an instance still borrows its original argument.
+type Pick(comptime T: Type) { item: ref T }
+
+fn pick(comptime T: Type, x: ref T) -> Pick(T) { return Pick(T) { item: ref x } }
+
+fn main() {
+    mut n: i32 = 1
+    let p = pick(n)
+    n = 2
+    print(p.item)
+}

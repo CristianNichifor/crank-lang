@@ -153,7 +153,8 @@ pub fn load(space: mut Allocator, items: mut Items, folder: ref host.DirectoryAc
 fn compact(space: mut Allocator, items: mut Items, folder: ref host.DirectoryAccess) -> Error!void {
     mut whole = try buffer.reserve(u8, mut space, 0)
     try buffer.append(mut whole, record.MAGIC)
-    for entry in items.values { try record.write(items.tables[0], mut whole, map.key_of(items.values, entry), entry.value, false) }
+    let pairs = map.pairs(items.values)
+    for entry in pairs { try record.write(items.tables[0], mut whole, entry.key, view(entry.value), false) }
     let name = try path.parse(mut space, FILE)
     try dir.replace_file(folder, name, whole)
     items.size = whole.len

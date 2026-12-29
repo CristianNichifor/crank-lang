@@ -1,0 +1,8 @@
+// expect: E172
+// No enum payload is involved. The type argument itself must be rejected.
+type Pick(comptime T: Type) { item: ref T }
+type Wrapper(comptime T: Type) { item: T }
+
+fn bad(p: ref Wrapper(Pick(i32))) {}
+
+fn main() {}
