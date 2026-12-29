@@ -344,7 +344,14 @@ fn add(c: mut changes.Changes, wanted: ref options.Change) -> Failure!void {
     }
 }
 
-fn read_change(line: []u8) -> Failure!options.Change { return try options.from_line(line) }
+fn next_change(lines: mut input.Lines, stream: ref core_host.Stream, space: mut Allocator,
+    w: mut journal.Writer, p: mut pagers.Pager, c: mut changes.Changes) -> Failure!bool {
+    if !try input.next(mut lines, stream) { return false }
+    let wanted = try options.from_line(input.line(lines))
+    try add(mut c, wanted)
+    try journal.make_room(mut space, mut w, mut p, mut c)
+    return true
+}
 
 // Both input formats use one transaction, even if make_room writes pages before EOF.
 fn batch(host: ref core_host.Host, space: mut Allocator, w: mut journal.Writer, p: mut pagers.Pager, c: mut changes.Changes, command: ref options.Command) -> Failure!void {
@@ -360,13 +367,14 @@ fn batch(host: ref core_host.Host, space: mut Allocator, w: mut journal.Writer, 
         _ {}
     }
     mut lines = try input.new(mut space)
-    while try input.next(mut lines, host.stdin) {
-        let wanted = read_change(input.line(lines)) catch |why| {
-            try complain(host, lines.count, why)
+    while true {
+        // A read can fail before the reader counts the current line.
+        let number = lines.count + 1
+        let more = next_change(mut lines, host.stdin, mut space, mut w, mut p, mut c) catch |why| {
+            try complain(host, number, why)
             fail Failure.BatchStopped
         }
-        try add(mut c, wanted)
-        try journal.make_room(mut space, mut w, mut p, mut c)
+        if !more { return }
     }
 }
 

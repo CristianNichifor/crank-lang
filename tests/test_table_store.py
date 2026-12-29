@@ -51,6 +51,14 @@ class TableStoreTests(Store, unittest.TestCase):
         self.right("put", "t", "only", "new")
         self.assertEqual(self.right("scan", "t"), b"only\tnew\n")
 
+    def test_overlong_line_reports_its_number_and_undoes_the_whole_batch(self):
+        self.right("put", "t", "k", "old")
+        data = b"put\tt\tk\tnew\n" + b"x" * (2 << 20)
+        self.assertEqual(self.run_store("batch", given=data), (
+            2, b"", "line 2: a line is longer than any change can be\n"
+                    "table_store: nothing of the batch was kept"))
+        self.assertEqual(self.right("dump"), b"put\tt\tk\told\n")
+
     def test_a_wrong_line_undoes_the_whole_batch(self):
         self.right("put", "t", "k", "old")
         before = self.file.read_bytes()

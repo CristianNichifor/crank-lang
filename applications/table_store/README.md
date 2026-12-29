@@ -54,7 +54,12 @@ table_store [--memory MIB] FILE COMMAND
 | `check` | reads every page in use, and verifies checksums, order, bounds and counts |
 
 A line of a batch is `put`, `delete` or `drop`, the table, the key and the value, with a tab
-between them. The value is all that follows the third tab.
+between them. The value is all that follows the third tab. The last line can omit its newline.
+Inside a batch, deleting an absent key or dropping an absent table has no effect.
+
+If reading, parsing or applying a line fails, the diagnostic gives its line number starting at 1.
+After a successful rollback, the command reports `nothing of the batch was kept` and exits with
+status 2. A first batch can leave an empty store on disk.
 
 `import-csv TABLE` reads CSV without a header. Each record must have exactly two
 fields, a key and a value. Quote a field containing a comma or double quote.
