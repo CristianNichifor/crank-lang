@@ -86,14 +86,14 @@ class ParallelIOTests(unittest.TestCase):
         # Hook the same C that the CLI built, including the complete runtime guard.
         worker = 'static UNI_POOL_WORKER_RESULT uni_pool_worker('
         group = 'static inline void uni_task_file_group(uni_task **tasks, const int *files, unsigned count, uni_u8 executor) {'
-        write = '    while (count) {\n        unsigned chunk=count>'
+        write = 'static inline int uni_file_output_token(uni_i32 file, const uni_u8 *data, uni_u64 count, uni_i64 cancel) {'
         read = 'int got=uni_file_input(file,'
         positioned = 'int got=uni_file_input_at(file,'
         for marker, replacement in (
             (worker, FIXTURE.with_suffix('.c').read_text() + worker),
             (group, group + 'begin_io(files,count,executor);'),
             ('fstat(files[i],&info)', 'identify(files[i],&info)'),
-            (write, "if (visit(file,'w')) { assert(count==3 && write(file,data,1)==1); return 1; }\n" + write),
+            (write, write + "if (visit(file,'w')) { assert(count==3 && write(file,data,1)==1); return 1; }\n"),
             (read, "visit(file,'r'); " + read),
             (positioned, "if (visit(file,'p')) return -1; " + positioned),
             (DISPATCH, DISPATCH + 'end_io();'),

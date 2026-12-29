@@ -51,16 +51,16 @@ class GeneralFileIOTests(unittest.TestCase):
         probe = self.root / 'probe.c'
         # On admission neither helper can finish its first write until
         # both enter it. execute() bounds the rendezvous with a watchdog.
-        write = '    while (count) {\n        unsigned chunk=count>'
+        write = 'static inline int uni_file_output_token(uni_i32 file, const uni_u8 *data, uni_u64 count, uni_i64 cancel) {'
         self.assertEqual(source.count(write), 1)
         source = 'static int admitted, arrived;\n' + source.replace(
             dispatch, 'admitted = executor; fputs(executor ? "pool" : "caller", stderr); ' + dispatch)
-        probe.write_text(source.replace(write, """
+        probe.write_text(source.replace(write, write + """
     if (admitted) {
         __atomic_add_fetch(&arrived, 1, __ATOMIC_RELEASE);
         while (__atomic_load_n(&arrived, __ATOMIC_ACQUIRE) < 2) UNI_POOL_YIELD();
     }
-""" + write))
+"""))
         binary = self.root / target.program_name
         subprocess.run(['clang', '-std=c11', '-O2', *target.thread_options(2), probe, '-o', binary,
                         *target.link_options(), *target.math_library()], check=True, timeout=120)
