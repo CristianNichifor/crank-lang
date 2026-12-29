@@ -53,6 +53,31 @@ case. KV requires Go 1.25 or newer for `os.Root.Rename`, a POSIX target
 for Zig and either macOS or Linux with `/proc/self/fd` for the Node file
 host. The pinned Blood executable requires the Linux host described above.
 
+## Optional linear scaling check
+
+After validation, run the `linear` phase with the same selection, tools
+and output directory. The selection must include `hash-mix`. For example,
+after the full validation above run
+
+```sh
+python3 tools/bench/benchmark_programs.py linear --all-workloads \
+  --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE" --output outputs/program-benchmarks
+```
+
+This checks only `hash-mix`. Each validated release engine receives
+5,000,000 and 50,000,000 iterations as equal-width decimal counts on stdin.
+The driver computes both four-value answers independently before timing
+and checks every execution. One warmup per size precedes ten alternating
+pairs per engine. Native time includes process startup. Wasm uses guest
+time. The phase writes raw times, orders, paired ratios and a bootstrap
+95% interval to `linear.json`, leaving the standard report unchanged.
+
+The median paired T(10N)/T(N) is flagged outside the inclusive range
+[8.5, 11.5]. Inspect startup costs, runtime tiering and host contention
+before drawing conclusions. The ratio alone cannot prove that a compiler
+retained every operation. Timing flags leave the exit status unchanged.
+Output mismatches and invalid timings fail the run.
+
 ## Standard workloads
 
 Each row has small, medium and large timed inputs. The workflow can run
