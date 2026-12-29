@@ -34,11 +34,15 @@ contract.
 ## Native recovery after a public edit
 
 The candidate workflow also runs `--verify-recovery` after the timed saves.
-It starts two new watch instances with `--build-facts` and separate caches.
+It starts two new watch instances with `--build-facts`, `--check-items` and separate caches.
 A new parameter in a worker makes the unedited caller invalid. Both watches
 must report the same E108 error, retain every published file and the object
 cache receipt, and still run the previous executable. Repairing the caller
-adds seven to the expected output. Reverting both files restores the initial
+adds seven to the expected output. Breaking a documentation link in that
+worker must produce E821 at the same location in both arms. The incremental
+arm must still use module lowering. The test verifies the previous publication
+again and repairs only the link while preserving file size and timestamp.
+Reverting both files restores the initial
 output and the original C, header, manifest and layouts.
 
 Each successful round checks `build.json` against the generated sources,

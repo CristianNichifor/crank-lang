@@ -50,12 +50,14 @@ def check_parity(fresh, incremental, expected_stdout):
 
 
 class Arm:
-    def __init__(self, entry, output, *, incremental, facts=False):
+    def __init__(self, entry, output, *, incremental, facts=False, check_items=False):
         self.output = output
         self.executable = output / host_target().program_name
         words = ["build", "--watch", "--scalar", "-o", str(output), str(entry)]
         if facts:
             words.append("--build-facts")
+        if check_items:
+            words.append("--check-items")
         self.watch = Rounds(captured(crank.main, words), self.publish, incremental=incremental)
         self.incremental = incremental
 
@@ -69,14 +71,20 @@ class Arm:
         self.ran = perf_counter_ns()
         self.diagnostics = errors
 
-    def reject(self, number, changed):
-        """A stale caller must diagnose its old arity without touching the publication."""
+    def reject(self, number, changed, *, item_line=None):
+        """A failed save must diagnose the edit without touching the publication."""
         before = published_digests(self.output)
         replies = []
         with patch.object(self.watch, "publish", lambda *args: replies.append(args)):
             self.watch.round(number, {str(changed)})
         [(_, _, _, status, output, errors)] = replies
-        if status != 1 or "E108" not in errors or self.watch.used_incremental:
+        if item_line is not None:
+            # Documentation is checked after lowering, so the module arm
+            # must reach E821 without falling back to the fresh compiler.
+            if (status != 1 or f"{changed.resolve()}:{item_line}:9: error[E821]" not in errors
+                    or self.watch.used_incremental != self.incremental):
+                raise ValueError(f"expected a checked documentation diagnostic, got {status}: {errors}")
+        elif status != 1 or "E108" not in errors or self.watch.used_incremental:
             raise ValueError(f"expected a fresh argument-count diagnostic, got {status}: {errors}")
         if published_digests(self.output) != before:
             raise ValueError("failed save changed the published artifacts or native object receipt")
@@ -147,7 +155,7 @@ def verify_recovery(folder, work):
     entry = work.source
     leaf = entry.with_name("worker0.crk")
     original = {path: path.read_bytes() for path in (entry, leaf)}
-    arms = {name: Arm(entry, folder / "recovery" / name, incremental=(name == "incremental"), facts=True)
+    arms = {name: Arm(entry, folder / "recovery" / name, incremental=(name == "incremental"), facts=True, check_items=True)
             for name in ARMS}
     evidence = {}
 
@@ -177,9 +185,27 @@ def verify_recovery(folder, work):
     evidence["rejected"] = {"status": rejected[0][0], "diagnostic": "E108", "publication_preserved": True}
     entry.write_bytes(repair)
     pair(3, "repaired", work.expected + 7, (entry,))
+    # A documentation-only error in an imported file must be visible
+    # even when the caller can reuse its previous check.
+    worker = leaf.read_bytes()
+    declaration = b"export fn score_0("
+    if worker.count(declaration) != 1:
+        raise ValueError("expected one worker declaration")
+    broken = worker.replace(declaration, b"/// See [Missing].\n" + declaration)
+    leaf.write_bytes(broken)
+    line = worker[:worker.index(declaration)].count(b"\n") + 1
+    rejected = [arm.reject(4, leaf, item_line=line) for arm in arms.values()]
+    if rejected[0] != rejected[1]:
+        raise ValueError("watch diagnostics or status differ for the broken documentation link")
+    evidence["item_rejected"] = {"status": rejected[0][0], "diagnostic": "E821", "publication_preserved": True}
+    # Same size and timestamp, as on a filesystem with coarse timestamps.
+    stamp = leaf.stat()
+    leaf.write_bytes(broken.replace(b"[Missing]", b"[score_0]"))
+    os.utime(leaf, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    pair(5, "item_repaired", work.expected + 7, (leaf,))
     for path, data in original.items():
         path.write_bytes(data)
-    pair(4, "reverted", work.expected, original)
+    pair(6, "reverted", work.expected, original)
     if evidence["initial"]["inputs"] != evidence["reverted"]["inputs"]:
         raise ValueError("reverted source and runtime receipts differ from the original")
     for name in ARMS:
@@ -261,7 +287,7 @@ def main():
     print(f"{report['source_lines']} lines, {report['worker_modules']} workers, "
           f"{report['parity_comparisons']} matching build pairs")
     if args.verify_recovery:
-        print("Untimed checks passed for build receipts, stale caller E108, repair and reversal")
+        print("Untimed checks passed for build receipts, stale caller E108, repair, broken item link E821 and reversal")
     for arm in ARMS:
         rows = [sample[arm] for sample in report["samples"]]
         for field in ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms"):

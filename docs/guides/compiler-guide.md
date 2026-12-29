@@ -181,7 +181,9 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
   that changed.
 - `--watch-compiler incremental` opts into keeping checked and lowered
   modules between saves on hosted Linux builds. Scalar builds can also reuse
-  emitted C function bodies. The compiler falls back to a fresh build for
+  emitted C function bodies. With `--check-items`, the compiler checks
+  documentation in the selected project files on every successful lowering
+  before publishing the build. The compiler falls back to a fresh build for
   source errors and for unsupported modules or options, such as task deadlines,
   foreign inputs, `--verify-ir` and memory limits. The IR and layout reports use
   the session's internal numbering and can differ from the reports of a fresh build.

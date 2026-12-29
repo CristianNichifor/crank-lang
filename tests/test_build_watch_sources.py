@@ -55,6 +55,25 @@ class BuildWatchSources(unittest.TestCase):
             self.watch.note_inputs(self.args)
             return self.watch.lowered(self.args, compiler_jobs=1)
 
+    def test_checked_items_receive_current_module_inputs_after_a_docs_only_edit(self):
+        self.args.check_items = True
+        self.dep.write_bytes(b"/// First")
+        with self.watch.files:
+            initial = self.lower()
+        store = self.watch.store
+        self.dep.write_bytes(b"/// Other")
+        self.watch.files.forget([str(self.dep)])
+        with self.watch.files:
+            edited = self.lower()
+        self.assertIs(self.watch.store, store)
+        self.assertTrue(self.watch.used_incremental)
+        self.assertEqual(initial.source_inputs[str(self.dep)], "/// First")
+        self.assertEqual(edited.source_inputs[str(self.dep)], "/// Other")
+        self.args.verify_ir = True
+        with self.watch.files:
+            self.assertIsNone(self.lower())
+        self.assertFalse(self.watch.used_incremental)
+
     def test_only_the_store_reads_each_import_before_both_validations(self):
         watch = self.watch
         for data in (b"first\r\n", b"second\r\n", b"first\r\n"):
