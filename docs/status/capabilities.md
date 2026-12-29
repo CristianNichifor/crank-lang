@@ -172,6 +172,12 @@ E212 occurs at build time, before either Wasm engine runs.
 - [Several programs at once](../reference/process.md#several-programs-at-once)
   with `process.Children` (#332).
 - A type with a cleanup may keep a [private C pointer](../design/c-handles-design.md) (#335).
+- [Incremental build watch](../guides/compiler-guide.md#build-on-every-save)
+  on hosted Linux supports executables and shared libraries. Eligible
+  modules can be reused with explicit and pinned C providers.
+- Linux regular file deadlines can bound retries after a cache miss on
+  supporting filesystems. [I/O limits](../design/threads-and-task-io.md)
+  still apply to calls already in progress.
 - `crank check --watch` (#324), and an editor server that answers from the store of
   checked modules (#327, #333).
 - Owners can be replaced in locals and taken out of fields, and `defer` works on

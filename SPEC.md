@@ -3742,7 +3742,14 @@ license = "MIT"
   So does any C input on other hosts, the interpreter or Wasm.
   On Linux a library with files but none for the target
   gives E824. `--emit c`, `--native-artifact static`, freestanding builds and
-  compiler sessions refuse such a library.
+  standalone comparison sessions refuse such a library.
+- **Incremental native builds.** On hosted Linux, `build --watch
+  --watch-compiler incremental` can reuse checked modules with pinned C
+  inputs. The watcher checks the lock and current manifests on each round.
+  It can join private scalar C function declarations in dependencies with
+  supported entry exports. The ordinary compiler handles unsupported
+  interfaces, conflicting C symbols and linked projects with permission
+  tables. Both paths retain the same input checks and link order.
 - **Evidence.** `module.native.json` and `build.json` record each input with its library,
   version, license and SHA-256. For system inputs the digest covers the shared
   object on Linux, the SDK stub on macOS or the SDK import library on Windows.
@@ -5722,6 +5729,13 @@ descends from the `Host` token like `stdio`.
   retry at the original offset. A completed read keeps its result. The
   deadline cannot interrupt a blocked call.
   An active task file slot retains its own wake and deadline protocol.
+- On Linux 5.11 or later with supporting host APIs and filesystems, the
+  interpreter and hosted native runtime can also retry a nonempty regular
+  file read after a cache miss. Each attempt checks the original live
+  deadline. Sequential reads let the kernel advance the cursor by the
+  bytes read. Positioned reads preserve the cursor. A short read or EOF
+  completes the operation. Read-ahead is advisory. Metadata queries,
+  advisory calls and ordinary reads on fallback can outlast the deadline.
 - On native Linux, `fs.write_cancellable` checks a live monotonic token
   before each write attempt. Expiry before a retry after an interrupted
   or short write reports `DeadlineExceeded`. An accepted prefix remains

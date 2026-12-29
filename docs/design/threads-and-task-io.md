@@ -807,18 +807,21 @@ retry at the original offset. A completed read keeps its result. The
 deadline cannot interrupt a blocked call.
 An active task file slot retains its own wake and deadline protocol.
 
-For a nonempty positioned read on a regular file, a live monotonic
+For a nonempty sequential or positioned read on a regular file, a live monotonic
 deadline can also bound retries on a page cache miss. On Linux 5.11 or
 later the interpreter uses `os.preadv` with `RWF_NOWAIT` when the required
 OS functions are available. The native runtime uses `preadv2` with that
 flag on supported glibc builds. This includes a scoped deadline without
-a separate wake descriptor. Each attempt uses the same offset and absolute
-deadline. A short read or EOF completes the operation.
+a separate wake descriptor. Each attempt uses the same absolute deadline.
+Positioned reads retry at the original offset. Sequential reads use
+[the kernel cursor](https://man7.org/linux/man-pages/man2/preadv2.2.html)
+with offset `-1`. A zero-distance cursor query on a cache miss locates
+the read-ahead hint. A short read or EOF completes the operation.
 
 On a cache miss the runtime requests read-ahead once for at most 64 KiB,
 then sleeps for at most one millisecond or the remaining budget between
 attempts. The hint does not guarantee progress. A filesystem that declines
-the flag or a failed hint selects the ordinary positioned read with a fresh
+the flag, a failed cursor query or a failed hint selects the ordinary positioned read with a fresh
 deadline check. Metadata queries, the hint and the fallback syscall can
 still block. No background reader retains the destination or descriptor.
 

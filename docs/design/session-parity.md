@@ -119,11 +119,14 @@ comment. See `tests/test_module_foreign_edits.py` and
 `crank_lang/backends/c/emission_fragments.py` owns the C bundle type, content
 digests, fragment recording and the request-local transaction. The module
 compiler supplies its own recorder and keeps the selected fragments after
-successful generation. The legacy `emitted_c` module re-exports the shared
-types and extends the transaction with function generation keys, hit counts
+successful generation. The legacy `emitted_c` module re-exports the public
+`CEmission` result and extends the transaction with function generation keys, hit counts
 and environment invalidation.
 
-The strict worker tests exercise both launchers and verify that lowering,
+Regression clients use `compiler_bootstrap.py`. A compatibility test
+exercises the former launcher. Both emission and semantic comparisons use
+`semantic_dependencies.manifest_still_holds` to recheck the manifest.
+The strict worker tests verify that lowering,
 compiling and re-emitting a module can finish without importing any of the
 three legacy session implementations. The fresh compiler oracle and digest
 helpers live in `tools/bench/edit_support.py`. Legacy comparison arms still
@@ -144,12 +147,15 @@ Linux link regression in `test_build_watch.py` checks the prior executable
 and receipt after interruption and compares repaired output with a fresh
 build. The backend validates explicit foreign inputs even on a module cache hit.
 
-When the command names an object, bitcode file or link library, a hosted
-Linux watch can check entry exports together with scalar C function imports.
-A header alone provides no definitions. The backend still checks declared
+A hosted Linux watch can check entry exports together with scalar C
+function imports in the entry and private declarations in dependencies.
+A provider can come from an explicit object, bitcode file, link library
+or pinned C input manifest. The watcher rechecks the manifest and lock
+even when all modules are reused. A header alone provides no definitions. The backend still checks declared
 prototypes against headers, stages provider inputs and links the current
-build. A permission table with explicit foreign inputs, C inputs from
-a manifest or a C declaration in a dependency keeps whole-program checking.
+build. Linked projects with permission tables, unsupported pointer or task
+uses, conflicting C symbols and exported layouts in dependencies retain
+whole-program checking.
 The watch policy is separate from the individual `ModuleEditSession` modes.
 
 Native watch keeps the input path spelling through a directory symlink
@@ -317,7 +323,7 @@ copies in discovery order.
 | Valid C interop and native-only inputs | `tests/fixtures/session_aggregates/main.crk` has an `export extern "C"` declaration and by default requests the whole program with reason `C interface`. `test_module_store.py::test_a_type_of_the_native_target_below_needs_the_whole_program` covers target-specific native types. | Preserve the fixtures and keep the whole-program path. The [scalar trial](#checking-scalar-c-exports-during-edits) tests the aggregate fixture separately. |
 | Valid source needing whole-program facts | `ModuleStore` explicitly declines owning closures, target-specific files, cross-module task and arena relationships, and some permission-sensitive task deadlines. Tests for target files, task arenas and cross-module deadlines live in `test_module_store.py` and `test_build_watch.py`. | Record the actual refusal reason and preserve the ordinary answer. Support for nearby cases, such as typed channels or a deadline checked in its own module, must be counted separately. |
 | Join limitations after successful checking | `test_program_join.py::test_what_cannot_be_joined_is_counted_and_gives_no_program` plants a growing copy chain. Join guards also cover copies requested outside a function, incompatible data copy owners, the arena-pass answer and module-name collisions. | A checked store can still need fresh lowering and emission. Record the join reason and pin a reproducer when a valid workload reaches it. The planted chain tests the guard. |
-| Host or option exclusions | `build_watch.py` restricts its module path to hosted Linux executable and shared builds with supported options. C input manifests, several verifier and I/O options and multiple compiler jobs take the ordinary path. | Compare them through the supported entry point when migrating their callers. A fallback on every request provides no replacement performance evidence. |
+| Host or option exclusions | `build_watch.py` restricts its module path to hosted Linux executable and shared builds with supported options. Linked projects with permission tables, several verifier and I/O options and multiple compiler jobs take the ordinary path. | Compare them through the supported entry point when migrating their callers. A fallback on every request provides no replacement performance evidence. |
 
 Removal of a legacy caller needs evidence for the contracts it depends on,
 including supported native outputs, failed request recovery, and incremental

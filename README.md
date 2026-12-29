@@ -69,7 +69,15 @@ change. The Python compiler remains authoritative.
 - The [#290 qualification](docs/status/qualification-290.md) covers Linux, macOS and Windows on four backends.
 - [What works, and its limits](docs/status/capabilities.md) goes by area, and the
   [readiness checks](docs/status/production-readiness.md) say how each part is tested.
-- The [roadmap](ROADMAP.md) says what comes next.
+- On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
+  can rebuild executables and shared libraries with linked C inputs. Use
+  `--watch --watch-compiler incremental` to opt in.
+- [Native client and deadline checks](https://github.com/CristianNichifor/crank-lang/pull/477)
+  cover shared library edits and Linux positioned reads. A separate
+  [HTTP trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52603394448)
+  verified progress at 10,000 occupied slots for 128 seconds.
+- The [roadmap](ROADMAP.md) and [Python compiler measurements](docs/reports/python-compiler-priorities.md)
+  explain where compilation and editor time go and which experiments come next.
 
 [CI](docs/guides/ci.md) describes the jobs and their toolchains. [Benchmark reports](docs/guides/bench-measurement.md)
 compare specific workloads. Target support varies by feature, and a passing
