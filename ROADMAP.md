@@ -13,10 +13,10 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and the [#452 and #453 results and limits](docs/status/production-readiness.md#ci-coverage-for-452-and-453).
+  and [results through #458](docs/status/production-readiness.md#evidence-through-458).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through [#453](https://github.com/CristianNichifor/crank-lang/pull/453) (`8cf241804`).
+Selected changes since #290, through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
 
 | Area | Change |
 | --- | --- |
@@ -61,7 +61,9 @@ The [HTTP service](applications/http_service/README.md) and the
 [large-server design](docs/design/large-servers-design.md)). Its Linux table can reserve up to 1,000,000
 places on one thread. The [S3 macOS trial](docs/design/macos-server-decision.md)
 uses `kqueue` and the same behavior tests. The [loopback trials](docs/design/macos-server-decision.md#capacity-follow-up)
-reached 10,000 occupied slots on macOS and [one million on Linux](docs/guides/ci.md) with a 60-second idle hold and three replacement waves. These are isolated loopback echo tests. The listener remains available
+reached 10,000 occupied slots on macOS and [one million on Linux](docs/status/production-readiness.md#evidence-through-458).
+The Linux echo test verified a 60-second idle hold and three replacement waves.
+The listener remains available
 for native programs with up to eight clients.
 
 Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)
@@ -73,6 +75,8 @@ fields to lend matching keys and values to CSV ranking and HTTP compaction (#442
 [Paired Linux checks](https://github.com/CristianNichifor/crank-lang/actions/runs/52409707567)
 verified exact output in all three cases. Allocation counts, measured copy bytes and
 code sizes stayed equal. Executables grew by 24 bytes for CSV and 96 for HTTP.
+Since #456 a helper can return a pair or key through an immutable local iterator.
+The result keeps the caller’s map borrowed until its last use.
 
 Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-design.md),
 [text for enum variants](docs/design/enum-text-design.md), and a keyed hash for `core:map`
@@ -88,16 +92,18 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
    overhead. The [#453 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493998)
    measured 218.4 ms and 1.64% respectively. The runners differed. Repeat
    on matched hosts, include unchanged build tool inputs and profile
-   checking and C emission separately.
+   checking and C emission separately. The [#457 measurements](docs/status/production-readiness.md#evidence-through-458)
+   still differ between the paired and sustained runs.
    Preserve the [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
    for imported facts and local captures when extending reuse.
 3. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
    are opt-in on hosted Linux. Following the [#452 editor pilot](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062929),
    #453 retains a bounded module store on eligible first opens. In the
    [editor replay](docs/status/production-readiness.md#ci-coverage-for-452-and-453)
-   first semantic edits took 83–143 ms. Prioritize the subsequent definition
-   and reference requests, which together took 571–958 ms. Keep comparing
-   both diagnostics and navigation with fresh analysis.
+   first semantic edits took 83–143 ms. In [#457](docs/status/production-readiness.md#evidence-through-458)
+   first references after definition took 284–405 ms. Opening took longer.
+   Measure both query orders and total time from opening. Keep comparing
+   diagnostics and navigation with fresh analysis.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
@@ -152,6 +158,10 @@ verified 351 timings across 13 workloads and three sizes with seven native
 languages and two Crank Wasm backends. On large KV the native medians were
 251 ms for Crank, 374 ms for Blood and 426 ms for C. On small KV, C took
 1.29 ms and Crank took 1.97 ms. Both sizes include process startup.
+
+[#458](docs/status/production-readiness.md#evidence-through-458) sizes the KV scan
+window from the open log. In a separate paired trial, small KV went from
+1.956 to 1.395 ms. Medium and large timings remained close to the base.
 
 - In the [#444 x64 trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52413515640),
   compacting adjacent KV records took 0.659× and 0.657× the previous
