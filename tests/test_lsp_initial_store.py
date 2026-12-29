@@ -115,14 +115,14 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(self.server.references(params), expected)
         self.assertFalse(store.opening_parts)
 
-    def test_skip_redundant_dependency_capture_then_recheck_changed_helpers(self):
+    def test_reuse_dependency_capture_then_recheck_changed_helpers(self):
         self.worker.write_text(self.worker.read_text() + 'pub error Failure { Missing = "missing" }\n')
         base = self.main.read_text() + 'error Error { Empty = "empty" }\n'
         source = base + "fn show() { print(error_message(Error.Empty)) }\n"
         self.open(self.server, self.main, source)
         store = self.server.stores.held[str(self.main)][0]
         self.assertIn(self.main, store.opening_parts)
-        self.assertNotIn(self.worker, store.opening_parts)
+        self.assertIn(self.worker, store.opening_parts)
         for helper in ("error_message", "error_name", None):
             text = source.replace("error_message", helper) if helper else base
             if text != source:
@@ -136,6 +136,52 @@ class InitialStoreTests(unittest.TestCase):
                 self.assertTrue(expected)
                 self.assertEqual(self.query(self.server, method), expected)
             self.assertEqual(store.index.texts, {helper} if helper else set())
+
+    def test_references_first_adds_only_missing_enum_headers_and_tracks_a_move(self):
+        self.worker.write_text(self.worker.read_text()
+                               + 'pub error Failure { Missing = "missing", Gone = "gone" }\n'
+                               + 'fn describe() { print(error_message(Failure.Missing)) }\n')
+        self.main.write_text(self.main.read_text()
+                             + 'type Box(comptime T: Type) { x: T }\n'
+                             + 'fn show() { print(error_name(worker.Failure.Gone)) }\n')
+        fresh = Server(io.BytesIO(), stores=0)
+        for server in (self.server, fresh):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        with patch.object(IndexStore, "_recheck", side_effect=AssertionError) as checked:
+            self.assertEqual(self.query(self.server, "references"), self.query(fresh, "references"))
+        checked.assert_not_called()
+        self.assertFalse(self.server.analyses.unfinished(str(self.main)).whole)
+        worker = store.index.sound[str(self.worker)]
+        for declarations in worker.own.nodes:
+            helpers = [node for node in declarations if node.attrs.get("error_text")]
+            self.assertEqual(len(helpers), 2)
+            self.assertEqual(len({node.value for node in helpers}), 2)
+        params = {"textDocument": {"uri": self.main.as_uri()}, "position": {"line": 4, "character": 38}}
+        for moved in (False, True):
+            if moved:
+                for server in (self.server, fresh):
+                    self.open(server, self.worker, "// moved\n" + self.worker.read_text())
+            definition = fresh.definition(params)
+            self.assertEqual(definition[0]["range"]["start"]["line"], 1 + moved)
+            self.assertEqual(self.server.definition(params), definition)
+            self.assertEqual(self.server.references(params), fresh.references(params))
+
+    def test_generated_parameter_with_a_source_span_requires_a_real_check(self):
+        self.worker.write_text(self.worker.read_text() + 'pub error Failure { Missing = "missing" } // e\n')
+        self.main.write_text(self.main.read_text() + 'fn show() { print(error_name(worker.Failure.Missing)) }\n')
+        fresh = Server(io.BytesIO(), stores=0)
+        for server in (self.server, fresh):
+            self.open(server, self.main)
+        checked, original = [], IndexStore._recheck
+
+        def record(index, owner, path, *args):
+            checked.append(path)
+            return original(index, owner, path, *args)
+
+        with patch.object(IndexStore, "_recheck", record):
+            self.assertEqual(self.query(self.server, "references"), self.query(fresh, "references"))
+        self.assertIn(self.worker, checked)
 
     def test_opening_missing_a_program_wide_error_helper_rechecks_entry(self):
         self.main.write_text(self.main.read_text() + 'error Error { Empty = "empty" }\n')

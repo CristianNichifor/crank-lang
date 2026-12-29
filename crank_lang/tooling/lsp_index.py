@@ -172,13 +172,13 @@ class _Sink(SymbolIndex):
 class _ReferenceUnit(ModuleUnit):
     """Observe the module check before lowering consumes declaration bodies."""
 
-    always_capture_entry = False
+    capture_enums = False
 
     def check(self, program, **options):
         # Skip enum modules without local text calls when another module
         # might need the generated helpers. A spelling is only a reason
         # to try capture. IndexStore checks the actual declarations below.
-        if (self.store.may_name_errors and not (self.always_capture_entry and self.path == self.store.entry)
+        if (self.store.may_name_errors and not self.capture_enums
                 and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
                 and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
@@ -230,9 +230,9 @@ class _CaptureStore(BufferStore):
 
 
 class _OpeningUnit(_ReferenceUnit):
-    # The first definition can use the entry before the full graph is indexed.
-    # Its actual missing helpers are checked in IndexStore.entry_definition.
-    always_capture_entry = True
+    # A later importer can require error helpers for earlier dependencies.
+    # Their declaration headers can usually be added without another check.
+    capture_enums = True
 
     def check(self, program, **options):
         answer = super().check(program, **options)
@@ -469,14 +469,39 @@ class IndexStore:
                 return target
         return None
 
+    def _opening_helpers(self, captured):
+        """Complete a dependency's captured declarations for this graph.
+
+        A generated error helper has no source body. Its only binding and
+        uses are the synthetic parameter at the enum token. If that token
+        can map to a real occurrence, let the checker record it as usual.
+        """
+        sink, forms, generic, reach = captured
+        declared = {node.value for node in forms[FAULTY]}
+        extra = []
+        for enum in forms[FAULTY]:
+            if not enum.attrs.get("error_enum"): continue
+            for text in TEXT_INTRINSICS:
+                if text not in self.texts or text_function(text, enum.value) in declared: continue
+                helper = text_declaration(text, enum)
+                if any(sink.site(param.token, param.value) for param in helper.attrs["params"]):
+                    return None
+                extra.append(_outside(helper))
+        # As in _Sink.forms, generic functions use their early headers.
+        # Plain programs with text helpers require whole analysis below.
+        return sink, tuple(nodes + extra for nodes in forms), generic, reach
+
     def _check(self, later, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
         file, store = str(path), later.store
         captured = store.captured.pop(path, None) if store.captured else None
-        # A capture is equivalent to the index pass only if that pass
-        # would add no helper to any local enum. The program-wide set
-        # is known now, including calls in the last importer discovered.
-        if captured is None or store.found is not None or not self.texts.isdisjoint(captured[0].missing_texts):
+        # Only now do we know the helpers used by the last importer.
+        if captured is not None and not self.texts.isdisjoint(captured[0].missing_texts):
+            if isinstance(store, OpeningStore) and path != store.entry and store.found is None:
+                captured = self._opening_helpers(captured)
+            else:
+                captured = None
+        if captured is None or store.found is not None:
             captured = self._recheck(store, path, expected, stop, later.texts)
         sink, forms, generic, reach = captured
         below(reach)
