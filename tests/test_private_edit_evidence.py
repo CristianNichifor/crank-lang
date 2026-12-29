@@ -224,6 +224,14 @@ class PairedKVEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "2 unprofiled"):
             evidence.describe_paired_kv(comparison)
 
+    def test_store_target_distinguishes_slow_undos_and_excludes_same_revision_control(self):
+        comparison, control = self.six_rounds()
+        for worker in comparison["projects"]["kv"]["candidate"]:
+            worker["requests"]["store.crk"]["ms"] = [199, 205, 200, 201, 202, 207]
+        text = evidence.describe_control(comparison, control)
+        self.assertIn("| candidate | 200.00 | 12/18 | 205.00 | 0/18 | 20,000,001 |", text)
+        self.assertIn("| base | 204.00 | 0/18 | 206.00 | 0/18 | 20,000,001 |", text)
+
     def test_control_requires_matching_architecture_and_python(self):
         for key in ("machine", "python"):
             comparison, control = self.six_rounds()

@@ -180,6 +180,23 @@ def _cold_target(paired, repeated):
             "This sensitivity check gives no confidence level and does not gate CI.")
 
 
+def store_target_rows(workers):
+    """Split the timed store edit/undo pairs without pooling either revision."""
+    rows = ["", f"Store requests at or below {KV_TARGET_MS} ms on this runner. "
+            "Each round alternates edits and undos. The retained peak covers all edited files.", "",
+            "| Tree | Edit median ms | Edits in target | Undo median ms | Undos in target | Peak retained bytes |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    for arm in ("base", "candidate"):
+        runs = workers[arm]
+        cells = [arm]
+        for offset in (0, 1):
+            values = [value for run in runs for value in run["requests"]["store.crk"]["ms"][offset::2]]
+            cells.extend((f"{median(values):.2f}", f"{sum(x <= KV_TARGET_MS for x in values)}/{len(values)}"))
+        cells.append(f"{max(run['memory']['after_edit_bytes'] for run in runs):,}")
+        rows.append("| " + " | ".join(cells) + " |")
+    return rows
+
+
 def describe_control(comparison, control):
     """Report the spread of two experiments separately, without subtracting noise."""
     paired, repeated = (_matched_workers(report, 6) for report in (comparison, control))
@@ -204,6 +221,7 @@ def describe_control(comparison, control):
             changes = [100 * (ratio - 1) for ratio in _round_ratios(workers, label)]
             cells.append(f"{median(changes):+.2f}% ({min(changes):+.2f}% to {max(changes):+.2f}%)")
         lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+    lines += store_target_rows(paired)
     lines += ["", _cold_target(paired, repeated)]
     for title, workers in (("Candidate vs base", paired), ("Same revision", repeated)):
         rows = paired_cpu_rows(workers)

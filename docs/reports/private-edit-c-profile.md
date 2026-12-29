@@ -215,6 +215,15 @@ revision and host in `host.txt`. Compare the two revisions within each job.
   Earlier runs such as [#452](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
   stored the instrumented pair in `private-edits-paired-*`.
 
+### Reading the 200 ms store target
+
+Each six-round comparison reports the two revisions separately. For each
+revision, 18 timed store edits alternate with 18 undos. Read each median
+alongside the count of requests that completed within 200 ms. A fast edit
+can otherwise hide a slow undo. Peak retained bytes cover all edited files
+in the separate memory replay. The same-revision control contributes no
+samples to these absolute counts. Compare runners separately.
+
 ### Interpreting the 1% cold overhead target
 
 Use the two JSON files from one control artifact. The report checks architecture
