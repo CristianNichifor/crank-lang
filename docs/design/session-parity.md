@@ -147,8 +147,12 @@ Linux link regression in `test_build_watch.py` checks the prior executable
 and receipt after interruption and compares repaired output with a fresh
 build. The backend validates explicit foreign inputs even on a module cache hit.
 
-A hosted Linux watch can check entry exports together with scalar C
-function imports in the entry and private declarations in dependencies.
+A hosted Linux watch can check entry exports together with C function
+imports in the entry and private declarations in dependencies. In addition
+to scalar parameters, the watch accepts read-only and mutable numeric
+slices with scalar or void results. The
+[native buffer example](../../examples/native-c-buffers/main.crk) exercises
+this interface. Boolean and record slices still use ordinary checking.
 A provider can come from an explicit object, bitcode file, link library
 or pinned C input manifest. The watcher rechecks the manifest and lock
 even when all modules are reused. A header alone provides no definitions. The backend still checks declared

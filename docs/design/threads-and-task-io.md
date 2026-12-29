@@ -811,8 +811,12 @@ For a nonempty sequential or positioned read on a regular file, a live monotonic
 deadline can also bound retries on a page cache miss. On Linux 5.11 or
 later the interpreter uses `os.preadv` with `RWF_NOWAIT` when the required
 OS functions are available. The native runtime uses `preadv2` with that
-flag on supported glibc builds. This includes a scoped deadline without
-a separate wake descriptor. Each attempt uses the same absolute deadline.
+flag on supported glibc builds. A native task read with both a deadline
+and a private wake descriptor checks the wake before retries and read-ahead.
+It waits for either a wake or the next retry using `ppoll` without consuming
+the signal. A wake can therefore end a wait after a cache miss. A completed
+read keeps its result. Tasks with only a wake descriptor keep the ordinary
+read path. Each timed attempt uses the same absolute deadline.
 Positioned reads retry at the original offset. Sequential reads use
 [the kernel cursor](https://man7.org/linux/man-pages/man2/preadv2.2.html)
 with offset `-1`. A zero-distance cursor query on a cache miss locates

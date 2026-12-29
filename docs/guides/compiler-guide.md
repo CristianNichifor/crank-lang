@@ -209,8 +209,9 @@ image until they reopen it.
 
 Eligible projects can reuse checked Crank modules with explicit foreign
 objects, bitcode, headers, link libraries or pinned `c-inputs.toml` files.
-The watcher rechecks the lock on each save and can follow private scalar C
-function declarations into dependencies. The backend still validates the
+The watcher rechecks the lock on each save and can follow private C
+functions into dependencies. It supports scalar arguments and numeric
+slices, including mutable slices, with scalar or void results. The backend still validates the
 link inputs on each build. A change to a foreign input can require a new
 link even when every Crank source file is unchanged.
 

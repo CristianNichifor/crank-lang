@@ -51,8 +51,8 @@ separates that workload from the million-connection idle echo trial.
 
 [Incremental watch](docs/guides/compiler-guide.md#build-on-every-save)
 now covers hosted Linux executables and shared libraries with supported
-explicit and pinned C providers. Private scalar C imports can reside in
-dependencies. Keep whole-program fallback for unsupported C interfaces
+explicit and pinned C providers. Private C imports with scalar or numeric
+slice arguments can reside in dependencies. Keep whole-program fallback for unsupported C interfaces
 and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
 records the comparison clients still needed to measure distinct cache
 policies. Linux timed regular file reads can retry sequential and positioned
