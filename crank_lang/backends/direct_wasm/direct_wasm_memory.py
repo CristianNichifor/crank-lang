@@ -629,7 +629,7 @@ class MemoryEmitter(FunctionEmitter):
                 # suspended in this call, so reuse it instead of copying.
                 self.env[p.value] = local_get(i)
                 if p.attrs["binding"] in loop_slices:
-                    self.setup += self.cache_slice(p, ty, local_get(i))
+                    self.setup += self.slice_setup(p, ty, local_get(i))
             elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
                     and not self.owns(ty) and p.attrs["binding"] not in self.address_taken):
                 # An immutable aggregate argument arrives as the address of a
@@ -659,7 +659,7 @@ class MemoryEmitter(FunctionEmitter):
                         and descriptor_untouched(fn, p.attrs["binding"])):
                     # Only element accesses and `.len` use the binding, so the
                     # copied descriptor never changes: hold its fields in locals.
-                    self.setup += self.cache_slice(p, ty, local_get(i))
+                    self.setup += self.slice_setup(p, ty, local_get(i))
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
@@ -1666,7 +1666,7 @@ class MemoryEmitter(FunctionEmitter):
             fields = self.cached_slice(source)
             if self.backend.audit_ir:
                 from . import index_audit
-                index_audit.descriptor(self, n, fields)
+                index_audit.descriptor(self, source, fields)
             if n.attrs.get("proof") == "slab-brand":
                 # A slab never reallocates. Clearing, moving or replacing it
                 # invalidates all its Ids (SPEC "Proven check elision"), so a
@@ -1738,6 +1738,10 @@ class MemoryEmitter(FunctionEmitter):
         code = address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
         code += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
         self.slice_fields[binding.attrs["binding"]] = (data, length)
+        return code
+
+    def slice_setup(self, binding, ty, address):
+        code = self.cache_slice(binding, ty, address)
         if self.backend.audit_ir:
             from . import index_audit
             index_audit.cache(self, binding, address, code)
@@ -2436,6 +2440,9 @@ class MemoryEmitter(FunctionEmitter):
             source_ty = source.attrs["resolved"]
             if n.value == "len" and source_ty.name in {"array", "slice", "buffer", "str"}:
                 fields = self.cached_slice(source)
+                if self.backend.audit_ir:
+                    from . import index_audit
+                    index_audit.descriptor(self, source, fields)
                 if fields is not None:
                     return local_get(fields[1])
                 if source_ty.name != "array":
@@ -3538,7 +3545,7 @@ class MemoryEmitter(FunctionEmitter):
             # Load the completed snapshot at its declaration. A fresh local
             # in an outer loop therefore refreshes both fields before the
             # inner loop. Element reads still use the backing memory.
-            code += self.cache_slice(n, n.attrs["resolved"], self.env[n.value])
+            code += self.slice_setup(n, n.attrs["resolved"], self.env[n.value])
         if self.backend.audit_ir and n.kind == "bind" and "binding" in n.attrs:
             self.audited_bound_declarations[n.attrs["binding"]] = n
         # An index that was checked on every path through the statement stays
@@ -3979,6 +3986,9 @@ class MemoryEmitter(FunctionEmitter):
         for side in (loop.to, loop.source):
             ty = side.run.attrs["resolved"]
             fields = self.cached_slice(side.run)
+            if self.backend.audit_ir:
+                from . import index_audit
+                index_audit.descriptor(self, side.run, fields)
             if fields is not None: data, length = map(local_get, fields)
             else:
                 part, base = self.reuse(self.base_place(side.run), ty)
@@ -4031,6 +4041,9 @@ class MemoryEmitter(FunctionEmitter):
         ty = source.attrs["resolved"]
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
         fields = self.cached_slice(source) if not by_address else None
+        if self.backend.audit_ir and not by_address:
+            from . import index_audit
+            index_audit.descriptor(self, source, fields)
         if fields is None:
             # A static table never changes, so the loop reads it in place.
             in_place = by_address or source.kind == "static_table"

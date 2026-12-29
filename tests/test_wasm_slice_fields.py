@@ -115,6 +115,37 @@ class SliceFieldTests(unittest.TestCase):
         self.assertEqual(seen, [])
         self.compare(LOCAL_LOOPS, 396)
 
+    def test_audit_checks_returned_cache_setup_and_descriptor_reads(self):
+        from crank_lang.ir import pass_verify
+        from crank_lang.ir.ir_verify import IRInvariantError
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        cache = MemoryEmitter.cache_slice
+        lookup = MemoryEmitter.cached_slice
+
+        def missing(emitter, binding, ty, address):
+            code = cache(emitter, binding, ty, address)
+            return b"" if binding.value == "part" else code
+
+        with patch.object(MemoryEmitter, "cache_slice", missing), pass_verify.verification("direct-wasm"), \
+                self.assertRaisesRegex(IRInvariantError, "does not load descriptor"):
+            DirectWasmBackend(self.compile(LOCAL_LOOPS)).generate()
+
+        # The first use of part reads .len. The only use of suffix is a for source.
+        for name in ("part", "suffix"):
+            first = True
+
+            def wrong(emitter, source):
+                nonlocal first
+                fields = lookup(emitter, source)
+                if fields and source.value == name and first:
+                    first = False
+                    return fields[::-1]
+                return fields
+
+            with self.subTest(name=name), patch.object(MemoryEmitter, "cached_slice", wrong), \
+                    pass_verify.verification("direct-wasm"), self.assertRaisesRegex(IRInvariantError, "another descriptor"):
+                DirectWasmBackend(self.compile(LOCAL_LOOPS)).generate()
+
     def test_returned_buffer_views_keep_backing_empty_views_and_cleanup(self):
         self.compare('''
             import "base:mem"

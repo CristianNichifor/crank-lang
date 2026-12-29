@@ -86,7 +86,8 @@ def cache(emitter, binding, address, code):
     if binding.kind == "bind":
         key = binding.attrs["binding"]
         _require(emitter, binding, not binding.attrs.get("mutable") and not binding.attrs.get("borrow_alias")
-                 and key not in emitter.address_taken and address == emitter.env[binding.value],
+                 and key not in emitter.address_taken and not emitter.owns(binding.attrs["resolved"])
+                 and address == emitter.env[binding.value],
                  "slice cache needs an immutable local descriptor")
         layout = emitter.layout(binding.attrs["resolved"])
     else:
@@ -101,7 +102,6 @@ def cache(emitter, binding, address, code):
     emitter.checked_slice_fields[binding.attrs["binding"]] = fields
 
 
-def descriptor(emitter, node, fields):
-    source = node.children[0]
+def descriptor(emitter, source, fields):
     expected = emitter.checked_slice_fields.get(source.attrs.get("binding")) if source.kind == "name" else None
-    _require(emitter, node, fields == expected, "index uses another descriptor's cached data or length")
+    _require(emitter, source, fields == expected, "slice read uses another descriptor's cached data or length")
