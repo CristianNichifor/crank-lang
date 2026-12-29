@@ -41,6 +41,9 @@ def release_details(source):
     if os.environ.get('GITHUB_ACTIONS') == 'true':
         from crank_lang.backends.c.native_build import host_target
         target = host_target()
+        if os.environ.get("REPLAY_NESTED"):
+            shutil.copyfile(source, "probe.c")
+            subprocess.run(["clang", "-O3", "-std=c11", "-ffp-contract=off", "-S", "-emit-llvm", str(source), "-o", "probe.ll"], check=True)
         exe = source.parent / ('probe-' + target.program_name)
         for options in (['-O3'], ['-O2'], ['-O3', '-fno-unroll-loops'], ['-O3', '-fno-inline'],
                         ['-O3', '-fno-strict-aliasing'], ['-O0']):
