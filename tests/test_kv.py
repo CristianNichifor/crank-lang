@@ -333,6 +333,16 @@ class StoreTests(unittest.TestCase):
         with patch.object(os_dirs, "read_at", side_effect=AssertionError("resident value read again")):
             self.assert_key_batch("interpreter", script)
 
+    def test_batch_index_grows_beyond_the_initial_scan_estimate(self):
+        initial = oracle.store({b"k%d" % i: b"x" * 46 for i in range(72)})
+        script = (b"get k1\ndelete k1\n" +
+                  b"".join(b"set k%d value\n" % i for i in range(65, 144)) +
+                  b"set k1 again\nget k1\nget k64\nget k65\nget k143\n")
+        status, output, image = oracle.effects(initial, script, "batch")
+        self.store.write_bytes(initial)
+        self.assertEqual(self.kv("interpreter", "batch", given=script), (status, output.decode(), ""))
+        self.assertEqual(self.store.read_bytes(), image)
+
     def test_batch_preserves_old_reads_across_a_split_record(self):
         # The final record crosses the 1152 KiB scan window. Its prefix must
         # slide to the front, while the first key needs a positional read.
