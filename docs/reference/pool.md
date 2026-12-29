@@ -5,6 +5,12 @@ identifies one pool, one slot and one slot generation. Removing an entry swaps
 the last dense value into its place and updates that value's slot mapping.
 Lookup and removal therefore do not depend on dense order.
 
+A handle carries a 64-bit pool identity, a 32-bit slot index and a 32-bit
+generation. A pool can address up to 2³² slots, including retired slots.
+At that limit insertion can still reuse a free slot. If none is free,
+insertion returns `pool.Error.PoolFull` and drops the offered value.
+The allocator can run out of memory before the pool reaches this limit.
+
 `pool.new(T, mut allocator)` makes an empty pool. Its storage comes from that
 allocator and grows in it, so a pool can live on the system heap, in an arena or
 in a fixed region of a freestanding program.

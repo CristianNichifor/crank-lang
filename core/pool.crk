@@ -4,7 +4,7 @@ import "base:mem"
 
 pub error Error {
     include mem.Error,
-    // The limit of the entry count.
+    // The slot table is full and every slot is occupied or retired.
     PoolFull = "pool full",
     // A handle of another pool, or of an entry that was removed.
     InvalidHandle = "invalid handle",
@@ -71,15 +71,15 @@ fn valid(comptime T: Type, pool: ref Pool(T), handle: Handle) -> bool {
 // item finds no room, and a reused slot changes only after the item is in.
 // The free list makes reuse O(1); retired slots are never reused.
 export fn insert(comptime T: Type, pool: mut Pool(T), value: T) -> Error!Handle {
-    if pool.count == 18446744073709551615 or pool.slots.len >= 4294967295 { fail Error.PoolFull }
     let item_len = pool.items.len
     let reusing = pool.free_head != 18446744073709551615
     mut index = pool.slots.len
     mut generation: u64 = 1
     if reusing {
         index = pool.free_head
-        generation = pool.slots[index].generation as u64
+        generation = pool.slots[index].generation
     } else {
+        if index > 4294967295 { fail Error.PoolFull }
         try buffer.push(mut pool.slots, Slot { dense: item_len, generation, next_free: 18446744073709551615, occupied: true, retired: false })
     }
     buffer.push(mut pool.items, Item(T) { slot: index, value: move value }) catch |_refused| {
