@@ -655,6 +655,41 @@ fn main() {}
             server.handle({"method": "textDocument/didSave", "params": document})
             self.assertEqual(server.published[str(path)][str(path)], [])
 
+    def test_generic_loan_note_stays_in_a_returning_match_arm(self):
+        source = """type Pick(comptime T: Type) { item: ref T }
+enum Action { Read, Write, Skip }
+fn inspect(op: Action) {
+    mut n: i32 = 1
+    let p = Pick(i32) { item: ref n }
+    match op {
+        Action.Read {}
+        ARM {
+            n = 2
+            print(p.item)
+            return
+        }
+        REST
+    }
+    print(p.item)
+}
+fn main() {}
+"""
+        for arm, rest in (("Action.Write", "_ {}"), ("Action.Write, Action.Skip", ""), ("_", "")):
+            with self.subTest(arm=arm), tempfile.TemporaryDirectory() as directory:
+                text = source.replace("ARM", arm).replace("REST", rest)
+                path = (Path(directory) / "main.crk").resolve()
+                path.write_text(text)
+                uri = uri_from_path(path)
+                server = Server(io.BytesIO())
+                server.initialize({"capabilities": {"textDocument": {"publishDiagnostics": {"relatedInformation": True}}}})
+                server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "text": text}}})
+                server.handle({"method": "textDocument/didSave", "params": {"textDocument": {"uri": uri}}})
+                issue, = server.published[str(path)][str(path)]
+                self.assertEqual((issue["code"], issue["range"]["start"]["line"]), ("E715", 8))
+                notes = issue["relatedInformation"]
+                self.assertEqual([n["location"]["range"]["start"]["line"] for n in notes], [3, 4, 9])
+                self.assertIn("this branch", notes[-1]["message"])
+
     def test_loan_notes_without_related_information_support(self):
         source = (ROOT / "tests/reject/view-loop-live.crk").read_text()
         with tempfile.TemporaryDirectory() as directory:

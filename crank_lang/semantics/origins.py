@@ -101,6 +101,9 @@ class Origins:
             block, region = pending.pop()
             for statement in block:
                 if statement is self.statement: return region
+                # Match arms have already become if bodies and an else for the
+                # last arm or wildcard. Visit only blocks that Origins.block enters.
+                if statement.kind not in {"if", "while", "for", "with", "unsafe"}: continue
                 for key in ("body", "else"):
                     nested = statement.attrs.get(key)
                     if nested:
