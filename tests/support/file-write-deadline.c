@@ -33,11 +33,25 @@ static ssize_t scripted_write(int fd, const void *data, size_t count) {
     }
 }
 
+static ssize_t scripted_pread(int fd, void *data, size_t count, off_t at) {
+    assert(fd == 17 && at == 23 && count == 1);
+    ++now;
+    if (++attempts == 1) {
+        errno = error_on_retry ? EIO : EINTR;
+        return -1;
+    }
+    *(uni_u8 *)data = 42;
+    return 1;
+}
+
+#define UNI_FILE_AT 1
+#define pread scripted_pread
 #define write scripted_write
 #define uni_monotonic_ns scripted_now
 #include "c_files_runtime.h"
 #undef uni_monotonic_ns
 #undef write
+#undef pread
 
 static uni_i64 token(uni_i64 limit) {
     return (limit + 2) * 2 + 1;
@@ -48,6 +62,23 @@ static void reset(void) {
 }
 
 int main(void) {
+    uni_u8 out = 0;
+    assert(uni_file_read_at_cancel(17, &out, 1, 23, token(0)) == -2);
+    assert(!attempts && ticks == 1 && out == 0);
+    reset();
+    assert(uni_file_read_at_cancel(17, &out, 1, 23, token(1)) == -2);
+    assert(attempts == 1 && ticks == 2 && out == 0);
+    reset();
+    error_on_retry = 1;
+    assert(uni_file_read_at_cancel(17, &out, 1, 23, token(1)) == -1);
+    assert(attempts == 1 && ticks == 1 && out == 0);
+    reset();
+    assert(uni_file_read_at_cancel(17, &out, 1, 23, token(2)) == 1);
+    assert(attempts == 2 && ticks == 2 && out == 42);
+    reset();
+    assert(uni_file_read_at_cancel(17, &out, 1, 23, 0) == 1);
+    assert(attempts == 2 && ticks == 0);
+    reset();
     assert(uni_file_write_cancel(17, bytes, 3, token(0)) == -2);
     assert(!attempts && ticks == 1);
 
