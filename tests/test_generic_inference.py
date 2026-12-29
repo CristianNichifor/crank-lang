@@ -226,6 +226,23 @@ fn main() {
                     self.assertIn("one result type", conflict.hint)
                     self.assertIn("T = usize", conflict.hint)
 
+    def test_prior_closure_specialization_preserves_inference_notes(self):
+        source = """fn apply(comptime T: Type, cb: ref fn(i32) -> T) -> T { return cb(1) }
+fn main() {
+    let a = apply(fn (i) { return i })
+    let b = apply(fn (n) {
+        if n == 0 { return true }
+        return n
+    })
+}
+"""
+        _, _, _, diagnostics = compile_source(source)
+        conflict, = diagnostics
+        self.assertEqual((conflict.code, conflict.token.line), ("E361", 6))
+        (note, token), = conflict.notes
+        self.assertEqual((token.line, token.text), (5, "return"))
+        self.assertIn("T was inferred as bool", note)
+
     def test_conflicting_bindings_name_the_actual_sources(self):
         pair = 'type Pair(comptime A:Type, comptime B:Type){ a:A, b:B }\n'
         for source, subject, values, origins in [
