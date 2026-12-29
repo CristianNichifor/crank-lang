@@ -209,6 +209,11 @@ pub fn taken(space: mut Allocator, client: mut Session, all: mut items.Items, ke
 pub fn stop(client: mut Session, now: time.Instant) {
     client.stopping = true
     if !wants_to_send(client) { rest_after(mut client, now) }
+    else if client.stage == Stage.Open and !request.begun(client.reader) {
+        // Drain queued answers without starting another turn from unread bytes.
+        client.stage = Stage.Last
+        client.refused = true
+    }
 }
 
 // The deadline has passed.

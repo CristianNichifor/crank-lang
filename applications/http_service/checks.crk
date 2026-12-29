@@ -258,3 +258,42 @@ test "a timed out client frees room for another while its 408 waits" {
     try session.taken(mut heap, mut slow, mut all, mut kept, count, later)
     assert_equal(budget.used(kept), others)
 }
+
+test "stopping drains the current turn without starting a queued change" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    mut client = try session.new(mut heap, now)
+    mut many = try buffer.reserve(u8, mut heap, 0)
+    for _ in 0..16 { try buffer.append(mut many, "GET /health HTTP/1.1\r\nHost: h\r\n\r\n") }
+    try buffer.append(mut many, "PUT /items/a HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\n1")
+    try session.arrived(mut heap, mut client, mut all, mut kept, many, now)
+    let pending = session.to_send(client).len
+    assert_equal(items.count(all), 0)
+    try session.taken(mut heap, mut client, mut all, mut kept, 1, now)
+    session.stop(mut client, now)
+    assert_equal(session.to_send(client).len, pending - 1)
+    try session.taken(mut heap, mut client, mut all, mut kept, pending - 1, now)
+    assert_equal(items.count(all), 0)
+    assert(!session.wants_to_send(client))
+    assert(session.lingers(client))
+    assert_equal(budget.used(kept), 0)
+}
+
+test "stopping while 100 Continue waits still lets the upload finish" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "PUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n", now)
+    session.stop(mut client, now)
+    assert_equal(session.to_send(client), "HTTP/1.1 100 Continue\r\n\r\n")
+    let count = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, mut kept, count, now)
+    assert(session.wants_to_read(client))
+    try session.arrived(mut heap, mut client, mut all, mut kept, "1DELETE /items/a HTTP/1.1\r\nHost: h\r\n\r\n", now)
+    assert_equal(items.count(all), 1)
+    assert_equal(session.to_send(client), "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"status\":\"created\"}")
+}
