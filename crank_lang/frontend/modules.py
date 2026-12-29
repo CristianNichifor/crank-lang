@@ -955,13 +955,19 @@ class ModuleLoader:
                 # Compiler-provided module: its members are intrinsics, not source.
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
-                # Refused inside a bundled module, the error belongs to the program's own import that led here.
-                own = next((at for at in reversed(self.followed_imports) if not self._file_in_bundled_folder(at[1].file)), None)
-                if own is None or not in_bundled_folder: require_platform_module(module_name, self.platform, n.token)
-                else: require_platform_module(module_name, self.platform, own[1],
-                                              [name for name, _ in self.followed_imports[self.followed_imports.index(own):]])
-                if module_name in TARGET_RESTRICTED_MODULES.values():
-                    self.target_restricted_imports.setdefault(module_name, n.token if own is None or not in_bundled_folder else own[1])
+                # Only a platform check or a restricted module needs the
+                # chain back to the program's own import in a bundled file.
+                restricted = module_name in TARGET_RESTRICTED_MODULES.values()
+                if self.platform is not None or restricted:
+                    own = None
+                    if in_bundled_folder:
+                        own = next((at for at in reversed(self.followed_imports)
+                                    if not self._file_in_bundled_folder(at[1].file)), None)
+                    site = n.token if own is None else own[1]
+                    if self.platform is not None:
+                        through = () if own is None else [name for name, _ in self.followed_imports[self.followed_imports.index(own):]]
+                        require_platform_module(module_name, self.platform, site, through)
+                    if restricted: self.target_restricted_imports.setdefault(module_name, site)
                 target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
                     if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
@@ -1286,14 +1292,18 @@ class ModuleLoader:
             size = t.size
             if t.name.endswith(".Vector"): size = None
             elif size is not None and type(size) is not int: size = ty(size, context, parameters, strict)
+            # Ty is immutable. Most scalar and slice annotations resolve
+            # to themselves, even inside a renamed function.
+            if not t.args and name == t.name and element is t.elem and size is t.size: return t
             return Ty(name, element, size, args)
         vector_aliases = {name: target for name, target in alias_imports.items()
                           if target.name == "@simd.Vector"}
-        for namespace, (_, symbols, _, _) in namespaces.items():
-            for member, symbol in symbols.items():
-                target = vector_aliases.get(f"{namespace}.{member}")
-                if target is not None:
-                    vector_aliases[symbol] = target
+        if vector_aliases:
+            for namespace, (_, symbols, _, _) in namespaces.items():
+                for member, symbol in symbols.items():
+                    target = vector_aliases.get(f"{namespace}.{member}")
+                    if target is not None:
+                        vector_aliases[symbol] = target
         if any(module_name == "base:simd" for module_name, *_ in namespaces.values()):
             from crank_lang.frontend.generic_data import _SIMD_LANES
 
