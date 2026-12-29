@@ -1,0 +1,19 @@
+// codegen: direct-wasm function=whitespace locals==0
+// codegen: direct-wasm function=whitespace body_bytes<=32
+// codegen: native function=main allocs==0
+
+export extern "C" fn whitespace(byte: u8) -> bool {
+    return byte == 32 or byte == 9 or byte == 10 or byte == 13
+}
+
+fn main() {
+    mut hits: usize = 0
+    for value in 0..256 {
+        if whitespace(value as u8) { hits += 1 }
+    }
+    assert_equal(hits, 4)
+    assert(whitespace(9))
+    assert(whitespace(10))
+    assert(whitespace(13))
+    assert(whitespace(32))
+}

@@ -48,7 +48,35 @@ class CodegenBudgetTests(unittest.TestCase):
                 rows = check_fixture(path)
                 self.assertTrue(rows, "No budget measurements")
                 for row in rows:
-                    self.assertTrue(row["passed"], row)
+                    self.assertTrue(row["passed"],
+                                    f"{path}:{row['line']}: {row['backend']} {row['specialization']} "
+                                    f"{row['metric']}{row['comparison']}{row['limit']}, got {row['actual']}")
+
+    def test_list_discovers_the_ci_inventory_without_compilation_or_execution(self):
+        output = io.StringIO()
+        with redirect_stdout(output), patch("tools.checks.codegen_budgets.compile_path") as compile_path, \
+                patch("tools.checks.codegen_budgets.allocation_counts") as run:
+            self.assertEqual(main(["--list"]), 0)
+            compile_path.assert_not_called()
+            run.assert_not_called()
+        rows = json.loads(output.getvalue())
+        expected = [(path.name, budget.line) for path in sorted(BUDGETS.glob("*.crk"))
+                    for budget in parse_budgets(path.read_text(encoding="utf-8"))]
+        self.assertEqual([(Path(r["fixture"]).name, r["line"]) for r in rows], expected)
+        self.assertTrue(all("actual" not in row and "passed" not in row for row in rows))
+
+    def test_list_identifies_bad_directive_without_printing_partial_inventory(self):
+        path = self.fixture("\n// codegen: native function=main bounds<0")
+        output, error = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            self.assertEqual(main(["--list", str(FIXTURE), str(path)]), 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn(f"{path}: line 2: malformed", error.getvalue())
+
+    def test_no_implicit_execution(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ended:
+            main([])
+        self.assertEqual(ended.exception.code, 2)
 
     def test_fixture_without_assertions_is_an_error(self):
         status, output, error = self.cli(self.fixture("fn main() {}"))

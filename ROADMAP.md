@@ -59,6 +59,14 @@ policies. Linux timed regular file reads can retry sequential and positioned
 cache misses on supported systems. The runtime cannot universally interrupt
 a syscall after dispatch.
 
+The [offline guide](docs/guides/offline-guide.md), [public API summaries](docs/guides/module-api.md)
+and [checked diagnostic edits](docs/guides/diagnostic-fixes.md) help readers
+write and correct a program without consulting the complete specification.
+[Project limits](docs/guides/project-budgets.md) apply on request. The compiler
+suite checks [generated functions](docs/guides/codegen-budgets.md) separately.
+[Input reduction](docs/guides/fuzz-inputs.md) preserves the original failing
+input for replay.
+
 ## Next work
 
 1. Measure editor opening and collection pauses on the formatter, build
@@ -120,6 +128,11 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
 2. Keep the 200 ms compiler edit and 1% cold overhead targets open.
+   In [#479](https://github.com/CristianNichifor/crank-lang/actions/runs/52626188463)
+   all 36 KV edits and reversals per architecture met 200 ms. Cold overhead
+   remained inconclusive. The [editor comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52626188322)
+   measured faster navigation but slower immediate undo. Keep measuring both
+   requests and the time to open a project.
    The [#452 compiler run](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
    measured 134.7 ms median KV edits through hosted C and 1.16% paired cold
    overhead. The [#453 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493998)

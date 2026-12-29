@@ -169,9 +169,17 @@ def allocation_counts(fixture):
             **{name + "_allocs": row["allocations"] for name, row in report["domains"].items()}}
 
 
+def fixture_budgets(fixture):
+    """Read directives without compiling or executing any fixture."""
+    try:
+        return parse_budgets(fixture.read_text(encoding="utf-8"))
+    except (BudgetError, UnicodeError) as error:
+        raise BudgetError(f"{fixture}: {error}") from error
+
+
 def check_fixture(fixture):
     fixture = Path(fixture).resolve()
-    budgets = parse_budgets(fixture.read_text(encoding="utf-8"))
+    budgets = fixture_budgets(fixture)
     results = []
     for backend in dict.fromkeys(budget.backend for budget in budgets):
         try:
@@ -180,10 +188,14 @@ def check_fixture(fixture):
             if diagnostics:
                 raise BudgetError(f"fixture failed to compile: {diagnostics[0].code} {diagnostics[0].message}")
             emitter = NativeBounds(checker) if backend == "native" else DirectWasmBackend(checker, profile=PROFILE)
-            selected = {
-                budget: resolve_function(emitter.ir.functions, fixture, budget.function)
-                for budget in budgets if budget.backend == backend
-            }
+            selected = {}
+            for budget in budgets:
+                if budget.backend != backend:
+                    continue
+                try:
+                    selected[budget] = resolve_function(emitter.ir.functions, fixture, budget.function)
+                except BudgetError as error:
+                    raise BudgetError(f"line {budget.line}: {error}") from error
             artifact, _ = emitter.generate()
             if backend == "native":
                 counts = {name: {"bounds": n} for name, n in emitter.counts.items()}
@@ -194,7 +206,7 @@ def check_fixture(fixture):
                 counts = {name: slots[index] for name, index in emitter.functions.items() if index in slots}
             for budget, name in selected.items():
                 if budget.metric not in counts.get(name, {}):
-                    raise BudgetError(f"no {budget.metric} metric for emitted function {budget.function}")
+                    raise BudgetError(f"line {budget.line}: no {budget.metric} metric for emitted function {budget.function}")
                 actual = counts[name][budget.metric]
                 passed = actual == budget.limit if budget.comparison == "==" else actual <= budget.limit
                 results.append(dict(asdict(budget), profile=PROFILE, target=target,
@@ -206,9 +218,22 @@ def check_fixture(fixture):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixtures", type=Path, nargs="+")
+    parser.add_argument("--list", action="store_true", help="List directives without compiling or running fixtures. "
+                        "Defaults to the compiler suite's codegen-budgets folder.")
+    parser.add_argument("fixtures", type=Path, nargs="*")
     args = parser.parse_args(argv)
+    if not args.fixtures and not args.list:
+        parser.error("measurement requires explicit fixture paths")
     try:
+        if args.list:
+            folder = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "codegen-budgets"
+            fixtures = args.fixtures or sorted(folder.glob("*.crk"))
+            if not fixtures:
+                raise BudgetError(f"No budget fixtures found in {folder}")
+            rows = [dict(asdict(budget), fixture=str(path))
+                    for path in fixtures for budget in fixture_budgets(path)]
+            print(json.dumps(rows, indent=2))
+            return 0
         results = [dict(result, fixture=str(fixture))
                    for fixture in args.fixtures for result in check_fixture(fixture)]
     except (OSError, BudgetError) as error:

@@ -12,6 +12,34 @@
 
 The module is checked first. A module with a fault prints the fault and exits 1.
 
+## Read the public contracts
+
+```sh
+./crank api core:pool --contracts-only
+./crank api core:pool --contracts-only --json
+```
+
+Use this view to look up a call or give an editor a compact summary.
+It lists top-level `pub` and `export` declarations in source order with
+the `///` lines immediately above each one. It preserves generic parameters
+and constraints. A default trait method keeps empty braces to mark the
+default. Function bodies, including generic bodies, and constant initializers
+are omitted.
+
+The list excludes `pub(package)` declarations, private declarations, private
+fields and separate `impl` blocks. A public signature can still name a private
+type. A record with hidden fields can look empty here even when callers
+cannot construct it. Use the regular API view to inspect those dependencies.
+
+With `--json`, the `format` is `crank.api-contracts.v1`. The object contains
+`module` and an ordered `items` array. Each item has `kind`, `name`,
+`declaration` and `docs`. The docs string joins lines with newlines, removes
+the `///` prefix and one optional space, and is empty for an undocumented item.
+
+This view has no inferred facts or hashes. Use `api --json` for the canonical
+interface. Run `--declared`, `--effects`, `--compare` and `--check` separately
+from `--contracts-only`.
+
 ## Compare two revisions
 
 Use two source trees with their imports available. Supply the candidate first.

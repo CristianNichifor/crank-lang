@@ -1,0 +1,28 @@
+// codegen: native function=skip_digits bounds==0
+// codegen: native function=after_advance bounds==1
+// codegen: native function=main allocs==0
+// codegen: direct-wasm function=skip_digits locals<=9
+// codegen: direct-wasm function=skip_digits body_bytes<=128
+
+export extern "C" fn skip_digits(source: []u8, from: usize) -> usize {
+    mut pos = from
+    while pos < source.len and source[pos] >= 48 and source[pos] <= 57 { pos += 1 }
+    return pos
+}
+
+export extern "C" fn after_advance(source: []u8, from: usize) -> u8 {
+    mut pos = from
+    if pos < source.len { pos += 1 } else { return 0 }
+    return source[pos]
+}
+
+fn main() {
+    assert_equal(skip_digits("", 0), 0)
+    assert_equal(skip_digits("a19", 1), 3)
+    assert_equal(skip_digits("42!", 0), 2)
+    assert_equal(after_advance("42", 0), '2')
+}
+
+test "the previous guard cannot cover an advanced cursor" traps index_out_of_bounds {
+    print(after_advance("4", 0))
+}

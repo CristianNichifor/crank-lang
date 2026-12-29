@@ -424,7 +424,7 @@ def check_target_imports(checker, diagnostics, target):
     return diagnostics
 
 
-def check_other_targets(args, source, checker, result, doc_sources):
+def check_other_targets(args, source, checker, result, doc_sources, budget_views):
     """Check a program again for each other target that its modules have files for.
 
     No code goes unchecked because the target of the machine does not use it."""
@@ -439,6 +439,7 @@ def check_other_targets(args, source, checker, result, doc_sources):
             found["output"].append(f"The program fails for target {target}.")
             return found
         if args.check_items: doc_sources.append((sources, target))
+        if args.budgets: budget_views.append((target, other, sources))
     result["output"].append(f"Checked for targets {' and '.join(TARGETS)}: {', '.join(checker.target_files[1])} has a file for each.")
     return result
 
@@ -683,6 +684,8 @@ def command_parser(only=None):
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails with OutOfMemory")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
         if command=="check":
+            s.add_argument("--budgets", action="store_true",
+                           help="Measure the project against [budgets] in crank.toml after a fresh check")
             s.add_argument("--check-items", action="store_true",
                            help="Validate item documentation in the checked source modules without running examples")
             s.add_argument("--cache", choices=["off", "on", "verify"], default="off",
@@ -1004,10 +1007,15 @@ def command_parser(only=None):
     s.add_argument("files", nargs="+")
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
+    s = sub.add_parser("guide", help="Print the offline Crank syntax guide", allow_abbrev=False,
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("topic", choices=["skill"], nargs="?", help="Print the guide as an agent skill")
+    s.add_argument("--install", action="store_true", help="Install the skill in the current project")
     s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="A source file, or a bundled module name such as core:fs or base:mem")
-    s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
+    s.add_argument("--json", action="store_true", help="Print the canonical interface and hashes, or the public summary with --contracts-only")
     api_view = s.add_mutually_exclusive_group()
+    api_view.add_argument("--contracts-only", action="store_true", help="Show public declarations and documentation without bodies")
     api_view.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
     api_view.add_argument("--effects", action="store_true", help="Show inferred may-effects beside function signatures")
     comparison = s.add_mutually_exclusive_group()
@@ -1068,6 +1076,14 @@ def run_command(folders, words=None, stored=None):
     named = words[0] if words and not words[0].startswith("-") else None
     p, filter_parser, fuzz_parser, project_commands = command_parser(named)
     args = p.parse_args(words)
+    if args.command == "guide":
+        if args.install and not args.topic: p.error("--install requires guide skill")
+        from crank_lang.tooling.offline_guide import run as show_guide
+        return show_guide(args)
+    if args.command == "api" and args.contracts_only and (args.check is not None or args.compare is not None):
+        p.error("--contracts-only cannot be combined with --check or --compare")
+    if args.command == "check" and args.budgets and (args.watch or args.cache != "off"):
+        p.error("--budgets requires a fresh check without --watch or --cache on/verify")
     if args.command == "explain":
         from crank_lang.tooling.diagnostic_explanations import explain
         return explain(args.code, as_json=args.json)
@@ -1097,7 +1113,11 @@ def run_command(folders, words=None, stored=None):
 
     def finish(result):
         """Print the result. The time of a check is the one of the whole command, loading and type checking included."""
-        if args.command == "check": result["milliseconds"] = round((time.perf_counter() - started) * 1000, 3)
+        if args.command == "check":
+            if args.json and result.get("issues"):
+                from crank_lang.tooling.diagnostic_fixes import attach_fix
+                attach_fix(args, result, source)
+            result["milliseconds"] = round((time.perf_counter() - started) * 1000, 3)
         if not args.json: return display(result)
         print_json(args, result)
         return 0 if result["ok"] else 1
@@ -1356,7 +1376,8 @@ def run_command(folders, words=None, stored=None):
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check,
-                       target=args.target, effects=args.effects, compare=args.compare, label=args.file_label)
+                       target=args.target, effects=args.effects, compare=args.compare, label=args.file_label,
+                       contracts_only=args.contracts_only)
         if args.command == "report":
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
@@ -1548,8 +1569,8 @@ def run_command(folders, words=None, stored=None):
             raise ValueError("--coverage requires --backend interpreter or all")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
-        # A check reads no tree after lowering, so that may consume the trees. --strict-unsafe reads them before it.
-        owned = args.command == "check" and not args.strict_unsafe
+        # Budget reports need the checked trees after lowering.
+        owned = args.command == "check" and not args.strict_unsafe and not args.budgets
         if owned:
             from crank_lang.frontend.modules import _compile_path_owned
             ast = None
@@ -1647,8 +1668,9 @@ def run_command(folders, words=None, stored=None):
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
                           coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json, owned=owned)
         doc_sources = [(sources, target)]
+        budget_views = []
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
-            result = check_other_targets(args, source, checker, result, doc_sources)
+            result = check_other_targets(args, source, checker, result, doc_sources, budget_views)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
             if not args.json: finish(result)
             raise ValueError("the check cache gave another answer than the ordinary check; please report this")
@@ -1657,6 +1679,18 @@ def run_command(folders, words=None, stored=None):
                 fault for inputs, target in doc_sources
                 for fault in project_item_doc_diagnostics(args.file, inputs, target=target, platform=platform)
             ))
+        if args.command == "check" and args.budgets and result["ok"]:
+            from crank_lang.tooling.project_budgets import apply_budgets
+            if budget_views:
+                reports = {}
+                for name, view, inputs in [(checker.target_files[0], checker, sources), *budget_views]:
+                    apply_budgets(args.file, view, inputs, result, as_json=args.json, target=name, multi_target=True)
+                    reports[name] = result["budgets"]
+                result["budgets"] = reports
+            else:
+                from crank_lang.frontend.target_files import file_target
+                apply_budgets(args.file, checker, sources, result, as_json=args.json,
+                              target=target or file_target(args.file))
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         status = finish(result)

@@ -166,7 +166,7 @@ class InputReductionTests(unittest.TestCase):
                         self.assertEqual(run.call_count, 4 + report['reduction_trials'] + 2)
                         self.assertTrue(all(call.kwargs['reuse_build'] for call in run.call_args_list[1:]))
 
-    def test_single_replay_and_unsuccessful_exits_get_no_automatic_trials(self):
+    def test_single_replay_and_empty_campaign_inputs_get_no_automatic_trials(self):
         for mutations, status in ((0, 'exit:0'), (1, 'exit:1')):
             with self.subTest(mutations=mutations), patch.object(
                     fuzz, 'execute_checked', return_value=self.results(b'\x80', status=status)) as run:

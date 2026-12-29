@@ -197,3 +197,23 @@ class StartupTests(unittest.TestCase):
         for name in ("address_taken_bindings", "stable_view_bindings"):
             with self.subTest(name=name):
                 self.assertIs(getattr(direct_wasm_memory, name), getattr(place_addresses, name))
+
+
+class ReadOnlyViewTests(unittest.TestCase):
+    def test_conflicts_fail_before_loading_a_file_or_starting_watch(self):
+        import crank
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        for command, option, conflicts in (
+            ("api", "--contracts-only", (["--compare", "old.crk"], ["--check", "saved.txt"],
+                                         ["--effects"], ["--declared"])),
+            ("check", "--budgets", (["--cache", "on"], ["--cache", "verify"], ["--watch"])),
+        ):
+            for conflict in conflicts:
+                with self.subTest(command=command, conflict=conflict), redirect_stderr(StringIO()) as errors:
+                    with self.assertRaises(SystemExit) as stopped:
+                        crank.main([command, "missing.crk", option, *conflict])
+                    self.assertEqual(stopped.exception.code, 2)
+                    self.assertIn(option, errors.getvalue())
+                    self.assertIn(conflict[0], errors.getvalue())

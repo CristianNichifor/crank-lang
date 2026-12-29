@@ -14,7 +14,7 @@ from crank_lang.frontend.frontend import Fault, Token
 
 SECTION = "permissions"
 # Every table that the compiler reads from crank.toml.
-TABLES = ("collections", "package", "workspace", "build", "target", SECTION)
+TABLES = ("collections", "package", "workspace", "build", "target", "budgets", SECTION)
 
 
 @dataclass(frozen=True)
@@ -30,12 +30,12 @@ class Permissions:
         return repr((self.config, self.limits, self.roots))
 
 
-def _place(config, lines, at):
-    """The token of a line number, or of the first line that names at as a table or, below [permissions], as a key."""
+def _place(config, lines, at, *, section=SECTION):
+    """The token of a line number, or of the first line that names at as a table or, below the section, as a key."""
     if at is None: return None
     if not isinstance(at, int):
         name = re.escape(at)
-        head = next((i for i, line in enumerate(lines) if re.match(r"\s*\[+\s*permissions\b", line)), 0)
+        head = next((i for i, line in enumerate(lines) if re.match(rf"\s*\[+\s*{section}\b", line)), 0)
         keys = [i for i in range(head, len(lines)) if re.match(rf"""\s*["']?{name}["']?\s*=""", lines[i])]
         tables = [i for i, line in enumerate(lines) if re.match(rf"""\s*\[+\s*["']?{name}\b""", line)]
         at = (keys + tables if at not in TABLES else tables + keys or [0])[:1]
@@ -112,6 +112,9 @@ def parse_permissions(entry, config, raw=None, token=None, *, roots=None):
         if name not in TABLES:
             near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)
             bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + ", ".join(f"[{t}]" for t in TABLES[:-1]) + f" and [{TABLES[-1]}].", name)
+    if "budgets" in document:
+        from crank_lang.frontend.budgets import parse_budgets
+        parse_budgets(config, lines, document)
     if "build" in document or "target" in document:
         try:
             build_tables(document)
