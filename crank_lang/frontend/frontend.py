@@ -4530,10 +4530,11 @@ class Checker(ViewTypes):
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = n.value in self.settled_bodies or not closures.must_check(self, n) and ((self._source_body_reuse is not None
-                               and self._source_body_reuse.skip_source_body_check(n, self))
-                              or (self._analysis_reuse is not None
-                                  and self._analysis_reuse.skip_body_check(n, self)))
+                    reused = n.value in self.settled_bodies
+                    if not reused and self._source_body_reuse is not None:
+                        reused = self._source_body_reuse.skip_source_body_check(n, self)
+                    if not reused and self._analysis_reuse is not None and not closures.must_check(self, n):
+                        reused = self._analysis_reuse.skip_body_check(n, self)
                     if reused and (self.source_allocating is None or n.value in self.source_allocating):
                         self.allocating.add(n.value)  # its body was not looked at here
                     # A generic with a for mut is checked as each concrete copy instead.
