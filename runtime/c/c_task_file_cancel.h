@@ -198,7 +198,8 @@ static inline int uni_task_file_input_at(uni_i32 file, uni_u8 *data, uni_u64 cap
 #ifdef UNI_TOKEN_POSITIONED_READ
 /* An active task slot has its own wake and deadline protocol. */
 #define uni_file_read_at_cancel(fd,p,n,at,cancel) \
-    (uni_task_file_active.control ? uni_task_file_input_at(fd,p,n,at) : (uni_file_read_at_cancel)(fd,p,n,at,cancel))
+    (uni_task_file_active.control ? uni_token_read_result(uni_task_file_input_at(fd,p,n,at)) \
+                                  : (uni_file_read_at_cancel)(fd,p,n,at,cancel))
 #endif
 #endif
 

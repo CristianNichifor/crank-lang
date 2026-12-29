@@ -211,6 +211,16 @@ static inline int uni_cancel_file_read(const uni_cancel_read_wake *wake, int fil
     return uni_cancel_file_read_until(wake, file, into, capacity, NULL);
 }
 
+#if defined(UNI_TOKEN_FIFO_READ) || defined(UNI_TOKEN_STDIN_READ) || defined(UNI_TOKEN_POSITIONED_READ)
+/* Only translate the result crossing the host intrinsic boundary.
+   The task join still expects the original private status in its slot. */
+static inline int uni_token_read_result(int got) {
+    if (got == UNI_CANCEL_READ_DEADLINE) return -2;
+    if (got == UNI_CANCEL_READ_CANCELLED) return -3;
+    return got;
+}
+#endif
+
 #if defined(UNI_TOKEN_FIFO_READ) || defined(UNI_TOKEN_STDIN_READ)
 /* Live token deadlines need no --file-read-deadlines option. The two
    callers keep their own ordinary read for non-FIFOs and untimed input. */
@@ -229,10 +239,7 @@ static inline int uni_token_fifo_read(uni_i32 file, uni_u8 *data, uni_u64 capaci
     if (!S_ISFIFO(status.st_mode)) return UNI_TOKEN_ORDINARY_READ;
     int got = uni_cancel_file_read_until(NULL, file, data,
         capacity > 0x40000000u ? 0x40000000u : (uint32_t)capacity, &deadline);
-    /* The private adapter and host_file_read_cancel use different status codes. */
-    if (got == UNI_CANCEL_READ_DEADLINE) return -2;
-    if (got == UNI_CANCEL_READ_CANCELLED) return -3;
-    return got;
+    return uni_token_read_result(got);
 }
 #endif
 #ifdef UNI_TOKEN_FIFO_READ

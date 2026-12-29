@@ -433,11 +433,13 @@ static inline int uni_file_read_at_cancel(uni_i32 file, uni_u8 *data, uni_u64 ca
                                           uni_u64 at, uni_i64 cancel) {
     if (cancel < 5 || !(cancel & 1)) return uni_file_read_at(file, data, capacity, at);
     if (at >> 63) return -1;
+    off_t offset = (off_t)at;
+    if ((uni_u64)offset != at) return -1;
     uni_i64 limit = cancel / 2 - 2;
     if (capacity > 0x40000000ULL) capacity = 0x40000000ULL;
     for (;;) {
         if (uni_monotonic_ns() >= limit) return -2;
-        long got = (long)pread(file, data, (size_t)capacity, (off_t)at);
+        long got = (long)pread(file, data, (size_t)capacity, offset);
         if (got < 0 && errno == EINTR) continue;
         if (got > 0 && (uni_u64)got > capacity) uni_trap();
         return got < 0 ? -1 : (int)got;
