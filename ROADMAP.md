@@ -13,10 +13,10 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #458](docs/status/production-readiness.md#evidence-through-458).
+  and [results through #477](docs/status/production-readiness.md#evidence-through-477).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
+Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
 
 | Area | Change |
 | --- | --- |
@@ -38,7 +38,40 @@ between attempts. A blocked regular file operation can still outlast its deadlin
 [Restoring missing Git and registry caches](docs/guides/local-dependencies.md#restore-a-checkout-with-several-missing-caches)
 now works one cache at a time without rewriting the lock (#451).
 
+### Recent implementation work
+
+Through [#477](https://github.com/CristianNichifor/crank-lang/pull/477)
+(`ba2a92909`), the compiler added generic loan diagnostics, benchmark
+scaling checks, smaller fuzz reproductions for output mismatches and
+Direct Wasm improvements for loops, records and byte comparisons. The
+[HTTP service](applications/http_service/README.md) sustained 10,000
+occupied slots with progress checks for every persistent reader. The
+[platform record](docs/status/production-readiness.md#evidence-through-477)
+separates that workload from the million-connection idle echo trial.
+
+[Incremental watch](docs/guides/compiler-guide.md#build-on-every-save)
+now covers hosted Linux executables and shared libraries with supported
+explicit and pinned C providers. Private scalar C imports can reside in
+dependencies. Keep whole-program fallback for unsupported C interfaces
+and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
+records the comparison clients still needed to measure distinct cache
+policies. Linux timed regular file reads can retry sequential and positioned
+cache misses on supported systems. The runtime cannot universally interrupt
+a syscall after dispatch.
+
 ## Next work
+
+1. Measure editor opening and collection pauses on the formatter, build
+   tool and KV. Track both first navigation and retained memory after close.
+2. Reduce cold checking and repeated C generation, then separate native
+   tool and link costs from compiler work. Profile Direct Wasm rewrites
+   independently. See the [measurements and proposed acceptance checks](docs/reports/python-compiler-priorities.md).
+3. Extend C interoperability when a real project exercises a fallback.
+   Require fresh diagnostics, IR, client and publication comparisons.
+   Preserve deadline behavior under interruption, partial reads and EOF.
+4. Collect [independent readability observations](docs/guides/readability.md)
+   with consent. Verified blank archives establish preparation only.
+
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
