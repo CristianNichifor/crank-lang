@@ -1706,12 +1706,20 @@ class FunctionEmitter:
                 layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
                 code, (source, at) = self.eager_slots([args[0], args[2]])
                 length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
-                # A length never reaches 2**63, so len - width wraps only below width.
-                code += length + const(width, "i64") + OP["i64.lt_u"]
-                code += local_get(at) + length + const(width, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
+                offset = args[2].value if args[2].kind == "literal" else None
+                if type(offset) is int and 0 <= offset < 1 << 32:
+                    # The end fits in i64 even at the largest wasm32 offset.
+                    # After the guard the word is inside the slice, so the
+                    # load can use its unaligned immediate offset directly.
+                    code += length + const(offset + width, "i64") + OP["i64.lt_u"]
+                    access = memory_op(row.wasm_load, offset=offset)
+                else:
+                    # A length never reaches 2**63, so len - width wraps only below width.
+                    code += length + const(width, "i64") + OP["i64.lt_u"]
+                    code += local_get(at) + length + const(width, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
+                    access = local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
                 code += OP["if"] + BLOCK_VOID + self.backend.trap(n, "R004", f"{width}-byte word is outside its bytes") + OP["end"]
-                code += local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
-                return code + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
+                return code + local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + access
             if name == "bytes_find": return self.find_byte(args)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
