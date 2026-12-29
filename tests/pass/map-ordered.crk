@@ -25,6 +25,20 @@ fn add(m: mut map.Map(Buffer(u8)), names: []u8) -> map.Error!void {
     }
 }
 
+fn first_pair(m: ref map.Map(Buffer(u8))) -> map.Error!map.Pair(Buffer(u8)) {
+    let rows = map.pairs(m)
+    for row in rows { return row }
+    fail map.Error.KeyNotFound
+}
+
+fn key_for(m: ref map.Map(Buffer(u8)), value: u8) -> map.Error![]u8 {
+    let rows = map.pairs(m)
+    for row in rows {
+        if row.value[0] == value { return row.key }
+    }
+    fail map.Error.KeyNotFound
+}
+
 fn ordered() -> map.Error!void {
     mut heap = system_allocator()
     mut m = try map.new(Buffer(u8), mut heap, 4)
@@ -33,6 +47,12 @@ fn ordered() -> map.Error!void {
     let k = try map.take_ordered(mut m, "K")
     assert_equal(live_allocations(), before)
     try verify(m, "BSU")
+    // Both results outlive their iterators and stop borrowing before removal.
+    let first = try first_pair(m)
+    let key = try key_for(m, 'S')
+    assert_equal(first.key, "B")
+    assert_equal(key, "S")
+    assert_equal(first.value[0], 'B')
     let b = try map.take_ordered(mut m, "B")
     try verify(m, "SU")
     try add(mut m, "KBXYZ")
