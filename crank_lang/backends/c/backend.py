@@ -468,6 +468,13 @@ class _Survey:
         self.add(ir.functions)
         return without_unused_random(ir) if any(self.functions[name][4] for name in ir.functions) else ir
 
+    def arena_candidates(self, functions):
+        """Owned functions whose region or authority use still needs checking."""
+        for name, function in functions.items():
+            row = self.functions.get(name)
+            # Later passes can replace functions or introduce new ones.
+            if row is None or row[0] is not function or row[1]: yield function
+
     def with_tables(self, functions):
         """The functions that may read a static table, in their order."""
         for function in functions:
@@ -647,7 +654,8 @@ class CBackend(NativeBoundsFacts):
             # authority/fixed-region call the narrower walks would recognize.
             self.authority_enabled = self.region_enabled = False
         else:
-            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir, self._contents)
+            candidates = self._survey.arena_candidates(self.ir.functions) if _producer_owned else None
+            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir, self._contents, functions=candidates)
         self.region_only = profile == "freestanding" and self.region_enabled
         self.external_functions = {fn.value for fn in self.ir.tests}
         # Internal functions a caller-supplied native entry references; they
