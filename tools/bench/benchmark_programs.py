@@ -1177,6 +1177,38 @@ def paired(base, candidate, seed):
             'candidate_faster_rounds': sum(ratio < 1 for ratio in ratios)}
 
 
+def linear_hash_mix(dest, tools):
+    """Diagnose scaling of the validated hash-mix engines without changing suite timings."""
+    # Use equal-width decimal inputs and enough rounds to limit startup's share.
+    # Computing the independent four-value oracles stays outside every sample.
+    counts = {'N': 5_000_000, '10N': 50_000_000}
+    cases = {label: Case(label, f'{count:09d}\n'.encode(), hash_mix_output(count), stderr=b'')
+             for label, count in counts.items()}
+    low, high = 8.5, 11.5
+    results = {}
+    for key in (*native_runners(tools), *WASM):
+        metric = 'guest_ms' if key in WASM else 'process_ms'
+        seed = f'{SEED}/hash-mix/linear/{key}'
+        samples = {label: [] for label in cases}
+        for case in cases.values():
+            execute(dest, key, case, tools)
+        orders = list(round_orders(cases, 10, seed))
+        for order in orders:
+            for label in order:
+                value = execute(dest, key, cases[label], tools)[1][metric]
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError(f'{key}/{label}: invalid {metric} {value}')
+                samples[label].append(value)
+        paired_times = paired(samples['N'], samples['10N'], seed)
+        ratio = paired_times['median_ratio']
+        results[key] = {'metric': metric, 'seed': seed, 'orders': orders, 'samples_ms': samples,
+                        'ratios': paired_times['ratios'], 'median_ratio': ratio,
+                        'interval95': paired_times['interval95'], 'in_range': low <= ratio <= high}
+    return {'schema': 'crank.linear-workload.v1', 'workload': 'hash-mix', 'iterations': counts,
+            'inputs': {label: case.metadata() for label, case in cases.items()},
+            'median_ratio_range': [low, high], 'engines': results}
+
+
 def paired_timings(workload, timings):
     """Keep process and guest comparisons separate and resample whole rounds."""
     result = {}
@@ -1330,6 +1362,8 @@ def select_workloads(requested, go):
 
 
 def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
+    if phase == 'linear' and (not workloads or 'hash-mix' not in workloads):
+        raise ValueError('linear requires a validated selection containing hash-mix')
     tools = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
     for key, path in (('blood', blood), ('goose', goose)):
         if path is not None:
@@ -1436,6 +1470,16 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
         current = artifact_inventory(dest / workload, entry['commands'])
         if current != entry['artifacts']:
             raise ValueError(f'{workload} artifact changed; rerun validate')
+    if phase == 'linear':
+        diagnostic = linear_hash_mix(dest / 'hash-mix', tools)
+        diagnostic['system'] = system
+        diagnostic['artifacts'] = report['workloads']['hash-mix']['artifacts']
+        write_json(dest / 'linear.json', diagnostic)
+        for key, cell in diagnostic['engines'].items():
+            verdict = 'in range' if cell['in_range'] else 'outside range'
+            print(f"{key} {cell['metric']} T(10N)/T(N) {cell['median_ratio']:.3f} ({verdict})")
+        print(dest / 'linear.json', flush=True)
+        return
     report['measurement_system'] = system
     report['utc_start'] = datetime.now(timezone.utc).isoformat()
     report['samples'] = samples
@@ -1466,7 +1510,8 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=['validate', 'measure'])
+    parser.add_argument('phase', choices=['validate', 'measure', 'linear'],
+                        help='linear diagnoses hash-mix scaling after validation using ten fixed pairs')
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/program-benchmarks')
     parser.add_argument('--samples', type=int, choices=range(5, 8), default=5,
                         help='rounds of the Wasm runs and of the builds; NATIVE_ROUNDS holds the native ones')

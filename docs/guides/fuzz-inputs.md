@@ -87,11 +87,21 @@ PY
 
 ## Reduce a divergent input
 
-Add `--minimize` to a single replay or a mutation campaign to shrink the
-first input on which the backends disagree. The tool reruns the original
+A campaign with a positive `--mutations` count automatically shrinks the
+first disagreement if all backends exit successfully and stdout differs.
+This includes the baseline. Add `--no-minimize` to skip the extra runs.
+The replay command preserves that choice. Single inputs and saved cases
+only run reduction when you request it.
+
+Use `--minimize` to reduce a single replay or to include other divergences
+and interpreter step limits in a campaign. The tool reruns the original
 case, tries up to 32 byte-range deletions and verifies any shorter result.
 Use `--trials N` with `--minimize` to choose a limit between 1 and 32.
 Generated programs use the same limit for line or block deletions.
+If no half-sized deletion of the original binary input works, the reducer
+also tries deleting the middle while keeping 1, 2, 4 or 8 bytes at each
+end. These attempts count toward the same limit. This helps isolate an
+output difference that needs both a header and a terminator.
 The original and final verification runs are separate from that limit.
 It reuses the same build. Each accepted deletion preserves the groups of
 agreeing backends and every backend's exit code or trap status. Output bytes

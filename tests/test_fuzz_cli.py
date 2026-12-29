@@ -26,7 +26,8 @@ class FuzzCliTests(unittest.TestCase):
         help_result = self.invoke('--help')
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for option in ('--seed', '--count', '--profile', '--release', '--json', '--replay',
-                       '--input', '--case', '--mutations', '--mutation-seed', '--reduced', '--steps', '--trials'):
+                       '--input', '--case', '--mutations', '--mutation-seed', '--reduced', '--steps', '--trials',
+                       '--minimize', '--no-minimize'):
             self.assertIn(option, help_result.stdout)
         for args in [('--count', '0'), ('--count', '101'), ('--seed', '-1'),
                      ('--seed', str(1 << 64)), ('--seed', str((1 << 64) - 1), '--count', '2'),
@@ -41,6 +42,8 @@ class FuzzCliTests(unittest.TestCase):
         for args in [('--input', 'seed.bin'), ('--steps', '0'), ('--steps', '-1'),
                      ('--trials', '2'), ('--minimize', '--trials', '0'), ('--minimize', '--trials', '33'),
                      ('--replay', 'app.crk', '--trials', '2'), ('--reduced',), ('--mutation-seed', '0'),
+                     ('--no-minimize',), ('--replay', 'app.crk', '--mutations', '0', '--no-minimize'),
+                     ('--replay', 'app.crk', '--mutations', '1', '--minimize', '--no-minimize'),
                      ('--replay', 'app.crk', '--seed', '0'), ('--replay', 'app.crk', '--count', '1'),
                      ('--replay', 'app.crk', '--profile', 'mixed'),
                      ('--replay', 'app.crk', '--input', 'seed.bin', '--case', 'report.json')]:
