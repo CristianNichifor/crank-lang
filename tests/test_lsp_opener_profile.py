@@ -22,6 +22,23 @@ class OpenerTests(unittest.TestCase):
         self.documents = [opener.open_document(path.as_uri(), path.read_text())
                           for path in (self.main, self.worker)]
 
+    def test_each_profile_entry_reaches_the_production_opening_policy(self):
+        # Stop at the store decision, before checking any application.
+        class Decision(Exception):
+            pass
+
+        for project in opener.PROJECTS:
+            root = opener.ROOT / "applications" / project
+            main = root / "main.crk"
+            document = opener.open_document(opener.uri_from_path(main), main.read_text())
+            for arm in ("baseline", "open_store"):
+                with self.subTest(project=project, arm=arm):
+                    server = opener.opening_server(arm, root)
+                    server.handle({"method": "initialize", "params": {"rootUri": root.as_uri()}})
+                    with patch.object(server.stores, "check", side_effect=Decision) as check, self.assertRaises(Decision):
+                        server.handle({"method": "textDocument/didOpen", "params": document})
+                    self.assertEqual(check.call_args.args[2], arm == "open_store")
+
     def test_control_only_disables_the_initial_store(self):
         control, candidate = SimpleNamespace(initial_store=True), SimpleNamespace(initial_store=True)
         with patch.object(opener, "NavigationServer", side_effect=[control, candidate]):

@@ -80,3 +80,47 @@ class InitialStoreTests(unittest.TestCase):
         self.server.superseded = None
         self.open(self.control, self.main)
         self.assertEqual(self.query(self.server, "definition"), self.query(self.control, "definition"))
+
+    def test_initial_store_keeps_closed_importer_references_current_through_repair(self):
+        # The editor evidence workflow opens an entry and a dependency, and
+        # also expects references from a third file that was never opened.
+        checks = self.main.with_name("checks.crk")
+        checks.write_text('import "project:worker"\nfn check_value() -> i32 { return worker.value() }\n')
+        server, ordinary = Server(io.BytesIO()), Server(io.BytesIO(), stores=0)
+        for instance in (server, ordinary):
+            instance.handle({"method": "initialize", "params": {"rootUri": self.main.parent.as_uri()}})
+            self.open(instance, self.main)
+            self.open(instance, self.worker)
+        self.assertIn(str(self.main), server.stores.held)
+
+        def navigate(missing=False):
+            for method in ("definition", "references"):
+                result = self.query(server, method)
+                self.assertEqual(result, self.query(ordinary, method))
+                if missing:
+                    self.assertFalse(result)
+                else:
+                    expected = [self.worker] if method == "definition" else [self.main, self.worker, checks]
+                    self.assertEqual({site["uri"] for site in result}, {path.as_uri() for path in expected})
+
+        def change(text):
+            for instance in (server, ordinary):
+                instance.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": text}]}})
+            self.assertEqual(server.published, ordinary.published)
+
+        navigate()
+        importer = server.reference_stores.held[str(checks)][0]
+        moved = "// moved\n" + self.worker.read_text()
+        change(moved)
+        navigate()
+        navigate()
+        self.assertIs(server.reference_stores.held[str(checks)][0], importer)
+        self.assertEqual(importer.rechecked, [])
+        self.assertNotIn(str(checks), server.scanned)
+        change('import "project:missing"\n' + moved)
+        navigate(missing=True)
+        change(moved)
+        navigate()
+        server.handle({"method": "textDocument/didClose", "params": {"textDocument": {"uri": self.worker.as_uri()}}})
+        self.assertFalse(server.reference_stores.held)
