@@ -34,3 +34,11 @@ Use a source-relative folder with `/` between names, including on Windows.
 Matching is literal and case-sensitive. Empty names, a trailing slash,
 `.` and `..` are invalid. An unknown folder succeeds with no output.
 Listing reads only the stored snapshot, so the source tree can be offline.
+
+## Rebuilding the table with SQLite
+
+All three commands check the index header and the `pages` schema in the
+same transaction as the rows they read or change. The three non-null BLOB
+columns can appear in any order. Keep `path` as the sole primary key and
+`source` and `metadata` as ordinary columns. An incompatible schema causes
+exit status 2 even if the index version still matches.
