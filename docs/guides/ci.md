@@ -785,11 +785,16 @@ implementations of its workloads serially on one runner.
 
 | Group | Workload names for `--workloads` |
 | --- | --- |
-| `kv` | `kv` `expressions` |
+| `kv` | `kv` |
 | `config` | `json` `config-check` `nbody` |
 | `trees` | `packets` `binary-trees` `sort` |
-| `logs` | `word-count` `group-by` `log-summary` |
-| `ports` | `hash-mix` `split-once` |
+| `logs` | `word-count` `expressions` `log-summary` |
+| `ports` | `hash-mix` `split-once` `group-by` |
+
+KV runs alone because its repeated file operations can dominate a runner.
+The other groups balance validation, launches and full builds. To review
+the split, compare the stage durations in the job logs. They include
+warmups and setup outside the timed samples.
 
 #### Hosts and pins
 

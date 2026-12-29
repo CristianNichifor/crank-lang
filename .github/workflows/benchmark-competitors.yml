@@ -69,15 +69,15 @@ jobs:
       matrix:
         include:
           - group: kv
-            workloads: kv expressions
+            workloads: kv
           - group: config
             workloads: json config-check nbody
           - group: trees
             workloads: packets binary-trees sort
           - group: logs
-            workloads: word-count group-by log-summary
+            workloads: word-count expressions log-summary
           - group: ports
-            workloads: hash-mix split-once
+            workloads: hash-mix split-once group-by
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
