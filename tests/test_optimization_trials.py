@@ -46,7 +46,8 @@ class TrialTests(unittest.TestCase):
             store.write_bytes(case.final_files[0][1] if wrong != 'store' else b'wrong')
             return SimpleNamespace(returncode=1 if wrong == 'status' else case.status,
                                    stdout=b'wrong' if wrong == 'stdout' else case.stdout, stderr=b'',
-                                   usage=dict.fromkeys(resources.FIELDS, 0), peak_rss_kib=len(calls))
+                                   usage={**dict.fromkeys(resources.FIELDS, 0), 'minor_page_faults': 10 * len(calls),
+                                          'major_page_faults': len(calls) % 2}, peak_rss_kib=len(calls))
 
         with patch.object(trials, 'sys', SimpleNamespace(platform='linux')), \
                 patch.object(resources.benchmark_rss, 'run_with_peak_rss', side_effect=run):
@@ -58,7 +59,10 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(calls[:2], calls[2:4][::-1])
             self.assertEqual(calls[:2], calls[4:])
             for arm in trials.ARMS:
-                self.assertEqual(result['samples_kib'][arm], [i for i, key in enumerate(calls, 1) if key == arm])
+                indices = [i for i, key in enumerate(calls, 1) if key == arm]
+                self.assertEqual(result['samples_kib'][arm], indices)
+                self.assertEqual(result['minor_page_faults'][arm], [10 * i for i in indices])
+                self.assertEqual(result['major_page_faults'][arm], [i % 2 for i in indices])
             for wrong, message in [('stdout', 'stdout differs'), ('status', 'expected status'),
                                    ('store', 'expected final files')]:
                 with self.assertRaisesRegex(ValueError, message):
@@ -68,7 +72,8 @@ class TrialTests(unittest.TestCase):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
         case = programs.kv_case('large', {}, b'')
         with patch('tools.bench.competitor_counts.resource_sample',
-                   side_effect=[{'peak_rss_kib': 1024}, FileNotFoundError('missing collector')]) as run:
+                   side_effect=[{'peak_rss_kib': 1024, 'minor_page_faults': 3, 'major_page_faults': 0},
+                                FileNotFoundError('missing collector')]) as run:
             with patch.object(trials, 'sys', SimpleNamespace(platform='darwin')):
                 self.assertIn('Linux wait4', trials.kv_peak_rss(dirs, case)['unavailable'])
                 run.assert_not_called()
@@ -110,10 +115,15 @@ class TrialTests(unittest.TestCase):
         compact = list(trials.compact_cases(4))
         windows = list(trials.kv_window_cases(4096, 2))
         batch = {key: programs.kv_case(key, {}, b'') for key in (*trials.EDGES['kv'], 'large')}
-        memory = [{'samples_kib': {'base': [2048, 1024, 1024], 'candidate': [0, 1152, 1152]}},
+        memory = [{'samples_kib': {'base': [512, 512, 768], 'candidate': [384, 640, 384]}},
+                  {'samples_kib': {'base': [2048, 1024, 1024], 'candidate': [0, 1152, 1152]}},
                   {'unavailable': 'missing collector'},
                   {'samples_kib': {'base': [4096, 3072, 3072], 'candidate': [4096, 4224, 4224]}},
                   {'samples_kib': {'base': [3072, 3072, 3328], 'candidate': [3072, 2048, 3072]}}]
+        for sample in memory:
+            if 'samples_kib' in sample:
+                sample['minor_page_faults'] = {'base': [12, 9, 10], 'candidate': [17, 15, 11]}
+                sample['major_page_faults'] = {'base': [0, 0, 3], 'candidate': [1, 0, 2]}
         calls = {arm: {'pread64': n} for arm, n in zip(trials.ARMS, (7, 4))}
         with tempfile.TemporaryDirectory() as work, patch.object(trials.shutil, 'which', side_effect=str), \
                 patch.object(trials, 'revision', return_value='before'), \
@@ -131,10 +141,13 @@ class TrialTests(unittest.TestCase):
             record = json.loads((output / 'paired.json').read_text())['workloads']['kv']
             self.assertEqual([call.args[1] for call in trace.call_args_list], [batch['medium'], *compact])
             self.assertEqual(record['compact_io_calls'], {case.name: calls for case in compact})
-            self.assertEqual([call.args[1] for call in rss.call_args_list], [batch['medium'], batch['large'], *windows])
-            self.assertEqual(record['peak_rss'], dict(zip(('medium', 'large', *trials.KV_WINDOW_CASES), memory)))
+            self.assertEqual([call.args[1] for call in rss.call_args_list],
+                             [batch['small'], batch['medium'], batch['large'], *windows])
+            self.assertEqual(record['peak_rss'], dict(zip((*programs.SIZES, *trials.KV_WINDOW_CASES), memory)))
             summary = (output / 'summary.md').read_text()
             self.assertIn('pread64 4', summary)
+            self.assertIn('| small | 512 | 384 | -128 | 10 | 15 | 0 | 1 |', summary)
+            self.assertEqual(summary.count('| 10 | 15 | 0 | 1 |'), 4)
             self.assertIn('| medium | 1,024 | 1,152 | +128 |', summary)
             self.assertIn('| large | unavailable | — | — |', summary)
             self.assertIn('large — missing collector', summary)

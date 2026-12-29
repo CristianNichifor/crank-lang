@@ -25,6 +25,7 @@ DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
 KV_WINDOW = 1152 * 1024  # applications/kv/store.crk
 KV_HEADER = 16  # applications/kv/log/record.crk
 KV_WINDOW_CASES = ('window-retained', 'window-slid')
+KV_FAULTS = ('minor_page_faults', 'major_page_faults')
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk',
             'applications/kv/log/record.crk', 'applications/kv/log/checksum.crk')
 SCAN_PATHS = ('runtime/c/c_runtime.h', 'core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
@@ -436,15 +437,18 @@ def summary(report):
     kv = report['workloads'].get('kv', {})
     if kv.get('peak_rss'):
         lines.extend(['', '### Native KV batch peak RSS', '',
-                      'Median whole-process peak from three alternating pairs after timing. '
+                      'Median peak RSS and page faults from the same three alternating pairs after timing. '
                       'Linux wait4 includes startup and exit. The change is candidate minus base.', '',
-                      '| Input | Base KiB | Candidate KiB | Change KiB |', '|---|---:|---:|---:|'])
+                      '| Input | Base KiB | Candidate KiB | Change KiB | Base minor | Candidate minor | '
+                      'Base major | Candidate major |', '|---|---:|---:|---:|---:|---:|---:|---:|'])
         for size, data in kv['peak_rss'].items():
             if 'unavailable' in data:
-                lines.append(f"| {size} | unavailable | — | — |")
+                lines.append(f"| {size} | unavailable | — | — | — | — | — | — |")
                 continue
             before, after = (statistics.median(data['samples_kib'][arm]) for arm in ARMS)
-            lines.append(f'| {size} | {before:,} | {after:,} | {after - before:+,} |')
+            faults = ' | '.join(f'{statistics.median(data[key][arm]):,}' if key in data else '—'
+                                for key in KV_FAULTS for arm in ARMS)
+            lines.append(f'| {size} | {before:,} | {after:,} | {after - before:+,} | {faults} |')
         for size, data in kv['peak_rss'].items():
             if 'unavailable' in data:
                 lines.extend(['', f"- {size} — {data['unavailable']}"])
@@ -537,6 +541,7 @@ def kv_peak_rss(dirs, case):
     if not sys.platform.startswith('linux'):
         return {'unavailable': 'peak RSS requires Linux wait4'}
     samples = {arm: [] for arm in ARMS}
+    faults = {key: {arm: [] for arm in ARMS} for key in KV_FAULTS}
     orders = list(programs.round_orders(ARMS, 3, f'{programs.SEED}/kv/{case.name}/rss'))
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -548,7 +553,9 @@ def kv_peak_rss(dirs, case):
                 if reason:
                     return {'unavailable': f'{arm} — {reason}'}
                 samples[arm].append(results[0]['peak_rss_kib'])
-    return {'method': competitor_resources.METHOD, 'orders': orders, 'samples_kib': samples}
+                for key in KV_FAULTS:
+                    faults[key][arm].append(results[0][key])
+    return {'method': competitor_resources.METHOD, 'orders': orders, 'samples_kib': samples, **faults}
 
 
 def kv_io_pair(dirs, case):
@@ -638,7 +645,7 @@ def run(base, scope, output):
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
                         record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}
                 if name == 'kv' and 'unified-release' in keys:
-                    rss = record['peak_rss'] = {size: kv_peak_rss(dirs, cases[size]) for size in ('medium', 'large')}
+                    rss = record['peak_rss'] = {size: kv_peak_rss(dirs, cases[size]) for size in programs.SIZES}
                     for case in kv_window_cases():
                         record['inputs'][case.name] = {**case.metadata(), 'store_bytes': len(case.files[0][1])}
                         rss[case.name] = kv_peak_rss(dirs, case)
