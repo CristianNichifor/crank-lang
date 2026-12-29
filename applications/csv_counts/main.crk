@@ -156,6 +156,15 @@ fn header_field(width: mut Width, field: []u8, last: bool) -> Failure!void {
     }
 }
 
+// Remember the first unconfirmed byte on every source failure, including
+// invalid counts. Source and sink errors can share the same name.
+fn refill(comptime S: Type, input: mut S, block: mut []u8, width: mut Width, prior: u64) -> Failure!usize where S: io_source.Source {
+    return io_source.read_once(mut input, mut block) catch |why| {
+        width.error_byte = int.saturating_add(prior, 1)
+        fail why
+    }
+}
+
 // Return bytes read beyond the first record without copying or seeking.
 // The selector consumes this suffix before requesting another block.
 type Tail { start: usize, end: usize }
@@ -164,7 +173,7 @@ fn read_header(comptime S: Type, input: mut S, width: mut Width, block: mut []u8
     mut reader = try csv.delimited(width.delimiter)
     mut prior: u64 = 0
     while true {
-        let n = try io_source.read_once(mut input, mut block)
+        let n = try refill(mut input, mut block, mut width, prior)
         if n == 0 { break }
         for i in 0..n {
             let event = csv.feed(mut reader, block[i], mut field) catch |why| {
@@ -214,7 +223,7 @@ fn read_column(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: 
             }
         }
         prior = int.saturating_add(prior, (tail.end - start) as u64)
-        let n = try io_source.read_once(mut input, mut block[0..])
+        let n = try refill(mut input, mut block[0..], mut width, prior)
         if n == 0 { break }
         tail = Tail { start: 0, end: n }
     }
@@ -256,7 +265,7 @@ fn read_counts(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: 
     mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
     mut prior: u64 = 0
     while true {
-        let n = try io_source.read_once(mut input, mut block[0..])
+        let n = try refill(mut input, mut block[0..], mut width, prior)
         if n == 0 { break }
         mut start: usize = 0
         for i in 0..n {
@@ -382,10 +391,6 @@ fn explain(comptime T: Type, output: mut T, why: Failure, width: Width) -> Failu
         try format.text(mut out, ": ")
     }
     match why {
-        Failure.InputFailed, Failure.NoInputRight, Failure.ReadFailed, Failure.NoReadRight, Failure.InvalidReadCount {
-            try format.write(mut out, "record {}: ", width.record)
-            try format.text(mut out, error_message(why))
-        }
         Failure.WrongWidth {
             mut shared = width.expected
             if width.fields < shared { shared = width.fields }
@@ -418,7 +423,10 @@ fn explain(comptime T: Type, output: mut T, why: Failure, width: Width) -> Failu
             try format.text(mut out, ": ")
             try format.text(mut out, error_message(why))
         }
-        _ { try format.text(mut out, error_message(why)) }
+        _ {
+            if width.error_byte != 0 { try format.write(mut out, "record {} byte {}: ", width.record, width.error_byte) }
+            try format.text(mut out, error_message(why))
+        }
     }
     try format.byte(mut out, '\n')
     let size = out.used
@@ -605,11 +613,28 @@ test "top retains a late winner and the smallest key at an unsigned boundary" {
     assert_equal(first.key.data[0..first.key.size], view("last"))
 }
 
-type BrokenInput { at: usize }
+fn expect_read_failure(comptime S: Type, input: mut S, args: []u8, expected: Failure, message: []u8) -> Failure!void where S: io_source.Source {
+    mut width = try options(args)
+    mut values = [32]u8 { repeat 0 }
+    mut messages = [80]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    run(mut input, mut output, mut width) catch |why| {
+        assert_equal(why, expected)
+        try explain(mut errors, why, width)
+        assert_equal(output.used, 0)
+        assert_equal(errors.out[0..errors.used], message)
+        return
+    }
+    assert(false)
+}
+
+type BrokenInput { at: usize, stop: usize }
 
 impl io_source.Source for BrokenInput {
     fn read(self: mut BrokenInput, into: mut []u8) -> io_source.Error!usize {
         let data = view("id,key\r\n1,\"a\nb\"\r\n2,unfinished")
+        if self.at == self.stop { fail io_source.Error.PermissionDenied }
         if self.at == data.len { fail io_source.Error.InputFailed }
         into[0] = data[self.at]
         self.at += 1
@@ -618,20 +643,15 @@ impl io_source.Source for BrokenInput {
 }
 
 test "failed CSV input reports the logical record without treating a partial field as EOF" {
-    mut width = try options("--header\x00key\x00")
-    mut input = BrokenInput { at: 0 }
-    mut values = [32]u8 { repeat 0 }
-    mut messages = [64]u8 { repeat 0 }
-    mut output = io_sink.Memory { out: values[0..], used: 0 }
-    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
-    run(mut input, mut output, mut width) catch |why| {
-        assert_equal(why, Failure.InputFailed)
-        try explain(mut errors, why, width)
-        assert_equal(output.used, 0)
-        assert_equal(errors.out[0..errors.used], view("record 3: input read failed\n"))
-        return
-    }
-    assert(false)
+    mut input = BrokenInput { at: 0, stop: 17 }
+    try expect_read_failure(mut input, "--header\x00key\x00", Failure.PermissionDenied, "record 3 byte 1: permission denied\n")
+    input = BrokenInput { at: 0, stop: 100 }
+    try expect_read_failure(mut input, "--header\x00key\x00", Failure.InputFailed, "record 3 byte 13: input read failed\n")
+}
+
+test "failed CSV header refill after CR preserves the source error and next byte" {
+    mut input = BrokenInput { at: 0, stop: 7 }
+    try expect_read_failure(mut input, "--header\x00key\x00", Failure.PermissionDenied, "record 1 byte 8: permission denied\n")
 }
 
 type BrokenOutput { data: [7]u8, used: usize, calls: usize }
@@ -664,29 +684,28 @@ test "failed CSV output stops inside the second ranked row after short writes" {
     assert(false)
 }
 
-type OversizedRead { calls: usize }
+type OversizedRead { calls: usize, partial: bool }
 
 impl io_source.Source for OversizedRead {
     fn read(self: mut OversizedRead, into: mut []u8) -> io_source.Error!usize {
         self.calls += 1
+        if self.partial and self.calls == 1 {
+            let data = view("a,1\r\nb,\"x\ny")
+            for i in 0..data.len { into[i] = data[i] }
+            return data.len
+        }
         return into.len + 1
     }
 }
 
-test "an oversized CSV read stops before opening a field" {
-    mut width = try options("")
-    mut input = OversizedRead { calls: 0 }
-    mut values = [8]u8 { repeat 0 }
-    mut messages = [80]u8 { repeat 0 }
-    mut output = io_sink.Memory { out: values[0..], used: 0 }
-    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
-    run(mut input, mut output, mut width) catch |why| {
-        assert_equal(why, Failure.InvalidReadCount)
-        try explain(mut errors, why, width)
-        assert_equal(input.calls, 1)
-        assert_equal(output.used, 0)
-        assert_equal(errors.out[0..errors.used], view("record 1: input source reported more bytes than requested\n"))
-        return
-    }
-    assert(false)
+test "failed CSV initial read stops before opening a field" {
+    mut input = OversizedRead { calls: 0, partial: false }
+    try expect_read_failure(mut input, "", Failure.InvalidReadCount, "record 1 byte 1: input source reported more bytes than requested\n")
+    assert_equal(input.calls, 1)
+}
+
+test "failed CSV merge refill rejects an overcount inside a quoted field" {
+    mut input = OversizedRead { calls: 0, partial: true }
+    try expect_read_failure(mut input, "--merge\x00", Failure.InvalidReadCount, "record 2 byte 7: input source reported more bytes than requested\n")
+    assert_equal(input.calls, 2)
 }

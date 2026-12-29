@@ -179,8 +179,13 @@ byte needs escaping. Host runners may buffer standard streams separately.
 
 Malformed CSV, width or count errors, non-UTF-8 keys, input failures and
 exceeded limits produce a diagnostic on stderr and exit status 1 before
-any rows are written. A failed read names the logical record being read,
-even when a quoted field spans lines. A failed write names the row in
+any rows are written. A failed read names the logical record and the first
+byte still needed in that record, even when a quoted field spans lines.
+For example, after `id,key` and a CR in the header, a failed read reports
+`record 1 byte 8: input read failed`. The failed read leaves the LF
+unconfirmed. An invalid read count also stops at the first unconfirmed byte.
+
+A failed write names the row in
 the sorted report, starting at one. For example, `output row 2: output
 write failed` means the first row succeeded and some bytes of the
 second may have reached stdout. When a custom sink reports short writes,
