@@ -1244,12 +1244,20 @@ def c_input_systems(libraries, compiler, watched=None, search=()):
                     soname = None if item.name == "c" else macos_stub_soname(data)
                 else:
                     file = f"lib{item.name}.so"
-                    path = _driver_library(compiler, file, watched, search)
+                    try:
+                        path = _driver_library(compiler, file, watched, search)
+                    except (OSError, SubprocessError, UnicodeError) as error:
+                        raise Fault("E824", f"cannot locate {file} using {compiler}: {error}. {wanted}", library.token,
+                                    f"Check the compiler driver with {compiler} -print-file-name={file}.") from None
                     if not path.is_absolute():
                         raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
                                     f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")
-                    resolved = _library_path(path)
-                    data = resolved.read_bytes()
+                    try:
+                        resolved = _library_path(path)
+                        data = resolved.read_bytes()
+                    except (OSError, RuntimeError, ValueError) as error:
+                        raise Fault("E824", f"cannot read {path} selected by {compiler}: {error}. {wanted}", library.token,
+                                    f"Check that {compiler} -print-file-name={file} names a readable library file.") from None
                     # libc.so may be a linker script, so the driver finds libc itself.
                     soname = None if item.name == "c" else elf_soname(data)
                 found[item.name] = {"name": item.name, "path": str(path), "resolved_path": str(resolved), "sha256": sha256(data).hexdigest(),
