@@ -259,7 +259,7 @@ class ArenaProvenance:
     fold_enforcement = True
     reuse_operands = True
 
-    def __init__(self, ir):
+    def __init__(self, ir, *, defer_index=False):
         self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
         self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
@@ -276,7 +276,10 @@ class ArenaProvenance:
         self.received = defaultdict(set)
         self.sources = {}  # binding -> the (function, atom) pairs its value may come from
         self.passed_at = {}  # caller -> {(function, index, atom): the first call that passes it}, for a message
-        for function in ir.functions.values():
+        if not defer_index: self.index_functions(ir.functions.values())
+
+    def index_functions(self, functions):
+        for function in functions:
             for param in function.attrs['params']:
                 self.scope_of[param.attrs['binding']] = (function.value,)
                 self.nodes[param.attrs['binding']] = param
@@ -1218,7 +1221,9 @@ def summaries_without_allocators(ir, names):
         return function.attrs['return'].name in PLAIN_TYPES and all(
             p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])
     if not allocating and all(plain(ir.functions[name]) for name in names): return dict.fromkeys(names, Summary())
-    analysis = ArenaProvenance(ir)
+    # Graph discovery reads signatures and call sites only. Index bindings once we
+    # know which bodies will participate in the fixed point.
+    analysis = ArenaProvenance(ir, defer_index=True)
 
     def carries(function):
         if allocating: return True
@@ -1233,9 +1238,11 @@ def summaries_without_allocators(ir, names):
         graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
         for callee in graph[name]: callers[callee].add(name)
         pending += graph[name]
+    functions = {name: function for name, function in ir.functions.items() if name in graph}
+    analysis.index_functions(functions.values())
     # The program does not run the pass, so its tree gets no mark of it: a kept module is joined as it is.
     _MARKS[0] = False
-    try: analysis.converge(callers, graph, {name: function for name, function in ir.functions.items() if name in graph})
+    try: analysis.converge(callers, graph, functions)
     finally: _MARKS[0] = True
     return analysis.summaries
 
