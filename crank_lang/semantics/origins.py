@@ -741,8 +741,14 @@ class Origins:
             if pins[0] in self.mut_results:
                 self.fail("E715", f"Cannot mutate or lend storage while the mut result {self.info[pins[0]]['name']} refers to it", node,
                           "Reading it is allowed; change it after the last use of the result.", notes=notes)
-            self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node,
-                      "Finish using the record before changing its backing storage.", notes=notes)
+            hint = "Finish using the record before changing its backing storage."
+            holder = self.info[pins[0]]
+            if self.points_into(holder["type"]):
+                name = holder["name"] if "@" not in holder["name"] else "the record"
+                hint = f"Change the borrowed storage after the last use of {name}."
+                if self.loop_exits:
+                    hint += " If iteration keeps the borrow live, apply the changes after the loop."
+            self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node, hint, notes=notes)
         if not self.enforce: return
         for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}) if self.allocator_owners else ():
             held = sorted(root for root in roots & self.allocator_owners[identity] if root >= 0)
@@ -1623,8 +1629,13 @@ class Origins:
                 result = self.function.attrs["return"]
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
-                    self.fail("E713", "A returned record contains a view that cannot leave this function", node,
-                              "Borrow from read-only parameters or static storage. A record with mut view fields may also borrow mut []T parameters.",
+                    if self.points_into(result):
+                        hint = ("Borrow caller storage through a ref parameter, or return an owned value "
+                                "and construct the borrowing record in the caller.")
+                    else:
+                        hint = ("Borrow from read-only parameters or static storage. "
+                                "A record with mut view fields may also borrow mut []T parameters.")
+                    self.fail("E713", "A returned record contains a view that cannot leave this function", node, hint,
                               notes=self.storage_notes({root for root in roots if root >= 0 and not self.returned_parameter(root, self.info[root])}))
                 returns_view = result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result)
                 if returns_view:
