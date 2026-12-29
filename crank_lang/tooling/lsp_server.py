@@ -1216,7 +1216,7 @@ class Server:
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
             if importer is not None and later.store.index is None:
                 from weakref import ref
-                later.opening_importer = ref(importer)
+                later.store.opening_importer = ref(importer)
             later.checks = self.count_garbage
             later.stop = lambda: self.superseded is not None and self.superseded()
             if later.loaded: self.last_good[path] = later

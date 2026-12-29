@@ -139,6 +139,56 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(expected[0]["range"]["start"]["line"], 1)
         self.assertEqual(server.definition(params), expected)
 
+    def test_first_references_after_edit_reuses_unchanged_dependencies(self):
+        self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        for instance in (server, fresh):
+            self.open(instance, self.main)
+            self.open(instance, self.worker)
+            for value in ("8", "9"):
+                instance.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.worker.as_uri()},
+                    "contentChanges": [{"text": self.worker.read_text().replace("7", value)}]}})
+        self.assertEqual(server.published, fresh.published)
+        worker = server.stores.held[str(self.worker)][0]
+        self.assertIsNone(worker.index)
+        self.assertGreater(len(worker.modules), 1)
+        checked = []
+        original = IndexStore._recheck
+
+        def observe(index, store, path, *args):
+            if store is worker: checked.append(path.name)
+            return original(index, store, path, *args)
+
+        expected = self.query(fresh, "references")
+        self.assertEqual(len(expected), 2)
+        with patch.object(IndexStore, "_recheck", observe):
+            self.assertEqual(self.query(server, "references"), expected)
+        self.assertEqual(checked, [self.worker.name])
+        self.assertEqual(self.query(server, "definition"), self.query(fresh, "definition"))
+
+    def test_first_references_after_edit_rechecks_moved_dependency(self):
+        helper = self.worker.with_name("helper.crk")
+        helper.write_text("pub fn amount() -> i32 { return 7 }\n")
+        self.worker.write_text('import "project:helper"\npub fn value() -> i32 { return helper.amount() }\n')
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        self.open(server, self.main)
+        self.open(server, self.worker)
+        helper.write_text("// moved\n" + helper.read_text())
+        edited = self.worker.read_text().replace("amount()", "amount() + 1")
+        server.handle({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": edited}]}})
+        self.open(fresh, self.main)
+        self.open(fresh, self.worker, edited)
+        self.assertEqual(self.query(server, "references"), self.query(fresh, "references"))
+        main = server.stores.held[str(self.main)][0]
+        worker = server.stores.held[str(self.worker)][0]
+        self.assertIsNot(main.index.sound[str(helper)].part, worker.index.sound[str(helper)].part)
+        params = {"textDocument": {"uri": self.worker.as_uri()}, "position": {"line": 1, "character": 39}}
+        expected = fresh.definition(params)
+        self.assertEqual(expected[0]["range"]["start"]["line"], 1)
+        self.assertEqual(server.definition(params), expected)
+
     def test_cancelled_dependency_opening_never_publishes_unjoined_parts(self):
         self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
         server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)

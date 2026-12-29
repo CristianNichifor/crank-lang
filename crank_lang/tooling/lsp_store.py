@@ -152,6 +152,9 @@ class BufferStore(FaultStore):
     """A FaultStore that reads the open buffers before the disk, as the loader of the server does."""
 
     captured = None  # optional spans from the latest module checks
+    # Edits replace Later before either entry has necessarily built an
+    # index. Keep the donor hint with the graph, without retaining it.
+    opening_importer = None
 
     def clear_capture(self):
         if self.captured is not None:
@@ -226,7 +229,6 @@ class Stores:
 class Later:
     """The Analysis of a state that a store checked, made when something asks for it."""
 
-    opening_importer = None     # weak reference until the first index lookup
     stop = None                 # as in SymbolIndex
     checks = lambda self: None  # told that modules are checked again, which leaves garbage
 
@@ -282,7 +284,8 @@ class Later:
         try:
             if index is None:
                 index = IndexStore()
-                importer = self.opening_importer() if self.opening_importer is not None else None
+                donor = self.store.opening_importer
+                importer = donor() if donor is not None else None
                 if importer is not None and importer.index is not None:
                     # Keep borrowed parts private until the full join has
                     # validated their declarations for this entry.
