@@ -55,4 +55,10 @@ class CaptureHeaders(unittest.TestCase):
         enum = Node("enum", self.token, "Problem", [variant], {"error_enum": True})
         captured = clone_ast(_outside(enum))
         self.assertTrue(captured.attrs["error_enum"])
-        self.assertEqual(text_declaration("error_message", enum), text_declaration("error_message", captured))
+        for name in ("error_message", "error_name"):
+            helper = text_declaration(name, captured)
+            self.assertEqual(helper, text_declaration(name, enum))
+            header = clone_ast(_outside(helper))
+            self.assertTrue(header.attrs["error_text"])
+            self.assertEqual(signature(header), signature(helper))
+            self.assertFalse(header.children)

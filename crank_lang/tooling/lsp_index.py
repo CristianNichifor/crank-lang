@@ -30,7 +30,7 @@ from crank_lang.tooling.lsp_store import BufferStore, Later, NeedsWhole, Superse
 # outlines, completion, error helpers and the comptime action. In particular
 # compiler metadata can point back into whole bodies and other declarations.
 _HEADER = frozenset(("display_name", "return", "mut_result", "mut_return", "foreign",
-                     "using", "constraints", "variant_record", "type_params", "error_enum"))
+                     "using", "constraints", "variant_record", "type_params", "error_enum", "error_text"))
 _PARAMETER = frozenset(("type", "mutable", "readonly", "comptime", "dyn_trait", "dyn_mut"))
 _MEMBER = frozenset(("type", "named_fields", "private", "message"))
 
