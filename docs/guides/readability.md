@@ -262,6 +262,26 @@ answers count toward a question. Use these counts to identify where the
 planned reader threshold has yet to be met. Respect each reader’s decision
 to skip and keep the original threshold.
 
+### Check paired coverage before scoring
+
+Audit each variant from its own checkout first. Supply the consented
+sheets for both variants of one suite to count matched readers.
+
+```sh
+python3 "$tool" paired-coverage --consented \
+  ../current-a/human.csv ../library-a/human.csv \
+  ../current-b/human.csv ../library-b/human.csv
+```
+
+The private JSON gives one count per task and measure. Compare each count
+with the reader threshold chosen for `rank --paired` (three by default).
+Only readers with an observation for that measure on both variants count.
+For example, someone who completed both tasks but skipped one explanation
+can contribute to completion while leaving the question counts unchanged.
+Missing pairs and skipped tasks contribute nothing. Mismatched task order
+or held-out names within a pair fail validation. Keep counts private even
+when they fall below the ranking threshold.
+
 ### Aggregate consented sheets
 
 Once permission is confirmed, supply only the sheets covered by that
