@@ -31,8 +31,11 @@ SHARED_FIXTURES = frozenset({
     'test_kv.StoreTests',
     'test_kv_benchmark.WorkloadTests',
     'test_log_summary.LogSummaryTests',
+    'test_map_compaction.MapCompactionTests',
     'test_search.SearchTests',
+    'test_standard_programs.StandardProgramTests',
     'test_table_store.TableStoreTests',
+    'test_tls.ClientTests',
     'test_type_checker_application.TypeCheckerApplicationTests',
     'test_wasi_files.WasiFileTests',
 })
