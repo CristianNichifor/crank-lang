@@ -12,6 +12,7 @@ on:
       - .github/workflows/map-pairs.yml
       - tools/bench/map_pairs.py
       - tests/test_map_pairs.py
+      - tests/test_csv_counts.py
       - core/map.crk
       - applications/csv_counts/main.crk
       - applications/http_service/items.crk
