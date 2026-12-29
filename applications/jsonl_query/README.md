@@ -195,3 +195,8 @@ input refill. The caller retains the streams or storage throughout.
 The query borrows the argument buffer and any decoded string filter.
 The scan copies each selected value from the current input line into the
 output buffer and writes the staged row before asking the reader to refill.
+
+If a custom sink confirms a prefix of a projected row before failing,
+the error includes the number of confirmed bytes in that row. The scan
+stops immediately. Standard output can fail without reporting partial
+progress, so its diagnostic gives only the physical input line.

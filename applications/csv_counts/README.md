@@ -183,7 +183,9 @@ any rows are written. A failed read names the logical record being read,
 even when a quoted field spans lines. A failed write names the row in
 the sorted report, starting at one. For example, `output row 2: output
 write failed` means the first row succeeded and some bytes of the
-second may have reached stdout. The command stops before the next row.
+second may have reached stdout. When a custom sink reports short writes,
+the diagnostic also gives the confirmed byte count for that row. The
+command stops before the next row.
 
 CSV syntax, field length, UTF-8 and grouping errors identify the logical record.
 A new key beyond the group limit points to the selected field. Invalid UTF-8

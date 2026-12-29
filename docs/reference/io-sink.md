@@ -39,3 +39,11 @@ with `NoProgress` and an excessive count fails with `InvalidCount`. A
 failure can leave a written prefix, so retrying the original input can
 duplicate bytes. The loop allocates no buffer. See the
 [short writer tests](../../tests/pass/io-sink-boundaries.crk).
+
+Use `io_sink.write_all_counted(mut target, data, mut accepted)` to diagnose
+a partial row. The call resets the caller's `usize` to zero, including for
+empty input. Each successful short write advances the count. If the call
+fails, the count excludes the failing write and any invalid count. The
+host may have written part of the last request before returning an error.
+Use this number as a lower bound. Resuming at that offset is safe only
+when the sink guarantees that a failed write accepted no bytes.
