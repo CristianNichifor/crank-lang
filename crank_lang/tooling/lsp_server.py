@@ -1366,6 +1366,11 @@ class Server:
         """
         if not name:
             return []
+        # References need a possible identifier occurrence. A query for
+        # "parse" otherwise discovers every graph that merely mentions
+        # "parser". Keep rename's broader audit of affected importers.
+        identifier = (re.compile(rf"\b{name}\b", re.ASCII)
+                      if references_from is not None and _IDENTIFIER.fullmatch(name) else None)
         root = self._workspace_root(declaring_file)
         text = analysis.sources.get(declaring_file)
         # Share dependency reads across candidates for this scan. Some clients
@@ -1454,7 +1459,7 @@ class Server:
             candidates.add(path)
             observed = path in texts
             source = current(path)
-            if source is None or name not in source:
+            if source is None or name not in source or (identifier and not identifier.search(source)):
                 # Keep reads already shared by candidates, and discard this
                 # text if it was read only for the spelling check.
                 if not observed:

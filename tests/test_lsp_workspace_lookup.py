@@ -40,6 +40,44 @@ class WorkspaceLookupTests(unittest.TestCase):
             self.assertEqual({item["uri"] for item in expected}, {second.as_uri(), client.as_uri()})
             self.assertEqual(server.references(query(second)), expected)
 
+    def test_reference_filter_skips_larger_identifiers_before_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            declaration, caller = root / "decl.crk", root / "caller.crk"
+            declaration.write_text("pub fn parse() -> i32 { return 7 }\n")
+            for name in ("parser", "reparse", "parse2", "parse_file"):
+                (root / f"{name}.crk").write_text(f"fn {name}() {{}}\n")
+            server = Server(io.BytesIO())
+            document = {"uri": declaration.as_uri(), "text": declaration.read_text()}
+            server.handle({"method": "textDocument/didOpen", "params": {"textDocument": document}})
+            params = {"textDocument": document, "position": {"line": 0, "character": 9}}
+            previous = server.output.getvalue()
+
+            def files():
+                return {item["uri"] for item in server.references(params)}
+
+            discovered = []
+            discover = OverlayLoader.discover
+
+            def record(loader, entry):
+                discovered.append(entry)
+                return discover(loader, entry)
+
+            with patch.object(OverlayLoader, "discover", record):
+                self.assertEqual(files(), {declaration.as_uri()})
+                self.assertEqual(discovered, [])
+                # The first spelling is part of a longer name. A later real
+                # reference still requires discovery, including after edits.
+                source = 'import "project:decl"\nfn parser() { print(decl.parse()) }\n'
+                caller.write_text(source)
+                self.assertEqual(files(), {declaration.as_uri(), caller.as_uri()})
+                caller.write_text("fn parser() {}\n")
+                self.assertEqual(files(), {declaration.as_uri()})
+                caller.write_text("\n" + source)
+                self.assertEqual(files(), {declaration.as_uri(), caller.as_uri()})
+                self.assertEqual(discovered, [str(caller), str(caller)])
+            self.assertEqual(server.output.getvalue(), previous)
+
     def test_candidate_filter_keeps_shared_dependency_read(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
