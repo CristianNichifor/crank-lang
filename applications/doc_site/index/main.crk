@@ -21,6 +21,7 @@ error Failure {
     include sqlite.Error,
     Usage = "usage: doc_site_index refresh SOURCE DATABASE | doc_site_index check SOURCE DATABASE | doc_site_index list DATABASE [FOLDER]",
     WrongIndex = "database is not a doc_site index of this version",
+    InvalidMetadata = "invalid page metadata, run refresh to rebuild it",
     SourceUnread = "could not read the index source",
 }
 
@@ -109,7 +110,9 @@ fn walk_pages(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stde
     // Only the temporary table changes during a read-only check.
     try sqlite.execute(ref db, "CREATE TEMP TABLE seen (path BLOB PRIMARY KEY, unchanged INTEGER NOT NULL) WITHOUT ROWID")
     mut heap = system_allocator()
-    mut seen = try sqlite.prepare(ref db, "INSERT INTO temp.seen VALUES (?1, EXISTS (SELECT 1 FROM pages WHERE path = ?1 AND source = ?2)) RETURNING unchanged")
+    // External edits can leave empty metadata or TEXT in a BLOB column.
+    // Reuse a page only if list can still read a nonempty metadata blob.
+    mut seen = try sqlite.prepare(ref db, "INSERT INTO temp.seen VALUES (?1, EXISTS (SELECT 1 FROM pages WHERE path = ?1 AND source = ?2 AND typeof(metadata) = 'blob' AND length(metadata) > 0)) RETURNING unchanged")
     mut walker = try dir.walk(mut heap, dir.Hidden.Skip)
     while true {
         match try dir.next_file(root, mut heap, mut walker) {
@@ -215,7 +218,11 @@ fn list(host: ref core_host.Host, database: []u8, folder: []u8) -> Failure!void 
     mut line = try buffer.reserve(u8, mut heap, 256)
     while try sqlite.step(mut rows) {
         buffer.truncate(mut line, 0)
-        try sqlite.column_blob(rows, 0, mut line)
+        sqlite.column_blob(rows, 0, mut line) catch |why| {
+            if why == sqlite.Error.InvalidColumn { fail Failure.InvalidMetadata }
+            fail why
+        }
+        if line.len == 0 { fail Failure.InvalidMetadata }
         try buffer.push(mut line, '\n')
         try io.write_stream(host.stdout, line)
     }
