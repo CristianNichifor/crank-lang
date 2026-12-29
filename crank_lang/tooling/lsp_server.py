@@ -927,10 +927,31 @@ class Server:
             grouped.setdefault(str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path, []).append(diagnostic)
         return grouped
 
+    def _same_open_importer(self, path, texts, digests, stop):
+        """Rediscover a checked graph without copying and rewriting every function body."""
+        previous = self.analyses.unfinished(path)
+        if not isinstance(previous, Analysis) or previous.open_inputs is None:
+            return None
+        if any(file in texts and texts[file] != source for file, source in previous.sources.items()):
+            return None
+        from crank_lang.tooling.lsp_store import DiscoveryCache
+        loader = OverlayLoader(texts, DiscoveryCache(self.parse_cache, previous.sources), digests=digests, stop=stop)
+        try:
+            loader.discover(path)
+        except (Fault, OSError, RecursionError, ValueError):
+            return None
+        # Compare decoded text as well as bytes: a disk read can normalize
+        # CRLF while a newly opened buffer preserves those same bytes.
+        return previous if previous.sources == loader.sources and previous.open_inputs == loader.open_inputs() else None
+
     def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
                  scan_workspace=False, opening=False, required_source=None):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
+        reuse = opening and remember and not check_ownership and self.stores.limit and not self.check_item_docs
+        if reuse:
+            previous = self._same_open_importer(path, texts, digests, stop)
+            if previous is not None: return previous
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
         sources = {}
         index = SymbolIndex(sources)
@@ -940,15 +961,7 @@ class Server:
         discovery_only = False
         try:
             program = loader.discover(path)
-            if opening and remember and not check_ownership and self.stores.limit:
-                # A buffer often opens immediately after its importer. Still
-                # rediscover the graph, including every manifest and pin.
-                # Only a successful ordinary check can supply the old index.
-                open_inputs = loader.open_inputs()
-                previous = self.analyses.unfinished(path)
-                if (open_inputs is not None and isinstance(previous, Analysis)
-                        and previous.open_inputs == open_inputs and previous.sources == loader.sources):
-                    return previous
+            if reuse: open_inputs = loader.open_inputs()
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
             # A spelling match alone does not make this file an importer.
             # Discovery has read the transitive sources. Keep the ordinary
