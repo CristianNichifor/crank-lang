@@ -1,7 +1,9 @@
 """Attribute the formatter's first edit, definition and references in a separate server.
 
-Replay the paired workload once per checkout without warming navigation. The
-instrumented times exclude transport and must stay out of latency samples.
+Replay the paired workload without warming navigation. The in-process profile
+excludes transport. A literal edit also gets a separate stdio replay to measure
+the overlap of idle work with the client's first definition request. Neither
+instrumented replay contributes latency samples.
 Each open entry lists reused modules and exclusive check time per module.
 Cold means no previous module in this store. Other checks distinguish changed
 source, changed import targets and invalidation below an unchanged module.
@@ -156,3 +158,118 @@ def comparison(base, candidate):
     old, new = (dict(breakdown(report)) for report in profiles)
     for label in dict.fromkeys((*old, *new)):
         yield label, old.get(label, 0), new.get(label, 0)
+
+
+@contextmanager
+def trace_stdio(workload):
+    """Trace the real server loop from didChange through its first definition.
+
+    The reader thread can be blocked during collection, so arrival in Inbox is
+    too late to start the client's clock. Keep server timestamps until the
+    parent aligns them to the client request on the same monotonic clock.
+    """
+    from crank_lang.tooling import lsp_server
+    from crank_lang.tooling.lsp_index import IndexStore
+
+    events = []
+    phase = None
+    handle = lsp_server.Server.handle
+
+    def request(server, message):
+        nonlocal phase
+        method = message.get("method")
+        if method == "textDocument/didChange":
+            phase = "edit"
+        elif method == NAVIGATION[0]:
+            phase = "definition"
+        else:
+            return handle(server, message)
+        begin = perf_counter_ns()
+        try:
+            return handle(server, message)
+        finally:
+            events.append((phase, "handle", None, begin, perf_counter_ns()))
+            phase = "idle" if phase == "edit" else None
+
+    def trace(owner, name, path_index=None):
+        original = getattr(owner, name)
+
+        def measured(*args, **kwargs):
+            if phase is None:
+                return original(*args, **kwargs)
+            begin = perf_counter_ns()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                end = perf_counter_ns()
+                path = _module_name(Path(args[path_index]), workload) if path_index is not None else None
+                events.append((phase, name, path, begin, end))
+
+        return patch.object(owner, name, measured)
+
+    with (patch.object(lsp_server.Server, "handle", request),
+          trace(lsp_server, "_idle"), trace(lsp_server.Server, "finish_analyses"),
+          trace(lsp_server.gc, "collect"), trace(lsp_server.Server, "_analyse", 1),
+          trace(BufferStore, "_check", 1), trace(IndexStore, "_recheck", 2),
+          trace(IndexStore, "entry_definition"), trace(IndexStore, "index")):
+        yield events
+
+
+def stdio_report(events, begin, end):
+    """Inclusive timers overlap. Only the handle and idle windows are disjoint."""
+    stages = {"edit": {}, "idle": {}, "definition": {}}
+    for phase, name, path, start, stop in events:
+        row = stages[phase].setdefault(name, {"calls": 0, "ms": 0, "during_request_ms": 0})
+        row["calls"] += 1
+        row["ms"] += (stop - start) / 1e6
+        row["during_request_ms"] += max(0, min(stop, end) - max(start, begin)) / 1e6
+        if path is not None:
+            counts = row.setdefault("by_module", {})
+            counts[path] = counts.get(path, 0) + 1
+    if any(stages[phase].get("handle", {}).get("calls") != 1 for phase in ("edit", "definition")):
+        raise AssertionError("expected one edit and definition in the stdio trace")
+    accounted = sum(stage.get(key, {}).get("during_request_ms", 0)
+                    for stage, key in ((stages["edit"], "handle"), (stages["idle"], "_idle"),
+                                       (stages["definition"], "handle")))
+    total = (end - begin) / 1e6
+    return {"definition_ms": total, "outside_handlers_and_idle_ms": total - accounted, "inclusive": stages}
+
+
+def profile_stdio(workload, initialize, entry, imported, text, navigation, answers, timeout):
+    """Separate semantic replay with stdio and the production idle loop."""
+    import json
+    import sys
+    import tempfile
+    from tools.bench.benchmark_lsp import Client, edit_before_navigation
+
+    window = []
+
+    class ProfileClient(Client):
+        def __init__(self, **options):
+            super().__init__(command=[sys.executable, "-m", "tools.bench.profile_lsp_cold",
+                                      str(workload), str(output)], **options)
+
+        def request(self, method, params):
+            if method != NAVIGATION[0]:
+                return super().request(method, params)
+            window.append(perf_counter_ns())
+            answer = super().request(method, params)
+            window.append(perf_counter_ns())
+            return answer
+
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / "trace.json"
+        edit_before_navigation(initialize, entry, imported, text, navigation, answers, timeout,
+                               client_factory=ProfileClient)
+        return stdio_report(json.loads(output.read_text()), *window)
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    from crank_lang.tooling.lsp_server import serve
+
+    with trace_stdio(Path(sys.argv[1])) as events:
+        status = serve()
+    Path(sys.argv[2]).write_text(json.dumps(events))
+    raise SystemExit(status)
