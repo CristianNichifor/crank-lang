@@ -79,6 +79,47 @@ class FragmentIndexTests(unittest.TestCase):
         for marker in search.markers:
             self.assertEqual(search.has(marker), any(marker in text for text in bodies))
 
+    def test_ordinary_and_parallel_bodies_share_one_list_until_a_marker_hit(self):
+        from crank_lang.backends.c.parallel_emit import _Body as ParallelBody
+
+        bodies = []
+        search = module_c._BodySearch(bodies)
+        for text, body in (("uni_float(", None), ("uni_enlarge(", _Body("uni_enlarge(", frozenset())),
+                           ("uni_os_env(", ParallelBody("uni_os_env("))):
+            search.append(text, body)
+        self.assertIs(search.unchecked, bodies)
+        self.assertEqual(len(bodies), 3)
+        indexed = _Body("uni_random_fill(", frozenset(), markers=("uni_random_fill(",))
+        search.append(indexed.text, indexed)
+        search.append("uni_stdin_read_cancel(", None)
+        bodies.append("uni_os_args(")
+        self.assertEqual(search.unchecked, [*bodies[:3], bodies[4]])
+        for marker in search.markers:
+            self.assertEqual(search.has(marker), any(marker in text for text in bodies))
+
+    def test_pack_budget_preserves_indexed_and_unindexed_body_facts(self):
+        import sys
+
+        self.enterContext(patch.object(module_c, "PACK", True))
+        store = SimpleNamespace(sources={}, keep_lowered=SimpleNamespace())
+        emission = module_c.Emission(store, SimpleNamespace(functions={}))
+        emission.transaction.staged_references = (None, {})
+        for markers in (None, ("uni_float(",)):
+            text = "uni_float("
+            body = _Body(text, frozenset(), uses_network=True, markers=markers)
+            key = ("caller", "sig", 1)
+            self.recorder.staged[key] = _Fragment(body, (), (), ())
+            self.recorder.reused.add(key)
+            self.recorder.texts[key] = text
+            for extra in (-1, 0):
+                with patch.object(module_c, "PLAIN_BYTES", sys.getsizeof(text) + extra):
+                    emission._publish(self.recorder)
+                saved = store.keep_lowered.c.fragments[key].body
+                self.assertIs(type(saved.text), bytes if extra else str)
+                self.assertEqual(module_c.unpacked(saved.text), text)
+                self.assertIs(saved.markers, markers)
+                self.assertTrue(saved.uses_network)
+
     def test_packed_hit_keeps_the_matches(self):
         self.enterContext(patch.object(module_c, "PACK", True))
         text = "uni_net_serve_write("

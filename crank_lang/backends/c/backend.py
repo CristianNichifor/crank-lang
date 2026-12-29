@@ -5481,19 +5481,23 @@ class _BodySearch:
     def __init__(self, bodies):
         self.bodies = bodies
         self.present = set()
-        self.unchecked = []
+        # Ordinary, legacy and parallel emission have no marker index.
+        # Share their body list until the first indexed function arrives.
+        self.unchecked = bodies
         self.functions = 0
 
     def append(self, text, cached):
+        if cached is not None and text is cached.text and getattr(cached, "markers", None) is not None:
+            if self.unchecked is self.bodies:
+                self.unchecked = self.bodies.copy()
+            self.present.update(cached.markers)
+        elif self.unchecked is not self.bodies:
+            self.unchecked.append(text)
         self.bodies.append(text)
         self.functions += 1
-        if cached is not None and text is cached.text and getattr(cached, "markers", None) is not None:
-            self.present.update(cached.markers)
-        else:
-            self.unchecked.append(text)
 
     def has(self, marker):
-        if marker not in self.markers or self.functions == len(self.unchecked):
+        if self.unchecked is self.bodies or marker not in self.markers:
             return any(marker in text for text in self.bodies)
         return (marker in self.present or any(marker in text for text in self.unchecked)
                 or any(marker in text for text in self.bodies[self.functions:]))
