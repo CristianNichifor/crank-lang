@@ -140,6 +140,16 @@ fn window(wanted: options.Options) -> mem.Error!Buffer(u8) {
     return buffer.fill(mut space, size, 0 as u8)
 }
 
+// A NUL suppresses matches, but the rest of the file can still fail to read.
+// A short read_up_to already reached EOF. Otherwise reuse the entire window.
+fn skip_binary(input: mut core_host.FileAccess, block: mut []u8, from: usize, end: usize) -> fs.Error!bool {
+    if !option.is_some(bytes.index_of(block[from..end], 0)) { return false }
+    if end == block.len {
+        while try fs.read(mut input, mut block) != 0 {}
+    }
+    return true
+}
+
 // Count at most once per line. Even after reaching the limit, a later
 // NUL discards the entire count and a later read error must be reported.
 fn count_matches(input: mut core_host.FileAccess, wanted: options.Options, block: mut []u8) -> fs.Error!u64 {
@@ -151,7 +161,7 @@ fn count_matches(input: mut core_host.FileAccess, wanted: options.Options, block
     while true {
         let used = try fs.read_up_to(mut input, mut block[kept..])
         let end = kept + used
-        if option.is_some(bytes.index_of(block[kept..end], 0)) { return 0 }
+        if try skip_binary(mut input, mut block, kept, end) { return 0 }
         mut from: usize = 0
         while lines < limit {
             if !counted {
@@ -197,11 +207,7 @@ fn collect(input: mut core_host.FileAccess, wanted: options.Options, block: mut 
     mut start: usize = 0
     while true {
         let used = try fs.read_up_to(mut input, mut block)
-        if option.is_some(bytes.index_of(block[0..used], 0)) {
-            // Keep reporting later read errors as the whole-file path does.
-            if used == block.len {
-                while try fs.read(mut input, mut block) != 0 {}
-            }
+        if try skip_binary(mut input, mut block, 0, used) {
             buffer.truncate(mut rows, 0)
             break
         }

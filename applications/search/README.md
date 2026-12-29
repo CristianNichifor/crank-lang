@@ -73,8 +73,9 @@ For example, `search -c -m 2 pump` prints a count of 1 or 2 for each file
 that contains `pump`. The limit resets at each file. A line with several
 matches counts once, even when it spans several reads. Count mode reuses
 the same bounded input buffer as `-l`, so a long line need not fit in memory.
-The program still reads the whole file and skips it
-if any byte is NUL, even after the last requested match.
+In every mode a NUL suppresses matches for that file, even after the
+last requested match. Search still checks the remaining bytes for read
+errors and reports the file with status 2 if a read fails.
 
 Use decimal digits from 0 through 18446744073709551615. The last limit
 wins. With `-m 0` the search reports no matches and returns 1 unless

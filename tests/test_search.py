@@ -1,4 +1,5 @@
 """applications/search: one program native and as a WASI module that gets one folder."""
+import io
 import os
 from pathlib import Path
 import shutil
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,6 +18,7 @@ from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # 
 from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.frontend.lockfile import lock_command  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.interpreter.runtime import Interpreter  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 
 APPLICATION = ROOT / "applications/search"
@@ -34,6 +37,28 @@ def crank(*arguments, cwd=ROOT):
 
 
 class StreamingCountTests(unittest.TestCase):
+    def test_binary_skip_still_reports_a_late_read_failure(self):
+        _, checker, diagnostics, _ = compile_path(APPLICATION / "main.crk")
+        self.assertFalse(diagnostics)
+        program = lower(checker)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "binary"
+            path.touch()
+            name = os.fsencode(path)
+            for args in ((b"-c",), (b"-l",), (b"-q",), (b"-m", b"0"), (b"-m", b"1")):
+                with self.subTest(args=args):
+                    output, errors = [], io.BytesIO()
+                    vm = Interpreter(program, byte_writer=output.append, memory_limit=256 * 1024)
+                    vm.program_args = (*args, b"hit", name)
+                    # Fill one block, then return a short prefix before the error.
+                    reads = [b"hit\0".ljust(65536, b"x"), b"tail", OSError("read failed")]
+                    with patch("os.read", side_effect=reads), patch("sys.stderr") as stream:
+                        stream.buffer = errors
+                        result = vm.run()
+                    self.assertIsNone(result.error)
+                    self.assertEqual((result.value, output, vm.live), (2, [], 0))
+                    self.assertEqual(errors.getvalue(), b"search: " + name + b": input read failed\n")
+
     def test_zero_limit_checks_files_without_retaining_them(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
