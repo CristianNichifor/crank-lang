@@ -153,6 +153,8 @@ class InlineLeavesUnit(unittest.TestCase):
             return calls(functions[1].code)
 
         hot = loop(call(2))
+        self.assertEqual(parser_calls(call(1), loop(loop(b"") + call(2))), [])
+        self.assertEqual(parser_calls(call(1), loop(loop(b"")) + call(2)), [0, 0])
         self.assertEqual(parser_calls(call(1), hot), [])
         self.assertEqual(parser_calls(call(1), call(2)), [0, 0])
         self.assertEqual(parser_calls(call(1), hot, keep=(1,)), [0, 0])
