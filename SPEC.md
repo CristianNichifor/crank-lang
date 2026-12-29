@@ -5711,6 +5711,15 @@ descends from the `Host` token like `stdio`.
   for `io.read_cancellable`. JSON mode and embedded input callbacks check
   the token before dispatch. A deadline cannot interrupt retries inside
   Python.
+- In the interpreter, `fs.read_cancellable` and `fs.read_at_cancellable`
+  check the live monotonic deadline before every read attempt, including
+  retries after a reported interruption. Expiry before a read leaves the
+  destination unchanged. A completed read keeps its result. The deadline
+  cannot interrupt a blocking syscall.
+- On hosted native Linux, ordinary `fs.read_at_cancellable` rechecks a
+  live deadline before each positioned read attempt. Interrupted calls
+  retry at the original offset. This cannot interrupt a blocked call.
+  An active task file slot retains its own wake and deadline protocol.
 - On native Linux, `fs.write_cancellable` checks a live monotonic token
   before each write attempt. Expiry before a retry after an interrupted
   or short write reports `DeadlineExceeded`. An accepted prefix remains

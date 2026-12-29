@@ -50,10 +50,13 @@ A preview reports `current` for a verified cache even when other caches
 are missing. Both the preview and a successful `crank add` list remaining
 restore commands in collection name order. Replace `REPOSITORY` or
 `DIRECTORY` with the original location.
-In a successful Git or registry `--dry-run --json` report, `pending_caches`
-lists the other caches that would still be absent after this command.
+
+For automation, read `pending_caches` from `crank lock --check --json`
+even on exit 2. A successful Git or registry `--dry-run --json` report
+uses the same field for caches that would remain absent after the add.
 Each entry has a `name`, a `kind` of `git` or `registry` and a `revision`
-containing the pinned commit or version. The list is empty when none remain.
+containing the pinned commit or version. Check `status` too. A missing local
+dependency leaves the list empty until you repair its path.
 
 Keep local path dependencies available throughout. Missing local directories,
 changed pins and modified sibling sources still stop the restore. Once all

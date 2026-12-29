@@ -59,6 +59,7 @@ TESTS = (
     'test_sqlite_store.SqliteStoreTests.test_check_does_not_initialize_missing_empty_or_unrelated_files',
     'test_sqlite_store.SqliteStoreTests.test_check_schema_even_when_sqlite_integrity_is_ok',
     'test_sqlite_store.SqliteStoreTests.test_check_validates_records_after_sqlite_integrity',
+    'test_sqlite_store.SqliteStoreTests.test_dump_rejects_non_replayable_rows_then_recovers_after_repair',
     'test_sqlite_store.SqliteStoreTests.test_check_reports_integrity_failure_even_with_valid_entries',
     'test_sqlite_store.SqliteStoreTests.test_check_reads_committed_rows_and_reports_exclusive_lock',
     'test_sqlite_store.SqliteStoreTests.test_commands_match_table_store_and_a_byte_dict',

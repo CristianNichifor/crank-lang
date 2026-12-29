@@ -32,7 +32,13 @@ error and the status is 1. `crank run` takes the file after `--`:
 `./crank run applications/log_summary/main.crk -- app.log`.
 
 [`core:lines`](../../docs/reference/lines.md) reads lines from any `Source`.
-`entry.crk` parses one and `main.crk` adds up and prints. `oracle.py` is the Python reference model, and
+`entry.crk` parses one and `main.crk` adds up and prints. Each service
+name lives once in the map, alongside its counters. After reading the
+last line, the report borrows [key and value pairs](../../docs/reference/map.md#iteration)
+and sorts just the counts and cursors. No service is removed, so the
+cursors preserve first appearance when counts tie.
+
+`oracle.py` is the Python reference model, and
 the [C, Rust, Go, Zig, Blood and Goose ports](../../benchmarks/programs/log-summary) implement
 the same streaming contract.
 

@@ -6966,7 +6966,7 @@ class Checker(ViewTypes):
         if len(params) != len(args):
             # G1.1: a call passes every comptime argument or none of them.
             pairs = self.inference_pairs(fn, params, args)
-            if pairs is None: self.fail("E108", f"{name} expects {len(params)} arguments, found {len(args)}", n)
+            if pairs is None: self.argument_count_error(fn, args, n)
             unbound, sources = {p.value for p in params if p.attrs["comptime"]}, {}
             comptime_names = frozenset(unbound)
         else: pairs = zip(params, args)
@@ -7210,6 +7210,30 @@ class Checker(ViewTypes):
         self.expect_type(Ty("slice", Ty("u8")), self.expr(place), place)
         self.mutable(place)
         return Ty("i32")
+    def argument_count_error(self, fn, args, call):
+        """Show the two call forms only when the caller can omit comptime arguments."""
+        params = fn.attrs["params"]
+        # Trait dispatch can insert hidden type operands before checking the call.
+        if fn.attrs.get("trait_dispatch") or fn.attrs.get("trait_impl"):
+            self.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", call)
+        name = self.function_display(fn.value)
+        expected = f"{len(params)} argument" + ("" if len(params) == 1 else "s")
+        comptime = [p.value for p in params if p.attrs["comptime"]]
+        hint = ""
+        if comptime and not fn.attrs.get("foreign") and not fn.attrs.get("instance_checked"):
+            expected += f" ({len(params) - len(comptime)} with comptime inference)"
+            if len(comptime) == 1:
+                hint = f"Pass {comptime[0]} first or omit it when it can be inferred."
+            else:
+                hint = f"Pass all comptime arguments ({', '.join(comptime)}) or omit them together when they can be inferred."
+        declaration = f"{name} declared here"
+        if params:
+            declaration += (" with parameter " if len(params) == 1 else " with parameters ") + ", ".join(p.value for p in params)
+        notes = [(declaration, fn.token)]
+        if len(args) > len(params):
+            notes.append(("First extra argument", args[len(params)].token))
+        raise Fault("E108", f"{name} expects {expected}, found {len(args)}", call.token, hint, notes=tuple(notes))
+
     @staticmethod
     def argument_mode_hint(fn, param, args, arg):
         if fn.attrs.get("base_atomic") and not param.attrs["mutable"]:

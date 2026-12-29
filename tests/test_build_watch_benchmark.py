@@ -87,6 +87,32 @@ class BuildWatchBenchmarkTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "argument-count"):
                     arm.reject(2, entry)
 
+    def test_item_error_requires_current_position_and_selected_lowering_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            receipt = output / ".native-cache" / "build.json"
+            receipt.parent.mkdir()
+            receipt.write_bytes(b"first")
+            leaf = output / "worker.crk"
+            process = SimpleNamespace(returncode=0, stdout=b"ok", stderr=b"")
+            for incremental in (False, True):
+                with patch.object(bench, "captured") as capture:
+                    arm = bench.Arm(leaf, output, incremental=incremental, check_items=True)
+                    self.assertIn("--check-items", capture.call_args.args[1])
+                arm.process = process
+                error = f"{leaf.resolve()}:7:9: error[E821]"
+                def reject(number, changed):
+                    arm.watch.publish(number, [], 1, 1, "", error)
+                with (patch.object(arm.watch, "round", side_effect=reject),
+                      patch.object(bench.subprocess, "run", return_value=process)):
+                    arm.watch.used_incremental = incremental
+                    self.assertEqual(arm.reject(4, leaf, item_line=7), (1, "", error))
+                    with self.assertRaisesRegex(ValueError, "documentation"):
+                        arm.reject(4, leaf, item_line=8)
+                    arm.watch.used_incremental = not incremental
+                    with self.assertRaisesRegex(ValueError, "documentation"):
+                        arm.reject(4, leaf, item_line=7)
+
     def test_edit_changes_only_one_worker_return(self):
         with tempfile.TemporaryDirectory() as directory:
             workload = generate_workload(Path(directory), lines=32, modules=2)

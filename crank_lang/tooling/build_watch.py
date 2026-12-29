@@ -168,8 +168,10 @@ class Rounds(Watch):
     def lowered(self, args, compiler_jobs):
         """Joined IR of this save, or None to have the ordinary build check and lower it."""
         if not self.incremental: return None
+        # --check-items runs separately on the current source_inputs after
+        # either lowering path, before any artifact is staged.
         if (sys.platform != "linux" or args.profile != "hosted" or args.memory_limit is not None
-                or args.library_name is not None or args.strict_unsafe or args.verify_ir or args.check_items
+                or args.library_name is not None or args.strict_unsafe or args.verify_ir
                 or args.foreign_object or args.foreign_bitcode or args.foreign_header or args.link_library
                 or args.borrowed_dispatch or args.parallel_file_reads or args.parallel_file_writes
                 or args.parallel_io or args.file_read_deadlines or args.no_trap or compiler_jobs != 1):

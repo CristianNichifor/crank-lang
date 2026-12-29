@@ -1,5 +1,6 @@
 module applications.log_summary.main
 
+import "base:iter"
 import "base:mem"
 import "core:format"
 import "core:fs"
@@ -7,9 +8,7 @@ import "core:host" as core_host
 import "core:io"
 import "core:lines"
 import "core:map"
-import "core:owned_list"
 import "core:sort"
-import "core:text" as texts
 import "project:entry"
 
 // Summarises a log of "time level service milliseconds message" lines, read
@@ -27,14 +26,12 @@ const SPACE: u8 = 32
 error Failure {
     include lines.Error,
     include map.Error,
-    include texts.Error,
     include format.Error,
     include core_host.Error,
     Usage = "usage: log_summary [FILE]",
 }
 
 type Service {
-    name: texts.Text,
     count: u64,
     errors: u64,
     total: u64,
@@ -44,8 +41,7 @@ type Service {
 type Malformed { line: u64, why: entry.Error }
 
 type Summary {
-    slots: map.Map(usize),
-    services: owned_list.List(Service),
+    services: map.Map(Service),
     malformed: u64,
     first_malformed: Buffer(Malformed),
 }
@@ -53,30 +49,14 @@ type Summary {
 fn new_summary() -> Failure!Summary {
     mut heap = system_allocator()
     return Summary {
-        slots: try map.new(usize, mut heap, 64),
-        services: try owned_list.new(Service, mut heap),
+        services: try map.new(Service, mut heap, 64),
         malformed: 0,
         first_malformed: try buffer.reserve(Malformed, mut heap, REPORTED_LINES)
     }
 }
 
-fn slot_of(summary: mut Summary, name: []u8) -> Failure!usize {
-    mut heap = system_allocator()
-    let known: usize = map.get(summary.slots, name) catch {
-        let slot = owned_list.len(summary.services)
-        try map.add(mut summary.slots, name, slot)
-        let service = Service { name: try texts.from_slice(mut heap, name), count: 0, errors: 0, total: 0, longest: 0 }
-        try owned_list.push(mut summary.services, move service)
-        return slot
-    }
-    return known
-}
-
-fn service_at(summary: mut Summary, slot: usize) -> mut Service { return mut summary.services.storage[slot] }
-
 fn add_entry(summary: mut Summary, found: entry.Entry) -> Failure!void {
-    let slot = try slot_of(mut summary, found.service)
-    let service = mut service_at(mut summary, slot)
+    let service = mut try map.get_or_add(mut summary.services, found.service, Service { count: 0, errors: 0, total: 0, longest: 0 })
     service.count += 1
     service.total += found.millis as u64
     if found.failed { service.errors += 1 }
@@ -130,12 +110,18 @@ impl sort.Ordered for Rank {
     }
 }
 
-fn ranked(summary: ref Summary) -> mem.Error!Buffer(Rank) {
+// Keep only cursors while sorting. The map never removes a service, so
+// cursor order is first-seen order and the keys stay in the map.
+fn ranked(summary: ref Summary, width: mut usize) -> mem.Error!Buffer(Rank) {
     mut heap = system_allocator()
-    mut ranks = try buffer.reserve(Rank, mut heap, owned_list.len(summary.services))
-    for service in summary.services.storage {
-        let slot = ranks.len
-        try buffer.push(mut ranks, Rank { count: service.count, slot })
+    mut ranks = try buffer.reserve(Rank, mut heap, map.len(summary.services))
+    let services = map.pairs(summary.services)
+    mut slot = iter.Iterable.start(services)
+    while iter.Iterable.has_item(services, slot) {
+        let service = iter.Iterable.item(services, slot)
+        if service.key.len > width { width = service.key.len }
+        try buffer.push(mut ranks, Rank { count: service.value.count, slot })
+        slot = iter.Iterable.advance(services, slot)
     }
     sort.unstable(Rank, mut ranks)
     return move ranks
@@ -158,10 +144,10 @@ fn heading(row: mut []u8, width: usize) -> format.Error!usize {
     return out.used
 }
 
-fn service_row(row: mut []u8, service: ref Service, width: usize) -> format.Error!usize {
+fn service_row(row: mut []u8, name: []u8, service: ref Service, width: usize) -> format.Error!usize {
     let mean = mean_tenths(service.total, service.count)
     mut out = format.Writer { out: row, used: 0 }
-    try format.padded_text(mut out, texts.as_bytes(service.name), left(width))
+    try format.padded_text(mut out, name, left(width))
     try format.padded_u64(mut out, service.count, right(10))
     try format.padded_u64(mut out, service.errors, right(10))
     try format.padded_u64(mut out, mean / 10, right(12))
@@ -199,16 +185,14 @@ fn malformed_row(row: mut []u8, bad: Malformed) -> format.Error!usize {
 fn print_summary(output: ref core_host.Stream, summary: ref Summary) -> Failure!void {
     mut heap = system_allocator()
     mut width: usize = 7
-    for service in summary.services.storage {
-        let name = texts.as_bytes(service.name)
-        if name.len > width { width = name.len }
-    }
-    let ranks = try ranked(summary)
+    let ranks = try ranked(summary, mut width)
+    let services = map.pairs(summary.services)
     mut row = try buffer.fill(mut heap, ROW_BYTES, 0 as u8)
     let title = try heading(mut row, width)
     try io.write_stream(output, row[0..title])
     for rank in ranks {
-        let used = try service_row(mut row, summary.services.storage[rank.slot], width)
+        let service = iter.Iterable.item(services, rank.slot)
+        let used = try service_row(mut row, service.key, service.value, width)
         try io.write_stream(output, row[0..used])
     }
     let counted = try malformed_count(mut row, summary.malformed)
@@ -264,10 +248,11 @@ fn total_of_two() -> Failure!void {
     try add_line(mut summary, "2026-12-12T13:37:00Z ERROR api 21 late", 2)
     try add_line(mut summary, "  ", 3)
     try add_line(mut summary, "nonsense", 4)
-    assert_equal(owned_list.len(summary.services), 1)
-    assert_equal(summary.services.storage[0].total, 31)
-    assert_equal(summary.services.storage[0].errors, 1)
-    assert_equal(summary.services.storage[0].longest, 21)
+    assert_equal(map.len(summary.services), 1)
+    let api = ref try map.get(summary.services, "api")
+    assert_equal(api.total, 31)
+    assert_equal(api.errors, 1)
+    assert_equal(api.longest, 21)
     assert_equal(summary.malformed, 1)
     assert_equal(summary.first_malformed[0].line, 4)
     return

@@ -74,6 +74,27 @@ def _move_site(program, token):
     return False
 
 
+def _function_edit(program, token, source):
+    """E295 on a simple receiver and a function declared in this file."""
+    name = token.text
+    if not any(node.kind == "fn" and node.value == name for node in program.children):
+        return None
+    for call in nodes_of(program):
+        if call.kind != "call": continue
+        member = call.children[0]
+        if member.kind != "member" or member.value != name or member.token.start != token.start:
+            continue
+        receiver = member.children[0]
+        if receiver.kind != "name" or receiver.token.kind != "id": return None
+        start, end = receiver.token.start, call.token.end
+        # Replace only a contiguous prefix. Keep the arguments, comments
+        # inside the parentheses, and the closing delimiter in place.
+        if source[start:end] != f"{receiver.value}.{name}(": return None
+        comma = ", " if len(call.children) > 1 else ""
+        return start, end, f"Call {name} as a function", f"{name}({receiver.value}{comma}"
+    return None
+
+
 def _argument_edit(program, diagnostic, source, analysis, path, remove):
     token = diagnostic.token
     arg = next((arg for node in nodes_of(program) if node.kind == "call" for arg in node.children[1:]
@@ -105,7 +126,7 @@ def call_actions(server, params):
     from .lsp_server import path_from_uri
 
     requested = [d for d in (params.get("context") or {}).get("diagnostics", ())
-                 if d.get("source") == "crank" and d.get("code") in ("E110", "E111", "E103", "E360", "E151", "E160")]
+                 if d.get("source") == "crank" and d.get("code") in ("E110", "E111", "E103", "E360", "E151", "E160", "E295")]
     if not requested:
         return []
     uri = params["textDocument"]["uri"]
@@ -128,6 +149,9 @@ def call_actions(server, params):
             return []
         remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
         if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
+            return []
+    elif diagnostic.code == "E295":
+        if diagnostic.message != f"{diagnostic.token.text} is not called on a value":
             return []
     elif diagnostic.code == "E160":
         # E160 also covers invalid transfers and subsequent uses of moved owners.
@@ -177,6 +201,11 @@ def call_actions(server, params):
                 return []
             start = end = token.start
             title, replacement = "Transfer ownership with move", "move "
+        elif diagnostic.code == "E295":
+            candidate = _function_edit(program, token, source)
+            if candidate is None:
+                return []
+            start, end, title, replacement = candidate
         elif propagate:
             start = _try_site(program, diagnostic)
             if start is None:
@@ -193,6 +222,12 @@ def call_actions(server, params):
     checked = server.analyse_overlay(path, {**server.documents, path: edited})
     if checked is None or any(checked.grouped.values()):
         return []
+    if diagnostic.code == "E295":
+        resolved = checked.index.at(path, start)
+        if not resolved or not resolved[3] or resolved[3][0] != path or resolved[3] not in checked.index.functions:
+            return []
+        if any(checked.sources.get(file) != text for file, text in analysis.sources.items() if file != path):
+            return []
     edit = {"range": server._range(lines, start, end), "newText": replacement}
     return [{"title": title, "kind": "quickfix", "diagnostics": [current],
              "edit": {"changes": {uri: [edit]}}}]

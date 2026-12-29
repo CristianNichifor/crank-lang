@@ -292,21 +292,21 @@
    "program": "log-summary/small",
    "input_sha256": "8a53d21d3d52d50260f281acb9e6c5745459dc31d4a0dcbe7350ca2abf4a9711",
    "static": {
-    "module_bytes": 39278,
-    "code_bytes": 37108,
-    "data_bytes": 1678,
-    "functions": 74,
-    "instructions": 16845
+    "module_bytes": 37019,
+    "code_bytes": 34867,
+    "data_bytes": 1653,
+    "functions": 65,
+    "instructions": 15803
    },
    "dynamic": {
-    "cost": 910540.0,
-    "instructions": 897569,
-    "op_weight": 3842,
-    "calls": 5189,
-    "loads": 58680,
-    "stores": 27705,
-    "copy_bytes": 4752,
-    "fill_bytes": 68280
+    "cost": 894769.25,
+    "instructions": 878139,
+    "op_weight": 3747,
+    "calls": 4079,
+    "loads": 55329,
+    "stores": 26694,
+    "copy_bytes": 19322,
+    "fill_bytes": 83744
    }
   },
   "config-check/small": {

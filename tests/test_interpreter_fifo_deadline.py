@@ -87,9 +87,18 @@ class InterpreterFifoDeadlineTests(unittest.TestCase):
         self.assertEqual(self.dispatch([], token=8), 1)
         self.info.assert_not_called()
         self.info.return_value.st_mode = stat.S_IFREG
-        self.assertEqual(self.dispatch([0]), 1)
+        self.assertEqual(self.dispatch([0, 0]), 1)
         self.poller.poll.assert_not_called()
         self.read.assert_called_with(12, 3)
+
+    def test_expiry_after_metadata_and_after_interrupted_file_read(self):
+        self.info.return_value.st_mode = stat.S_IFREG
+        self.assertEqual(self.dispatch([0, 2_000_001]), -2)
+        self.read.assert_not_called()
+        self.read.side_effect = InterruptedError()
+        self.assertEqual(self.dispatch([0, 1, 2_000_001]), -2)
+        self.read.assert_called_once_with(12, 3)
+        self.assertEqual(self.into, b"xyz")
 
     def stdin(self, timed=True):
         args = [Mock(children=[self.into])]

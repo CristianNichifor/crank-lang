@@ -424,6 +424,26 @@ static int uni_file_read_at(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_u6
     if (got>0 && (uni_u64)got>capacity) uni_trap();
     return got;
 }
+#if defined(__linux__) && !defined(__wasm__) && !defined(UNI_FREESTANDING)
+/* The ordinary hosted Linux path can recheck between pread attempts.
+   A completed call owns its result, including EOF and hard errors. */
+#define UNI_TOKEN_POSITIONED_READ 1
+#undef uni_file_read_at_cancel
+static inline int uni_file_read_at_cancel(uni_i32 file, uni_u8 *data, uni_u64 capacity,
+                                          uni_u64 at, uni_i64 cancel) {
+    if (cancel < 5 || !(cancel & 1)) return uni_file_read_at(file, data, capacity, at);
+    if (at >> 63) return -1;
+    uni_i64 limit = cancel / 2 - 2;
+    if (capacity > 0x40000000ULL) capacity = 0x40000000ULL;
+    for (;;) {
+        if (uni_monotonic_ns() >= limit) return -2;
+        long got = (long)pread(file, data, (size_t)capacity, (off_t)at);
+        if (got < 0 && errno == EINTR) continue;
+        if (got > 0 && (uni_u64)got > capacity) uni_trap();
+        return got < 0 ? -1 : (int)got;
+    }
+}
+#endif
 #endif
 static uni_str uni_read_open_file(uni_i32 file, uni_u8 **out, uni_u64 *length) {
 #define UNI_FILE_READ(data, capacity) uni_file_input(file, data, capacity)

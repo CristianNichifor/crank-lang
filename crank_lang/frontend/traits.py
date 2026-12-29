@@ -1416,7 +1416,7 @@ def instance_call(checker, n, fn, args):
         if len(args) == sum(not p.attrs["comptime"] for p in params):
             checker.fail("E360", f"{checker.function_display(fn.value)} walks a comptime type with for mut, so its comptime arguments are not inferred", n,
                          "Write the comptime arguments.")
-        checker.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", n)
+        checker.argument_count_error(fn, args, n)
     mapping = {}
     for param, arg in zip(params, args):
         if not param.attrs["comptime"]: continue

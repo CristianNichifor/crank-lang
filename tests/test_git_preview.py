@@ -157,6 +157,9 @@ class GitPreviewTests(unittest.TestCase):
         messages = []
         self.assertEqual(lock_command(self.app, check=True, out=messages.append), 2)
         self.assertIn("prices root is not a directory", messages[0])
+        reports = []
+        self.assertEqual(lock_command(self.app, check=True, as_json=True, out=reports.append), 2)
+        self.assertEqual(json.loads(reports[0])["pending_caches"], plan["pending_caches"])
         with redirect_stdout(io.StringIO()):
             registry.add_registry("prices", store, "1.0.0")
         self.assertEqual((self.app / ".crank-registry/prices/prices.crk").read_bytes(), SOURCE)

@@ -11,6 +11,7 @@ import shutil
 from statistics import median
 import subprocess
 import tempfile
+import zipfile
 
 if __package__:
     from .prepare import PAIRS, ROOT, SUITES, prepare
@@ -107,7 +108,7 @@ def _verify_reader(expected, reader):
             raise ValueError(f"reader file differs from the starter packet at {expected.name}/{name}")
 
 
-def verify(destination, revision, slot, rename=None, paired=None, suite="original"):
+def verify(destination, revision, slot, rename=None, paired=None, suite="original", *, reader_zip=None):
     """Recreate a pristine packet and compare it before the reader sees any task."""
     rows = read_sheet(destination / "human.csv")
     with tempfile.TemporaryDirectory() as work:
@@ -121,6 +122,14 @@ def verify(destination, revision, slot, rename=None, paired=None, suite="origina
         if plan != rows:
             raise ValueError("expected a blank sheet matching the checkout and planned assignment")
         _verify_reader(expected / "reader", destination / "reader")
+        if reader_zip is not None:
+            if reader_zip.resolve().is_relative_to(destination.resolve()):
+                raise ValueError("save the reader ZIP outside the session")
+            # Export only regenerated starter files. No evaluator notes or sheet.
+            with zipfile.ZipFile(reader_zip, "x") as archive:
+                for path in sorted((expected / "reader").rglob("*")):
+                    if path.is_file():
+                        archive.writestr(path.relative_to(expected).as_posix(), path.read_bytes())
 
 
 def count(row, key):
@@ -434,6 +443,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("pack", help="prepare a fresh folder and blank evaluator sheet")
     inspect = commands.add_parser("verify", help="check the blank packet against the planned assignment")
+    inspect.add_argument("--reader-zip", type=Path, help="write a new ZIP containing only verified reader files")
     review = commands.add_parser("audit", help="check the returned human sheet for inconsistencies and gaps")
     group = commands.add_parser("cohort", help="audit independent sheets for one variant and suite")
     group.add_argument("--assignment", nargs=2, action="append", required=True, metavar=("SLOT", "DIRECTORY"))
@@ -477,7 +487,8 @@ def main(argv=None):
                 print(json.dumps(cohort(args.assignment, revision, args.rename, args.suite, args.coverage), indent=2))
                 return
             action = {"pack": pack, "verify": verify, "audit": audit}[args.command]
-            result = action(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
+            options = {"reader_zip": args.reader_zip} if args.command == "verify" else {}
+            result = action(args.destination, revision, args.slot, args.rename, args.paired, args.suite, **options)
             if args.command == "audit":
                 print(json.dumps(result, indent=2))
         elif args.command == "record":

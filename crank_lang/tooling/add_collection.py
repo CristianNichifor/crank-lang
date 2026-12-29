@@ -205,11 +205,6 @@ def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
     return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name], pending, diagnostics
 
 
-def _pending_caches(pending):
-    return [dict(name=name, kind=kind, revision=value)
-            for name, (kind, value) in sorted(pending.items())]
-
-
 def _print_pending(items):
     for item in items:
         command = lockfile.restore_command(**item)
@@ -221,7 +216,7 @@ def add_command(name, path, *, update=False, origin=None, restoring=False):
     if manifest.changed or lock.changed:
         _publish(manifest.path, manifest.before, manifest.after, lock.path, lock.before, lock.after)
     print(f"{name} {pin['tree']}")
-    _print_pending(_pending_caches(pending))
+    _print_pending(lockfile.pending_caches(pending))
     for message in diagnostics:
         print(message)
     return 0
@@ -244,7 +239,7 @@ def _preview_report(manifest, lock, old, pin, pending, diagnostics, *, diff=Fals
     if diagnostics:
         report["diagnostics"] = diagnostics
     if pin["origin"] and pin["origin"].startswith(("git+", "registry+")):
-        report["pending_caches"] = _pending_caches(pending)
+        report["pending_caches"] = lockfile.pending_caches(pending)
     if diff:
         report["diff"] = manifest.diff() + lock.diff()
     return report

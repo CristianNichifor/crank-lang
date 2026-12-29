@@ -194,6 +194,35 @@ class SqliteStoreTests(unittest.TestCase):
                         db.commit()
         self.check_store()
 
+    def test_dump_rejects_non_replayable_rows_then_recovers_after_repair(self):
+        path = self.directory / "sqlite_store.db"
+        first = b"x" * 65536
+        prefix = b"put\ta\tfirst\t" + first + b"\n"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(SCHEMA)
+            db.execute("INSERT INTO entries VALUES (?,?,?)", (b"a", b"first", first))
+            for row, diagnostic in (
+                ((b"z\xff", b"k", b"v"), b"a table has a name of 1 to 64 bytes of UTF-8 without control characters"),
+                ((b"z", b"k\t", b"v"), BAD_KEY),
+                ((b"z", b"k", b"one\ntwo"), BAD_VALUE),
+                ((b"z", b"k", b"x" * ((1 << 20) + 1)), BAD_VALUE),
+            ):
+                with self.subTest(diagnostic=diagnostic, length=len(row[2])):
+                    db.execute("INSERT INTO entries VALUES (?,?,?)", row)
+                    db.commit()
+                    bad = self.invoke(SQLITE.name, "dump")
+                    self.assertEqual((bad.returncode, bad.stderr), (2, b"sqlite_store: " + diagnostic + b"\n"))
+                    self.assertEqual(bad.stdout, prefix)
+                    db.execute("DELETE FROM entries WHERE name=? AND key=?", row[:2])
+            db.execute("INSERT INTO entries VALUES (?,?,?)", (b"z", b"k", b"\0\t\xff"))
+            db.commit()
+        retry = self.invoke(SQLITE.name, "dump")
+        self.assertEqual((retry.returncode, retry.stderr), (0, b""))
+        self.assertEqual(retry.stdout, prefix + b"put\tz\tk\t\0\t\xff\n")
+        replay = self.invoke(TABLE.name, "batch", data=retry.stdout)
+        self.assertEqual((replay.returncode, replay.stderr), (0, b""))
+        self.agree(("dump",), retry.stdout)
+
     def test_check_reports_integrity_failure_even_with_valid_entries(self):
         path = self.directory / "sqlite_store.db"
         with closing(sqlite3.connect(path)) as db:

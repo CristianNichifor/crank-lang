@@ -788,8 +788,22 @@ descriptor for ordinary reads, whole-input reads and timed reads so Python
 cannot buffer a suffix beyond the next readiness check. The interpreter
 rechecks the same deadline after reported interruptions and before consuming
 queued data. It cannot interrupt a blocking call or retries inside Python.
-JSON mode, embedded input callbacks and positioned reads keep the token
-check before dispatch.
+JSON mode and embedded standard input callbacks check the token before
+dispatch.
+
+The interpreter checks a live monotonic token before each file read attempt
+for both `fs.read_cancellable` and `fs.read_at_cancellable`. Linux checks
+again after inspecting the file kind. A reported interruption retries with
+the original deadline and, for a positioned read, the same offset. On
+Windows a positioned read checks again after seeking on the temporary
+handle and releases that handle even on expiry. EOF, successful reads and
+hard errors keep their results. Regular file calls can still block past
+the deadline.
+
+On hosted native Linux, ordinary `fs.read_at_cancellable` rechecks a
+live deadline before each positioned read attempt. Interrupted calls
+retry at the original offset. This cannot interrupt a blocked call.
+An active task file slot retains its own wake and deadline protocol.
 
 On native Linux and in the interpreter, `fs.write_cancellable` also checks
 the same monotonic deadline before each write attempt, including retries

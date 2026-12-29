@@ -26,6 +26,7 @@ error Failure {
     Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...\n       prefix any form with --skip N to discard N output rows (nonnegative decimal)\n       --limit N to stop after writing N rows (positive decimal)\n       --max-errors N to stop after reporting N bad records (positive decimal)",
     CountOverflow = "line count exceeds u64",
     StreamReported = "stream error already reported",
+    DiagnosticFailed = "diagnostic write failed",
 }
 
 type Query {
@@ -171,6 +172,7 @@ error RecordError {
 fn project_array(data: []u8, paths: []u8, skip: bool, row: mut format.Writer) -> RecordError!bool {
     mut first: usize = 0
     mut root = false
+    mut full = false
     for i in 0..paths.len {
         if paths[i] != 0 { continue }
         let path = paths[first..i]
@@ -179,17 +181,20 @@ fn project_array(data: []u8, paths: []u8, skip: bool, row: mut format.Writer) ->
             option.Option.Some(value) {
                 // When skipping, only a projected root needs staging. One
                 // copy suffices to check its depth after all paths resolve.
-                if !skip or (path.len == 0 and !root) {
+                // Keep resolving paths if staging fills up. A missing later
+                // path discards this row without growing the buffer.
+                if !full and (!skip or (path.len == 0 and !root)) {
                     mut separator: u8 = ','
                     if row.used == 0 { separator = '[' }
-                    format.byte(mut row, separator) catch fail json.Error.NoRoom
-                    format.bytes(mut row, value.raw) catch fail json.Error.NoRoom
+                    format.byte(mut row, separator) catch { full = true }
+                    if !full { format.bytes(mut row, value.raw) catch { full = true } }
                 }
             }
         }
         if path.len == 0 { root = true }
         first = i + 1
     }
+    if full { fail json.Error.NoRoom }
     if skip and !root { return true }
     format.byte(mut row, ']') catch fail json.Error.NoRoom
     // Only the root can add a 65th nesting level inside the outer array.
@@ -254,7 +259,7 @@ fn report(comptime T: Type, output: mut T, number: u64, message: str, accepted: 
     try format.text(mut out, ": ")
     try format.text(mut out, message)
     try format.byte(mut out, '\n')
-    try io_sink.write_all(mut output, row[0..out.used])
+    io_sink.write_all(mut output, row[0..out.used]) catch fail Failure.DiagnosticFailed
 }
 
 fn report_counts(comptime T: Type, output: mut T, counts: ref Counts) -> Failure!void where T: io_sink.Sink {
@@ -269,7 +274,7 @@ fn report_counts(comptime T: Type, output: mut T, counts: ref Counts) -> Failure
     try format.text(mut out, " errors=")
     try format.decimal_u64(mut out, counts.errors)
     try format.byte(mut out, '\n')
-    try io_sink.write_all(mut output, row[0..out.used])
+    io_sink.write_all(mut output, row[0..out.used]) catch fail Failure.DiagnosticFailed
 }
 
 fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, output: mut T, errors: mut E,
@@ -375,9 +380,9 @@ fn execute(host: mut system.Host, q: Query, heap: mut Allocator) -> Failure!i32 
 fn main(host: system.Host) -> i32 {
     mut own = move host
     return run(mut own) catch |why| {
-        if why == Failure.StreamReported { return 2 }
-        io.write_stream(own.stderr, "jsonl_query: ") catch {}
-        io.write_stream(own.stderr, view(error_message(why))) catch {}
+        if why == Failure.StreamReported or why == Failure.DiagnosticFailed { return 2 }
+        io.write_stream(own.stderr, "jsonl_query: ") catch return 2
+        io.write_stream(own.stderr, view(error_message(why))) catch return 2
         io.write_stream(own.stderr, "\n") catch {}
         return 2
     }
@@ -881,6 +886,59 @@ test "an oversized refill fails before consuming the partial JSON record" {
         assert_equal(input.calls, 2)
         assert_equal(output.used, 0)
         assert_equal(errors.out[0..errors.used], view("jsonl_query: line 1: input source reported more bytes than requested\n"))
+        return
+    }
+    assert(false)
+}
+
+test "a missing final path discards an oversized prefix without allocating" {
+    let q = try query("--project\x00/k\x00x\x00-\x00/v\x00/v\x00/id\x00")
+    mut heap = system_allocator()
+    mut small = try arena(mut heap, 128)
+    mut decoded = try buffer.fill(mut small, 8, 0 as u8)
+    let absent = try stage("{\"k\":\"x\",\"v\":123456789}", q, mut decoded)
+    assert(absent.matched and !absent.complete)
+    assert_equal(decoded.len, 8)
+    let selected = try stage("{\"k\":\"x\",\"v\":1,\"id\":2}", q, mut decoded)
+    assert_equal(decoded[0..selected.size], view("[1,1,2]\n"))
+}
+
+type BrokenDiagnostics { calls: usize }
+
+impl io_sink.Sink for BrokenDiagnostics {
+    fn write(self: mut BrokenDiagnostics, data: []u8) -> io_sink.Error!usize {
+        self.calls += 1
+        if self.calls == 1 { return 1 }
+        fail io_sink.Error.OutputFailed
+    }
+}
+
+test "a partial diagnostic failure stops before another refill or summary" {
+    let q = try query("k\x00x\x00v\x00")
+    mut heap = system_allocator()
+    let data = records()
+    mut input = io_source.Memory { data: data[0..], used: 0 }
+    mut reader = try lines.reader(mut heap, 18)
+    mut decoded = try buffer.fill(mut heap, 18, 0 as u8)
+    mut values = [8]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = BrokenDiagnostics { calls: 0 }
+    scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
+        assert_equal(why, Failure.DiagnosticFailed)
+        assert_equal(errors.calls, 2)
+        assert_equal(input.used, 18)
+        assert_equal(output.out[0..output.used], view("7\n"))
+        return
+    }
+    assert(false)
+}
+
+test "a partial summary failure leaves the diagnostic stream alone" {
+    let counts = Counts { lines: 1, matched: 1, emitted: 1, errors: 0 }
+    mut errors = BrokenDiagnostics { calls: 0 }
+    report_counts(mut errors, ref counts) catch |why| {
+        assert_equal(why, Failure.DiagnosticFailed)
+        assert_equal(errors.calls, 2)
         return
     }
     assert(false)

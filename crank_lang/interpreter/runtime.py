@@ -9,7 +9,7 @@ import struct
 import sys
 import threading
 from crank_lang.frontend.error_handlers import failure_code, shown_name
-from crank_lang.frontend.frontend import HOST_CANCELLABLE_IO, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_SERVE
+from crank_lang.frontend.frontend import HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_SERVE
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -1534,8 +1534,6 @@ class Interpreter:
                 deadline = cancel // 2 - 2
                 return os_dirs.write(handle, data, expired=lambda: self.monotonic_ns() >= deadline)
             return os_dirs.write(handle, data)
-        if name in HOST_CANCELLABLE_IO and name not in {"host_file_read_cancel", "host_stdin_read_cancel"}:
-            name, args = HOST_CANCELLABLE_IO[name], args[:-1]
         if name == "system_allocator": return SystemAllocator()
         if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
         if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_byte_builder_with_capacity"}:
@@ -1646,13 +1644,19 @@ class Interpreter:
         if name == "host_file_sync":
             from crank_lang.interpreter import os_dirs
             return os_dirs.sync(self.expr(args[0]))
-        if name in {"host_file_read", "host_file_read_at", "host_file_read_cancel"}:
+        if name in {"host_file_read", "host_file_read_at", "host_file_read_cancel", "host_file_read_at_cancel"}:
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try:
-                if name == "host_file_read_at":
+                if name in {"host_file_read_at", "host_file_read_at_cancel"}:
                     from crank_lang.interpreter import os_dirs
-                    raw = os_dirs.read_at(handle, len(into), self.expr(args[2]))
+                    position = self.expr(args[2])
+                    if name == "host_file_read_at_cancel":
+                        raw = os_dirs.read_at(handle, len(into), position,
+                                              token=self.expr(args[3]), clock=self.monotonic_ns)
+                        if raw is None: return -2
+                    else:
+                        raw = os_dirs.read_at(handle, len(into), position)
                 elif name == "host_file_read_cancel" and len(into):
                     from crank_lang.interpreter import os_dirs
                     raw = os_dirs.read_cancel(handle, len(into), self.expr(args[2]), self.monotonic_ns)

@@ -136,6 +136,11 @@ allow-c = ["shared"]        # named roots whose C inputs may be linked
   `stale` (exit 1), or `error` (exit 2). Only `current` sets `ok` to true.
   The `lock` field identifies the lock path when known. The `diagnostics`
   array includes any C input review notes and advice for repairing pins.
+  When missing pinned caches prevent the check, `pending_caches` lists
+  them in collection name order. Each entry has a `name`, a `kind` of
+  `git` or `registry` and a `revision` with the locked commit or release.
+  The array is empty on other results, including when a missing local
+  directory blocks collection discovery.
   Each entry in `changes` has `kind`, `root`, `path`, `locked`, `current`
   and `message`. Fields without a value are null. The kinds are `compiler`,
   `root_added`, `root_removed`, `root_path`, `tree`, `source`, `c_input`

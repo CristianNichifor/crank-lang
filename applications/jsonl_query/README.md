@@ -149,8 +149,11 @@ uses a reusable 64 KiB buffer. JSON validation applies the nesting limit of
 `core:json`. A second reusable buffer holds the decoded filter string, then
 the complete output row including LF. It uses 64 KiB for a single value.
 For `--project` with one column it adds two bytes. With multiple columns
-it starts at 64 KiB. If a projection needs more space, the buffer grows
-once to 64 KiB per column plus two bytes, enough for every pointer to
+it starts at 64 KiB. When the buffer fills, the query checks the remaining
+pointers before allocating. A missing path discards the row even if its
+earlier columns already exceeded the buffer. For a complete projection
+that needs more space, the buffer grows once to 64 KiB per column plus
+two bytes, enough for every pointer to
 select the whole input object. The command retries that line before
 counting or writing it. A failed allocation stops the scan with status 2
 and no partial row. A slow consumer can delay the next read.
@@ -176,7 +179,8 @@ A failed result write identifies the physical input line that produced the
 row, even after skipped or malformed records. The scan stops immediately
 with status 2 and no summary. Earlier rows and part of the failed row may
 already have reached the consumer. A failed diagnostic or summary write
-also stops the command with status 2.
+also stops the command with status 2. The command makes no further writes
+to stderr after a failed diagnostic or summary, even if a prefix got through.
 
 ```sh
 ./crank fmt --check applications/jsonl_query/main.crk
