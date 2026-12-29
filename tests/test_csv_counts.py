@@ -31,10 +31,12 @@ def reference(data, fields=None, *, column=1, header=None, merge=False, top=None
         # Crank treats a blank line as a record with one empty field.
         row = row or ['']
         if header is not None and record == 1:
-            try:
-                names = [name.encode('latin1').decode('utf8') for name in row]
-            except UnicodeDecodeError:
-                return 1, b'', b'invalid UTF-8\n'
+            names = []
+            for field, name in enumerate(row, 1):
+                try:
+                    names.append(name.encode('latin1').decode('utf8'))
+                except UnicodeDecodeError:
+                    return 1, b'', f'record 1 field {field}: invalid UTF-8\n'.encode()
         if expected == 0:
             expected = len(row)
         if expected is not None and len(row) != expected:
@@ -328,6 +330,22 @@ class CsvCountsTests(unittest.TestCase):
         for data in cases:
             with self.subTest(data=data):
                 self.check_native(data, ['--merge'], reference(data, merge=True))
+
+    def test_input_errors_locate_logical_records_and_known_fields(self):
+        prefix = b'id;city\r\n1;"line\nbreak"\r\n'
+        header = ['--header', 'city', '--delimiter', ';']
+        cases = [
+            (prefix + b'2;\xff', header, b'record 3 field 2: invalid UTF-8'),
+            (prefix + b'2;ok;"bad"x', header, b'record 3: unexpected byte after a closing CSV quote'),
+            (prefix + b'2;' + b'a' * 257, header, b'record 3 field 2: CSV field exceeds scratch space'),
+            (b'a,1\nb,"unfinished', ['--merge'], b'record 2 field 2: unterminated quoted CSV field'),
+            (b'a,1\n\xff,2', ['--merge'], b'record 2 field 1: invalid UTF-8'),
+            (b'key,\xff', ['--header', 'key'], b'record 1 field 2: invalid UTF-8'),
+            (b'k,v\nx,y,\r', [], b'record 2 field 3: expected LF after CSV record CR'),
+        ]
+        for data, args, expected in cases:
+            with self.subTest(data=data[:40], args=args):
+                self.check_native(data, args, (1, b'', expected + b'\n'))
 
     def test_malformed_csv_precedes_width_or_count_errors(self):
         for args in (['--fields', '2'], ['--merge'], ['--top', '0']):
