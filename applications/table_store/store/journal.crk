@@ -120,7 +120,7 @@ pub type Writer {
 }
 
 pub fn begin(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, p: mut pagers.Pager, state: State, c: ref changes.Changes, most: usize) -> failure.Error!Writer {
-    let sink = try sinks.open(mut space, folder, at)
+    let sink = try sinks.open(mut space, folder, at, false)
     let b = try builders.new(mut space, move sink)
     mut w = Writer { b: move b, state, logged: c.bytes.len, folded: false, most }
     prepare(mut w, mut p) catch |why| {
@@ -206,7 +206,15 @@ fn write_log(sink: mut sinks.Sink, data: []u8) -> failure.Error!void {
 // Writes all that counts into a new file: a checkpoint without a table, the trees, and the
 // checkpoint that makes them count. The caller must sync and close the returned writer.
 pub fn write_compact(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, p: mut pagers.Pager, c: ref changes.Changes, state: State) -> failure.Error!host.FileAccess {
-    let sink = try sinks.open(mut space, folder, at)
+    let sink = try sinks.open(mut space, folder, at, true)
+    let file = fill_compact(mut space, move sink, mut p, c, state) catch |why| {
+        dir.delete_file(folder, at) catch {}
+        fail why
+    }
+    return move file
+}
+
+fn fill_compact(space: mut Allocator, sink: sinks.Sink, p: mut pagers.Pager, c: ref changes.Changes, state: State) -> failure.Error!host.FileAccess {
     mut b = try builders.new(mut space, move sink)
     compact_pages(mut space, mut b, mut p, c, state) catch |why| {
         builders.close(move b)

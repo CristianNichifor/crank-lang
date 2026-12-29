@@ -123,6 +123,7 @@ class StoreTests(unittest.TestCase):
         # Run the boundary corpus in this same all-backend probe so the
         # Windows and macOS Node runs receive the directory addon too.
         self.check_batch_keys_at_word_and_utf8_boundaries()
+        self.check_batch_preserves_old_reads_across_a_split_record()
         for way in BACKENDS:
             with self.subTest(way, case="flush reuse"):
                 self.assert_key_batch(way, self.flush_script())
@@ -328,7 +329,37 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(self.kv("native", "set", "after", "1")[0], 0)
             self.assertEqual(self.kv("native", "get", "after"), (0, "1\n", ""))
 
-    @unittest.skipIf(sys.platform == "win32", "requires POSIX directory and file mode bits")
+    def test_batch_uses_checked_window_until_replacement(self):
+        script = b"get keep\nset keep after\nget keep\ndelete keep\nset keep restored\nget keep\n"
+        with patch.object(os_dirs, "read_at", side_effect=AssertionError("resident value read again")):
+            self.assert_key_batch("interpreter", script)
+
+    def test_batch_index_grows_beyond_the_initial_scan_estimate(self):
+        initial = oracle.store({b"k%d" % i: b"x" * 46 for i in range(72)})
+        script = (b"get k1\ndelete k1\n" +
+                  b"".join(b"set k%d value\n" % i for i in range(65, 144)) +
+                  b"set k1 again\nget k1\nget k64\nget k65\nget k143\n")
+        status, output, image = oracle.effects(initial, script, "batch")
+        self.store.write_bytes(initial)
+        self.assertEqual(self.kv("interpreter", "batch", given=script), (status, output.decode(), ""))
+        self.assertEqual(self.store.read_bytes(), image)
+
+    def check_batch_preserves_old_reads_across_a_split_record(self):
+        # The final record crosses the 1152 KiB scan window. Its prefix must
+        # slide to the front, while the first key needs a positional read.
+        initial = oracle.store({b"early": b"old", b"one": b"x" * (1 << 20), b"two": b"y" * 130950,
+                                b"late": b"z" * 256})
+        self.assertLess(len(initial) - 256, 1152 * 1024)
+        self.assertGreater(len(initial), 1152 * 1024)
+        script = (b"get late\nget early\nset pad " + b"p" * 65536 +
+                  b"\nget late\nget early\nset early new\nget early\nget late\n")
+        status, output, image = oracle.effects(initial, script, "batch")
+        for way in ("native", *BACKENDS):
+            with self.subTest(way=way):
+                self.store.write_bytes(initial)
+                self.assertEqual(self.kv(way, "batch", given=script), (status, output.decode(), ""))
+                self.assertEqual(self.store.read_bytes(), image)
+
     def test_compaction_reads_adjacent_live_records_together(self):
         # Sorted order has a backwards jump, then a gap over two dead records.
         middle = record(b"c", b"3") + record(b"d")
@@ -363,6 +394,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.read_bytes(), expected)
         self.assertEqual([call.args[1:] for call in read.call_args_list], [(len(expected) - len(MAGIC), len(MAGIC))])
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX directory and file mode bits")
     def test_a_compaction_that_stops_changes_nothing(self):
         self.assertEqual(self.kv("native", "batch", given=b"set b 1\nset a 2\nset b 3\n")[0], 0)
         before = self.store.read_bytes()

@@ -717,6 +717,7 @@ class GenericData(ViewTypes):
         probe = self
         for declaration in self.templates.values():
             symbolic = {param.value for param in self.parameters(declaration)}
+            expanded = set()
             for field in declaration.children:
                 pending = [field.attrs["type"]]
                 while pending:
@@ -727,6 +728,13 @@ class GenericData(ViewTypes):
                         if probe is self: probe = self.fork()
                         probe.resolve(ty, field, {}, symbolic)
                     else:
+                        # Pair(bool, T) can already contain a closed Pick(bool).
+                        # When every argument still depends on a parameter, no
+                        # application closes beyond those in the declaration itself.
+                        if (ty.name in self.templates and ty not in expanded
+                                and any(not self.depends(arg, symbolic) for arg in ty.args)):
+                            expanded.add(ty)
+                            pending.extend(part for _, part in reversed(self.applied_fields(ty)))
                         pending.extend(reversed(ty.args))
                         if ty.elem is not None: pending.append(ty.elem)
         return probe

@@ -42,6 +42,9 @@ pub type Store {
     unfinished: bool,
     // The first record that is not as it was written starts at whole.
     damaged: bool,
+    // A locked batch can still read original records from the last scan window.
+    private scanned: Buffer(u8),
+    private scanned_at: u64,
     // Records that come after whole and are not in the file yet.
     private held: Buffer(u8),
     // A write failed and may have left a part of a record: nothing may follow it.
@@ -76,8 +79,24 @@ fn blank(window: mut Window, file: mut host.FileAccess) -> fs.Error!bool {
     }
 }
 
+// A batch keeps growing the index after the scan. Estimate one key per
+// 64 bytes already read, rounded to the map's doubling steps. Limit the
+// hint to 16K keys even for long values or many versions of one key.
+// If the reservation fails, start small as for a standalone command.
+fn initial_index(heap: mut Allocator, read: usize, batch: bool) -> map.Error!map.Map(Place) {
+    mut room: usize = 64
+    if batch {
+        while room < 16384 and room * 64 < read { room *= 2 }
+        if room > 64 {
+            let places = map.new(Place, mut heap, room) catch return try map.new(Place, mut heap, 64)
+            return move places
+        }
+    }
+    return try map.new(Place, mut heap, 64)
+}
+
 // Read the whole log and check every record.
-pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess) -> Error!Store {
+pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess, batch: bool) -> Error!Store {
     mut heap = system_allocator()
     mut window = Window { room: try buffer.fill(mut heap, WINDOW, 0 as u8), start: 0, end: 0 }
     let magic = view(record.MAGIC)
@@ -85,8 +104,8 @@ pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess) -> Error!Sto
     window.start = magic.len
     // The map and held are on the heap: both grow, and an arena gives no room back.
     mut store = Store {
-        places: try map.new(Place, mut heap, 64), whole: magic.len as u64, unfinished: false, damaged: false, held: try buffer.reserve(u8, mut heap, 0),
-        broken: false
+        places: try initial_index(mut heap, window.end, batch), whole: magic.len as u64, unfinished: false, damaged: false, held: try buffer.reserve(u8, mut heap, 0),
+        scanned: try buffer.reserve(u8, mut heap, 0), scanned_at: 0, broken: false
     }
     while true {
         match record.read(tables, window.room[window.start..window.end]) {
@@ -108,6 +127,14 @@ pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess) -> Error!Sto
                 break
             }
         }
+    }
+    // reach slides only at a record boundary. At clean EOF the consumed
+    // prefix ends at whole, even after a short read or several slides.
+    if batch and !store.unfinished and !store.damaged and window.start > 0 and map.len(store.places) > 0 {
+        store.scanned_at = store.whole - window.start as u64
+        buffer.truncate(mut window.room, window.start)
+        let scanned = move window.room
+        store.scanned = move scanned
     }
     return move store
 }
@@ -136,6 +163,13 @@ pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, input: []u8, 
     // see it. The standalone set finishes and closes without a lookup.
     // Remaining values were read by scan and are already on disk.
     let skipped = record.HEADER + key.len
+    // An earlier offset wraps to a distance much larger than WINDOW.
+    let relative = int.wrapping_sub(place.at, store.scanned_at)
+    if relative < store.scanned.len as u64 {
+        let start = relative as usize + skipped
+        try buffer.append(mut out, store.scanned[start..start + length])
+        return true
+    }
     let start = out.len
     try buffer.extend(mut out, length, 0 as u8)
     read_whole(mut file, mut out[start..out.len], place.at + skipped as u64) catch |why| {

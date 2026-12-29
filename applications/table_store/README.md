@@ -54,7 +54,12 @@ table_store [--memory MIB] FILE COMMAND
 | `check` | reads every page in use, and verifies checksums, order, bounds and counts |
 
 A line of a batch is `put`, `delete` or `drop`, the table, the key and the value, with a tab
-between them. The value is all that follows the third tab.
+between them. The value is all that follows the third tab. The last line can omit its newline.
+Inside a batch, deleting an absent key or dropping an absent table has no effect.
+
+If reading, parsing or applying a line fails, the diagnostic gives its line number starting at 1.
+After a successful rollback, the command reports `nothing of the batch was kept` and exits with
+status 2. A first batch can leave an empty store on disk.
 
 `import-csv TABLE` reads CSV without a header. Each record must have exactly two
 fields, a key and a value. Quote a field containing a comma or double quote.
@@ -65,7 +70,10 @@ input makes no changes to the rows.
 
 CSV input errors identify the record and field, counting from 1. A quoted
 newline stays in its record. A missing value field points to field 2 and
-an extra comma after the value points to field 3.
+an extra comma after the value points to field 3. Quoting errors and a
+missing LF after a record CR identify the field being read. For example,
+an open quote in the second value at EOF reports
+`record 2, field 2: unterminated quoted CSV field`.
 
 ```sh
 printf 'pear,green\napple,"red, sour"\n' | outputs/table_store/program shop.db import-csv fruit
@@ -115,7 +123,9 @@ refuses that as well, the message says that the change may be there or not: the 
 - `check` finds damage in pages in use. Pages that were replaced are not read.
 - A program that is killed leaves `FILE.lock` behind: delete it by hand when no writer is running.
   A killed `compact` also leaves `FILE.new`, an unfinished copy. No command reads it, and the next
-  `compact` writes it anew.
+  `compact` replaces its name with a newly created file after recovering the store.
+  If recovery fails, the previous copy stays untouched. A hard link at `FILE.new`
+  is removed without writing through it.
 - `compact` syncs the trees before writing the last checkpoint. It then syncs and closes the
   new file before renaming it over `FILE`. A failure through the rename leaves the original
   in place. The command reports the first error and tries to remove `FILE.new`.

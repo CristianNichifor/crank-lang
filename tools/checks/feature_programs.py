@@ -33,6 +33,22 @@ def reassigned_views(seed):
     first, fill, selected, total, amount, count, tail, guard = rng.sample(range(1, 100), 8)
     offset = rng.randrange(3)
     paths = rng.sample(range(3), 3)
+    # Keep both forms in the existing two-seed CI budget. The generic
+    # record carries a different lender into the same disjoint field call
+    # on the early return than on the propagated error and normal exit.
+    alternate = amount
+    state_type = 'type State { total: i32, input: ref Input, count: i32 }'
+    setup = f'mut state = State {{ total: {total}, input: ref input, count: {count} }}'
+    if seed % 2:
+        alternate = rng.randrange(100, 200)
+        state_type = """type State(comptime T: Type) { total: i32, input: ref T, count: i32 }
+
+fn choose(comptime T: Type, a: ref T, b: ref T, path: i32, total: i32, count: i32) -> State(T) {
+    if path == 0 { return State(T) { total, input: ref a, count } }
+    return State(T) { total, input: ref b, count }
+}"""
+        setup = f"""let other = Input {{ amount: {alternate} }}
+    mut state = choose(input, other, path, {total}, {count})"""
     loan = '        lend(mut state.total, state.input, mut state.count, fn [copy rest]() { return rest[0] })'
     program = f'''import "base:cleanup"
 import "base:mem"
@@ -45,7 +61,7 @@ impl cleanup.Cleanup for Guard {{
 }}
 
 type Input {{ amount: i32 }}
-type State {{ total: i32, input: ref Input, count: i32 }}
+{state_type}
 
 fn note(guard: ref Guard) {{ print("defer", guard.id) }}
 
@@ -68,7 +84,7 @@ fn run(path: i32) -> Error!i32 {{
     mut after = try buffer.fill(mut heap, 3, {fill})
     after[{offset}] = {selected}
     let input = Input {{ amount: {amount} }}
-    mut state = State {{ total: {total}, input: ref input, count: {count} }}
+    {setup}
     mut rest = before[0..]
     print("first", rest[0])
     if path >= 0 {{
@@ -95,17 +111,17 @@ fn main() {{
     }}
 }}
 '''
-    # Each invocation establishes the same loans, then takes a different exit.
+    # Predict the chosen input and the resulting field updates for each exit.
     # The returned value (or handled error) is observed after both scope exits.
-    count += amount
-    total += selected + count
     events = []
     for path in paths:
-        events.extend((f'run {path}', f'first {first}', f'lend {total} {count}'))
+        updated = count + (amount if path == 0 else alternate)
+        result = total + selected + updated
+        events.extend((f'run {path}', f'first {first}', f'lend {result} {updated}'))
         if path == 2:
             events.append(f'tail {tail}')
         events.extend((f'defer {guard + 2}', f'defer {guard + 1}', f'drop {guard + 2}', f'drop {guard + 1}',
-                       f'defer {guard}', f'drop {guard}', f'result {(total, -1, count)[path]}', 'live 0'))
+                       f'defer {guard}', f'drop {guard}', f'result {(result, -1, updated)[path]}', 'live 0'))
     if seed % 2:
         invalid = program.replace(loan, f'        after[{offset}] = {tail}\n{loan}', 1)
         diagnostic = 'E172'

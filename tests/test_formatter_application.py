@@ -165,7 +165,7 @@ class FormatterUnitTests(unittest.TestCase):
     def test_unit_tests_pass_on_every_backend(self):
         run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("11/11 tests passed"), 4)
+        self.assertEqual(run.stdout.count("12/12 tests passed"), 4)
 
 
 if __name__ == "__main__":

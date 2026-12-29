@@ -612,13 +612,14 @@ def _encode_s64(value):
 def mask_tests(code):
     """code with `x == c1 or x == c2 or ...` over one i32 local and three or
     more constants below 64 rewritten to one bit test:
-    `(mask >> x) & (x < 64)`, where bit c of mask is set for each constant.
+    `(x < 64) & (mask >> x)`, where bit c of mask is set for each constant.
 
     The input is the i32.or chain flatten_or leaves. i64.shr_u takes its count
     modulo 64, so the low bit of the shifted mask is the answer only for x
     below 64; the comparison is 0 above it, as every equality was, and its 0
-    or 1 also selects that low bit. The local is read, never written, except
-    that a leading local.tee becomes local.set followed by the reads."""
+    or 1 also selects that low bit. Testing the range first keeps a leading
+    local.tee on the stack and lets tee_pairs combine a preceding local.set
+    with a leading local.get. Only the shift then reloads the value."""
     # A chain of three terms holds an i32.eq directly in front of an i32.or.
     if _EQ_THEN_OR not in code:
         return code
@@ -655,11 +656,8 @@ def mask_tests(code):
                 mask = 0
                 for constant in constants:
                     mask |= 1 << constant
-                local = _encode_u32(immediate)
-                if op == LOCAL_TEE:
-                    out.append(bytes([LOCAL_SET]) + local)
-                out.append(b'\x42' + _encode_s64(mask) + bytes([LOCAL_GET]) + local + b'\xad\x88\xa7'
-                           + bytes([LOCAL_GET]) + local + b'\x41\xc0\x00\x49\x71')
+                out.append(raw + b'\x41\xc0\x00\x49\x42' + _encode_s64(mask)
+                           + bytes([LOCAL_GET]) + _encode_u32(immediate) + b'\xad\x88\xa7\x71')
                 index = at
                 changed = True
                 continue

@@ -47,6 +47,13 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(format_source("fn f()->i32{\nlet x = g() catch| e |{return 1|2}\nreturn g() catch   |e|-1\n}"),
                          "fn f() -> i32 {\n    let x = g() catch |e| {return 1 | 2}\n    return g() catch |e| -1\n}\n")
 
+    def test_bitwise_or_after_a_field_named_catch(self):
+        src = "type Flags{catch:u32}\nfn bits(f:Flags,b:u32,c:u32)->u32{return f.catch|b|c}\n"
+        expected = "type Flags {catch: u32}\nfn bits(f: Flags, b: u32, c: u32) -> u32 {return f.catch | b | c}\n"
+        self.assertEqual(format_source(src), expected)
+        self.assertEqual(format_source(expected), expected)
+        self.assertEqual(_meaning(src), _meaning(expected))
+
     def test_closers_dedent_and_blank_lines_collapse(self):
         src = "\n\nfn main() {\n  if true {\n  print(1)\n      }\n\n\n  print(2)\n}\n\n"
         self.assertEqual(format_source(src), "fn main() {\n    if true {\n        print(1)\n    }\n\n    print(2)\n}\n")

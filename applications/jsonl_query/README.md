@@ -161,9 +161,13 @@ printf '%s\n' '{"kind":"ok","id":7}' 'bad' '{"kind":"ok","id":9}' |
 
 Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
 a usage or I/O error. Results already written to stdout can be used after a
-record error. The summary is printed at EOF or when either limit is reached. A failed result or
-diagnostic write stops the scan immediately. A failure writing the summary
-also gives status 2. Earlier output may already have reached the consumer.
+record error. If a read fails, the diagnostic names the next physical line
+being read, even while skipping rows or draining an overlong line. The
+incomplete record produces no output and the command exits with status 2
+without a summary. The summary appears at EOF or when either limit is reached.
+A failed result or diagnostic write stops the scan immediately. A failure
+writing the summary also gives status 2. Earlier output may already have
+reached the consumer.
 
 ```sh
 ./crank fmt --check applications/jsonl_query/main.crk

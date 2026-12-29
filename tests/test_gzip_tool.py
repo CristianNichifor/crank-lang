@@ -244,6 +244,16 @@ class GzipToolTests(unittest.TestCase):
         self.assertEqual((status, errors), (2, b"gzip_tool: gone.gz: no such file or directory\n"))
         self.assertEqual(out.split()[1:], [b"5", f"{zlib.crc32(b'later'):08x}".encode(), b"-"])
 
+    def test_missing_input_cannot_become_its_own_output_stage(self):
+        out = self.root / "out"
+        out.write_bytes(b"old")
+        for args in (("compress", "--level", "0", "out.part"), ("expand", "./out.part")):
+            with self.subTest(args=args):
+                self.assertEqual(self.tool(*args, "out"),
+                                 (2, b"", f"gzip_tool: {args[-1]}: no such file or directory\n".encode()))
+                self.assertEqual(out.read_bytes(), b"old")
+                self.assertFalse((self.root / "out.part").exists())
+
     def test_a_failure_leaves_the_old_file(self):
         (self.root / "out").write_bytes(b"old")
         (self.root / "bad.gz").write_bytes(gzip.compress(words(random.Random(6), 300_000))[:-1])

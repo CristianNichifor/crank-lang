@@ -180,7 +180,10 @@ Malformed CSV, width or count errors, non-UTF-8 keys, input failures and
 exceeded limits produce a diagnostic on stderr and exit status 1 before
 any rows are written. A write failure can leave a prefix on stdout.
 
-CSV syntax, field length and UTF-8 errors identify the logical record.
+CSV syntax, field length, UTF-8 and grouping errors identify the logical record.
+A new key beyond the group limit points to the selected field. Invalid UTF-8
+in that field still reports an encoding error even when the table is full.
+A merge overflow points to the count in field 2 that exceeded the limit.
 Embedded line breaks inside quoted fields do not advance that number.
 The diagnostic includes the field number when known. With `--column`
 or `--header`, a syntax error in a data row can occur in a skipped

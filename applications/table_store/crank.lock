@@ -23,25 +23,25 @@ files = [
 [[root]]
 name = "store"
 path = "store"
-tree = "sha256:b801084144536ab03b81bc1a6dde13c8dabbc8467f6b01e5b0e17a6065a141e4"
+tree = "sha256:af42da06b7a47df613d235640b8646458881044b0f4f39321e83075c3facf687"
 files = [
   ["audit.crk", "sha256:3ade878df4e7c02cad308307044a22319e074ed5e0ced6396d7b403a14dd71b7"],
   ["builder.crk", "sha256:ae0571eb4a513fb26005dec4e82aec5225e1ea41dca4af858cd8f33e46d4a457"],
   ["cursor.crk", "sha256:b20294ef38495d32d93e5eb0bb6a3ce3abeabf011f0042eab93654b1744ce961"],
   ["failure.crk", "sha256:a376c7c73a725278107b1c1747de68f4222d34a23a6c98b12262656fe1db7af5"],
   ["fold.crk", "sha256:c2c74ec67063d56fd1d0a4b8a43002b219578461bf05f572fcd2f0102375c790"],
-  ["journal.crk", "sha256:8a2a189ec4fbe7d48dfe5e5254279fc143e5f4072747fa2b7719446d7172b357"],
+  ["journal.crk", "sha256:59c9978ce2f6c44dcb3e9200db5c3eac26e7f81c407b180188ab39380b86bcfa"],
   ["pager.crk", "sha256:a8594b791a2c76f3382593ee2bd16114ca66d0c09c734149357777c364d2bfc0"],
-  ["sink.crk", "sha256:e513ec99561f190b5efd211d9617cf718c9a403c8188a4e088a3b5c1a6978026"],
+  ["sink.crk", "sha256:b400c9b98e8052f26ae2b47080ff0ec07da2e686623b70ae1a9cc3ca5953e474"],
   ["tables.crk", "sha256:39b136633a882ecb482409b338e105f0f8af3380fd13a6f12f2221457a057964"],
 ]
 
 [[root]]
 name = "store_cli"
 path = "../store_cli"
-tree = "sha256:c10dff518275d54f0497d15102e1b0c8d6870d74dd27e13b03628de8bdba263a"
+tree = "sha256:9c02aa2e32655484577410f99fc9503a5bc067b930a75fb8abdb5d21c7dfbfaf"
 files = [
-  ["csv_input.crk", "sha256:a70c16bc8721104aa08277fa0d150648d4cb5f97c4df48bf52060640ff5c734f"],
+  ["csv_input.crk", "sha256:876bba3bee450374ca2d4d2bc3266fa2f055b8bb65db830534fb8c17476ef3f4"],
   ["csv_output.crk", "sha256:37824ebce9dff66ea7744bb125483253a050472af7ee4b277ec63ba881839f7a"],
   ["input.crk", "sha256:27bcbad6a1d6e4ac11c29a7b2a1194acf8b9d7c611377e99dfb1c3025aec7a52"],
   ["limits.crk", "sha256:a6f147bcace6bb8bbee75d8f6d6d9527d86a7abdbd968922247dbff4f49d01dd"],

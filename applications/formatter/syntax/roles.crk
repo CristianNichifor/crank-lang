@@ -52,6 +52,8 @@ pub fn of_tokens(tree: ref trees.Tree, root: usize) -> mem.Error!Buffer(Role) {
     }
     for at in 3..tokens.len {
         if tokens[at - 3].word == words.Word.Catch and tokens[at - 2].word == words.Word.Bar and tokens[at - 1].kind == lexer.Kind.Name and tokens[at].word == words.Word.Bar {
+            // A field or a local named catch can precede two bitwise ORs.
+            if found[at - 2] == Role.Binary { continue }
             found[at - 2] = Role.BarOpen
             found[at] = Role.BarClose
         }

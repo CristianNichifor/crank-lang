@@ -423,6 +423,20 @@ def summary(report):
                       f"| {pair['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
                       f"{pair['candidate_faster_rounds']}/{len(pair['ratios'])} |"])
     kv = report['workloads'].get('kv', {})
+    if kv.get('peak_rss'):
+        lines.extend(['', '### Native KV batch peak RSS', '',
+                      'Median whole-process peak from three alternating pairs after timing. '
+                      'Linux wait4 includes startup and exit. The change is candidate minus base.', '',
+                      '| Input | Base KiB | Candidate KiB | Change KiB |', '|---|---:|---:|---:|'])
+        for size, data in kv['peak_rss'].items():
+            if 'unavailable' in data:
+                lines.append(f"| {size} | unavailable | — | — |")
+                continue
+            before, after = (statistics.median(data['samples_kib'][arm]) for arm in ARMS)
+            lines.append(f'| {size} | {before:,} | {after:,} | {after - before:+,} |')
+        for size, data in kv['peak_rss'].items():
+            if 'unavailable' in data:
+                lines.extend(['', f"- {size} — {data['unavailable']}"])
     traces = dict(kv.get('compact_io_calls', {}))
     if kv.get('medium_io_calls'):
         traces['medium input'] = kv['medium_io_calls']
@@ -462,6 +476,27 @@ def native_reference(workload, directory, output, cases, tools):
     checks = {name: programs.execute(directory, 'c', case, tools)[0] for name, case in cases.items()}
     save_native_evidence(directory, 'c', output, tools)
     return {'command': commands['c'], 'checks': checks, **programs.artifact_inventory(directory, ['c'])['c']}
+
+
+def kv_peak_rss(dirs, case):
+    """Measure separate native processes with fresh store files on both revisions."""
+    from tools.bench import competitor_counts as counts, competitor_resources
+
+    if not sys.platform.startswith('linux'):
+        return {'unavailable': 'peak RSS requires Linux wait4'}
+    samples = {arm: [] for arm in ARMS}
+    orders = list(programs.round_orders(ARMS, 3, f'{programs.SEED}/kv/{case.name}/rss'))
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / 'input').write_bytes(case.data)
+        for order in orders:
+            for arm in order:
+                program = programs.artifact(dirs[arm], 'unified-release')
+                results, reason = counts.collect(counts.resource_sample, program, case, root, 1, 120)
+                if reason:
+                    return {'unavailable': f'{arm} — {reason}'}
+                samples[arm].append(results[0]['peak_rss_kib'])
+    return {'method': competitor_resources.METHOD, 'orders': orders, 'samples_kib': samples}
 
 
 def kv_io_pair(dirs, case):
@@ -550,6 +585,8 @@ def run(base, scope, output):
                     if compact:
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
                         record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}
+                if name == 'kv' and 'unified-release' in keys:
+                    record['peak_rss'] = {size: kv_peak_rss(dirs, cases[size]) for size in ('medium', 'large')}
                 if name == 'binary-trees' and all(engine in keys for engine in programs.WASM):
                     record['candidate_engine_pair'] = tree_engine_pair(dirs['candidate'], cases['large'], tools)
         report['complete'] = True

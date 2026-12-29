@@ -9,6 +9,7 @@ import "store_cli:limits"
 import "store_cli:options"
 
 pub error Error {
+    include csv.Error,
     include mem.Error,
     include io.Error,
     include options.Error,
@@ -86,7 +87,7 @@ fn feed(rows: mut Rows, byte: u8) -> Error!bool {
         end = rows.fields.len
     }
     let event = csv.feed(mut rows.reader, byte, mut rows.fields[start..end]) catch |why| {
-        if why != csv.Error.FieldTooLong { fail Error.BadCsv }
+        if why != csv.Error.FieldTooLong { fail why }
         if start == 0 { fail Error.BadKey }
         fail Error.BadValue
     }
@@ -104,7 +105,7 @@ pub fn next(rows: mut Rows, input: ref host.Stream) -> Error!bool {
             rows.end = try io.read(input, mut rows.block)
             if rows.end == 0 {
                 rows.finished = true
-                let event = csv.finish(mut rows.reader) catch fail Error.BadCsv
+                let event = try csv.finish(mut rows.reader)
                 return try accept(mut rows, event)
             }
         }
@@ -118,7 +119,11 @@ pub fn next(rows: mut Rows, input: ref host.Stream) -> Error!bool {
 // the transaction so the caller rolls back before returning status 2.
 pub fn next_or_report(rows: mut Rows, system: ref host.Host, prefix: []u8) -> Error!bool {
     return next(mut rows, system.stdin) catch |why| {
-        if why != Error.BadCsv and why != Error.BadKey and why != Error.BadValue { fail why }
+        match why {
+            Error.BadCsv, Error.BadKey, Error.BadValue,
+            Error.UnexpectedQuote, Error.AfterQuote, Error.MissingQuote, Error.MissingLF {}
+            _ { fail why }
+        }
         mut heap = system_allocator()
         mut text = try buffer.reserve(u8, mut heap, 128)
         try buffer.append(mut text, prefix)

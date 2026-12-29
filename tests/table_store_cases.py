@@ -76,12 +76,12 @@ class Interpreted:
         checker.program_only = True  # as the command does
         self.program = lower_with_native_evidence(checker)
 
-    def run(self, words, given, folder):
+    def run(self, words, given, folder, *, stream_reader=None):
         from crank_lang.interpreter.runtime import Interpreter
         program, evidence = self.program
         output, said, source = [], io.TextIOWrapper(io.BytesIO(), encoding="utf-8"), io.BytesIO(given)
         machine = Interpreter(program, lambda line: output.append(line.encode() + b"\n"), STEP_LIMIT, source.read, output.append, evidence)
-        machine.stream_reader = source.read1
+        machine.stream_reader = stream_reader or source.read1
         machine.program_args = [str(word).encode() for word in words]
         with contextlib.chdir(folder), patch.object(sys, "stderr", said): result = machine.run()
         assert result.error is None, result

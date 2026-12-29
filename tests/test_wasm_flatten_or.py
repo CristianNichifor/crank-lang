@@ -1,6 +1,6 @@
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_code import flatten_or, forward_loads, mask_tests
+from crank_lang.backends.direct_wasm.wasm_code import flatten_or, forward_loads, mask_tests, tee_pairs
 
 GET, SET, TEE = 0x20, 0x21, 0x22
 IF_I32, ELSE, END, BR_IF = b"\x04\x7f", b"\x05", b"\x0b", b"\x0d\x00"
@@ -39,15 +39,23 @@ class FlattenOr(unittest.TestCase):
 
 
 class MaskTests(unittest.TestCase):
-    TEST = b"\x42\x80\xcc\x80\x80\x10" + bytes([GET, 0]) + b"\xad\x88\xa7" + bytes([GET, 0]) + b"\x41\xc0\x00\x49\x71"
+    RANGE = b"\x41\xc0\x00\x49"
+    MASK = b"\x42\x80\xcc\x80\x80\x10"
+    TAIL = RANGE + MASK + bytes([GET, 0]) + b"\xad\x88\xa7\x71"
 
-    def test_three_small_constants_become_a_bit_test(self):
+    def test_small_constants_become_a_bit_test(self):
         code = equal(0, 32) + equal(0, 10) + OR + equal(0, 9) + OR + equal(0, 13) + OR
-        self.assertEqual(mask_tests(code), self.TEST)
+        self.assertEqual(mask_tests(code), bytes([GET, 0]) + self.TAIL)
 
-    def test_leading_tee_becomes_set(self):
-        code = bytes([TEE, 0, 0x41, 32]) + EQ + equal(0, 10) + OR + equal(0, 9) + OR + equal(0, 13) + OR
-        self.assertEqual(mask_tests(code), bytes([SET, 0]) + self.TEST)
+    def test_loaded_byte_feeds_the_range_test_without_a_reload(self):
+        # log_summary.blank checks space, tab and carriage return.
+        terms = equal(0, 32) + equal(0, 9) + OR + equal(0, 13) + OR
+        expected = (ADDRESS + BYTE + bytes([TEE, 0]) + self.RANGE
+                    + b"\x42\x80\xc4\x80\x80\x10" + bytes([GET, 0]) + b"\xad\x88\xa7\x71")
+        direct = ADDRESS + BYTE + bytes([TEE, 0]) + terms[2:]
+        stored = ADDRESS + BYTE + bytes([SET, 0]) + terms
+        self.assertEqual(mask_tests(direct), expected)
+        self.assertEqual(tee_pairs(mask_tests(stored)), expected)
 
     def test_mask_matches_equalities(self):
         mask = 1 << 32 | 1 << 10 | 1 << 9 | 1 << 13
@@ -56,7 +64,7 @@ class MaskTests(unittest.TestCase):
 
     def test_bit_63_encodes_as_a_negative_constant(self):
         code = equal(0, 63) + equal(0, 1) + OR + equal(0, 0) + OR
-        self.assertTrue(mask_tests(code).startswith(b"\x42\x83\x80\x80\x80\x80\x80\x80\x80\x80\x7f"))
+        self.assertTrue(mask_tests(code).startswith(bytes([GET, 0]) + self.RANGE + b"\x42\x83\x80\x80\x80\x80\x80\x80\x80\x80\x7f"))
 
     def test_two_terms_large_constants_and_other_locals_stay(self):
         for code in (
