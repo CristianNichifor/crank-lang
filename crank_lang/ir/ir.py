@@ -11,7 +11,7 @@ import math
 from crank_lang.semantics import affine
 from collections import deque
 from weakref import proxy
-from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, may_spell_native_only, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, TYPE_OPERAND_POSITIONS, native_only_feature_token, may_spell_native_only, RAW_POINTER_TYPES
 from crank_lang.frontend.instance_chains import InstanceChains, release_owner
 from crank_lang.frontend.generic_data import CONTENT_NAMES, _instance_number
 from crank_lang.integer_types import INTEGER_RANGES
@@ -910,7 +910,10 @@ class Lowerer:
             from crank_lang.ir.ownership_verify import verify_moves
             verify_moves(self.ir, "bound ownership replay")
             pass_verify.task_handles(self.ir, "task binding", table=False)
-        if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
+        # Task properties come from marker impls in this program. The parser
+        # latch can also be set by an unrelated, earlier compilation.
+        if getattr(self.checker, "trait_methods", {}).get(""):
+            mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
             analyze_origins(weak_ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):

@@ -87,6 +87,19 @@ class JoinedProgramTests(unittest.TestCase):
                 with self.subTest(kind=kind, modules=len(sources)):
                     self.assertEqual(emitted(kind, program_join.join(store)), emitted(kind, clean(self.entry)))
 
+    def test_host_properties_do_not_depend_on_an_earlier_task_parse(self):
+        from crank_lang.frontend.frontend import _TASK_FORMS_PARSED
+        self.addCleanup(_TASK_FORMS_PARSED.__setitem__, 0, _TASK_FORMS_PARSED[0])
+        store = self.project({"main.crk": "fn main(host: Host) {}\n"})
+        for parsed in (False, True, False):
+            with self.subTest(parsed=parsed):
+                _TASK_FORMS_PARSED[0] = parsed
+                program_join.check_program(store)
+                joined = program_join.verify(store)
+                shared = {name.rsplit("__", 1)[-1] for name, record in joined.records.items()
+                          if record.attrs.get("shareable")}
+                self.assertEqual(shared, {"DirectoryAccess", "AnywhereAccess", "ProcessAccess"})
+
     def test_clean_verification_uses_the_stores_test_selection(self):
         sources = dict(PLAIN)
         sources["main.crk"] += 'test "double" { assert(twice(2) == 4) }\n'
