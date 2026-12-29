@@ -2,7 +2,9 @@ module plan.digest
 
 import "base:mem"
 import "core:bytes"
+import "core:format"
 import "core:map"
+import "core:option"
 import "core:parse"
 
 // 64 bits of FNV-1a. Two different contents have the same digest by accident with
@@ -39,14 +41,34 @@ pub type Record { inputs: u64, outputs: u64 }
 
 // A state is one line for each target: both digests and the name. A line that is not
 // like that says nothing, and its target is made again.
-pub fn read_state(space: mut Allocator, saved: []u8) -> map.Error!map.Map(Record) {
-    mut records = try map.new(Record, mut space, 16)
+// Resolve names once against the checked plan. Removed targets have no slot.
+pub fn read_state(space: mut Allocator, names: ref map.Map(usize), saved: []u8) -> mem.Error!Buffer(option.Option(Record)) {
+    mut records = try buffer.fill(mut space, map.len(names), option.Option(Record).None)
     let lines = bytes.split(saved, '\n')
     for line in lines {
         let record = read_record(line) catch continue
-        try map.set(mut records, line[name_start(line)..], record)
+        let at: usize = map.get(names, line[name_start(line)..]) catch continue
+        records[at] = option.Option.Some(record)
     }
     return move records
+}
+
+// Names are inserted in declaration order and never removed from the plan.
+pub fn write_state(out: mut Buffer(u8), names: ref map.Map(usize), records: []option.Option(Record)) -> mem.Error!void {
+    let targets = map.pairs(names)
+    for target in targets {
+        match records[target.value] {
+            option.Option.None { continue }
+            option.Option.Some(record) {
+                try format.append_u64(mut out, record.inputs)
+                try buffer.push(mut out, ' ')
+                try format.append_u64(mut out, record.outputs)
+                try buffer.push(mut out, ' ')
+                try buffer.append(mut out, target.key)
+                try buffer.push(mut out, '\n')
+            }
+        }
+    }
 }
 
 fn name_start(line: []u8) -> usize {
@@ -68,10 +90,20 @@ test "the digest is FNV-1a" {
     assert(text(text(START, "a"), "bc") != text(text(START, "ab"), "c"))
 }
 
-fn is_read() -> map.Error!bool {
+fn state_round_trip() -> map.Error!bool {
     mut heap = system_allocator()
-    let records = try read_state(mut heap, "1 2 app\n3 4 two words\n5 x bad\n6 7\n\n18446744073709551616 1 big\n8 9 ")
-    return map.len(records) == 2 and (try map.get(records, "app")).outputs == 2 and (try map.get(records, "two words")).inputs == 3
+    mut names = try map.new(usize, mut heap, 1)
+    try map.add(mut names, "two words", 0)
+    try map.add(mut names, "big", 1)
+    try map.add(mut names, "app", 2)
+    try map.add(mut names, "bad", 3)
+    let records = try read_state(mut heap, names, "9 8 app\n5 6 gone\n1 2 app\n3 4 two words\n5 x bad\n6 7\n\n18446744073709551616 1 big\n8 9 ")
+    if option.is_some(records[1]) or option.is_some(records[3]) { return false }
+    mut out = try buffer.reserve(u8, mut heap, 0)
+    try write_state(mut out, names, records)
+    return out == "3 4 two words\n1 2 app\n"
 }
 
-test "a line of the state that says nothing is left out" { assert(is_read() catch false) }
+test "state follows the current plan and keeps the last valid record for each name" {
+    assert(state_round_trip() catch false)
+}
