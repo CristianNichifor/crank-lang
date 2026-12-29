@@ -781,12 +781,13 @@ untouched. Retry with a fresh token. Queued bytes are delivered before EOF.
 Regular files and terminals keep ordinary read behavior and may block
 past the deadline. A completed read still reports its byte count.
 
-On native Linux, `fs.write_cancellable` also checks the same monotonic
-deadline before each write attempt, including retries after interruption
-or a short write. Expiry stops the remaining writes with `DeadlineExceeded`.
-An accepted prefix stays written. A completed final write or a write error
+On native Linux and in the interpreter, `fs.write_cancellable` also checks
+the same monotonic deadline before each write attempt, including retries
+after a reported interruption or a short write. Expiry stops the remaining
+writes with `DeadlineExceeded`. An accepted prefix stays written. A completed final write or a write error
 keeps its result, even if the deadline elapsed during that syscall.
-This cannot shorten a blocked syscall. The [scripted write test](../../tests/support/file-write-deadline.c)
+This cannot shorten a blocked syscall or interrupt retries internal to
+Python's `os.write`. The [scripted write test](../../tests/support/file-write-deadline.c)
 covers each of these boundaries without relying on scheduler timing.
 
 On hosted Linux, macOS or Windows, use

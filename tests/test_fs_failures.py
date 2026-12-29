@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from crank_lang.interpreter import os_dirs
 
@@ -82,6 +82,29 @@ class FileFailureTests(unittest.TestCase):
                 self.assertEqual(os_dirs.write(12, b''), 0)
                 self.assertEqual(os_dirs.write(12, b'abc'), expected)
                 self.assertEqual([bytes(c.args[1]) for c in write.call_args_list], [b'abc', b'bc', b'bc'])
+
+    def test_interpreter_token_write_rechecks_before_retry(self):
+        from crank_lang.interpreter.runtime import Interpreter
+
+        # A live token encodes (deadline + 2) * 2 + 1. The test clock
+        # token and uncancellable writes must never query the real clock.
+        for token, ticks, results, expected, suffixes in (
+                (9, [2], [], -2, []),
+                (9, [0, OSError(errno.EIO, 'clock')], [1], -1, [b'abc']),
+                (9, [1, 2], [1], -2, [b'abc']),
+                (9, [0, 1, 2], [1, InterruptedError()], -2, [b'abc', b'bc']),
+                (9, [0, 1], [1, 2], 0, [b'abc', b'bc']),
+                (9, [0, 1], [1, OSError(errno.EIO, 'write')], -1, [b'abc', b'bc']),
+                (8, [], [1, 2], 0, [b'abc', b'bc']),
+                (0, [], [InterruptedError(), 3], 0, [b'abc', b'abc'])):
+            with self.subTest(token=token, ticks=ticks, results=results), patch('os.write', side_effect=results) as write:
+                vm = Mock()
+                vm.checker.call_parts.return_value = ('host_file_write_cancel', [12, b'abc', token])
+                vm.expr.side_effect = lambda value: value
+                vm.monotonic_ns.side_effect = ticks
+                self.assertEqual(Interpreter.dispatch_call(vm, Mock(attrs={})), expected)
+                self.assertEqual(vm.monotonic_ns.call_count, len(ticks))
+                self.assertEqual([bytes(c.args[1]) for c in write.call_args_list], suffixes)
 
     @unittest.skipUnless(os.name == 'posix', 'native openat requires POSIX')
     def test_native_interrupted_and_failed_open_checks(self):

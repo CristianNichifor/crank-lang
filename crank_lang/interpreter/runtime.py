@@ -1523,6 +1523,16 @@ class Interpreter:
             except OSError:
                 return -1
             return 0
+        if name in {"host_file_write", "host_file_write_cancel"}:
+            from crank_lang.interpreter import os_dirs
+            handle, data = self.expr(args[0]), bytes(self.expr(args[1]))
+            cancel = self.expr(args[2]) if name == "host_file_write_cancel" else 0
+            # task.check has already handled explicit cancellation. Only
+            # a live monotonic deadline changes between write attempts.
+            if cancel >= 5 and cancel & 1:
+                deadline = cancel // 2 - 2
+                return os_dirs.write(handle, data, expired=lambda: self.monotonic_ns() >= deadline)
+            return os_dirs.write(handle, data)
         if name in HOST_CANCELLABLE_IO:
             name, args = HOST_CANCELLABLE_IO[name], args[:-1]
         if name == "system_allocator": return SystemAllocator()
@@ -1724,9 +1734,6 @@ class Interpreter:
             except OSError: return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
-        if name == "host_file_write":
-            from crank_lang.interpreter import os_dirs
-            return os_dirs.write(self.expr(args[0]), bytes(self.expr(args[1])))
         if name == "host_file_close":
             import os
             try: os.close(self.expr(args[0]))
