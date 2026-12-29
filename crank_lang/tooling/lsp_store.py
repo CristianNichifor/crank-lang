@@ -219,6 +219,8 @@ class Stores:
             # The ordinary check says what is wrong, such as a file that is not text.
             del self.held[entry]
             return None
+        finally:
+            held[0].stop = None
 
 
 class Later:
@@ -255,6 +257,9 @@ class Later:
             self.checks()
             offset = LineIndex(self.sources[self.path]).offset(position, encoding)
             return store.index.entry_definition(store, self.path, offset, self.stop, self.texts)
+        except Superseded:
+            store.clear_capture()
+            raise
         except Exception:
             store.clear_capture()
             return None  # The ordinary index or whole analysis must answer.
