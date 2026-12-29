@@ -70,6 +70,26 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(definition[0]["range"]["start"]["line"], 1)
         self.assertEqual(self.query(self.server, "references"), self.query(self.control, "references"))
 
+    def test_transitive_overlay_before_references_drops_only_affected_parts(self):
+        helper = self.main.with_name("helper.crk")
+        helper.write_text("pub fn amount() -> i32 { return 7 }\n")
+        self.worker.write_text('import "project:helper"\npub fn value() -> i32 { return helper.amount() }\n')
+        for server in (self.server, self.control):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertTrue({helper, self.worker, self.main} <= store.opening_parts.keys())
+        # Moving the helper leaves the worker's text and interface intact.
+        # Its checked spans still refer to the old declaration.
+        for server in (self.server, self.control):
+            self.open(server, helper, "// moved\n" + helper.read_text())
+        self.assertTrue(store.opening_parts)
+        self.assertTrue({helper, self.worker, self.main}.isdisjoint(store.opening_parts))
+        params = {"textDocument": {"uri": helper.as_uri()}, "position": {"line": 1, "character": 9}}
+        expected = self.control.references(params)
+        self.assertIn(self.worker.as_uri(), {location["uri"] for location in expected})
+        self.assertEqual(self.server.references(params), expected)
+        self.assertFalse(store.opening_parts)
+
     def test_opening_missing_a_program_wide_error_helper_rechecks_entry(self):
         self.main.write_text(self.main.read_text() + 'error Error { Empty = "empty" }\n')
         self.worker.write_text(self.worker.read_text() + 'error Failure { Missing = "missing" }\n'
@@ -112,6 +132,7 @@ class InitialStoreTests(unittest.TestCase):
                 server.handle({"method": "workspace/didChangeWatchedFiles", "params": {
                     "changes": [{"uri": lock.as_uri(), "type": 2}]}})
             self.assertIsNone(store.opening)
+            self.assertFalse(store.opening_parts)
             self.assertEqual(self.server.published, self.control.published)
             for method in ("definition", "references"):
                 expected = self.query(self.control, method)

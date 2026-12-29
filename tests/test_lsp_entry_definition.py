@@ -40,7 +40,7 @@ class EntryDefinitionTests(unittest.TestCase):
             server.handle({"method": "textDocument/didChange", "params": {
                 "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": text}]}})
 
-    def test_identical_dependency_open_keeps_only_the_entry_until_navigation(self):
+    def test_identical_dependency_open_reuses_the_checked_graph(self):
         checked, original = [], IndexStore._recheck
 
         def record(index, store, path, *args):
@@ -52,8 +52,7 @@ class EntryDefinitionTests(unittest.TestCase):
             self.assertEqual(checked, [])
             self.assertEqual(list(self.store.captured), [self.main])
             self.query("references")
-            self.assertNotIn(self.main, checked)
-            self.assertIn(self.worker, checked)
+            self.assertEqual(checked, [])
             self.assertFalse(self.store.captured)
 
     def test_dependency_move_before_first_query_drops_the_opening_spans(self):
@@ -76,8 +75,7 @@ class EntryDefinitionTests(unittest.TestCase):
             self.query()
             self.assertEqual(checked, [self.main])
             self.query("references")
-            self.assertEqual(checked.count(self.main), 1)
-            self.assertIn(self.worker, checked)
+            self.assertEqual(checked, [self.main, self.worker])
             self.assertFalse(self.store.captured)
 
     def test_immediate_definition_after_private_edit_precedes_idle_indexing(self):
@@ -113,6 +111,21 @@ class EntryDefinitionTests(unittest.TestCase):
             self.assertIn((self.main, self.worker), checked)
             self.query("references")
             self.assertEqual(checked.count((self.main, self.main)), 1)
+
+    def test_references_after_literal_edit_reuse_only_unchanged_dependencies(self):
+        self.change(self.worker.read_text().replace("7", "8"))
+        self.query()
+        checked, original = [], IndexStore._recheck
+
+        def record(index, store, path, *args):
+            if store is self.store: checked.append(path)
+            return original(index, store, path, *args)
+
+        with patch.object(IndexStore, "_recheck", record):
+            self.query("references")
+        self.assertEqual(checked, [self.worker])
+        self.assertFalse(self.store.captured)
+        self.assertFalse(self.store.opening_parts)
 
     def test_move_replaces_capture_and_a_fault_never_uses_it(self):
         self.query()

@@ -218,36 +218,49 @@ class _CaptureStore(BufferStore):
 
 class _OpeningUnit(_ReferenceUnit):
     def check(self, program, **options):
-        if self.path != self.store.entry:
-            return ModuleUnit.check(self, program, **options)
-        return super().check(program, **options)
+        answer = super().check(program, **options)
+        if self.path in self.store.captured:
+            # Do not keep one copy of the source map per module, or retain
+            # old overlay texts. Restore a shared map after validating reuse.
+            sink = self.store.captured[self.path][0]
+            sink.sources = {}
+            sink._after_colon.clear()
+        return answer
 
 
 class OpeningStore(_CaptureStore):
-    """Keep only the first entry's resolved spans until its first navigation."""
+    """Reuse the first project's checked spans until navigation needs them."""
 
     unit_type = _OpeningUnit
     may_name_errors = False  # Check the graph's actual text helpers before using the capture.
-    opening = None
+    opening_parts = None
+
+    @property
+    def opening(self):
+        return self.opening_parts.get(self.entry) if self.opening_parts else None
 
     def check_resident(self):
-        previous, self.opening = self.opening, None
+        previous, self.opening_parts = self.opening_parts, {}
         if self.turn: self.unit_type = ModuleUnit
         answer = super().check_resident()
         if self.modules_checked and not self.ownership and self.found is None:
-            version = self.modules[self.entry].graph_version
-            if self.captured:
-                self.opening, self.captured = (version, self.captured), {}
-            elif previous and previous[0] is version:
-                # Opening an identical dependency overlay leaves every checked
-                # module intact. Even a private dependency edit changes version.
-                self.opening = previous
+            # graph_version changes even for a private edit anywhere below
+            # the module. Pin failures, saves and faults drop all captures.
+            if previous:
+                self.opening_parts = {path: held for path, held in previous.items()
+                                      if path in self.modules and self.modules[path].graph_version is held[0]}
+            for path, capture in self.captured.items():
+                self.opening_parts[path] = self.modules[path].graph_version, capture
+        self.captured.clear()
         return answer
 
-    def take_opening(self):
-        if self.opening is not None:
-            self.captured = self.opening[1]
-            self.opening = None
+    def take_opening(self, *, entry_only=False):
+        if not self.opening_parts: return
+        sources = {str(path): text for path, text in self.sources.items()}
+        for path in (self.entry,) if entry_only else tuple(self.opening_parts):
+            _, capture = self.opening_parts.pop(path)
+            capture[0].sources = sources
+            self.captured[path] = capture
 
 
 class ReferenceStore(_CaptureStore):
@@ -406,7 +419,7 @@ class IndexStore:
         if stop is not None and stop(): raise Superseded
         if isinstance(store, OpeningStore) and store.opening is not None:
             self.texts = self._texts(store)
-            store.take_opening()
+            store.take_opening(entry_only=True)
             if not self.texts.isdisjoint(store.captured[store.entry][0].missing_texts):
                 return None  # The full join rechecks the affected declaration.
         captured = store.captured.get(store.entry) if store.captured else None
