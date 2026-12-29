@@ -314,7 +314,7 @@ class CollectionDirectoryError(ValueError):
         self.root = root
 
 
-def _checked_collection_table(table):
+def _checked_collection_table(table, *, pending_cache=None):
     roots, owners = {}, {}
     for name in sorted(table):
         if name in RESERVED_COLLECTIONS or name == PROJECT_COLLECTION:
@@ -325,7 +325,7 @@ def _checked_collection_table(table):
         try: root = table[name].resolve()
         except (OSError, RuntimeError) as error:
             raise ValueError(f"Cannot resolve collection {name} directory {table[name]}: {error}") from None
-        if not root.is_dir():
+        if not root.is_dir() and not (pending_cache and pending_cache(name, root)):
             raise CollectionDirectoryError(name, root)
         if root in owners:
             raise ValueError(f"Collections {owners[root]} and {name} name the same directory {root}")
@@ -334,7 +334,7 @@ def _checked_collection_table(table):
     return roots
 
 
-def named_collections(entry, seen=None, *, flags=None):
+def named_collections(entry, seen=None, *, flags=None, pending_cache=None):
     """Named roots of the build that compiles entry: {name: resolved directory}, in name order.
 
     The table is the [collections] section of the nearest crank.toml at or
@@ -360,7 +360,8 @@ def named_collections(entry, seen=None, *, flags=None):
         table = {name: project / _collection_directory(name, value)
                  for name, value in section.items() if name not in overrides}
     table.update(overrides)
-    roots = _checked_collection_table(table)
+    # Only an exact snapshot restore can defer other missing pinned caches.
+    roots = _checked_collection_table(table, pending_cache=pending_cache)
     # The project root may also be a named root: it is not a second name the user chose.
     roots[PROJECT_COLLECTION] = project.resolve()
     return dict(sorted(roots.items()))

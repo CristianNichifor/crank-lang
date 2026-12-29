@@ -104,16 +104,38 @@ def _prepare_add(name, path, update, origin, *, stage=None):
         raise ValueError("crank add cannot replace a symlinked manifest or lock")
     before = config.read_bytes()
     loaded = permissions.read_config(config, before)
+    previous = lock.read_bytes() if lock.exists() else None
+    old = lockfile.read_lock_text(previous.decode("utf-8")) if previous is not None else {}
+    # A checkout can lack several caches at once. Only an exact replay
+    # may leave another absent cache for a subsequent crank add.
+    replay = origin is not None and name in old and old[name]["origin"] == origin
+    pending = set()
+
+    def pending_cache(key, directory):
+        if not replay or key == name or key not in old: return False
+        pin = old[key]
+        if not pin["tree"] or not pin["files"] or pin["inputs"]: return False
+        if not lockfile.snapshot_revision(key, pin): return False
+        if directory != project / pin["path"]: return False
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            pending.add(key)
+            return True
+        except OSError:
+            return False
+        return False
+
     # Restoring a missing cached root must check its declared location.
     # Substitute a stage only for that entry, keeping every other check.
     declared = loaded[1].get("collections", {})
     if (stage is not None and not Path(path).exists() and isinstance(declared, dict)
             and isinstance(declared.get(name), str)
             and (project / modules._collection_directory(name, declared[name])).resolve() == Path(path)):
-        roots = modules.named_collections(entry, flags=[f"{name}={stage}"])
+        roots = modules.named_collections(entry, flags=[f"{name}={stage}"], pending_cache=pending_cache)
         roots[name] = Path(path)
     else:
-        roots = modules.named_collections(entry)
+        roots = modules.named_collections(entry, pending_cache=pending_cache)
     # Validate the original policy first. A dangling grant must never become active.
     package = lockfile.read_package(config, roots, loaded)
     permissions.parse_permissions(entry, config, before, roots=roots)
@@ -138,15 +160,17 @@ def _prepare_add(name, path, update, origin, *, stage=None):
         after = _insert(config, before, loaded[1], name, lockfile.relative_root(root, project) or root.as_posix())
         roots[name] = root
 
-    previous = lock.read_bytes() if lock.exists() else None
-    old = lockfile.read_lock_text(previous.decode("utf-8")) if previous is not None else {}
     if name in old and after != before:
         raise ValueError(f"unexpected existing pin for {name}, review crank.lock")
     origins = {key: item["origin"] for key, item in old.items()}
     if origin is not None:
         origins[name] = origin
-    text = lockfile.lock_text(project, roots, origins, staged={name: stage} if stage else None)
+    available = {key: value for key, value in roots.items() if key not in pending}
+    text = lockfile.lock_text(project, available, origins, staged={name: stage} if stage else None)
     pins = lockfile.read_lock_text(text)
+    for key in pending:
+        pins[key] = old[key]
+
     for key in sorted(set(old) | set(pins)):
         if key != name and old.get(key) != pins.get(key):
             raise ValueError(f"unrelated pin {key} would change, review crank.lock first")
@@ -157,6 +181,8 @@ def _prepare_add(name, path, update, origin, *, stage=None):
         changed = old[name] != pins[name]
         if origin is None and previous_origin and (changed or previous_origin.startswith(("git+", "registry+"))):
             raise ValueError(f"{name} has a recorded origin, cannot add as a local path")
+        if changed and replay:
+            raise ValueError(f"{name} cache differs from crank.lock")
         if changed and not update:
             raise ValueError(f"{name} changed, review its sources and pass --update")
     if not pins[name]["files"]:
@@ -175,7 +201,10 @@ def _prepare_add(name, path, update, origin, *, stage=None):
                          f"{entry_line}{acceptance(package, name, config)}, and run crank lock")
     if previous is not None and lockfile._parse_lock(lock, previous.decode("utf-8"))[0] != lockfile.compiler_identity():
         raise ValueError("compiler pin changed, review and run crank lock first")
-    return _Edit(config, before, after), _Edit(lock, previous, text.encode("utf-8")), old.get(name), pins[name]
+    # The inventory used for checking may omit pending roots. A replay
+    # never publishes that inventory or normalizes the lock's original bytes.
+    proposed = previous if replay else text.encode("utf-8")
+    return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name]
 
 
 def add_command(name, path, *, update=False, origin=None):

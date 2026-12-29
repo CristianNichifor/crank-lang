@@ -360,15 +360,25 @@ def _restore_hint(lock, error):
     except LockError:
         return None  # Keep the original collection error.
     if not pin or pin["path"] != relative: return None
+    revision = snapshot_revision(name, pin)
+    if revision:
+        kind, value = revision
+        option = "--git REPOSITORY --rev" if kind == "git" else "--registry DIRECTORY --version"
+        return f"Restore the pinned cache with crank add {name} {option} {value}"
+    return None
+
+
+def snapshot_revision(name, pin):
+    """Recognize the two origin and cache path pairs written by crank add."""
     origin = pin["origin"] or ""
-    if cache == ".crank-git":
+    if pin["path"] == f".crank-git/{name}":
         commit = re.fullmatch(r"git\+(?:local|https://[^#]+)#([0-9a-f]{40})", origin)
         if commit:
-            return f"Restore the pinned cache with crank add {name} --git REPOSITORY --rev {commit[1]}"
-    else:
+            return "git", commit[1]
+    elif pin["path"] == f".crank-registry/{name}":
         release = re.fullmatch(r"registry\+([0-9]+\.[0-9]+\.[0-9]+)#[a-zA-Z0-9.+-]+", origin)
         if release:
-            return f"Restore the pinned cache with crank add {name} --registry DIRECTORY --version {release[1]}"
+            return "registry", release[1]
     return None
 
 
