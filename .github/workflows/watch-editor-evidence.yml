@@ -89,7 +89,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          # Use the same measurement code with each checkout's own server and projects.
+          # Both servers must see the same application sources, including
+          # unopened importers whose reference locations move when tests change.
+          projects=(applications/formatter applications/build_tool applications/kv)
+          git -C "$RUNNER_TEMP/base" restore --source="$GITHUB_SHA" --staged --worktree -- "${projects[@]}"
+          git -C "$RUNNER_TEMP/base" diff --exit-code "$GITHUB_SHA" -- "${projects[@]}"
           cp tools/bench/{benchmark_lsp,benchmark_build_watch,profile_lsp_navigation,profile_lsp_cold}.py "$RUNNER_TEMP/base/tools/bench/"
           cd "$RUNNER_TEMP/base"
           out="$RUNNER_TEMP/measurements"
