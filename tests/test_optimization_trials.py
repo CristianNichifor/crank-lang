@@ -90,17 +90,37 @@ class TrialTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'final files'):
                 programs.check_files(case, SimpleNamespace(final_files=case.metadata()['files']), 'kv')
 
+    def test_kv_boundary_logs_differ_by_one_stale_byte_and_replay_identically(self):
+        oracle = programs.kv_oracle
+        kept, slid = trials.kv_window_cases(4096, 2)
+        self.assertEqual([len(c.files[0][1]) for c in (kept, slid)], [4096 - 16, 4096 - 15])
+        self.assertEqual(kept.data, slid.data)
+        self.assertEqual(kept.stdout, slid.stdout)
+        before, after = kept.stdout.splitlines()
+        self.assertNotEqual(before, after)
+        for case in (kept, slid):
+            self.assertEqual(case.args, (programs.KV_STORE, 'batch'))
+            initial, final = case.files[0][1], case.final_files[0][1]
+            self.assertEqual(oracle._read_fixture(initial), {b'meter/latest': before})
+            self.assertEqual(oracle._read_fixture(final), {b'meter/latest': after})
+            self.assertTrue(final.startswith(initial))
+        self.assertEqual(kept.final_files[0][1][4080:], slid.final_files[0][1][4081:])
+
     def test_compaction_pairs_and_traces_are_native_only(self):
         compact = list(trials.compact_cases(4))
+        windows = list(trials.kv_window_cases(4096, 2))
         batch = {key: programs.kv_case(key, {}, b'') for key in (*trials.EDGES['kv'], 'large')}
         memory = [{'samples_kib': {'base': [2048, 1024, 1024], 'candidate': [0, 1152, 1152]}},
-                  {'unavailable': 'missing collector'}]
+                  {'unavailable': 'missing collector'},
+                  {'samples_kib': {'base': [4096, 3072, 3072], 'candidate': [4096, 4224, 4224]}},
+                  {'samples_kib': {'base': [3072, 3072, 3328], 'candidate': [3072, 2048, 3072]}}]
         calls = {arm: {'pread64': n} for arm, n in zip(trials.ARMS, (7, 4))}
         with tempfile.TemporaryDirectory() as work, patch.object(trials.shutil, 'which', side_effect=str), \
                 patch.object(trials, 'revision', return_value='before'), \
                 patch.object(programs, 'system_info', return_value={'git_head': 'after', 'cpu': 'test'}), \
                 patch.object(trials, 'trial_cases', return_value=batch), \
                 patch.object(trials, 'focused_cases', return_value=[]), \
+                patch.object(trials, 'kv_window_cases', return_value=windows), \
                 patch.object(trials, 'compact_cases', return_value=compact), \
                 patch.object(trials, 'build', return_value={}), \
                 patch.object(programs, 'execute', return_value=({}, {'process_ms': 2, 'guest_ms': 1})), \
@@ -111,13 +131,21 @@ class TrialTests(unittest.TestCase):
             record = json.loads((output / 'paired.json').read_text())['workloads']['kv']
             self.assertEqual([call.args[1] for call in trace.call_args_list], [batch['medium'], *compact])
             self.assertEqual(record['compact_io_calls'], {case.name: calls for case in compact})
-            self.assertEqual([call.args[1] for call in rss.call_args_list], [batch['medium'], batch['large']])
-            self.assertEqual(record['peak_rss'], dict(zip(('medium', 'large'), memory)))
+            self.assertEqual([call.args[1] for call in rss.call_args_list], [batch['medium'], batch['large'], *windows])
+            self.assertEqual(record['peak_rss'], dict(zip(('medium', 'large', *trials.KV_WINDOW_CASES), memory)))
             summary = (output / 'summary.md').read_text()
             self.assertIn('pread64 4', summary)
             self.assertIn('| medium | 1,024 | 1,152 | +128 |', summary)
             self.assertIn('| large | unavailable | — | — |', summary)
             self.assertIn('large — missing collector', summary)
+            self.assertIn('4,080 and 4,081 byte logs', summary)
+            self.assertIn('+0 on base and +1,152 on candidate', summary)
+            self.assertEqual(record['window_peak_delta_kib'], {'base': 0, 'candidate': 1152})
+            for case in windows:
+                self.assertEqual(record['inputs'][case.name]['store_bytes'], len(case.files[0][1]))
+                for cell in record['engines'].values():
+                    self.assertNotIn(case.name, cell['checks'])
+                    self.assertNotIn(case.name, cell['other_sizes'])
             for case in compact:
                 self.assertEqual(record['inputs'][case.name], case.metadata())
                 for engine, cell in record['engines'].items():
