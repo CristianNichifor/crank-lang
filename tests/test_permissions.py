@@ -314,7 +314,7 @@ class PermissionsTests(unittest.TestCase):
         self.program('pub fn act() {}\n', CALL)
         for text, part in (('[permission]\nlib = []\n', 'Write [permissions].'), ('[Permissions]\nlib = []\n', 'Write [permissions].'),
                            ('[permisions]\n', 'Write [permissions].'), ('[Collection]\n', 'Write [collections].'),
-                           ('[unrecognized]\nentry = "x"\n', 'The tables are [collections], [package], [workspace], [build], [target] and [permissions].')):
+                           ('[unrecognized]\nentry = "x"\n', 'The tables are [collections], [package], [workspace], [build], [target], [budgets] and [permissions].')):
             with self.subTest(text=text):
                 self.table('\n' + text)
                 with self.assertRaises(Fault) as caught: compile_path(self.entry)
