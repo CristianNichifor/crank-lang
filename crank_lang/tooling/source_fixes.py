@@ -12,6 +12,8 @@ be written.
 """
 from dataclasses import dataclass, field
 import difflib
+import io
+import os
 from functools import cached_property
 from pathlib import Path
 import re
@@ -254,13 +256,27 @@ class FileFix:
 
     def __init__(self, path, rules):
         self.path, self.rules = Path(path), rules
-        self.source = self.text = self.path.read_text()
+        self.original_bytes = self.path.read_bytes()
+        with io.TextIOWrapper(io.BytesIO(self.original_bytes)) as stream:
+            self.source = self.text = stream.read()
+            self.encoding = stream.encoding
+            self.newline = stream.newlines if isinstance(stream.newlines, str) else os.linesep
         self.done, self.refused = [], []    # Place, with the line numbers of the original file
         self.differed = False               # whether some place changed the emitted code
         self.original = None
         self.imported = False
         self.reasons = {}                   # key of a refused place -> why
         self.last = None, None              # the text compiled last and its Evidence
+
+    def write(self):
+        """Check the verified snapshot on the same handle used for the rewrite."""
+        replacement = self.text.replace("\n", self.newline).encode(self.encoding)
+        with self.path.open("r+b") as target:
+            if target.read() != self.original_bytes:
+                raise Refusal("source changed during verification, rerun crank fix on the current file")
+            target.seek(0)
+            target.write(replacement)
+            target.truncate()
 
     def compile(self, text):
         if self.last[0] != text: self.last = text, compile_text(self.path, text, imported=self.imported)
@@ -432,14 +448,18 @@ def fix(rule, paths, *, check=False, diff=False, out=print):
         for place in result.refused: out(f"{file}:{place.line}: E816 {place.rule}: left unchanged, {place.refused}")
         left += len(result.refused)
         if not result.done: continue
+        if not check and not diff:
+            try: result.write()
+            except (Refusal, OSError, UnicodeEncodeError) as error:
+                failed += 1
+                out(f"refused: {file}: {error}")
+                continue
+            out(f"rewritten: {file} ({len(result.done)} places)")
         changed += 1; places += len(result.done)
         if check:
             for place in result.done: out(f"{file}:{place.line}: {place.rule}")
         if diff:
             out("".join(difflib.unified_diff(result.source.splitlines(True), result.text.splitlines(True), str(file), str(file))), end="")
-        if not check and not diff:
-            result.path.write_text(result.text)
-            out(f"rewritten: {file} ({len(result.done)} places)")
     verb = "rewritten" if not check and not diff else "to rewrite"
     out(f"{len(files)} file(s): {places} place(s) in {changed} {verb}, {left} left unchanged (E816), {failed} refused")
     return 2 if failed else 1 if check and changed else 0

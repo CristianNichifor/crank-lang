@@ -547,8 +547,13 @@ original before anything is written:
   `type-arguments` or `closure-types` was never a place of that rule and is not reported.
 
 `--check` and `--diff` write nothing and prove every place they show.
-Exit status: 0 done; 1 places to change (`--check`); 2 some file does not
-compile and was left alone. Places left unchanged (E816) do not change it.
+Before writing each file, `crank fix` checks its bytes again. If a save changed
+them during verification, the tool skips the file and continues with the others.
+Rerun the command to verify the new contents. Rewrites keep a consistent
+line ending such as CRLF.
+The command exits with 0 on success, 1 for pending changes under `--check`
+or 2 if a file was refused or a write failed. Places left unchanged (E816)
+do not change the exit status.
 A module that only compiles when imported, such as `core/io.crk`, is compiled
 as an import of an empty program.
 
