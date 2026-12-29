@@ -1,6 +1,6 @@
 # Local program benchmarks, 4 December 2026
 
-On the large inputs, Unified native release evaluated 32,768 expressions in 4.035 ms and validated 8,192 packets in 5.457 ms, including process startup and stdin/stdout. Direct Wasm produced smaller modules and had shorter full build times for both workloads. The Clang Wasm modules spent less time executing both large inputs under the same Node adapter.
+On the large inputs, Crank native release evaluated 32,768 expressions in 4.035 ms and validated 8,192 packets in 5.457 ms, including process startup and stdin/stdout. Direct Wasm produced smaller modules and had shorter full build times for both workloads. The Clang Wasm modules spent less time executing both large inputs under the same Node adapter.
 
 Intel Core i9-9980HK, x86-64 Linux 7.2.4-arch1-2, glibc 2.44. Python 3.14.0, Clang 22.1.8, rustc 1.99.0, Go 1.27.4, Zig 0.17.1 and Node 25.1.0. Measurements ran from 09:29:18 to 09:32:20 UTC. The project suspended other builds and tests. The shared machine remained available for other user workloads. Five sequential samples per cell give a local median sensitive to scheduling, CPU frequency and cache state.
 
@@ -8,9 +8,9 @@ All 208 compiled and 20 interpreter comparisons matched expected stdout and exit
 
 ## Native programs
 
-Median milliseconds from launching the executable through exit, including piped input and captured stdout. Each port uses its own stdin buffering and allocator. For example, the expression C port reads into a fixed buffer while Unified grows its input buffer. Small inputs are sensitive to launch overhead.
+Median milliseconds from launching the executable through exit, including piped input and captured stdout. Each port uses its own stdin buffering and allocator. For example, the expression C port reads into a fixed buffer while Crank grows its input buffer. Small inputs are sensitive to launch overhead.
 
-| Workload / size | Input bytes | Unified release | C | Rust | Go | Zig |
+| Workload / size | Input bytes | Crank | C | Rust | Go | Zig |
 | --- | --- | --- | --- | --- | --- | --- |
 | Expressions / small | 559 | 1.331 | 0.588 | 0.856 | 1.460 | 0.758 |
 | Expressions / medium | 36,160 | 0.897 | 0.648 | 1.089 | 1.729 | 0.886 |
@@ -36,7 +36,7 @@ Median milliseconds, fresh Node process and instance per run, same production ad
 
 ## Compiler measurements and sizes
 
-Median milliseconds. Each in-process measurement has its own starting point. The artifact API includes emission and file writes. Full commands include tool startup and normal outputs. The Unified native command also produces a shared library. Validation had already populated the filesystem cache, and Go and Zig could reuse persistent build caches. These command times describe the recorded cache conditions.
+Median milliseconds. Each in-process measurement has its own starting point. The artifact API includes emission and file writes. Full commands include tool startup and normal outputs. The Crank native command also produces a shared library. Validation had already populated the filesystem cache, and Go and Zig could reuse persistent build caches. These command times describe the recorded cache conditions.
 
 | Compiler operation | Expressions (ms) | Packets (ms) |
 | --- | --- | --- |
@@ -44,13 +44,13 @@ Median milliseconds. Each in-process measurement has its own starting point. The
 | Typed IR to direct binary and manifest in memory | 8.055 | 3.768 |
 | Typed IR to direct artifacts on disk | 11.234 | 6.270 |
 
-Executable and module sizes are as built. Debug information, runtime linkage and the set of outputs differ by toolchain. C and Unified native release used Clang optimization level 2 with debug information. Rust used optimization level 2 with overflow checks enabled, Go used its optimizing compiler, and Zig used ReleaseSafe with libc linked for expressions.
+Executable and module sizes are as built. Debug information, runtime linkage and the set of outputs differ by toolchain. C and Crank native release used Clang optimization level 2 with debug information. Rust used optimization level 2 with overflow checks enabled, Go used its optimizing compiler, and Zig used ReleaseSafe with libc linked for expressions.
 
 | Full compiler command | Expressions (ms) | Packets (ms) | Expression artifact (bytes) | Packet artifact (bytes) |
 | --- | --- | --- | --- | --- |
-| Unified native release | 534.392 | 486.050 | 38,024 | 33,648 |
-| Unified Clang Wasm release | 354.799 | 229.599 | 26,733 | 20,003 |
-| Unified direct Wasm | 105.931 | 102.148 | 7,775 | 4,310 |
+| Crank native release | 534.392 | 486.050 | 38,024 | 33,648 |
+| Crank Clang Wasm release | 354.799 | 229.599 | 26,733 | 20,003 |
+| Crank direct Wasm | 105.931 | 102.148 | 7,775 | 4,310 |
 | C | 87.790 | 93.449 | 22,800 | 22,168 |
 | Rust | 162.631 | 185.835 | 4,546,968 | 4,546,248 |
 | Go | 37.989 | 41.875 | 2,370,829 | 2,370,227 |
