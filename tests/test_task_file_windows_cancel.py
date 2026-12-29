@@ -46,7 +46,19 @@ int main(int argc, char **argv) {
     if (mode == 's') assert(_write(ends[1], "A", 1) == 1);
     if (mode == 'n' || mode == 'a' || mode == 'r' || mode == 'm') assert(_write(ends[1], "AB", 2) == 2);
     if (mode == 'e') assert(_close(ends[1]) == 0);
+    // The generated defer closes held. Keep an idle descriptor to observe
+    // whether either cancelled read consumed ready bytes before returning.
+    int observe = mode == 'r' || mode == 'm';
+    int witness = observe ? _dup(held) : -1;
+    if (observe) assert(witness >= 0);
     int status = uni_run();
+    if (observe) {
+        char bytes[2];
+        DWORD copied = 0;
+        assert(PeekNamedPipe((HANDLE)_get_osfhandle(witness), bytes, 2, &copied, NULL, NULL));
+        assert(copied == 2 && bytes[0] == 'A' && bytes[1] == 'B');
+        assert(_close(witness) == 0);
+    }
     assert(!uni_task_file_active.control && control.deadline == &deadline);
     if (mode == 'c') {
         assert(thread && WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0);
@@ -100,6 +112,7 @@ def check_modes(test, command):
             run = subprocess.run([*command, mode], text=True, capture_output=True, timeout=15)
             test.assertEqual(run.returncode, 0, run.stderr)
             test.assertEqual(run.stdout, expired + rest)
+            test.assertEqual(run.stderr, '')
 
 
 @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'Windows Clang')

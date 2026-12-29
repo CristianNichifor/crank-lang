@@ -18,7 +18,7 @@ class WindowsFocusTests(unittest.TestCase):
         self.assertEqual(smoke, [focus.SMOKE])
         for name in ('windows_native_team', 'windows_new', 'iocp_peers', 'task_file_windows_identity',
                      'connected_stream', 'net_wait', 'wasm_grant_slots', 'wasm_grants_file', 'wasm_worker_network',
-                     'wasm_worker_io_cancel', 'c_export_errors'):
+                     'wasm_worker_io_cancel', 'c_export_errors', 'task_file_windows_cancel', 'cancel_windows_pipe'):
             self.assertIn(f'tests/test_{name}.py', baseline)
         self.assertNotIn('tests/test_run_folders.py', baseline)
         selected, fixtures = self.plan('tests/test_run_folders.py', 'tests/pass/changed.crk',
@@ -71,20 +71,20 @@ class WindowsFocusTests(unittest.TestCase):
         def report(probes):
             return '<testsuite>' + ''.join(case(probe) for probe in probes) + '</testsuite>'
 
-        probes = focus.WORKER_PROBES + focus.EXPORT_PROBES
+        probes = focus.WORKER_PROBES + focus.EXPORT_PROBES + focus.NATIVE_FILE_PROBES
         self.assertIn('tests.test_wasm_worker_network.WasmWorkerNetworkTests.test_shared_socket_cancel_and_resume',
                       probes)
         self.assertIn('tests.test_wasm_worker_io_cancel.WasmWorkerCancellationTests.test_expired_scope_gates_both_file_reads',
                       probes)
         focus.check_workers(report(probes))
         owners = [focus.worker_probes(i, probes) for i in range(4)]
-        self.assertEqual(list(map(len, owners)), [1, 2, 6, 0])
+        self.assertEqual(list(map(len, owners)), [3, 2, 8, 0])
         self.assertCountEqual([probe for shard in owners for probe in shard], probes)
         for index, shard in enumerate(owners):
             xml = report(shard)
             focus.check_workers(xml, index)
             for probe in shard:
-                for invalid in ('', case(probe, '<skipped/>'), case(probe, '<failure/>'),
+                for invalid in ('', case(probe, '<skipped/>'), case(probe, '<failure/>'), case(probe, '<error/>'),
                                 case('other.' + probe), case(probe) * 2):
                     with self.subTest(probe=probe, invalid=invalid):
                         with self.assertRaisesRegex(ValueError, 'unsuccessful'):
