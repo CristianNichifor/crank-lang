@@ -54,58 +54,67 @@ fn read_chunks(comptime S: Type, source: mut S, block: mut []u8,
     }
 }
 
-fn compress(comptime S: Type, comptime T: Type, source: mut S, target: mut T, level: usize) -> Expanding!void
+// Count only prefixes acknowledged by the sink, including those in a failed piece.
+fn write_piece(comptime T: Type, target: mut T, confirmed: mut u64, data: []u8) -> Packing!void where T: io_sink.Sink {
+    mut accepted: usize = 0
+    let result = io_sink.write_all_counted(mut target, data, mut accepted)
+    confirmed += accepted as u64
+    try result
+}
+
+fn compress(comptime S: Type, comptime T: Type, source: mut S, target: mut T, confirmed: mut u64, level: usize) -> Expanding!void
 where S: io_source.Source, T: io_sink.Sink {
     mut heap = system_allocator()
     mut w = try writer.new(mut heap, level)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
-    try io_sink.write_all(mut target, writer.header())
-    try read_chunks(mut source, mut block, fn [mut w, mut target](piece) {
-            compress_chunk(mut w, mut target, piece) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
+    try write_piece(mut target, mut confirmed, writer.header())
+    try read_chunks(mut source, mut block, fn [mut w, mut target, mut confirmed](piece) {
+            compress_chunk(mut w, mut target, mut confirmed, piece) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
             return io_chunks.ConsumeStep.More
     })
     writer.pack(mut w, true)
-    try io_sink.write_all(mut target, writer.output(w))
-    try io_sink.write_all(mut target, writer.trailer(w))
+    try write_piece(mut target, mut confirmed, writer.output(w))
+    try write_piece(mut target, mut confirmed, writer.trailer(w))
 }
 
-fn compress_chunk(comptime T: Type, w: mut writer.Writer, target: mut T, piece: []u8) -> Expanding!void where T: io_sink.Sink {
+fn compress_chunk(comptime T: Type, w: mut writer.Writer, target: mut T, confirmed: mut u64, piece: []u8) -> Expanding!void
+where T: io_sink.Sink {
     mut at: usize = 0
     while at < piece.len {
         at += writer.add(mut w, piece[at..])
         if writer.is_full(w) {
             writer.pack(mut w, false)
-            try io_sink.write_all(mut target, writer.output(w))
+            try write_piece(mut target, mut confirmed, writer.output(w))
         }
     }
 }
 
 // Always verify the member. Expand writes its bytes, list writes a summary and test writes nothing.
-fn expand(comptime S: Type, comptime T: Type, source: mut S, target: mut T, wanted: options.Options, file: []u8) -> Expanding!void
+fn expand(comptime S: Type, comptime T: Type, source: mut S, target: mut T, confirmed: mut u64, wanted: options.Options, file: []u8) -> Expanding!void
 where S: io_source.Source, T: io_sink.Sink {
     mut heap = system_allocator()
     mut r = try reader.new(mut heap, wanted.limit)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
     let command = wanted.command
-    try read_chunks(mut source, mut block, fn [mut r, mut target, copy command, copy file](piece) {
-            let done = expand_chunk(mut r, mut target, command, file, piece) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
+    try read_chunks(mut source, mut block, fn [mut r, mut target, mut confirmed, copy command, copy file](piece) {
+            let done = expand_chunk(mut r, mut target, mut confirmed, command, file, piece) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
             if done { return io_chunks.ConsumeStep.Done }
             return io_chunks.ConsumeStep.More
     })
 }
 
-fn expand_chunk(comptime T: Type, r: mut reader.Reader, target: mut T,
+fn expand_chunk(comptime T: Type, r: mut reader.Reader, target: mut T, confirmed: mut u64,
     command: options.Command, file: []u8, piece: []u8) -> Expanding!bool where T: io_sink.Sink {
     mut feed = bits.Feed { data: piece, at: 0, ended: piece.len == 0 }
     while true {
         match try reader.next(mut r, mut feed) {
             reader.Step.Input { return false }
             reader.Step.Output {
-                if command == options.Command.Expand { try io_sink.write_all(mut target, reader.output(r)) }
+                if command == options.Command.Expand { try write_piece(mut target, mut confirmed, reader.output(r)) }
                 reader.release(mut r)
             }
             reader.Step.Member { member } {
-                if command == options.Command.List { try list(mut target, file, reader.name(r), member) }
+                if command == options.Command.List { try list(mut target, mut confirmed, file, reader.name(r), member) }
             }
             reader.Step.End { return true }
         }
@@ -113,7 +122,8 @@ fn expand_chunk(comptime T: Type, r: mut reader.Reader, target: mut T,
 }
 
 // One line: packed size, size, CRC-32, file, and the name in the header if there is one.
-fn list(comptime T: Type, target: mut T, file: []u8, name: []u8, member: reader.Member) -> Packing!void where T: io_sink.Sink {
+fn list(comptime T: Type, target: mut T, confirmed: mut u64, file: []u8, name: []u8, member: reader.Member) -> Packing!void
+where T: io_sink.Sink {
     mut heap = system_allocator()
     mut line = try buffer.reserve(u8, mut heap, 128)
     mut scratch = [64]u8 { repeat 0 }
@@ -130,7 +140,7 @@ fn list(comptime T: Type, target: mut T, file: []u8, name: []u8, member: reader.
         try buffer.append(mut line, ")")
     }
     try buffer.append(mut line, "\n")
-    try io_sink.write_all(mut target, line)
+    try write_piece(mut target, mut confirmed, line)
 }
 
 fn numbers(scratch: mut []u8, member: reader.Member) -> format.Error!usize {
@@ -163,8 +173,18 @@ fn say_damage(errors: ref core_host.Stream, file: []u8, at: u64, why: str) -> Pa
     try say(errors, what, why)
 }
 
+fn say_write(errors: ref core_host.Stream, file: []u8, confirmed: u64, why: str) -> Packing!void {
+    if confirmed == 0 { return say(errors, file, why) }
+    mut heap = system_allocator()
+    mut what = try clone(mut heap, file)
+    try buffer.append(mut what, ": ")
+    try format.append_u64(mut what, confirmed)
+    if confirmed == 1 { try buffer.append(mut what, " byte confirmed") } else { try buffer.append(mut what, " bytes confirmed") }
+    try say(errors, what, why)
+}
+
 // How it went with one file: 0, 1 when it is damaged, 2 when it cannot be read or written.
-fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Expanding!i32 {
+fn status(errors: ref core_host.Stream, file: []u8, confirmed: u64, how: Expanding!void) -> Expanding!i32 {
     how catch |why| {
         match why {
             Expanding.Cut { at }, Expanding.Magic { at }, Expanding.Method { at }, Expanding.Flags { at },
@@ -179,7 +199,7 @@ fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Expa
             // All list inputs share stdout. Once it fails, do not open
             // another file or wait on a later stdin argument.
             Expanding.OutputFailed, Expanding.NoOutputRight {
-                try say(errors, file, error_message(why))
+                try say_write(errors, file, confirmed, error_message(why))
                 fail why
             }
             _ {
@@ -194,24 +214,27 @@ fn status(errors: ref core_host.Stream, file: []u8, how: Expanding!void) -> Expa
 fn to_target(comptime T: Type, anywhere: ref core_host.AnywhereAccess, input: mut core_host.Stream, errors: ref core_host.Stream,
     from: []u8, target: mut T, wanted: options.Options) -> Failure!i32
 where T: io_sink.Sink {
+    mut confirmed: u64 = 0
     if from == "-" {
-        return try from_source(errors, mut input, mut target, wanted, from)
+        return try from_source(errors, mut input, mut target, mut confirmed, wanted, from)
     }
     mut source = fs.open_path(anywhere, from) catch |why| {
         try say(errors, from, error_message(why))
         return 2
     }
     defer fs.discard(move source)
-    return try from_source(errors, mut source, mut target, wanted, from)
+    return try from_source(errors, mut source, mut target, mut confirmed, wanted, from)
 }
 
-fn from_source(comptime S: Type, comptime T: Type, errors: ref core_host.Stream, source: mut S, target: mut T,
+fn from_source(comptime S: Type, comptime T: Type, errors: ref core_host.Stream, source: mut S, target: mut T, confirmed: mut u64,
     wanted: options.Options, from: []u8) -> Failure!i32
 where S: io_source.Source, T: io_sink.Sink {
     if wanted.command == options.Command.Compress {
-        return try status(errors, from, compress(mut source, mut target, wanted.level))
+        let result = compress(mut source, mut target, mut confirmed, wanted.level)
+        return try status(errors, from, confirmed, result)
     }
-    return try status(errors, from, expand(mut source, mut target, wanted, from))
+    let result = expand(mut source, mut target, mut confirmed, wanted, from)
+    return try status(errors, from, confirmed, result)
 }
 
 fn stage_error(errors: ref core_host.Stream, to: []u8, why: fs.Error) -> Failure!i32 {
@@ -224,7 +247,7 @@ fn stage_error(errors: ref core_host.Stream, to: []u8, why: fs.Error) -> Failure
 
 // The file gets its name when it is complete, so what had that name before is there
 // until then, and a damaged source leaves nothing behind.
-fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Options) -> Failure!i32 {
+fn to_file(host: mut core_host.Host, confirmed: mut u64, from: []u8, to: []u8, wanted: options.Options) -> Failure!i32 {
     mut heap = system_allocator()
     let root = try dir.open_path(host.anywhere, path.folder(to))
     defer dir.discard(move root)
@@ -240,7 +263,7 @@ fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Optio
         mut target = dir.create_new(root, part) catch |why| {
             return try stage_error(host.stderr, to, why)
         }
-        let result = from_source(host.stderr, mut host.stdin, mut target, wanted, from)
+        let result = from_source(host.stderr, mut host.stdin, mut target, mut confirmed, wanted, from)
         return try finish(root, part, name, move target, result)
     }
     // A missing input may name the stage, even through a different spelling.
@@ -253,7 +276,7 @@ fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Optio
         fs.discard(move source)
         return try stage_error(host.stderr, to, why)
     }
-    let result = from_source(host.stderr, mut source, mut target, wanted, from)
+    let result = from_source(host.stderr, mut source, mut target, mut confirmed, wanted, from)
     fs.discard(move source)
     return try finish(root, part, name, move target, result)
 }
@@ -289,10 +312,12 @@ fn run(host: mut core_host.Host) -> Failure!i32 {
         let from = file_or_stream(arguments, wanted.files)
         let to = file_or_stream(arguments, wanted.files + from.len + 1)
         if to != "-" {
-            return to_file(mut host, from, to, wanted) catch |why| {
+            mut confirmed: u64 = 0
+            return to_file(mut host, mut confirmed, from, to, wanted) catch |why| {
                 // Input errors and damage already have their own diagnostic and status.
                 match why {
                     Failure.OutputFailed, Failure.NoOutputRight { fail why }
+                    Failure.WriteFailed { try say_write(host.stderr, to, confirmed, error_message(why)) }
                     _ { try say(host.stderr, to, error_message(why)) }
                 }
                 return 2
@@ -350,6 +375,31 @@ test "an invalid refill stops before the codec sees another piece or EOF" {
         assert_equal(why, Expanding.InvalidReadCount)
         assert_equal(source.calls, 2)
         assert_equal(pieces, 1)
+        return
+    }
+    assert(false)
+}
+
+type ShortSink { calls: usize }
+
+impl io_sink.Sink for ShortSink {
+    fn write(self: mut ShortSink, data: []u8) -> io_sink.Error!usize {
+        self.calls += 1
+        if self.calls == 1 { return data.len }
+        if self.calls == 2 { return 2 }
+        assert_equal(data, view("cde"))
+        fail io_sink.Error.OutputFailed
+    }
+}
+
+test "a short write before failure counts the prefix and earlier pieces" {
+    mut target = ShortSink { calls: 0 }
+    mut confirmed: u64 = 0
+    try write_piece(mut target, mut confirmed, writer.header())
+    write_piece(mut target, mut confirmed, "abcde") catch |why| {
+        assert_equal(why, Packing.OutputFailed)
+        assert_equal(confirmed, 12)
+        assert_equal(target.calls, 3)
         return
     }
     assert(false)
