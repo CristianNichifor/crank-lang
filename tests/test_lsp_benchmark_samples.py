@@ -2,7 +2,8 @@
 import unittest
 from unittest.mock import Mock, call, patch
 
-from tools.bench.benchmark_lsp import open_document, time_project_open, timing_summary
+from tools.bench.benchmark_lsp import (compare_first_edits, edit_before_navigation, open_document,
+                                       time_project_open, timing_summary)
 
 
 class EditorSampleTests(unittest.TestCase):
@@ -23,6 +24,40 @@ class EditorSampleTests(unittest.TestCase):
         client.diagnostics_for.side_effect = [[{"message": "unexpected"}], []]
         with self.assertRaisesRegex(AssertionError, "unexpected open diagnostics"):
             time_project_open(client, open_document("file:///main.crk", ""), open_document("file:///lib.crk", ""))
+
+    def cold_edit(self, *, mismatch=False, exit_code=0):
+        client = Mock(published={})
+        client.request.side_effect = [{}, {"result": [1]}, {"result": [2]}]
+        client.diagnostics_for.return_value = []
+        client.close.return_value = exit_code
+        expected = ({}, {"textDocument/definition": [1], "textDocument/references": [3 if mismatch else 2]})
+        with patch("tools.bench.benchmark_lsp.Client", return_value=client) as factory, patch(
+                "tools.bench.benchmark_lsp.time.perf_counter", side_effect=[0, .1, .14, 1, 1.03, 2, 2.01, 3, 3.04]):
+            try:
+                result = edit_before_navigation({}, open_document("entry", ""), open_document("import", "base"),
+                                                "moved", {}, expected, 15)
+            finally:
+                factory.assert_called_once_with(timeout=15)
+                client.stop.assert_called_once()
+        return result, client
+
+    def test_first_edit_precedes_both_queries_and_waits_for_diagnostics(self):
+        result, client = self.cold_edit()
+        self.assertEqual((result["open_ms"], result["edit_ms"], result["navigation_ms"]), (140, 30, 50))
+        self.assertEqual(client.mock_calls, [
+            call.request("initialize", {}), call.notify("initialized", {}),
+            call.notify("textDocument/didOpen", open_document("entry", "")), call.diagnostics_for("entry"),
+            call.notify("textDocument/didOpen", open_document("import", "base")), call.diagnostics_for("import"),
+            call.notify("textDocument/didChange", {"textDocument": {"uri": "import", "version": 2},
+                                                   "contentChanges": [{"text": "moved"}]}),
+            call.diagnostics_for("import"), call.request("textDocument/definition", {}),
+            call.request("textDocument/references", {}), call.close(), call.stop()])
+
+    def test_cold_edit_checks_answers_and_shutdown(self):
+        with self.assertRaisesRegex(AssertionError, "references differs"):
+            self.cold_edit(mismatch=True)
+        with self.assertRaisesRegex(AssertionError, "exited with 7"):
+            self.cold_edit(exit_code=7)
 
     def test_one_round_has_no_later_samples(self):
         report = timing_summary([0.125])
@@ -52,6 +87,13 @@ class EditorSampleTests(unittest.TestCase):
             project["navigation"], valid={"requests_ms": [200, 80, 10, 10]}))
         candidate = dict(report, projects={"app": moved})
         self.assertEqual(list(compare_startup(report, candidate)), [("app", (200, 1100, 1300), (650, 700, 1350))])
+        project["before_navigation"] = self.cold_edit()[0]
+        moved["before_navigation"] = dict(project["before_navigation"], edit_ms=10, navigation_ms=80)
+        self.assertEqual(list(compare_first_edits(report, candidate)),
+                         [("app", (500, 30, 140, 50, 220), (500, 10, 140, 80, 230))])
+        moved["before_navigation"]["parity"] = "failed"
+        with self.assertRaisesRegex(ValueError, "incomplete edit"):
+            list(compare_first_edits(report, candidate))
         for change in (dict(server_exit=1), dict(parity="failed"), dict(edited_file="other.crk"),
                        dict(repair={"edits_ms": [1]})):
             with self.subTest(change=change), self.assertRaises(ValueError):

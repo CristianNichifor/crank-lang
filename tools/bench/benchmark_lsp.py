@@ -17,8 +17,9 @@ samples, median and nearest-rank p95 for each, with the first sample and
 statistics for later samples reported separately. Each open runs from didOpen
 through diagnostics for that document, first the entry, then its import.
 open_ms covers both intervals. Navigation is timed separately.
-Definition, references and the
-full published diagnostic state must match a fresh whole analysis at every
+A second server per project gets one valid edit before any navigation.
+It reuses the same fresh answers and reports timings under before_navigation.
+Definition, references and all diagnostics must match fresh analysis at every
 step, including after closing an invalid buffer. The navigation requests and
 oracle checks are outside the timed interval. A parity failure exits nonzero.
 """
@@ -275,6 +276,41 @@ def time_project_open(client, entry, imported):
             "open_ms": round((end - start) * 1000, 3)}
 
 
+def start_project(client, initialize, entry, imported):
+    initialized = client.request("initialize", initialize)
+    if "error" in initialized:
+        raise AssertionError(initialized["error"])
+    client.notify("initialized", {})
+    return time_project_open(client, entry, imported)
+
+
+def time_change(client, uri, version, text):
+    start = time.perf_counter()
+    client.notify("textDocument/didChange", {
+        "textDocument": {"uri": uri, "version": version},
+        "contentChanges": [{"text": text}],
+    })
+    client.diagnostics_for(uri)
+    return time.perf_counter() - start
+
+
+def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout):
+    """Use a fresh server once, with no request to warm the importer after opening."""
+    client = Client(timeout=timeout)
+    try:
+        opened = start_project(client, initialize, entry, imported)
+        uri = imported["textDocument"]["uri"]
+        edit = time_change(client, uri, 2, moved)
+        queries = require_parity(client, navigation, expected, f"{uri} edit before navigation")
+        exit_code = client.close()
+    finally:
+        client.stop()
+    if exit_code:
+        raise AssertionError(f"{uri}: language server exited with {exit_code}")
+    return {**opened, "edit_ms": round(edit * 1000, 3), "navigation_ms": round(queries * 1000, 3),
+            "parity": "passed", "server_exit": exit_code}
+
+
 def replay_project(workload, edited_name, anchor, samples, timeout):
     from crank_lang.tooling.lsp_server import LineIndex, uri_from_path
 
@@ -313,25 +349,16 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
 
     timings = {kind: [] for kind in edits}
     navigation_timings = {kind: [] for kind in edits}
+    imported = open_document(edited_uri, original)
     client = Client(timeout=timeout)
     try:
-        initialized = client.request("initialize", initialize)
-        if "error" in initialized:
-            raise AssertionError(initialized["error"])
-        client.notify("initialized", {})
-        opened = time_project_open(client, entry_document, open_document(edited_uri, original))
+        opened = start_project(client, initialize, entry_document, imported)
         open_navigation_seconds = require_parity(client, navigation, expected["repair"], f"{workload.name} open")
         version = 1
         for sample in range(1, samples + 1):
             for kind, text in edits.items():
                 version += 1
-                start = time.perf_counter()
-                client.notify("textDocument/didChange", {
-                    "textDocument": {"uri": edited_uri, "version": version},
-                    "contentChanges": [{"text": text}],
-                })
-                client.diagnostics_for(edited_uri)
-                timings[kind].append(time.perf_counter() - start)
+                timings[kind].append(time_change(client, edited_uri, version, text))
                 navigation_timings[kind].append(
                     require_parity(client, navigation, expected[kind], f"{workload.name} round {sample} {kind}"))
         # Close with an invalid unsaved buffer so the final check exercises
@@ -349,7 +376,8 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
         client.stop()
     if exit_code:
         raise AssertionError(f"{workload.name}: language server exited with {exit_code}")
-    return {"edited_file": edited_name, "parity": "passed",
+    cold = edit_before_navigation(initialize, entry_document, imported, moved, navigation, expected["valid"], timeout)
+    return {"edited_file": edited_name, "parity": "passed", "before_navigation": cold,
             **opened, "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
             "navigation": {kind: timing_summary(values, series="requests_ms")
@@ -401,6 +429,21 @@ def compare_startup(base, candidate):
             opened = project["open_ms"] + project["open_navigation_ms"]
             totals.append((opened, first, opened + first))
         yield name, *totals
+
+
+def compare_first_edits(base, candidate):
+    """Show the same edit with and without a preceding navigation request."""
+    for name, kind, before, after in compare_projects(base, candidate):
+        if kind != "valid":
+            continue
+        rows = []
+        for replay, (warm, _, _) in ((base, before), (candidate, after)):
+            cold = replay["projects"][name]["before_navigation"]
+            if cold["parity"] != "passed" or cold["server_exit"] != 0:
+                raise ValueError(f"{name}: incomplete edit before navigation")
+            opened, edit, queries = cold["open_ms"], cold["edit_ms"], cold["navigation_ms"]
+            rows.append((warm, edit, opened, queries, opened + edit + queries))
+        yield name, *rows
 
 
 def main():
