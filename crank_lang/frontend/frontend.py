@@ -5118,6 +5118,14 @@ class Checker(ViewTypes):
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
             moves = want.name == "slice" and n.attrs["mutable"]
             if n.attrs["mutable"] and (borrowed_type(want) or self.view_result(want)):
+                if borrowed_type(ty) and self.mut_result_call(init):
+                    if ty.name == "error":
+                        self.fail("E170", f"This call lends mut {self.type_display(ty.elem.elem)} on success", n,
+                                  f"Write let {n.value} = mut before the call and handle the error with a catch block "
+                                  "that exits, or use mut try if the error can propagate.")
+                    prefix = "mut try" if init.kind == "prefix" else "mut"
+                    self.fail("E170", f"This call lends mut {self.type_display(ty.elem)}. Bind the result with let", n,
+                              f"Write let {n.value} = {prefix} before the call, then use {n.value} directly to update the value.")
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
