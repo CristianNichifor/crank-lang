@@ -138,5 +138,12 @@ Each window reports the replacement worker's `turnover.batch_us` separately
 from the persistent readers' `by_depth` latencies. A replacement sample
 includes closing through EOF, connecting and reading the first full reply.
 The ordinary CI run uses one window. The sustained run uses eight on the
-same server. These measurements describe loopback service at the configured
-limit. They do not establish the maximum number of HTTP clients.
+same server.
+
+The sustained run also starts a fresh process with 1,000 places for
+`extended_turnover`. Over eight windows every one of the 988 rotating
+places must be replaced at least once. The twelve persistent readers
+keep the same progress requirement. Both sizes check orderly shutdown
+and read all thirteen stored values after restart. These measurements
+describe loopback service at the configured limits. They do not establish
+the maximum number of HTTP clients.

@@ -389,24 +389,34 @@ class Turnover(unittest.TestCase):
             self.assertEqual(window["verified_replies"], 1)
 
     def test_idle_ring_is_verified_on_both_sides_of_each_window(self):
-        peers = [Mock() for _ in range(service.CLIENTS + 2)]
+        old = [Mock(), Mock()]
+        fresh = [Mock(), Mock(), Mock()]
+        for peer in old + fresh:
+            peer.recv.return_value = b""
+        peers = [Mock() for _ in range(service.CLIENTS)] + old
         scenario = {"expected_windows": 2, "connections": len(peers), "windows": []}
         checkpoint = Mock()
 
         def run(active, window, replace):
             self.assertEqual(active, peers[:service.CLIENTS])
-            window.update(clients=[], turnover={"verified_replies": 8, "batch_us": {"p99": 30}})
+            for _ in range(window["number"]):
+                replace()
+            window.update(clients=[], turnover={"verified_replies": window["number"], "batch_us": {"p99": 30}})
 
         with patch.object(service, "service", return_value=nullcontext((Mock(), peers))), \
                 patch.object(service, "exchange") as exchange, patch.object(service, "sustained", run), \
+                patch.object(service.socket, "create_connection", side_effect=fresh), \
                 patch.object(service, "stop") as stop, patch.object(service, "reopen") as reopen, \
                 redirect_stdout(StringIO()):
             service.turnover("program", scenario, checkpoint)
+        between = [fresh[0], old[1]]
         probes = [call(peer, service.GET % 0, service.oracle.answer(200, service.value(0)))
-                  for peer in peers[service.CLIENTS:]]
-        self.assertEqual(exchange.call_args_list[service.CLIENTS:], probes * 4)
+                  for peer in old + between + between + [fresh[2], fresh[1]]]
+        self.assertEqual(exchange.call_args_list[service.CLIENTS:], probes)
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "passed"])
         self.assertEqual(checkpoint.call_count, 4)
+        self.assertEqual(scenario["verified_replacements"], 3)
+        self.assertEqual(scenario["distinct_replaced"], 2)
         stop.assert_called_once()
         reopen.assert_called_once()
 
@@ -476,9 +486,56 @@ class ServiceReports(unittest.TestCase):
         self.assertEqual(data["host"]["sha"], "a" * 40)
         self.assertEqual(data["backpressure"]["expected_windows"], 1)
         self.pressure.assert_called_once()
+        self.turnover.assert_called_once()
+        self.assertEqual(data["turnover"]["connections"], 128)
+        self.assertNotIn("extended_turnover", data)
         self.assertEqual(data["status"], "passed")
         self.assertEqual([row["trial"] for row in data["trials"]], [1, 2, 3])
         self.assertTrue(all(row["status"] == "passed" for row in data["trials"]))
+
+    def test_extended_turnover_keeps_baseline_and_requires_a_complete_rotation(self):
+        def run(program, scenario, checkpoint):
+            scenario.update(distinct_replaced=scenario["connections"] - service.CLIENTS,
+                            reopened_items=13, idle_closed=scenario["connections"] - 1)
+
+        self.turnover.side_effect = run
+        with patch.object(service, "descriptors", return_value=nullcontext()) as limits:
+            self.assertEqual(self.invoke("--sustained"), 0)
+        data = self.report()
+        self.assertEqual(data["turnover"]["connections"], 128)
+        self.assertEqual(data["turnover"]["status"], "passed")
+        stage = data["extended_turnover"]
+        self.assertEqual(stage["connections"], 1000)
+        self.assertEqual(stage["expected_windows"], 8)
+        self.assertEqual(stage["status"], "passed")
+        self.assertEqual(stage["distinct_replaced"], 988)
+        self.assertEqual(stage["reopened_items"], 13)
+        self.assertEqual(stage["idle_closed"], 999)
+        limits.assert_called_once_with(1000, stage)
+        self.assertEqual(self.turnover.call_count, 2)
+
+    def test_missing_one_replacement_fails_only_the_extended_stage(self):
+        def run(program, scenario, checkpoint):
+            scenario["distinct_replaced"] = 987
+
+        self.turnover.side_effect = run
+        with patch.object(service, "descriptors", return_value=nullcontext()):
+            self.assertEqual(self.invoke("--sustained"), 1)
+        data = self.report()
+        self.assertEqual(data["turnover"]["status"], "passed")
+        self.assertEqual(data["extended_turnover"]["status"], "failed")
+        self.assertIn("987 of 988", data["reason"])
+
+    def test_descriptor_ceiling_does_not_run_or_credit_the_extended_tier(self):
+        with patch.object(service, "descriptors", side_effect=service.Unavailable("hard limit")):
+            self.assertEqual(self.invoke("--sustained"), 1)
+        data = self.report()
+        self.assertEqual(data["status"], "unavailable")
+        self.assertEqual(data["turnover"]["status"], "passed")
+        self.assertEqual(data["extended_turnover"]["status"], "unavailable")
+        self.assertEqual(data["extended_turnover"]["windows"], [])
+        self.assertIn("hard limit", data["reason"])
+        self.turnover.assert_called_once()
 
     def test_turnover_failure_keeps_completed_pressure_results(self):
         self.turnover.side_effect = TimeoutError("replacement")

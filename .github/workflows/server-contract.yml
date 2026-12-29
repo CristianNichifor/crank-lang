@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
       sustained:
-        description: Repeat eight HTTP slow-reader windows on the same loopback connections
+        description: Run eight windows each of HTTP backpressure and turnover at 128 and 1,000 slots
         type: boolean
         default: false
       capacity:
