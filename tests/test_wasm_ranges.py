@@ -158,6 +158,81 @@ class RewriteTests(unittest.TestCase):
         # A shift by the width is a shift by zero.
         self.same(local_get(0) + i32(32) + op("shr_u") + i32(255) + op("gt_u") + GUARD)
 
+    def test_remainder_carries_an_upper_bound_across_back_edges(self):
+        for kind in ("i32", "i64"):
+            def number(n): return const(n, kind)
+            def operation(name): return OP[f"{kind}.{name}"]
+            def write(limit): return local_get(1) + number(limit) + operation("rem_u") + local_set(0)
+            def guard(limit): return local_get(0) + number(limit) + operation("ge_u") + GUARD
+            def run(entry, update, limit=17):
+                check = guard(limit)
+                code = entry + looped(check + update + local_get(2) + br_if(0))
+                return drop_decided_checks(code, None)
+            start = number(0) + local_set(0)
+            other = local_get(2) + IF + write(11) + END
+            for update in (write(17), other, write(17) + other,
+                           write(17).replace(local_set(0), local_tee(0) + DROP)):
+                self.assertNotIn(GUARD, run(start, update))
+            # The first visit is constrained by entry, later visits by
+            # every write, including the ones that may skip a reduction.
+            self.assertIn(GUARD, run(b"", write(17)))
+            self.assertIn(GUARD, run(number(17) + local_set(0), write(17)))
+            unbounded = local_get(1) + local_set(0)
+            for update in (write(18) + other, write(0), write(-1),
+                           write(17).replace(operation("rem_u"), operation("rem_s")),
+                           write(17) + local_get(2) + IF + unbounded + END,
+                           write(17) + looped(unbounded), write(17) + local_get(1) + local_tee(0) + DROP):
+                self.assertIn(GUARD, run(start, update))
+
+    def test_digest_update_checks_depend_on_the_remainder_and_addend(self):
+        def number(n): return const(n, "i64")
+        mul = local_get(0) + number(((1 << 64) - 1) // 31) + OP["i64.gt_u"] + GUARD
+        product = local_get(0) + number(31) + OP["i64.mul"] + local_tee(1)
+        add = OP["i64.add"] + local_tee(2) + local_get(1) + OP["i64.lt_u"] + GUARD
+        def run(limit, addend):
+            assign = local_get(2) + number(limit) + OP["i64.rem_u"] + local_set(0)
+            body = local_get(3) + IF + mul + product + addend + add + assign + END + local_get(3) + br_if(0)
+            return drop_decided_checks(number(0) + local_set(0) + looped(body), None)
+        word = local_get(3) + OP["i64.extend_i32_u"]
+        self.assertNotIn(GUARD, run(1000000007, word))
+        self.assertEqual(run(1000000007, local_get(4)).count(GUARD), 1)
+        self.assertIn(mul, run(1 << 61, word))
+
+    def test_previous_element_needs_nonwrapping_subtraction_and_same_limit(self):
+        for kind in ("i32", "i64"):
+            def number(n): return const(n, kind)
+            def operation(name): return OP[f"{kind}.{name}"]
+            index, limit = local_get(0), local_get(1)
+            positive = index + operation("eqz") + GUARD
+            bounded = index + limit + operation("gt_u") + GUARD
+            previous = index + number(1) + operation("sub")
+            check = previous + limit + operation("ge_u") + GUARD
+            self.gone(positive + bounded + check, positive + bounded)
+            self.gone(positive + bounded + limit + previous + operation("le_u") + GUARD, positive + bounded)
+            self.gone(positive + previous + index + operation("ge_u") + GUARD, positive)
+            self.same(bounded + check)
+            self.same(positive + check)
+            self.same(positive + bounded + check.replace(previous, index + number(2) + operation("sub")))
+            self.same(positive + bounded + check.replace(previous, index + number(0) + operation("sub")))
+            self.same(positive + bounded + previous + local_get(2) + local_tee(1) + operation("ge_u") + GUARD)
+            self.same(positive + bounded + local_get(2) + local_set(1) + check)
+            self.same(positive + bounded + local_get(2) + local_set(0) + check)
+            self.same(positive + bounded.replace(operation("gt_u"), operation("gt_s")) + check)
+
+    def test_short_circuit_previous_element_keeps_the_tee(self):
+        # i < length at loop entry. Only the false arm of i == 0 reads
+        # i - 1, and its teed value is still needed after the guard.
+        position, length = local_get(0), local_get(1)
+        prefix = position + length + OP["i64.ge_u"] + br_if(1)
+        arm = position + OP["i64.eqz"] + b"\x04\x7f" + i32(1) + ELSE
+        previous = position + const(1, "i64") + OP["i64.sub"]
+        check = local_tee(2) + length + OP["i64.ge_u"] + GUARD + local_get(2)
+        tail = OP["i32.wrap_i64"] + LOAD8 + END + DROP
+        self.gone(prefix + arm + previous + check + tail, prefix + arm + previous + tail)
+        # A nonzero index goes to the first arm, leaving zero in the second.
+        self.same(prefix + arm.replace(OP["i64.eqz"], OP["i64.eqz"] + OP["i32.eqz"])
+                  + previous + check + tail)
+
     def test_a_product_or_shift_that_can_wrap_has_no_floor(self):
         # 128 * 2 ** 25 wraps to zero.
         high = local_get(0) + i32(255) + op("and") + i32(128) + op("or")
