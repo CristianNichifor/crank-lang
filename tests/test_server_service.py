@@ -37,6 +37,48 @@ class ServiceClients(unittest.TestCase):
         self.assertEqual(exchange.call_args.args[1], (service.GET % 0) * service.PIPELINE)
         self.assertEqual(exchange.call_args.args[2], service.oracle.answer(200, service.value(0)) * service.PIPELINE)
 
+    def test_pressure_substitutes_two_checks_per_second_without_changing_depth(self):
+        for index, depth in ((0, 32), (3, 1)):
+            times = [tick * 1_000_000 for tick in (0, 1, 10, 12, 20, 23, 1000, 1004, 1010, 1015, 2000)]
+            with self.subTest(index=index), patch.object(service, "WINDOW_SECONDS", 2), \
+                    patch.object(service, "exchange") as exchange, \
+                    patch.object(service.time, "monotonic_ns", side_effect=times):
+                peer = Mock()
+                row, samples = service.traffic(index, peer, [0], Mock(), 7)
+            ordinary = service.GET % index
+            answer = service.oracle.answer(200, service.value(index))
+            active = call(peer, b"GET /items/active-7 HTTP/1.1\r\nHost: here\r\n\r\n" + ordinary * (depth - 1),
+                          service.oracle.answer(200, b'{"active":7}') + answer * (depth - 1))
+            tail = call(peer, b"GET /items/tail-7 HTTP/1.1\r\nHost: here\r\n\r\n" + ordinary * (depth - 1),
+                        service.oracle.answer(404, service.oracle.said("no such item")) + answer * (depth - 1))
+            self.assertEqual(exchange.call_args_list,
+                             [active, tail, call(peer, ordinary * depth, answer * depth), active, tail])
+            self.assertEqual(row["visibility_us"], [{"active": 1000, "tail": 12000},
+                                                    {"active": 4000, "tail": 15000}])
+            self.assertEqual(row["verified_replies"], 5 * depth)
+            self.assertEqual(samples, [i * 1_000_000 for i in range(1, 6)])
+            group = service.extremes_by_depth([{"number": 7, "clients": [row]}])[str(depth)]
+            self.assertEqual(group["latest_tail_us"], {"peer": index, "window": 7, "second": 2, "us": 15000})
+
+    def test_pressure_checks_require_both_results_before_the_same_second_ends(self):
+        for times in ([0, 1, 10, 1000], [0, 1, 1000]):
+            window = {"number": 2}
+            with self.subTest(times=times), patch.object(service, "WINDOW_SECONDS", 1), \
+                    patch.object(service, "exchange"), \
+                    patch.object(service.time, "monotonic_ns", side_effect=[0] + [t * 1_000_000 for t in times]), \
+                    self.assertRaisesRegex(AssertionError, "peer 0 second 1 missed tail"):
+                service.sustained([Mock()], window)
+            row = window["clients"][0]
+            self.assertEqual(row["batches_per_second"], [1])
+            self.assertEqual(row["visibility_us"][0].get("tail"), 1_000_000 if len(times) == 4 else None)
+
+    def test_early_tail_reports_the_peer_and_interval(self):
+        peer = Mock()
+        peer.recv.side_effect = [service.oracle.answer(200, b'{"active":3}'), service.oracle.answer(200, b"3")]
+        with patch.object(service.time, "monotonic_ns", side_effect=[0, 1, service.TICK_NS]), \
+                self.assertRaisesRegex(AssertionError, "peer 4 second 1 tail check failed"):
+            service.traffic(4, peer, [0], Mock(), 3)
+
     def test_completion_outside_the_window_is_verified_but_cannot_mask_starvation(self):
         with patch.object(service, "WINDOW_SECONDS", 1), patch.object(service, "exchange"), \
                 patch.object(service.time, "monotonic_ns", side_effect=[0, service.SECOND]):
