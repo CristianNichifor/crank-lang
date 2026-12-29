@@ -6154,6 +6154,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             output.mkdir(parents=True, exist_ok=True)
             from crank_lang.backends.c.native_build import publish_cache
             publish_cache(staging, output)
+            if _publish is not None and native_artifact == "shared" and target == "native" and not bounded:
+                # The shared watcher installs the complete interface and its
+                # receipt together. A failed digest must leave the old library
+                # usable. The installer retires an unrequested prior receipt.
+                if build_facts:
+                    read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
+                    staged = _with_build_facts(emitter, Path(staging), staged, read)
+                return _publish(staged, output), manifest
             if _publish is not None: artifacts = _publish(staged, output)
             else: artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
         if bounded:
