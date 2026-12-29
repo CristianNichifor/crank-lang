@@ -147,6 +147,11 @@ the verification command. Choose a new path outside the session. The ZIP
 contains only the verified starter files and quick reference under
 `reader/`. Keep the evaluator sheet and notes private.
 
+Before sharing the ZIP, rerun the same verification with
+`--check-reader-zip ../reader-b.zip` in place of the export option. This
+checks the existing archive against the reproducible export without
+rewriting it.
+
 The evaluator regenerates the expected packet in a temporary directory.
 It compares the blank sheet, revision, order, held-out names, paired ID
 when supplied and every file in the reader folder. Extra files such as

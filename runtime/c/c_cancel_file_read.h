@@ -156,6 +156,13 @@ static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, 
         if ((uint64_t)offset != *at) return UNI_CANCEL_READ_FAILED;
     } else if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
     if (capacity > 0x40000000u) capacity = 0x40000000u;
+#ifdef UNI_FILE_NOWAIT
+    if (at && capacity && deadline && !wake) {
+        int got = uni_nowait_read_at(file, into, capacity, offset, deadline, 1);
+        if (got == UNI_NOWAIT_EXPIRED) return UNI_CANCEL_READ_DEADLINE;
+        if (got != UNI_NOWAIT_FALLBACK) return got;
+    }
+#endif
     /* POSIX poll ignores negative descriptors. A scope-only deadline
        never opens an eventfd or a pipe and cannot signal another reader. */
     struct pollfd waits[2] = {{wake ? wake->descriptor : -1, POLLIN, 0}, {file, POLLIN, 0}};

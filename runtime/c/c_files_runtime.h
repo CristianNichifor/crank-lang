@@ -437,6 +437,15 @@ static inline int uni_file_read_at_cancel(uni_i32 file, uni_u8 *data, uni_u64 ca
     if ((uni_u64)offset != at) return -1;
     uni_i64 limit = cancel / 2 - 2;
     if (capacity > 0x40000000ULL) capacity = 0x40000000ULL;
+#ifdef UNI_FILE_NOWAIT
+    if (capacity) {
+        struct timespec end = {(time_t)(limit / 1000000000), (long)(limit % 1000000000)};
+        if (end.tv_sec == limit / 1000000000) {
+            int got = uni_nowait_read_at(file, data, (uint32_t)capacity, offset, &end, 0);
+            if (got != UNI_NOWAIT_FALLBACK) return got;
+        }
+    }
+#endif
     for (;;) {
         if (uni_monotonic_ns() >= limit) return -2;
         long got = (long)pread(file, data, (size_t)capacity, offset);

@@ -20,7 +20,7 @@ towards diagnostic or output correctness and leaves incremental coverage open.
 
 ## Which callers can move
 
-At #399 the only constructors outside tests are in the following tools and
+The only constructors outside tests are in the following tools and
 inside the legacy sessions themselves. None is a standalone CLI build or
 editor caller. The tools already expose separate module paths.
 
@@ -32,7 +32,7 @@ editor caller. The tools already expose separate module paths.
 | `tools/profiling/profile_semantic_session.py` | Profiles semantic compilation with verified discovery reuse disabled and records cache changes. The module profile verifies joined IR and records different work. |
 | `tools/profiling/profile_emitted_c_session.py` | Records the cost of `CEmissionSession.compile` under its own schema. Substituting the module call would mislabel the measured operation. |
 | `CEmissionSession` | Stages and publishes function entries with its emission transaction. Native builds also depend on runtime validation, artifact selection and build receipts. |
-| `FunctionReuseSession` | Uses the semantic session for the strict runtime, executable identity and dependency validation. Replacing the guard alone would leave the function transaction without those checks. |
+| `FunctionReuseSession` | The compiler bootstrap validates runtime ownership, thread affinity and compiler identity directly. Function and C reuse no longer construct a nested semantic session. |
 
 The native `CEmissionSession.build` contract is exercised by tests including
 `test_session_native_build.py`. No tool above uses that API for its timed
@@ -87,8 +87,8 @@ declarations, permissions tables and linked C inputs retain the whole-program
 path. Default edit sessions remain unchanged.
 
 The opt-in incremental Linux executable watcher uses this wider entry
-mode when the entry also has a main function. An export-only library still
-requires an ordinary build. Native watch tests compare generated C, both
+mode when the entry also has a main function. An export-only library can select
+`--native-artifact shared` in the same incremental watch mode. Native watch tests compare generated C, both
 headers and executable behavior after edits to scalar and record exports.
 They check that an invalid slice signature leaves the old publication
 usable and that repairing it restores the expected header and behavior.
@@ -142,7 +142,15 @@ foreign objects, bitcode or headers. The extra reads cover replacements
 that preserve timestamps and sizes while the linker is working. The
 Linux link regression in `test_build_watch.py` checks the prior executable
 and receipt after interruption and compares repaired output with a fresh
-build. This leaves the ordinary lowering fallback for foreign inputs in place.
+build. The backend validates explicit foreign inputs even on a module cache hit.
+
+When the command names an object, bitcode file or link library, a hosted
+Linux watch can check entry exports together with scalar C function imports.
+A header alone provides no definitions. The backend still checks declared
+prototypes against headers, stages provider inputs and links the current
+build. A permission table with explicit foreign inputs, C inputs from
+a manifest or a C declaration in a dependency keeps whole-program checking.
+The watch policy is separate from the individual `ModuleEditSession` modes.
 
 Native watch keeps the input path spelling through a directory symlink
 followed by `..`, as the object and bitcode readers do. A retarget can
@@ -176,9 +184,13 @@ was missing during lookup is also watched.
 
 An executable change that preserves all observed metadata, a change to a
 tool that Clang invokes, or a library outside the observed directories can
-still require a new invocation. Building a shared library as the output
-remains outside build watch. Keep the legacy native API and its tool identity
-checks.
+still require a new invocation. Shared library watch on hosted Linux stages
+the build receipt with the other artifacts. The installer uses hard links
+to keep the previous files until replacement succeeds. The test in
+`tests/test_shared_build_watch.py` exercises failure while creating the
+receipt, edit recovery and removal of stale bindings. The installer assumes
+one writer and offers rollback for synchronous failures. Individual file
+replacements do not provide a snapshot to concurrent readers.
 
 The Linux shared library comparison in `tests/test_native_shared_parity.py`
 builds each revision into both an existing directory and a fresh one. C
@@ -200,7 +212,7 @@ of incremental executable watch.
 | `test_published_session.py`, `test_semantic_session.py`, `test_emitted_c_reuse.py`, `test_emitted_c_bundle_reuse.py` | `test_module_c.py` exercises source failure and repair. `test_module_session_contracts.py` injects a failure after bundle generation, checks that C cache publication has not advanced, retries the edit and checks that mutating returned C dictionaries cannot corrupt a later answer. `test_build_watch.py` covers native artifact publication and repair. | The C fragment publication boundary is separate from semantic module checking. Checks can retain useful dependency work from a failed request. The legacy generation, immutable returned IR, clear/close, nested requests, executable identity and whole-bundle reuse contracts remain uncovered by a bare module store. `program_join.join` shares kept nodes and its verifier detects mutation. |
 | `test_session_query_graph.py`, `test_emitted_fragment_queries.py`, `test_fragment_digests.py`, `test_function_content_facts.py` | `test_program_join.py` plants stale IR and missing specialization or record information. `test_module_c.py` exercises read tracking, invalidation of callers and side outputs, removed fragments and stale-text controls. `test_module_schedule.py` checks ordering, repeatable edits, failure and lost workers for the scheduled checker. | Exact demand-graph shape and provenance of cached summaries are specific to legacy replay. Keep the tests for shared emission transactions, canonical content and read tracking while their helpers are still in use. |
 | `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The benchmark adapter reacquires the entry on each request. `test_module_entry_alias.py` retargets a symlink between identical entry files with different imports, checks the new fault against a fresh compile, then verifies repaired and reverted IR and C. Other hosts must resolve their own entry paths. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
-| `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | The [native recovery replay](../reports/build-watch.md#native-recovery-after-a-public-edit) checks dependency and output digests through a stale caller, repair and reversal. Shared libraries and the full object reuse contract still need evidence when their callers migrate. The watch tests exercise the supported hosted executable path. |
+| `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | The [native recovery replay](../reports/build-watch.md#native-recovery-after-a-public-edit) checks dependency and output digests through a stale caller, repair and reversal. Shared watch has a separate client comparison. The full object reuse contract still needs evidence when its callers migrate. |
 | `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. `test_module_fixture_parity.py` compares the connected fixture with fresh C bundles and Direct Wasm bytes across a body edit and reversal. It checks fallback, diagnostics and recovery when the aggregate fixture adds a C export. | `test_module_closure_copies.py` and `test_module_mutable_copies.py` check sibling callers, edits and reversals against fresh IR and C. The aggregate fixture uses the whole program by default and has a separate scalar export trial. |
 | `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The [module profiles](../reports/semantic-session-profile.md#module-compiler-profiles) and [C benchmarks](../reports/semantic-session-benchmark.md#module-compiler-measurements) support opt-in comparison. The [semantic benchmark](../reports/semantic-session-benchmark.md#module-lowering-without-c-emission) also compares module lowering with fresh checking. Legacy metrics still have callers. |
 
@@ -259,10 +271,10 @@ the body and then reverts both changes. It compares emitted C symbol names
 and the debugger's function and binding locations against a fresh build.
 The same comparison covers fallback for a cross-module deadline. Release
 builds retain the symbol names and omit the debugger map. The tests cover
-hosted Linux executables. Shared library outputs remain outside build watch.
+hosted Linux executables. See the shared library tests above for changes to a library interface.
 
 The [Linux x86-64 unit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52131080908)
-also exercised foreign bitcode replacement under ThinLTO. This option uses
+also exercised foreign bitcode replacement under ThinLTO. That run used
 the ordinary compiler. Replacing only the bitcode with invalid input reports
 E321 and preserves the previous executable and receipt. After repair, the
 program output, generated C files and bitcode digest match a clean build.
@@ -305,7 +317,7 @@ copies in discovery order.
 | Valid C interop and native-only inputs | `tests/fixtures/session_aggregates/main.crk` has an `export extern "C"` declaration and by default requests the whole program with reason `C interface`. `test_module_store.py::test_a_type_of_the_native_target_below_needs_the_whole_program` covers target-specific native types. | Preserve the fixtures and keep the whole-program path. The [scalar trial](#checking-scalar-c-exports-during-edits) tests the aggregate fixture separately. |
 | Valid source needing whole-program facts | `ModuleStore` explicitly declines owning closures, target-specific files, cross-module task and arena relationships, and some permission-sensitive task deadlines. Tests for target files, task arenas and cross-module deadlines live in `test_module_store.py` and `test_build_watch.py`. | Record the actual refusal reason and preserve the ordinary answer. Support for nearby cases, such as typed channels or a deadline checked in its own module, must be counted separately. |
 | Join limitations after successful checking | `test_program_join.py::test_what_cannot_be_joined_is_counted_and_gives_no_program` plants a growing copy chain. Join guards also cover copies requested outside a function, incompatible data copy owners, the arena-pass answer and module-name collisions. | A checked store can still need fresh lowering and emission. Record the join reason and pin a reproducer when a valid workload reaches it. The planted chain tests the guard. |
-| Host or option exclusions | `build_watch.py` restricts its module path to hosted Linux executable builds with supported options. Shared libraries, C build inputs, several verifier and I/O options and multiple compiler jobs take the ordinary path. | Compare them through the supported entry point when migrating their callers. A fallback on every request provides no replacement performance evidence. |
+| Host or option exclusions | `build_watch.py` restricts its module path to hosted Linux executable and shared builds with supported options. C input manifests, several verifier and I/O options and multiple compiler jobs take the ordinary path. | Compare them through the supported entry point when migrating their callers. A fallback on every request provides no replacement performance evidence. |
 
 Removal of a legacy caller needs evidence for the contracts it depends on,
 including supported native outputs, failed request recovery, and incremental

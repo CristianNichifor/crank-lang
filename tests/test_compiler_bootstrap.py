@@ -37,6 +37,64 @@ class CompilerBootstrapTests(unittest.TestCase):
                                 cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_replay_guards_share_ownership_without_a_nested_semantic_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client = Path(folder) / "guard.py"
+            client.write_text(textwrap.dedent("""
+                import sys
+                import threading
+                import unittest
+                from unittest.mock import patch
+                from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
+                from crank_lang.backends.c.emitted_c import CEmissionSession
+
+                check = unittest.TestCase()
+                runtime = require_runtime()
+                if sys.argv[1] == "emission":
+                    session = CEmissionSession(verify_executable_hash=True)
+                    owner = session._functions
+                    session.clear()
+                    assert 'crank_lang.incremental.semantic_session' not in sys.modules
+                    from crank_lang.incremental.semantic_session import SemanticSession
+                    other = SemanticSession
+                else:
+                    from crank_lang.incremental.semantic_session import SemanticSession
+                    with check.assertRaises(ValueError):
+                        SemanticSession(max_entries=0)
+                    owner = SemanticSession(verify_executable_hash=True)
+                    other = CEmissionSession
+
+                with check.assertRaisesRegex(RuntimeError, 'Only one'):
+                    other()
+                errors = []
+                def validate():
+                    try:
+                        owner._validate()
+                    except RuntimeError as error:
+                        errors.append(str(error))
+                worker = threading.Thread(target=validate)
+                worker.start()
+                worker.join()
+                assert len(errors) == 1 and 'creating thread' in errors[0], errors
+                with patch.object(runtime, 'validate', wraps=runtime.validate) as identity:
+                    owner._validate()
+                    identity.assert_called_once_with(_check_compiler=True, verify_executable_hash=True)
+                with patch.object(runtime, 'validate', side_effect=CompilerDrift('changed')):
+                    with check.assertRaisesRegex(CompilerDrift, 'changed'):
+                        owner._validate()
+                owner.clear()
+                with check.assertRaisesRegex(CompilerDrift, 'closed'):
+                    owner._validate()
+                with check.assertRaisesRegex(RuntimeError, 'Only one'):
+                    other()
+            """))
+            for mode in ("emission", "semantic"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-S", str(INCREMENTAL / "compiler_bootstrap.py"),
+                         str(client), mode], cwd=ROOT, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_both_launchers_share_runtime_without_loading_the_legacy_session(self):
         with tempfile.TemporaryDirectory() as folder:
             client = Path(folder) / "client.py"

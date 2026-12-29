@@ -123,7 +123,7 @@ fn main() {{}}
 # detects failure to check the scope during lookup or inside a worker.
 CLOCK = r'''
 #include <assert.h>
-static char mode;
+static char mode, force_fallback;
 static unsigned scope_calls, queries, ordinary;
 static _Atomic int seconds=10;
 static int completed, visits[3], descriptors[3];
@@ -234,10 +234,24 @@ class DeadlineGroupExecutionTests(unittest.TestCase):
         emitter = backend.CBackend(checked(fixture))
         emitter.task_file_pair_experiment = emitter.task_file_cancel_experiment = emitter.file_read_deadlines = True
         source = self.instrument(emitter.generate()[0], AFTER)
+        modes = list('agflp')
+        if fixture == POSITIONED:
+            # The cache probe and the ordinary poll/pread path must see
+            # the same scripted clock as the group and its workers.
+            clock = 'if (clock_gettime(CLOCK_MONOTONIC, &now)) return UNI_NOWAIT_FAILED;'
+            self.assertEqual(source.count(clock), 1)
+            source = source.replace(clock, 'now=(struct timespec){seconds,0};')
+            if sys.platform == 'linux':
+                # Also exercise a host that cannot use RWF_NOWAIT.
+                probe = 'if (uname(&host) ||'
+                self.assertEqual(source.count(probe), 1)
+                source = source.replace(probe, 'if (force_fallback || uname(&host) ||')
+                modes.extend(['af', 'pf'])
         host = r"""
 int main(int argc, char **argv) {
     assert(argc==2);
     mode=argv[1][0];
+    force_fallback=argv[1][1]=='f';
     int status=uni_run();
     assert(!uni_task_file_requested && !uni_task_file_active.control);
     assert(uni_pool.started==(mode=='a' || mode=='p'));
@@ -255,9 +269,10 @@ int main(int argc, char **argv) {
             binary = self.compile_c(folder, source + host)
             for name, data in [('left', b'ab'), ('middle', b'xy'), ('right', b'12')]:
                 (folder / name).write_bytes(data)
-            for mode in 'agflp':
-                with self.subTest(mode=mode):
-                    run = subprocess.run([binary, mode], cwd=folder, capture_output=True, timeout=10)
+            for argument in modes:
+                mode = argument[0]
+                with self.subTest(mode=mode, fallback=len(argument) > 1):
+                    run = subprocess.run([binary, argument], cwd=folder, capture_output=True, timeout=10)
                     self.assertEqual(run.returncode, 0, run.stderr)
                     if mode == 'a':
                         expected = success

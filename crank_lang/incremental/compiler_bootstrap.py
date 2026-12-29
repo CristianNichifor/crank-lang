@@ -8,6 +8,7 @@ import importlib.util
 from pathlib import Path
 import runpy
 import sys
+import threading
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NAME = 'crank_lang.incremental.compiler_bootstrap'
@@ -43,6 +44,7 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
     def __init__(self):
         self.sources = {_module_name(p): (p, p.read_bytes()) for p in sorted((_ROOT / 'crank_lang').rglob('*.py'))}
         self.modules = {}
+        self.session_created = False
         self.bootstrap = sys.modules[_NAME]
         existing = set(self.sources).intersection(sys.modules) - {_NAME}
         if existing:
@@ -94,6 +96,40 @@ def require_runtime(message='Use the strict source bootstrap before compiler imp
     if _RUNTIME is None:
         raise CompilerDrift(message)
     return _RUNTIME
+
+
+class _SessionGuard:
+    """One cache owner per pinned interpreter, even after invalidation.
+
+    Function replay needs the same ownership and identity checks as semantic
+    replay without allocating a whole-program snapshot cache. SemanticSession
+    keeps its closed flag and close operation in its publication transaction.
+    """
+    _closed = False
+
+    def __init__(self, *, verify_executable_hash):
+        self._runtime = require_runtime()
+        if self._runtime.session_created:
+            raise RuntimeError('Only one semantic session is supported per interpreter')
+        self._verify_executable_hash = bool(verify_executable_hash)
+        self._runtime.validate(verify_executable_hash=self._verify_executable_hash)
+        self._runtime.session_created = True
+        self._thread = threading.get_ident()
+
+    def close(self):
+        self._closed = True
+
+    def _validate(self, *, _check_compiler=True):
+        if self._closed:
+            raise CompilerDrift('Semantic session is closed or invalidated')
+        if threading.get_ident() != self._thread:
+            raise RuntimeError('Semantic session must remain on its creating thread')
+        try:
+            self._runtime.validate(_check_compiler=_check_compiler,
+                                   verify_executable_hash=self._verify_executable_hash)
+        except CompilerDrift:
+            self.close()
+            raise
 
 
 def _main():

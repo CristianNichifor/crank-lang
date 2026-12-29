@@ -132,9 +132,8 @@ class VersionedSessionTests(unittest.TestCase):
                 ir.functions['main'].children.clear()
                 ir.program.children.clear()
                 ir.functions.clear(); ir.source_inputs.clear(); ir.binding_info.clear()
+            session = SemanticSession(max_entries=1)
             for fallback in (False, True):
-                semantic_session._CREATED = False
-                session = SemanticSession(max_entries=1)
                 path = write('main.crk', 7)
                 if fallback:
                     with patch('pickle.Pickler', side_effect=pickle.PicklingError('no')):
@@ -160,7 +159,7 @@ class VersionedSessionTests(unittest.TestCase):
                 # A version already read keeps its own answer through edit, eviction and clear.
                 assert list(old.entries.values()) == [snapshot] and sha(snapshot.thaw()) == expected
                 assert session.size == 0
-                session.close()
+            session.close()
         ''')
 
     def test_a_publication_that_fails_at_any_step_changes_nothing(self):

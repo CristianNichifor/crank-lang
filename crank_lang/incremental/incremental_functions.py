@@ -923,8 +923,8 @@ class FunctionReuseSession:
     reused after dependency validation. No speedup is implied.
     """
     def __init__(self, *, verify_executable_hash=False):
-        from crank_lang.incremental.semantic_session import SemanticSession
-        self._guard = SemanticSession(max_entries=1, verify_executable_hash=verify_executable_hash)
+        from crank_lang.incremental.compiler_bootstrap import _SessionGuard
+        self._guard = _SessionGuard(verify_executable_hash=verify_executable_hash)
         self._entries = _Entries()
         # Unchanged sources (by path and SHA-256) reuse their parse tree and
         # syntax identity; each request still receives a private deep copy.
@@ -932,7 +932,6 @@ class FunctionReuseSession:
 
     def clear(self):
         self._entries.clear()
-        self._guard.clear()
         self._parse_cache = type(self._parse_cache)(collect_identities=True)
 
     def close(self):

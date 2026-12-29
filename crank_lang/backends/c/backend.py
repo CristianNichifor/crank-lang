@@ -5299,6 +5299,10 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
+                if self.file_read_deadlines or search.has("uni_file_read_at_cancel("):
+                    header = ("#if defined(__linux__) && !defined(__wasm__) && !defined(_GNU_SOURCE)\n"
+                              "#define _GNU_SOURCE 1\n#endif\n" + header)
+                    header += "\n" + self.runtime_text("c_nowait_read.h")
             if getattr(self, "reads_at", False) or getattr(self, "uses_file_time", False):
                 header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n"
             if getattr(self, "uses_file_time", False):
@@ -5627,7 +5631,8 @@ class _BodySearch:
     """
     markers = (LISTEN_CALL, SERVE_CALL, *OS_HOST_SYMBOLS, "uni_file_read_cancel(",
                "uni_stdin_read_cancel(", "uni_random_fill(", "uni_enlarge(",
-               "uni_float(", *_SMALL_INTEGERS.values(), "uni_stream_write_cancel(")
+               "uni_float(", *_SMALL_INTEGERS.values(), "uni_stream_write_cancel(",
+               "uni_file_read_at_cancel(")
 
     bits = {marker: 1 << index for index, marker in enumerate(markers)}
 
@@ -6154,6 +6159,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             output.mkdir(parents=True, exist_ok=True)
             from crank_lang.backends.c.native_build import publish_cache
             publish_cache(staging, output)
+            if _publish is not None and native_artifact == "shared" and target == "native" and not bounded:
+                # The shared watcher installs the complete interface and its
+                # receipt together. A failed digest must leave the old library
+                # usable. The installer retires an unrequested prior receipt.
+                if build_facts:
+                    read = source_inputs or {path: None for path in sorted(token_paths) if Path(path).is_file()}
+                    staged = _with_build_facts(emitter, Path(staging), staged, read)
+                return _publish(staged, output), manifest
             if _publish is not None: artifacts = _publish(staged, output)
             else: artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
         if bounded:
