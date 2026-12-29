@@ -55,6 +55,34 @@ class LeadingLineTests(unittest.TestCase):
         self.verify(self.text, ("hover",))
         self.assertTrue(later.whole)
 
+    def test_rediscovery_omits_only_unchanged_function_bodies(self):
+        discover = OverlayLoader.discover
+        bodies = {}
+
+        def record(loader, path):
+            program = discover(loader, path)
+            for node in program.children:
+                if node.kind == "fn":
+                    bodies[node.token.file] = bool(node.children)
+            return program
+
+        with patch.object(OverlayLoader, "discover", record):
+            self.assertIsInstance(self.change(self.text), LeadingLines)
+        self.assertFalse(bodies[str(self.main)])
+        self.assertFalse(bodies[str(self.helper)])
+        self.assertTrue(bodies[str(self.worker)])
+        # A later full query must still receive the original complete trees.
+        for path in (self.main, self.helper):
+            program = self.server.parse_cache.parse(path, path.read_text())
+            self.assertTrue(next(node for node in program.children if node.kind == "fn").children)
+        self.verify(self.text, ("definition", "references", "hover"))
+
+    def test_new_target_file_invalidates_rediscovery(self):
+        self.helper.with_suffix(".native.crk").write_text(self.helper.read_text())
+        self.assertNotIsInstance(self.change(self.text), LeadingLines)
+        self.verify(self.text, ())
+        self.assertTrue(any(items for group in self.server.published.values() for items in group.values()))
+
     def test_a_second_edit_with_a_type_error_and_repair(self):
         self.assertIsInstance(self.change(self.text), LeadingLines)
         wrong = self.text.replace("i32 { return 7", "bool { return true")

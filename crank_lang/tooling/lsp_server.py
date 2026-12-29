@@ -1989,7 +1989,8 @@ class Server:
             return False
         # Never infer pins, selected sources, target or permissions from
         # unchanged buffer text. Rediscover before accepting the displacement.
-        loader = OverlayLoader(self.documents, self.parse_cache)
+        from crank_lang.tooling.lsp_store import DiscoveryCache
+        loader = OverlayLoader(self.documents, DiscoveryCache(self.parse_cache, previous.sources))
         try:
             loader.discover(path)
         except (Fault, OSError, RecursionError, ValueError):
