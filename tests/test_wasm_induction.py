@@ -115,6 +115,13 @@ class RotatedLoops(unittest.TestCase):
                      before.replace(b'\x59', b'\x55') + NEXT):
             self.assertEqual(reduced(code), code)
 
+    def test_bare_trap_makes_a_zero_net_operand_count_insufficient(self):
+        # The set consumes a polymorphic operand. The constant is left on
+        # the stack until br discards it. A br_if fallthrough would be invalid.
+        dead = b'\x00' + local_set(6) + const(3, 'i64')
+        before = self.init + LOOP + dead + self.update + NEXT
+        self.assertEqual(reduced(before), before)
+
     def test_shared_or_reassigned_distance_stays_in_a_local(self):
         for extra in (initial(23, 2), local_get(2) + local_set(6)):
             after = reduced(self.init + LOOP + self.update + extra + NEXT)

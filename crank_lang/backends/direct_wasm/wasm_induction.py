@@ -118,6 +118,11 @@ def _loop(code, start, stop, uses, edits):
             return
         if op == IF and (code[at + 1][0] != UNREACHABLE or code[at + 2][0] != END):
             return
+        # Only the trap arm above has its own operand stack. A bare
+        # unreachable makes the loop stack polymorphic, so a net height
+        # of zero no longer proves the new fallthrough is balanced.
+        if op == UNREACHABLE and code[at - 1][0] != IF:
+            return
         if op in (LOCAL_SET, LOCAL_TEE) and slot == counter:
             return
         if op == LOCAL_SET and uses[slot] == 2:
