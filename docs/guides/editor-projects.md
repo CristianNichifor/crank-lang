@@ -32,6 +32,15 @@ Crank source as an explicit entry. An imported file can also have diagnostics
 when checked on its own. Opening the parent workspace does not give a member
 another member's collection roots, permissions or lockfile.
 
+Opening an existing `main.crk` first can save work on the first edit.
+On the first refresh, if that file sits beside `crank.toml`, imports a
+`core:` module and is the only open document, the server can keep checked
+modules for reuse. If the check fails or reports diagnostics, the server
+discards that store and runs the ordinary analysis. Enabling
+`initializationOptions.checkItemDocs` also selects the ordinary analysis.
+The first navigation request can still need to build an index. See the
+[opening and navigation measurements](../reports/build-watch.md#editing-before-navigation-in-453).
+
 After an edit the server checks the modules that the edit can reach and
 publishes the result. Edits that arrive faster than that are checked together,
 as the newest text. The names, types and references of a new text take longer:
@@ -52,6 +61,21 @@ read its declaration from the current buffer of the imported module. Completion
 can still offer unchanged names from the last analysis that parsed.
 The first hover over a function after an edit and a rename both need information
 from the whole program. A request that the editor cancels gets the error `-32800`.
+
+## Choose a quick fix
+
+Request these two fixes on the highlighted name. Both require a single
+current diagnostic in that document and a successful check of the edit
+against the open buffers. Review the proposed change before applying it.
+
+- **Replace field with …** (E107) corrects a record member access only
+  when the compiler suggests one visible field and the spelling differs
+  by one insertion, deletion, substitution or adjacent swap. It leaves
+  initializer labels alone.
+- **Bind writable result with let** (E170) moves `mut` from the declaration
+  to the call result. It applies to an unannotated local initialized by a
+  direct or qualified call returning a writable view. It preserves an
+  existing `try` and never inserts one. A conflicting borrow prevents the fix.
 
 If E110 reports an immutable local at an assignment or an explicit
 `mut` argument, **Make local binding mutable** changes the declaration
@@ -103,6 +127,8 @@ It withholds the fix if the check cannot finish or any errors remain.
 For example, a `let` binding is immutable, and a view used after the call
 can prevent a mutable borrow. Check the [argument modes and lifetimes](../reference/agent-quick-reference.md#parameters-ref-mut-move)
 before changing the binding or moving a view's last use.
+
+## Refresh imports and workspace references
 
 The editor reads `crank.toml` and `crank.lock` from disk. Save a manifest
 before expecting its policy to change. Configure the client to send
