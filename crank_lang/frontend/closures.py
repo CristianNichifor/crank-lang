@@ -486,8 +486,8 @@ def _infer_types(checker, template, n, expected):
                 deferred.append((p, arg))
                 continue
             inputs = [checker.substitute(t, mapping) for t in signature.args]
-            for result in _return_types(checker, arg, inputs):
-                bind(signature.elem, result, p, arg)
+            for result, statement in _return_types(checker, arg, inputs):
+                bind(signature.elem, result, p, statement)
         if len(unbound) == before: break
         pending = deferred
     for p, arg in pairs:
