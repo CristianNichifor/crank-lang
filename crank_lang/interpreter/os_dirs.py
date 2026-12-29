@@ -102,11 +102,23 @@ def read_pipe_input(limit):
     return data
 
 
+def _read_until(deadline, clock, read, *args):
+    """Retry only reported interruptions. Completed reads keep their result."""
+    while clock() < deadline:
+        try:
+            return read(*args)
+        except InterruptedError:
+            continue
+    return None
+
+
 def read_cancel(handle, capacity, token, clock):
-    """Wait for an exclusively read Linux FIFO. None means the deadline won."""
-    if sys.platform != "linux" or token < 5 or not (token & 1):
+    """Check before reading and wait on exclusive Linux FIFOs. None means expiry."""
+    if token < 5 or not (token & 1):
         return os.read(handle, capacity)
     deadline = token // 2 - 2
+    if sys.platform != "linux":
+        return _read_until(deadline, clock, os.read, handle, capacity)
     while True:
         if clock() >= deadline:
             return None
@@ -116,7 +128,7 @@ def read_cancel(handle, capacity, token, clock):
         except InterruptedError:
             continue
     if not stat.S_ISFIFO(mode):
-        return os.read(handle, capacity)
+        return _read_until(deadline, clock, os.read, handle, capacity)
 
     import array
     import select
@@ -154,17 +166,22 @@ def read_cancel(handle, capacity, token, clock):
     return None
 
 
-def read_at(handle, capacity, position):
-    """Read from a fixed offset without changing the open file's cursor."""
+def read_at(handle, capacity, position, *, token=0, clock=None):
+    """Read at a fixed offset. None denotes expiry before a read attempt."""
     if handle < 0:
         raise OSError(errno.EBADF, "invalid file descriptor")
     if position < 0 or position >= 1 << 63:
         raise OSError(errno.EINVAL, "invalid file position")
     capacity = min(capacity, 1 << 30)
+    deadline = token // 2 - 2 if token >= 5 and token & 1 else None
     if hasattr(os, "pread"):
+        if deadline is not None:
+            return _read_until(deadline, clock, os.pread, handle, capacity, position)
         return os.pread(handle, capacity, position)
     if os.name != "nt":
         raise OSError(errno.ENOSYS, "positioned reads unavailable")
+    if deadline is not None and clock() >= deadline:
+        return None
 
     try:
         import ctypes
@@ -196,6 +213,9 @@ def read_at(handle, capacity, position):
         raise
     try:
         os.lseek(temporary, position, os.SEEK_SET)
+        if deadline is not None:
+            # Retry only the read, never the setup or cleanup of the handle.
+            return _read_until(deadline, clock, os.read, temporary, capacity)
         return os.read(temporary, capacity)
     finally:
         os.close(temporary)
