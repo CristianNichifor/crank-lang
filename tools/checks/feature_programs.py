@@ -4,6 +4,7 @@
     python3 tools/checks/feature_programs.py --family trait-collisions --seed 1 --variant invalid
     python3 tools/checks/feature_programs.py --family unread-errors --seeds 0:3
     python3 tools/checks/feature_programs.py --family borrowed-match-exits --seed 0 --variant invalid
+    python3 tools/checks/feature_programs.py --family borrowed-map-pairs --seed 1 --variant invalid
 
 Single-seed replay writes the program to stdout and any mismatch to stderr.
 """
@@ -339,10 +340,66 @@ fn main() {{
     return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, diagnostic)
 
 
+def borrowed_map_pairs(seed):
+    """The local iterator dies at return. The returned key and value still borrow the map."""
+    rng = random.Random(seed)
+    first, last = rng.sample(range(1000, 2000), 2)
+    a, b = rng.sample('abcdefghijklmnopqrstuvwxyz', 2)
+    # Removing a different entry moves the borrowed one into its place.
+    # Alternate which projection keeps the loan live at that point.
+    if seed % 2:
+        before = '    let saved = row.key\n    print("value", row.value[0])'
+        final = '    print("key", saved[0] as i32)'
+        events = [f'value {last}', f'key {ord(b)}']
+        diagnostic = 'E172'  # the key slice alone keeps the loan live
+    else:
+        before = '    print("key", row.key[0] as i32)'
+        final = '    print("value", row.value[0])'
+        events = [f'key {ord(b)}', f'value {last}']
+        diagnostic = 'E715'  # the pair itself is still live
+    take = f'    let old = try map.take(mut table, "{a}")'
+    program = f'''import "core:map"
+
+fn pick(comptime T: Type, table: ref map.Map(T), key: []u8) -> map.Error!map.Pair(T) {{
+    let rows = map.pairs(table)
+    for row in rows {{
+        if row.key == key {{ return row }}
+    }}
+    fail map.Error.KeyNotFound
+}}
+
+fn run() -> map.Error!void {{
+    mut heap = system_allocator()
+    mut table = try map.new(Buffer(i32), mut heap, 2)
+    let left = try buffer.fill(mut heap, 1, {first})
+    let right = try buffer.fill(mut heap, 1, {last})
+    try map.add(mut table, "{a}", move left)
+    try map.add(mut table, "{b}", move right)
+    let row = try pick(table, "{b}")
+{before}
+{final}
+{take}
+    print("taken", old[0])
+    let again = try pick(table, "{b}")
+    print("remaining", again.key[0] as i32, again.value[0])
+}}
+
+fn main() {{
+    run() catch {{ print("unexpected error") }}
+    print("live", live_allocations())
+}}
+'''
+    invalid = program.replace(f'{final}\n{take}', f'{take}\n{final}')
+    events.extend((f'taken {first}', f'remaining {ord(b)} {last}', 'live 0'))
+    return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, diagnostic)
+
+
 FAMILIES = {'reassigned-views': reassigned_views, 'trait-collisions': trait_collisions,
-            'unread-errors': unread_errors, 'borrowed-match-exits': borrowed_match_exits}
+            'unread-errors': unread_errors, 'borrowed-match-exits': borrowed_match_exits,
+            'borrowed-map-pairs': borrowed_map_pairs}
 CROSS_FEATURE_SEEDS = {'reassigned-views': range(2), 'trait-collisions': range(3),
-                       'unread-errors': range(3), 'borrowed-match-exits': range(1)}
+                       'unread-errors': range(3), 'borrowed-match-exits': range(1),
+                       'borrowed-map-pairs': range(2)}
 
 
 def compare(case, backends):
