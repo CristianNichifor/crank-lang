@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.lockfile import lock_command
 from crank_lang.incremental.module_unit import WholeProgram
-from crank_lang.tooling.lsp_index import IndexStore
+from crank_lang.tooling.lsp_index import IndexStore, _Sink
 from crank_lang.tooling.lsp_server import Analysis, Server
 from crank_lang.tooling.lsp_store import BufferStore, Later, Superseded
 
@@ -33,6 +33,31 @@ class InitialStoreTests(unittest.TestCase):
     def query(self, server, method):
         return server.handle({"method": "textDocument/" + method, "params": {
             "textDocument": {"uri": self.main.as_uri()}, "position": {"line": 2, "character": 26}}})
+
+    def test_one_capture_source_map_covers_the_graph_and_expires(self):
+        maps, original = [], _Sink.__init__
+
+        def observe(sink, sources, file, texts):
+            maps.append(sources)
+            self.assertIn(file, sources)
+            original(sink, sources, file, texts)
+
+        with patch.object(_Sink, "__init__", observe):
+            self.open(self.server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertGreater(len(maps), 2)
+        self.assertTrue(all(sources is maps[0] for sources in maps))
+        self.assertEqual(maps[0], {str(path): text for path, text in store.sources.items()})
+        self.assertIsNone(store.capture_sources)
+        self.assertTrue(all(not capture[0].sources for _, capture in store.opening_parts.values()))
+        self.open(self.server, self.worker, "// moved\n" + self.worker.read_text())
+        current = self.server.analyses.unfinished(str(self.main))
+        self.assertIs(current.sources, current.texts)
+        self.assertNotEqual(current.sources[str(self.worker)], maps[0][str(self.worker)])
+        self.assertEqual(self.query(self.server, "definition")[0]["range"]["start"]["line"], 1)
+        self.assertIs(store.captured[self.main][0].sources, current.sources)
+        self.assertTrue(self.query(self.server, "references"))
+        self.assertFalse(store.opening_parts)
 
     def test_one_lazy_entry_preserves_dependency_open_and_navigation(self):
         with patch.object(self.server, "_analyse", wraps=self.server._analyse) as ordinary:

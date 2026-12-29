@@ -179,7 +179,7 @@ class _ReferenceUnit(ModuleUnit):
         if (self.store.may_name_errors and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
                 and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
-        sink = _Sink({str(path): text for path, text in self.store.sources.items()}, str(self.path), frozenset())
+        sink = _Sink(self.store.capture_sources, str(self.path), frozenset())
         sink.stop = self.store.stop
         checker, found = super().check(program, index_sink=sink, **options)
         if not found and sink.reached_bodies:
@@ -205,13 +205,23 @@ class _CaptureStore(BufferStore):
         # spelling in a comment merely sends an enum to the separate pass.
         self.may_name_errors = any(not self.held[path][3].isdisjoint(TEXT_INTRINSICS) for path in self.sources)
 
+    def _text(self, path):
+        # Record each read once, including implicit modules discovered
+        # during checking after the initial import traversal.
+        result = super()._text(path)
+        if self.capture_sources is not None:
+            self.capture_sources[str(path)] = result[0]
+        return result
+
     def check_resident(self):
         self.captured = {}
+        self.capture_sources = {} if self.unit_type is not ModuleUnit else None
         answer = None
         try:
             answer = super().check_resident()
             return answer
         finally:
+            self.capture_sources = None
             if answer is None or self.found is not None:
                 self.captured.clear()
 
@@ -220,11 +230,15 @@ class _OpeningUnit(_ReferenceUnit):
     def check(self, program, **options):
         answer = super().check(program, **options)
         if self.path in self.store.captured:
-            # Do not keep one copy of the source map per module, or retain
-            # old overlay texts. Restore a shared map after validating reuse.
+            # Keep resolved occurrences and closures. Release the old overlay
+            # and lookup tables used only while recording or by whole analyses.
             sink = self.store.captured[self.path][0]
-            sink.sources = {}
+            sink.sources = None
             sink._after_colon.clear()
+            sink._resolved.clear()
+            sink.shorthand.clear()
+            sink.removable_mut.clear()
+            sink.incomplete_matches.clear()
         return answer
 
 
@@ -254,9 +268,8 @@ class OpeningStore(_CaptureStore):
         self.captured.clear()
         return answer
 
-    def take_opening(self, *, entry_only=False):
+    def take_opening(self, sources, *, entry_only=False):
         if not self.opening_parts: return
-        sources = {str(path): text for path, text in self.sources.items()}
         for path in (self.entry,) if entry_only else tuple(self.opening_parts):
             _, capture = self.opening_parts.pop(path)
             capture[0].sources = sources
@@ -395,9 +408,9 @@ class IndexStore:
         _, held, below = self.faulty
         return held if all(store.modules.get(other) is module for other, module in zip(held.reach, below)) else None
 
-    def _recheck(self, store, path, expected, stop):
+    def _recheck(self, store, path, expected, stop, sources):
         """Build a missing part separately, as for an open document with a lazy index."""
-        sink = _Sink({str(held): text for held, text in store.sources.items()}, str(path), self.texts)
+        sink = _Sink(sources, str(path), self.texts)
         sink.stop = stop
         unit = ModuleUnit(store, path, ModuleStore._parse(store, path))
         try:
@@ -408,7 +421,7 @@ class IndexStore:
         if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
         return sink, sink.forms(program), checker.program is not program, tuple(unit.adopted)
 
-    def entry_definition(self, store, file, offset, stop):
+    def entry_definition(self, store, file, offset, stop, sources):
         """One external function call resolved by the entry's own body check.
 
         No dependency can import the entry, so none can contribute another
@@ -419,13 +432,13 @@ class IndexStore:
         if stop is not None and stop(): raise Superseded
         if isinstance(store, OpeningStore) and store.opening is not None:
             self.texts = self._texts(store)
-            store.take_opening(entry_only=True)
+            store.take_opening(sources, entry_only=True)
             if not self.texts.isdisjoint(store.captured[store.entry][0].missing_texts):
                 return None  # The full join rechecks the affected declaration.
         captured = store.captured.get(store.entry) if store.captured else None
         if captured is None:
             self.texts = self._texts(store)
-            captured = self._recheck(store, store.entry, [], stop)
+            captured = self._recheck(store, store.entry, [], stop, sources)
             sink = captured[0]
             del sink.nodes, sink.early
             sink.stop = None
@@ -450,15 +463,15 @@ class IndexStore:
                 return target
         return None
 
-    def _check(self, store, path, module, declarations, expected, stop, below):
+    def _check(self, later, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
-        file = str(path)
+        file, store = str(path), later.store
         captured = store.captured.pop(path, None) if store.captured else None
         # A capture is equivalent to the index pass only if that pass
         # would add no helper to any local enum. The program-wide set
         # is known now, including calls in the last importer discovered.
         if captured is None or store.found is not None or not self.texts.isdisjoint(captured[0].missing_texts):
-            captured = self._recheck(store, path, expected, stop)
+            captured = self._recheck(store, path, expected, stop, later.texts)
         sink, forms, generic, reach = captured
         below(reach)
         own = Declarations(file, sink.sources[file], forms)
@@ -483,7 +496,7 @@ class IndexStore:
             faulty = found.path
         declarations, checked = {}, []
         forms = (GENERIC, PLAIN) if found is None else (FAULTY,)
-        if isinstance(store, OpeningStore): store.take_opening()
+        if isinstance(store, OpeningStore): store.take_opening(later.texts)
         texts = self._texts(store)
         if texts != self.texts:
             # Only _Sink.declared consults the graph-wide helper set during
@@ -513,12 +526,12 @@ class IndexStore:
             if held is None:
                 if path == faulty:
                     expected = [d.code for d in found.diagnostics] if found.stage == "found" else []
-                    held = self._check(store, path, None, declarations, expected, stop, below)
+                    held = self._check(later, path, None, declarations, expected, stop, below)
                     self.faulty = (path, store.texts[path], store.targets[path][1]), held, [store.modules[other] for other in held.reach]
                 else:
                     # For its importers a faulty module stands there as it was, with the places that it had.
                     if faulty is not None and faulty in module.reach: raise NeedsWhole
-                    held = self.sound[file] = self._check(store, path, module, declarations, [], stop, below)
+                    held = self.sound[file] = self._check(later, path, module, declarations, [], stop, below)
             declarations[file] = held.own
             checked.append(held)
         # The imports of a faulty entry may not be those that it had.
