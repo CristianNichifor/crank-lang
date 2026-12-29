@@ -163,8 +163,10 @@ and exit codes stay the same with either invocation.
 One sequential task uses an 8 KiB buffer. Its cancellation token covers
 both reads and writes across every block. The task checks again after
 each write, including the last short block. A blocking call can outlast
-the budget. Even a failed write may have accepted a prefix. The command
-never retries that block. It closes the staging file and attempts to
+the budget. On native Linux the runtime checks the deadline before
+retrying a short or interrupted write. Any prefix already accepted by
+the staging file stays out of the completed count if the retry expires.
+The command never retries a failed block. It closes the staging file and attempts to
 remove it on failure. If cleanup fails, the staging file may remain.
 
 The budget covers the transfer. Opening the files, closing the source,

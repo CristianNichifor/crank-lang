@@ -159,8 +159,9 @@ class TimedCopyTests(unittest.TestCase):
         deadline = b'deadline exceeded'
         closed = b'file close failed'
         # STOP=full:2 accepts 4096 then 2048 bytes of the second block
-        # before ENOSPC. The app must report that fault even if the
-        # deadline passed inside the write and cleanup also fails.
+        # before ENOSPC. A live deadline can stop either retry. Only the
+        # first block counts as complete regardless of the staged prefix.
+        # With enough time, the write fault wins over a close fault.
         for budget, stop, fail, read, staged, diagnostic, phase, complete in (
                 (0, 'short:99', '', 0, 0, deadline, 'before dispatch', 0),
                 (1, 'short:99', '', 512, 0, deadline, 'read', 0),
@@ -168,7 +169,9 @@ class TimedCopyTests(unittest.TestCase):
                 (8193, 'short:99', '', 8192, 8192, deadline, 'deadline check', 8192),
                 (16385, 'short:99', '', 8704, 8192, deadline, 'read', 8192),
                 (2 * size, 'short:99', 'WRITER', size, size, deadline, 'deadline check', size),
-                (24577, 'full:2', 'SOURCE', 16384, 14336, b'file write failed', 'write', 8192),
+                (24577, 'full:2', 'SOURCE', 16384, 12288, deadline, 'write', 8192),
+                (28673, 'full:2', 'SOURCE', 16384, 14336, deadline, 'write', 8192),
+                (30721, 'full:2', 'SOURCE', 16384, 14336, b'file write failed', 'write', 8192),
                 (60000, 'error:4', 'WRITER', size, size, b'file sync failed', 'publication', size),
                 (60000, 'short:99', 'SOURCE', size, size, closed, 'source close', size),
                 (60000, 'short:99', 'WRITER', size, size, closed, 'publication', size),
