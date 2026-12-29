@@ -107,6 +107,26 @@ class RegistryPreviewTests(unittest.TestCase):
         self.store.rename(self.root / "offline")
         self.assertEqual(self.preview()["cache"], "reuse")
 
+    def test_offline_cache_reuse_never_resolves_the_registry(self):
+        self.apply_plan(self.preview())
+        before = self.state()
+        resolve = Path.resolve
+
+        def offline(path, *args, **kwargs):
+            if path == self.store or self.store in path.parents:
+                raise OSError("registry unavailable")
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", offline), chdir(self.app), redirect_stdout(io.StringIO()):
+            plan = registry.add_registry("math", self.store, "^1.0.0", preview=True)
+            self.assertEqual((plan["cache"], plan["status"]), ("reuse", "current"))
+            self.assertEqual(registry.add_registry("math", self.store, "^1.0.0"), 0)
+            with self.assertRaisesRegex(ValueError, "locked version conflicts"):
+                registry.add_registry("math", self.store, "^2.0.0", preview=True)
+            with self.assertRaisesRegex(OSError, "registry unavailable"):
+                registry.add_registry("math", self.store, "^1.0.0", update=True, preview=True)
+        self.assertEqual(self.state(), before)
+
     def test_origin_only_change_is_visible_in_the_diff(self):
         self.apply_plan(self.preview())
         self.publish("1.1.0")
