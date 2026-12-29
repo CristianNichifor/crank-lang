@@ -156,7 +156,10 @@ class WasmApplicationProfileTests(unittest.TestCase):
     def test_guest_pairs_compare_the_same_input_and_alternate_order(self):
         report, calls = self.measure()
         profile.validate(json.loads(json.dumps(report, allow_nan=False)))
-        self.assertEqual(set(report['workloads']), {'log-summary', 'group-by', 'config-check', 'kv'})
+        self.assertEqual(set(report['workloads']),
+                         {'log-summary', 'group-by', 'config-check', 'kv', 'hash-mix', 'split-once', 'sort'})
+        self.assertTrue(set(report['workloads']).issubset(programs.GENERATORS))
+        self.assertIn('| hash-mix | clang-wasm | 0 | 0 | 0 | 3 | 9 | 3 | 27 | 6 | 0 |', profile.summary(report))
         self.assertIn('| log-summary | direct-wasm | 6.00 | 1.500 |', profile.summary(report))
         self.assertEqual(len(calls), len(profile.WORKLOADS) * 2 * profile.PAIRS)
         self.assertEqual([call.args[2] for call in calls],
@@ -190,7 +193,8 @@ class WasmApplicationProfileTests(unittest.TestCase):
             self.assertEqual(kwargs['stack_global'], 2)
             result = recorded(case)
             if binary == b'base':
-                result['functions'][5]['classes']['control'] += 10
+                result['functions'][5]['classes'].update(frame_setup=7, sp_get=1, sp_set=1, arithmetic=1)
+                result['functions'][6]['copy_bytes'] = 2
             return result
 
         with (tempfile.TemporaryDirectory() as folder, patch('builtins.print'),
@@ -202,6 +206,8 @@ class WasmApplicationProfileTests(unittest.TestCase):
             report = profile.measure(Path(folder))
         profile.validate(report)
         self.assertIn('| log-summary | direct-wasm | 33 | 23 | -10 |', profile.summary(report))
+        self.assertIn('| split-once | direct-wasm | 0 (-7) | 0 (-1) | 0 (-1) | 3 | 9 | 3 | 27 (+25) | 6 | 0 (-1) |',
+                      profile.summary(report))
         for workload in report['workloads'].values():
             for engine in workload['engines'].values():
                 self.assertEqual(engine['instruction_delta'], -10)
@@ -221,6 +227,24 @@ class WasmApplicationProfileTests(unittest.TestCase):
         del engine['base']
         with self.assertRaises(ValueError):
             profile.validate(report)
+
+    @patch.object(profile, 'WORKLOADS', ('sort',))
+    def test_traffic_changes_compare_each_engine_with_its_own_base(self):
+        report, _ = self.measure()
+        report['matched_base'] = True
+        engines = report['workloads']['sort']['engines']
+        for engine, change in [('direct-wasm', 1), ('clang-wasm', -1)]:
+            prior = recorded()
+            prior['functions'][5]['classes']['call'] += change
+            prior['functions'][5]['callees'][6] += change
+            prior['functions'][6]['entries'] += change
+            with patch.object(wasm, 'run_main', return_value=prior):
+                engines[engine]['base'] = profile.profile(b'base', CASE)
+            engines[engine]['instruction_delta'] = -change
+        profile.validate(report)
+        summary = profile.summary(report)
+        self.assertIn('| sort | direct-wasm | 0 | 0 | 0 | 3 (-1) |', summary)
+        self.assertIn('| sort | clang-wasm | 0 | 0 | 0 | 3 (+1) |', summary)
 
     def test_kv_evidence_requires_a_changed_store_in_every_sample(self):
         report, _ = self.measure()
@@ -260,6 +284,8 @@ class WasmApplicationProfileTests(unittest.TestCase):
             (direct['static'], 'instructions', 0),
             (direct['dynamic'], 'total', 24),
             (direct['dynamic'], 'call', None),
+            (direct['dynamic'], 'copy_bytes', None),
+            (direct['dynamic'], 'fill_bytes', -1),
             (direct, 'hot_functions', []),
             (direct, 'call_graph', []),
         ):
@@ -287,6 +313,9 @@ class WasmApplicationProfileTests(unittest.TestCase):
         self.assertIn('tests/test_wasm_application_profile.py', workflow)
         self.assertIn('tools/bench/profile_wasm_applications.py --output-dir', workflow)
         self.assertIn('crank_lang/backends/**', workflow)
+        for workload in ('hash-mix', 'split-once', 'sort'):
+            self.assertIn(f'benchmarks/programs/{workload}/main.crk', workflow)
+        self.assertIn('tools/bench/benchmark_programs.py', workflow)
         self.assertIn('applications/kv/*.crk', workflow)
         self.assertIn('applications/kv/oracle.py', workflow)
         self.assertIn('tools/bench/benchmark_programs_wasm.mjs', workflow)

@@ -19,6 +19,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
                           length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, transitive_facts, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
+from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.ir.pass_verify import nodes
@@ -403,22 +404,38 @@ def cacheable_mutable_scalar(fn, binding):
 
 def loop_slice_bindings(fn, *, no_trap=False):
     """Cache repeated reads and, under --no-trap, track slice guards outside loops."""
-    used = set()
-    pending = [(node, False) for node in fn.children]
+    # A local needs a loop *inside* its lifetime. Reading a fresh view
+    # once per iteration would pay for both loads on every trip.
+    used, declared = {}, {}
+    # One end marker per loop keeps the depth without pairing every
+    # operand with its depth or building generators for absent blocks.
+    pending = list(fn.children)
+    pop, extend = pending.pop, pending.extend
+    depth = 0
     while pending:
-        node, in_loop = pending.pop()
-        in_loop = in_loop or node.kind in {"while", "for"}
-        source = None
-        if (in_loop or no_trap) and (node.kind == "index" or (node.kind == "member" and node.value == "len")):
-            source = node.children[0]
-        elif node.kind == "for" and not (node.attrs["mutable"] or node.attrs.get("borrow_alias")):
-            source = node.children[0]
-        if source is not None and source.kind == "name" and source.attrs["resolved"].name == "slice":
-            used.add(source.attrs["binding"])
-        pending.extend((child, in_loop) for child in expression_children(node))
-        pending.extend((child, in_loop) for child in node.attrs.get("body", ()))
-        pending.extend((child, in_loop) for child in node.attrs.get("else", ()))
-    return used
+        node = pop()
+        if node is None:
+            depth -= 1
+            continue
+        kind, attrs, children = node.kind, node.attrs, node.children
+        if kind == "bind" and attrs["resolved"].name == "slice":
+            declared[attrs.get("binding")] = depth
+        if kind in {"while", "for"}:
+            depth += 1
+            pending.append(None)
+        if ((depth or no_trap) and (kind == "index" or (kind == "member" and node.value == "len"))
+                or kind == "for" and not (attrs["mutable"] or attrs.get("borrow_alias"))):
+            source = children[0]
+            if source.kind == "name" and source.attrs["resolved"].name == "slice":
+                binding = source.attrs["binding"]
+                if depth > used.get(binding, -1):
+                    used[binding] = depth
+        if kind == "call" or "fields" in attrs:
+            children = expression_children(node)
+        if children: extend(children)
+        if "body" in attrs: extend(attrs["body"])
+        if "else" in attrs: extend(attrs["else"])
+    return {binding for binding, depth in used.items() if depth > declared.get(binding, -1)}
 
 
 def masked_limit(node):
@@ -540,7 +557,8 @@ class MemoryEmitter(FunctionEmitter):
         self.locals, self.labels, self.env = [], [], {}
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
-        self.address_taken = address_taken_bindings(fn, backend.ir)
+        index = FunctionIndex(fn)
+        self.address_taken = address_taken_bindings(fn, backend.ir, index=index)
         # Bindings no index fact may rest on (see address_taken_bindings).
         # The persistent query only leaves places out, so nothing taken means nothing blocks.
         self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True) if self.address_taken else set()
@@ -560,9 +578,14 @@ class MemoryEmitter(FunctionEmitter):
         self.masked_bindings = {}
         if backend.audit_ir:
             self.audited_bound_declarations = {}
-        loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
-        self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
+        self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken, index).items()
                              if not self.owns(ty)}
+        # Mutable slice parameters may also qualify after descriptor_untouched.
+        # Without a candidate, skip the loop walk entirely.
+        loop_slices = set()
+        if self.stable_views or any(p.attrs["type"].name == "slice" for p in self.params):
+            loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
+        self.loop_views = loop_slices & self.stable_views
         # Immutable slice parameters: the caller's shared borrow lasts for the
         # whole call and the checker rejects any aliasing mutable access
         # (E-copy at the call site), so their elements never change here.
@@ -622,13 +645,7 @@ class MemoryEmitter(FunctionEmitter):
                 # suspended in this call, so reuse it instead of copying.
                 self.env[p.value] = local_get(i)
                 if p.attrs["binding"] in loop_slices:
-                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
-                    self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
-                    self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
-                    self.slice_fields[p.attrs["binding"]] = (data, length)
-                    if self.backend.audit_ir:
-                        from . import index_audit
-                        index_audit.cache(self, p, local_get(i))
+                    self.setup += self.slice_setup(p, ty, local_get(i))
             elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
                     and not self.owns(ty) and p.attrs["binding"] not in self.address_taken):
                 # An immutable aggregate argument arrives as the address of a
@@ -658,13 +675,7 @@ class MemoryEmitter(FunctionEmitter):
                         and descriptor_untouched(fn, p.attrs["binding"])):
                     # Only element accesses and `.len` use the binding, so the
                     # copied descriptor never changes: hold its fields in locals.
-                    data, length = self.local(Ty("u32")), self.local(Ty("usize"))
-                    self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
-                    self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
-                    self.slice_fields[p.attrs["binding"]] = (data, length)
-                    if self.backend.audit_ir:
-                        from . import index_audit
-                        index_audit.cache(self, p, local_get(i))
+                    self.setup += self.slice_setup(p, ty, local_get(i))
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
@@ -1671,7 +1682,7 @@ class MemoryEmitter(FunctionEmitter):
             fields = self.cached_slice(source)
             if self.backend.audit_ir:
                 from . import index_audit
-                index_audit.descriptor(self, n, fields)
+                index_audit.descriptor(self, source, fields)
             if n.attrs.get("proof") == "slab-brand":
                 # A slab never reallocates. Clearing, moving or replacing it
                 # invalidates all its Ids (SPEC "Proven check elision"), so a
@@ -1737,6 +1748,20 @@ class MemoryEmitter(FunctionEmitter):
                 index_audit.address(self, n, local_get(base), local_get(idx), result)
             return code + evaluated + result
         self.backend.fail(n, "expression has no addressable storage")
+
+    def cache_slice(self, binding, ty, address):
+        data, length = self.local(Ty("u32")), self.local(Ty("usize"))
+        code = address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
+        code += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+        self.slice_fields[binding.attrs["binding"]] = (data, length)
+        return code
+
+    def slice_setup(self, binding, ty, address):
+        code = self.cache_slice(binding, ty, address)
+        if self.backend.audit_ir:
+            from . import index_audit
+            index_audit.cache(self, binding, address, code)
+        return code
 
     def cached_slice(self, node):
         return self.slice_fields.get(node.attrs.get("binding")) if node.kind == "name" else None
@@ -2431,6 +2456,9 @@ class MemoryEmitter(FunctionEmitter):
             source_ty = source.attrs["resolved"]
             if n.value == "len" and source_ty.name in {"array", "slice", "buffer", "str"}:
                 fields = self.cached_slice(source)
+                if self.backend.audit_ir:
+                    from . import index_audit
+                    index_audit.descriptor(self, source, fields)
                 if fields is not None:
                     return local_get(fields[1])
                 if source_ty.name != "array":
@@ -3529,6 +3557,11 @@ class MemoryEmitter(FunctionEmitter):
                 from crank_lang.backends.direct_wasm import guard_audit
                 guard_audit.edge(self, n.children[0], True, self.pending_loop_facts[1] - saved, prior=saved)
         code += self.statement_body(n)
+        if n.kind == "bind" and n.attrs.get("binding") in self.loop_views:
+            # Load the completed snapshot at its declaration. A fresh local
+            # in an outer loop therefore refreshes both fields before the
+            # inner loop. Element reads still use the backing memory.
+            code += self.slice_setup(n, n.attrs["resolved"], self.env[n.value])
         if self.backend.audit_ir and n.kind == "bind" and "binding" in n.attrs:
             self.audited_bound_declarations[n.attrs["binding"]] = n
         # An index that was checked on every path through the statement stays
@@ -3969,6 +4002,9 @@ class MemoryEmitter(FunctionEmitter):
         for side in (loop.to, loop.source):
             ty = side.run.attrs["resolved"]
             fields = self.cached_slice(side.run)
+            if self.backend.audit_ir:
+                from . import index_audit
+                index_audit.descriptor(self, side.run, fields)
             if fields is not None: data, length = map(local_get, fields)
             else:
                 part, base = self.reuse(self.base_place(side.run), ty)
@@ -4021,6 +4057,9 @@ class MemoryEmitter(FunctionEmitter):
         ty = source.attrs["resolved"]
         by_address = n.attrs["mutable"] or n.attrs.get("borrow_alias")
         fields = self.cached_slice(source) if not by_address else None
+        if self.backend.audit_ir and not by_address:
+            from . import index_audit
+            index_audit.descriptor(self, source, fields)
         if fields is None:
             # A static table never changes, so the loop reads it in place.
             in_place = by_address or source.kind == "static_table"

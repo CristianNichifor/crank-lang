@@ -6,12 +6,18 @@ on:
     paths:
       - .github/workflows/wasm-application-evidence.yml
       - tools/bench/profile_wasm_applications.py
+      - tools/bench/benchmark_programs.py
       - tests/test_wasm_application_profile.py
       - crank_lang/backends/**
       - core/map.crk
+      - core/bytes.crk
+      - core/option.crk
       - applications/config_check/*.crk
       - applications/log_summary/*.crk
       - benchmarks/programs/group-by/main.crk
+      - benchmarks/programs/hash-mix/main.crk
+      - benchmarks/programs/split-once/main.crk
+      - benchmarks/programs/sort/main.crk
       - applications/kv/*.crk
       - applications/kv/log/*.crk
       - applications/kv/oracle.py

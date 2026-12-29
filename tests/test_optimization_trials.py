@@ -207,7 +207,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by',
                                                                  'split-once', 'word-count', 'kv', 'sort', 'expressions')])
         self.assertEqual(cells('cross'), [(name, key) for name in ('group-by', 'binary-trees', 'hash-mix',
-                                                                       'log-summary', 'split-once')
+                                                                       'log-summary', 'split-once', 'sort', 'nbody')
                                          for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('sort'), [('sort', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
@@ -468,14 +468,14 @@ class TrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / 'out'
             dirs = {arm: Path(work) / arm for arm in trials.ARMS}
-            for name in ('sort', 'packets', *trials.CROSS_HOST):
+            for name in ('packets', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm, directory in dirs.items():
                         path = programs.artifact(directory, engine)
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(f'{name}-{arm}-{engine}'.encode())
                     trials.save_scan_modules(name, engine, dirs, output)
-            for name in ('sort', 'packets', *trials.CROSS_HOST):
+            for name in ('packets', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm in trials.ARMS:
                         path = output / name / arm / f'{engine}.wasm'

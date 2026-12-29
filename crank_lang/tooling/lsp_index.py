@@ -283,6 +283,11 @@ class OpeningStore(_CaptureStore):
 
     unit_type = _OpeningUnit
     opening_parts = None
+    prior_entry = None
+
+    def clear_capture(self):
+        super().clear_capture()
+        self.prior_entry = None
 
     @property
     def opening(self):
@@ -290,7 +295,12 @@ class OpeningStore(_CaptureStore):
 
     def check_resident(self):
         previous, self.opening_parts = self.opening_parts, {}
-        if self.turn: self.unit_type = _OpeningUnit if self.capture_only is not None else ModuleUnit
+        edited, self.prior_entry = self.capture_only, None
+        if self.turn: self.unit_type = _OpeningUnit if edited is not None else ModuleUnit
+        if edited is not None and previous and self.entry in previous and edited in previous:
+            entry, old_text = self.modules[self.entry], self.sources[edited]
+        else:
+            entry = None
         answer = super().check_resident()
         if self.modules_checked and not self.ownership and self.found is None:
             # graph_version changes even for a private edit anywhere below
@@ -298,6 +308,14 @@ class OpeningStore(_CaptureStore):
             if previous:
                 self.opening_parts = {path: held for path, held in previous.items()
                                       if path in self.modules and self.modules[path].graph_version is held[0]}
+            # The compiler can keep the entry across a private dependency
+            # edit. Its spans still need the old declarations for relocation.
+            # Only one source can have changed, and only until navigation.
+            if (entry is not None and self.modules[self.entry] is entry and edited in self.captured
+                    and all(path == edited or path in self.opening_parts for path in entry.reach)):
+                _, prior = previous[self.entry]
+                _, dependency = previous[edited]
+                self.prior_entry = prior, str(edited), old_text, dependency[1]
             for path, capture in self.captured.items():
                 self.opening_parts[path] = self.modules[path].graph_version, capture
         self.captured.clear()
@@ -543,6 +561,24 @@ class IndexStore:
         """Obtain the part with the same checks on its dependencies in either case."""
         file, store = str(path), later.store
         captured = store.captured.pop(path, None) if store.captured else None
+        if captured is None and isinstance(store, OpeningStore) and path == store.entry and store.prior_entry:
+            prior, changed, text, nodes = store.prior_entry
+            if self.texts.isdisjoint(prior[0].missing_texts):
+                # Entry is visited last. All current dependencies are known.
+                # Reconstruct the previous part, then apply the same proof
+                # used after an edit of an already indexed project.
+                prior[0].sources = {**later.texts, changed: text}
+                old = {**declarations, changed: Declarations(changed, text, nodes)}
+                try:
+                    held = self._part(file, module, old, stop, prior)
+                    # Included variants carry source tokens in the entry's
+                    # own declaration nodes, outside the relocated spans.
+                    if any(changed in items for items in held.part.included): raise NeedsWhole
+                    current = {**declarations, file: held.own}
+                    moved = held.part.moved(current, (GENERIC, PLAIN))
+                    return _Checked(module, moved, held.own, held.generic, held.reach)
+                except NeedsWhole:
+                    pass  # The entry must be checked against the new positions.
         # Only now do we know the helpers used by the last importer.
         if captured is not None and not self.texts.isdisjoint(captured[0].missing_texts):
             if isinstance(store, OpeningStore) and path != store.entry and store.found is None:
@@ -552,8 +588,12 @@ class IndexStore:
                 captured = None
         if captured is None or store.found is not None:
             captured = self._recheck(store, path, expected, stop, later.texts)
+        below(captured[3])
+        return self._part(file, module, declarations, stop, captured)
+
+    @staticmethod
+    def _part(file, module, declarations, stop, captured):
         sink, forms, generic, reach = captured
-        below(reach)
         own = Declarations(file, sink.sources[file], forms)
         declarations[file] = own
         reads = {}

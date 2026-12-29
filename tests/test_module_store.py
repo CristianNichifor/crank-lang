@@ -140,6 +140,54 @@ class LibraryOwnershipTests(unittest.TestCase):
                     self.assertEqual(libraries.owner(file), host_uses.UNOWNED)
 
 
+class ImplementationReachTests(unittest.TestCase):
+    def setUp(self):
+        store = ModuleStore("main.crk")
+        self.unit = ModuleUnit(store, store.entry, None)
+        self.dep = CheckedModule("dep", "", (), {})
+        self.unit.adopted["dep"] = self.dep
+        self.unit.named.add("dep")
+
+    def test_chain_resumes_each_holder_once_and_shares_trait_lookup(self):
+        class Counted(list):
+            visits = 0
+
+            def __iter__(self):
+                for name in super().__iter__():
+                    self.visits += 1
+                    yield name
+
+        dep = self.dep
+        dep.forms["m1__T0"] = None
+        for n in range(12):
+            method, next_type = f"method{n}", f"m1__T{n + 1}"
+            dep.forms[method] = dep.forms[next_type] = None
+            dep.implementations[method] = "base_trait", Counted([f"m1__T{n}", "m1__T0"])
+            dep.mentions[method] = {next_type}
+        with patch.object(self.unit, "_shipped", return_value=True) as shipped:
+            self.assertEqual(self.unit._reached(["m1__T0"]), set(dep.forms))
+            shipped.assert_called_once_with("base_trait")
+        self.assertEqual([holder.visits for _, holder in dep.implementations.values()], [2] * 12)
+
+    def test_dispatcher_wakes_after_trait_and_holders_but_a_cycle_cannot_start_itself(self):
+        dep = self.dep
+        dep.forms = dict.fromkeys(("first", "dispatch", "second", "A", "B", "left", "right"))
+        dep.implementations = {
+            "first": ("m1__Root", None),
+            "dispatch": ("private_trait", None),
+            "second": ("private_trait", ["A", "B", "unowned"]),
+            "left": ("private_trait", ["right"]),
+            "right": ("private_trait", ["left"]),
+        }
+        dep.mentions = {"first": {"private_trait", "A"}, "dispatch": {"B"}}
+        self.unit.trait_table = {}
+        self.assertEqual(self.unit._reached(["m1__Root"]), {"first", "dispatch", "second", "A", "B"})
+        dep.mentions["dispatch"].clear()
+        self.assertEqual(self.unit._reached(["m1__Root"]), {"first", "dispatch", "A"})
+        self.unit.named.clear()
+        self.assertEqual(self.unit._reached(["m1__Root"]), set())
+
+
 class ModuleStoreTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

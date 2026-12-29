@@ -43,10 +43,126 @@ export extern "C" fn probe()->i32 {
 '''
 
 
+LOCAL_LOOPS = """
+fn scan(input: []u8) -> i32 {
+    mut total = 0
+    mut start: usize = 0
+    while start < input.len {
+        let once = input[start..]
+        total += once[0] as i32
+        let part = input[start..]
+        mut pos: usize = 0
+        while pos < part.len {
+            total += part[pos] as i32
+            pos += 1
+        }
+        let suffix = input[start + 1..]
+        for byte in suffix { total += byte as i32 }
+        start += 1
+    }
+    mut changing = input[0..]
+    while changing.len > 0 {
+        changing = changing[1..]
+        total += 1
+    }
+    return total
+}
+export extern "C" fn probe() -> i32 {
+    return scan("AB") + scan("")
+}
+"""
+
+
 class SliceFieldTests(unittest.TestCase):
     compile=helpers.ArenaDomainTests.compile
     compare=helpers.ArenaDomainTests.compare
     execute=helpers.ArenaDomainTests.execute
+
+    def test_loop_scan_tracks_operands_and_restores_depth_between_siblings(self):
+        from crank_lang.frontend.frontend import Node, Ty
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import loop_slice_bindings
+
+        def length(binding):
+            view = Node("name", None, attrs={"binding": binding, "resolved": Ty("slice", Ty("u8"))})
+            return Node("member", None, "len", [view])
+
+        # The reverse traversal must leave both loops before looking at
+        # the first statement. Fields and call arguments are both operands.
+        record = Node("record", None, attrs={"fields": {"size": length(2)}})
+        call = Node("call", None, children=[Node("name", None, "observe"), length(3)])
+        inner = Node("while", None, attrs={"body": [call]})
+        outer = Node("while", None, attrs={"body": [record, inner]})
+        fn = Node("function", None, children=[length(1), outer])
+        self.assertEqual(loop_slice_bindings(fn), {2, 3})
+        self.assertEqual(loop_slice_bindings(fn, no_trap=True), {1, 2, 3})
+
+    def test_local_slice_cache_requires_a_deeper_loop_and_stable_storage(self):
+        from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
+        from crank_lang.semantics.place_addresses import stable_view_bindings
+        from crank_lang.ir.pass_verify import nodes
+        ir = self.compile(LOCAL_LOOPS)
+        fn = ir.functions["scan"]
+        bindings = {n.value: n.attrs["binding"] for n in nodes(fn.children) if n.kind == "bind"}
+        for no_trap in (False, True):
+            used = memory.loop_slice_bindings(fn, no_trap=no_trap)
+            self.assertNotIn(bindings["once"], used)
+            stable = stable_view_bindings(fn, set())
+            self.assertEqual({name for name, key in bindings.items() if key in stable and key in used},
+                             {"part", "suffix"})
+            self.assertNotIn(bindings["part"], stable_view_bindings(fn, {bindings["part"]}))
+        self.assertEqual(Interpreter(ir, limit=2000).run("probe"), 396)
+
+    def test_local_slice_cache_refreshes_at_each_binding(self):
+        from crank_lang.ir import pass_verify
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        seen = []
+        cache = MemoryEmitter.cache_slice
+        def record(emitter, declaration, ty, address):
+            if declaration.kind == "bind":
+                seen.append(declaration.value)
+            return cache(emitter, declaration, ty, address)
+        with patch.object(MemoryEmitter, "cache_slice", record), pass_verify.verification("direct-wasm"):
+            DirectWasmBackend(self.compile(LOCAL_LOOPS)).generate()
+        self.assertEqual(set(seen), {"part", "suffix"})
+        seen.clear()
+        ir = self.compile(LOCAL_LOOPS)
+        with patch.object(MemoryEmitter, "cache_slice", record), patch(
+                "crank_lang.backends.direct_wasm.direct_wasm_memory.address_taken_bindings",
+                return_value=set(ir.binding_info)):
+            DirectWasmBackend(ir).generate()
+        self.assertEqual(seen, [])
+        self.compare(LOCAL_LOOPS, 396)
+
+    def test_audit_checks_returned_cache_setup_and_descriptor_reads(self):
+        from crank_lang.ir import pass_verify
+        from crank_lang.ir.ir_verify import IRInvariantError
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        cache = MemoryEmitter.cache_slice
+        lookup = MemoryEmitter.cached_slice
+
+        def missing(emitter, binding, ty, address):
+            code = cache(emitter, binding, ty, address)
+            return b"" if binding.value == "part" else code
+
+        with patch.object(MemoryEmitter, "cache_slice", missing), pass_verify.verification("direct-wasm"), \
+                self.assertRaisesRegex(IRInvariantError, "does not load descriptor"):
+            DirectWasmBackend(self.compile(LOCAL_LOOPS)).generate()
+
+        # The first use of part reads .len. The only use of suffix is a for source.
+        for name in ("part", "suffix"):
+            first = True
+
+            def wrong(emitter, source):
+                nonlocal first
+                fields = lookup(emitter, source)
+                if fields and source.value == name and first:
+                    first = False
+                    return fields[::-1]
+                return fields
+
+            with self.subTest(name=name), patch.object(MemoryEmitter, "cached_slice", wrong), \
+                    pass_verify.verification("direct-wasm"), self.assertRaisesRegex(IRInvariantError, "another descriptor"):
+                DirectWasmBackend(self.compile(LOCAL_LOOPS)).generate()
 
     def test_returned_buffer_views_keep_backing_empty_views_and_cleanup(self):
         self.compare('''

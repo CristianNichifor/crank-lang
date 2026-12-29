@@ -7,7 +7,10 @@ Three kinds of callee are expanded:
 - a leaf: at most MAX_LEAF_BYTES of code holding no call and no loop;
 - a hot loop leaf: at most MAX_HOT_LOOP_BYTES of code holding no call, expanded
   only where the call sits inside a loop, or the caller calls itself or is
-  called inside a loop, including one further private, single-site call;
+  called inside a loop, including one further private, single-site call.
+  A private loop leaf with one site can move up to three times that many
+  bytes into a repeatedly entered caller. This leaves just one copy and
+  keeps an entry point for tier-up even after expansion;
 - a function with exactly one call site that no export or wrapper reaches,
   whatever its size, as long as it holds no loop. Expanding it moves code
   rather than copying it, and the function becomes unreferenced.
@@ -58,7 +61,7 @@ class Function:
 class _Body:
     """A decoded callee: what an expansion needs, plus its calls."""
     __slots__ = ("types", "params", "result", "instructions", "unset", "calls", "loops", "size",
-                 "written", "reads")
+                 "written", "reads", "loop_calls")
 
 
 def _body(function):
@@ -74,18 +77,25 @@ def _body(function):
     # start and moves backwards only to a loop header. Any other read may see
     # the zero a fresh call frame holds, so that local is cleared on entry.
     regions, unset, calls, loops = [set(range(len(function.params)))], set(), [], False
+    # Record loop calls while classifying this body. Later inlining rounds
+    # only need to revisit instructions of functions whose code changed.
+    loop_calls, outer_loop = set(), 0
     written, reads = set(), {}
     for op, immediate, _ in instructions:
         if op == CALL_INDIRECT:
             return None
         if op == CALL:
             calls.append(immediate)
+            if outer_loop: loop_calls.add(immediate)
         elif op == BLOCK or op == LOOP or op == IF:
-            loops = loops or op == LOOP
             regions.append(set())
+            if op == LOOP:
+                loops = True
+                if not outer_loop: outer_loop = len(regions)
         elif op == ELSE:
             regions[-1] = set()
         elif op == END:
+            if len(regions) == outer_loop: outer_loop = 0
             regions.pop()
             if not regions:
                 return None
@@ -103,7 +113,7 @@ def _body(function):
     body.params, body.result = len(function.params), function.result
     body.instructions, body.unset = instructions, sorted(unset)
     body.calls, body.loops, body.size = calls, loops, unmarked_size(function.code)
-    body.written, body.reads = written, reads
+    body.written, body.reads, body.loop_calls = written, reads, loop_calls
     return body
 
 
@@ -202,21 +212,6 @@ def _expansion(body, mapping, forwarded=None, marks=None):
     return b"".join(parts)
 
 
-def _called_in_loops(bodies):
-    """The functions that some body in bodies calls inside a loop."""
-    called = set()
-    for body in bodies:
-        kinds = []
-        for op, immediate, _ in body.instructions:
-            if op == BLOCK or op == LOOP or op == IF:
-                kinds.append(op)
-            elif op == END and kinds:
-                kinds.pop()
-            elif op == CALL and LOOP in kinds:
-                called.add(immediate)
-    return called
-
-
 def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None):
     """Expand calls in place in {function index: Function}.
 
@@ -251,8 +246,16 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
     for _ in range(MAX_ROUNDS):
         alive = reachable()
         sites = dict.fromkeys(alive, 0)
+        repeated = set()
+        complete = True
         for index in alive:
-            for callee in body(index).calls if body(index) else ():
+            caller = body(index)
+            if caller is None:
+                # An undecoded body can hide another site and prevent removal.
+                complete = False
+                continue
+            repeated.update(caller.loop_calls)
+            for callee in caller.calls:
                 if callee in sites:
                     sites[callee] += 1
         chosen = {}
@@ -264,13 +267,15 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 continue
             if decoded.loops:
                 # Hot only: see the module docstring.
-                if not decoded.calls and decoded.size <= hot_limit:
+                if decoded.calls: continue
+                if decoded.size <= hot_limit:
                     chosen[index] = (decoded, "hot")
+                elif complete and sites[index] == 1 and index not in keep and decoded.size <= 3 * hot_limit:
+                    chosen[index] = (decoded, "move")
             elif sites[index] == 1 and index not in keep:
                 chosen[index] = (decoded, False)
             elif not decoded.calls and decoded.size <= limit:
                 chosen[index] = (decoded, True)
-        repeated = _called_in_loops([body(index) for index in alive if body(index)])
         # A per-record handler may hand parsing to a private function that
         # itself contains a loop. It cannot move into the handler, but can
         # still benefit from expanding small scanning loops. Stop at one
@@ -285,9 +290,13 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
         changed = False
         for index in alive:
             function, decoded = functions[index], body(index)
-            if decoded is None or not any(callee in chosen and callee != index for callee in decoded.calls):
-                continue
+            if decoded is None: continue
             reentered = index in decoded.calls or index in repeated
+            if not any(callee in chosen and callee != index
+                       and (reentered or chosen[callee][1] not in ("move", "hot")
+                            or (chosen[callee][1] == "hot" and callee in decoded.loop_calls))
+                       for callee in decoded.calls):
+                continue
             pool, shared, parts, kinds, done = pools.setdefault(index, {}), {}, [], [], False
             instructions = decoded.instructions
             line, inline_depth, call_sites = None, 0, {}
@@ -305,7 +314,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                         line = source
                 if op == CALL and immediate in chosen and immediate != index:
                     callee, leaf = chosen[immediate]
-                    if leaf == "hot" and not (reentered or LOOP in kinds):
+                    if not reentered and (leaf == "move" or (leaf == "hot" and LOOP not in kinds)):
                         parts.append(instructions[position])
                         continue
                     site = call_sites.get(position)

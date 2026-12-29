@@ -13,6 +13,7 @@ can run is removed or moved:
   dropped;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
+- byte sets on one local within a 32-value window, using an i32 mask;
 - byte masks made redundant by an unsigned range guard on a loaded byte;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
@@ -49,7 +50,8 @@ _WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
 # A full i64.load must still access all eight bytes, even at the end of memory.
 _WRAPPED_LOAD = {0x30: 0x2c, 0x31: 0x2d, 0x32: 0x2e, 0x33: 0x2f, 0x34: 0x28, 0x35: 0x28}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
-_I32_ADD, _I32_SUB, _I32_OR = 0x6a, 0x6b, 0x72
+_I32_ADD, _I32_SUB, _I32_AND, _I32_OR = 0x6a, 0x6b, 0x71, 0x72
+_I32_EQ, _I32_SHR_U, _I64_SHR_U = 0x46, 0x76, 0x88
 _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
 _I32_MIN_AS_I64 = const(-(1 << 31), 'i64')
 _I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
@@ -64,7 +66,7 @@ _EFFECTS = {_DROP: (1, 0), 0x1b: (3, 1), GLOBAL_SET: (1, 0), 0x01: (0, 0), 0x3f:
 
 # The second instructions of the pairs _fold() rewrites; the rest pass through.
 _FOLDED = _ZERO_IDENTITY | frozenset((LOCAL_SET, LOCAL_TEE, _DROP, _WRAP, _EXTEND_S, _EXTEND_U, 0x46, 0x47, 0x51,
-                                         _I32_MUL, _I64_MUL, *_INDEX_TESTS))
+                                         _I32_MUL, _I64_MUL, _I32_AND, *_INDEX_TESTS))
 
 
 def _op(op):
@@ -247,6 +249,55 @@ def _fold_i32_rejection(out):
     return True
 
 
+def _fold_byte_set(out, wide):
+    """Use one i32 shift when the members fit in a window of 32 bytes.
+
+    Wasm shifts by x modulo 32. Place each bit at that residue and AND
+    the shifted mask with unsigned (x - low) < 32. Within the window
+    each residue occurs once. Outside, including below low, the range
+    test is zero. Keep the first read or tee for the range test.
+    """
+    if wide:
+        # mask_tests emits x < 64 & wrap(mask >> extend(x)).
+        first, bound, lt, bits, read, extend, shift, _ = out[-8:]
+        if (bound[2] != const(64, 'i32') or lt[0] != _I32_LT_U or bits[0] != _I64_CONST
+                or extend[0] != _EXTEND_U or shift[0] != _I64_SHR_U):
+            return False
+        mask = _signed_leb(bits[2]) & 0xffffffffffffffff
+        size = 8
+    else:
+        # flatten_or leaves comparisons against higher bytes as an OR chain.
+        first, a, eq, read, b, eq2, either, last, c, _ = out[-10:]
+        if (eq[0] != _I32_EQ or eq2[0] != _I32_EQ or either[0] != _I32_OR
+                or last[0] != LOCAL_GET or last[1] != first[1]
+                or not a[0] == b[0] == c[0] == _I32_CONST):
+            return False
+        mask = 0
+        for item in (a, b, c):
+            value = _signed_leb(item[2])
+            if not 0 <= value < 256: return False
+            mask |= 1 << value
+        size = 10
+    if (first[0] not in (LOCAL_GET, LOCAL_TEE) or read[0] != LOCAL_GET
+            or read[1] != first[1] or not mask):
+        return False
+
+    low = 0 if mask.bit_length() <= 32 else (mask & -mask).bit_length() - 1
+    if mask.bit_length() > low + 32: return False
+    # Fold all occupied words onto the low word. At most two are needed.
+    words = mask >> (low & ~31)
+    narrowed = (words | (words >> 32)) & 0xffffffff
+    replacement = [first]
+    if low:
+        replacement.extend(([_I32_CONST, None, const(low, 'i32')], _op(_I32_SUB)))
+    replacement.extend(([_I32_CONST, None, const(32, 'i32')], _op(_I32_LT_U),
+                        [_I32_CONST, None, const(narrowed, 'i32')], read, _op(_I32_SHR_U)))
+    if sum(len(i[2]) for i in replacement) > sum(len(i[2]) for i in out[-size:]):
+        return False
+    out[-size:] = replacement
+    return True
+
+
 def _fold(instructions):
     """instructions with adjacent sequences replaced by shorter ones.
     A label is an instruction of its own, so none can stand between them."""
@@ -294,7 +345,13 @@ def _fold(instructions):
             if offset:
                 out.extend(([_I32_CONST, None, const(offset, 'i32')], item))
             continue
+        if op == _I32_AND and before == _WRAP and len(out) >= 8 and _fold_byte_set(out, wide=True):
+            out.append(item)
+            continue
         if op == _I32_OR and len(out) >= 6:
+            if before == _I32_EQ and len(out) >= 10 and _fold_byte_set(out, wide=False):
+                out.append(_op(_I32_AND))
+                continue
             if before == _I32_GT_U and _fold_interval(out, outside=True):
                 continue
             if before == _I64_GT_S and _fold_i32_rejection(out):
@@ -477,6 +534,9 @@ def tidy(code, params, results, locals_, arity):
     instructions = _tidied(instructions, results, arity)
     if _BYTE_MASK in code:
         instructions = _guarded_bytes(instructions)
+    if b'\x42\x01\x7c\x21' in code and b'\x6c' in code and b'\xa7' in code:
+        from crank_lang.backends.direct_wasm.wasm_induction import reduce_products
+        instructions = reduce_products(instructions)
     return _compact_locals(instructions, params, locals_)
 
 

@@ -75,6 +75,49 @@ class RewriteTests(unittest.TestCase):
         self.same(call(2) + offset + DROP, arity=lambda index: (0, 1))
         self.same(local_get(0) + const(0, "i32") + OP["i32.div_u"] + DROP)
 
+    def test_byte_sets_use_a_guarded_i32_mask_across_word_boundaries(self):
+        from crank_lang.backends.direct_wasm.wasm_code import flatten_or, mask_tests
+
+        for values in ((0, 9, 31), (9, 10, 13), (32, 9, 13), (32, 9, 10, 13), (63, 32, 55),
+                       (65, 75, 96), (95, 97, 122), (255, 224, 239)):
+            for first in (local_get(1), local_tee(1)):
+                prefix = b"" if first == local_get(1) else local_get(0) + memory_op("i32.load8_u")
+                code = prefix + first + const(values[0], "i32") + OP["i32.eq"]
+                for value in values[1:]:
+                    code += (IF_I32 + const(1, "i32") + ELSE + local_get(1)
+                             + const(value, "i32") + OP["i32.eq"] + END)
+                original = mask_tests(flatten_or(code))
+                folded = clean(original, results=1)[0]
+                low = min(values) if max(values) >= 32 else 0
+                bits = sum(1 << (x % 32) for x in values)
+                offset = const(low, "i32") + OP["i32.sub"] if low else b""
+                self.assertEqual(folded, prefix + first + offset + const(32, "i32") + OP["i32.lt_u"]
+                                 + const(bits, "i32") + local_get(1) + OP["i32.shr_u"] + OP["i32.and"])
+                self.assertLessEqual(len(folded), len(original))
+                for x in (*range(512), -1, -32, -223, 0x7fffffff, 0x80000000, 0xffffffff):
+                    guard = ((x - low) & 0xffffffff) < 32
+                    self.assertEqual(guard & (bits >> (x % 32)), int(x in values))
+
+    def test_byte_sets_keep_other_locals_effects_and_modulo_collisions(self):
+        from crank_lang.backends.direct_wasm.wasm_code import mask_tests
+
+        def chain(a, b, c, read=local_get(0)):
+            return (local_get(0) + const(a, "i32") + OP["i32.eq"]
+                    + read + const(b, "i32") + OP["i32.eq"] + OP["i32.or"]
+                    + local_get(0) + const(c, "i32") + OP["i32.eq"] + OP["i32.or"])
+
+        self.same(chain(65, 66, 97), results=1)
+        self.same(chain(254, 255, 256), results=1)
+        self.same(chain(-2, -1, 1), results=1)
+        for read in (local_get(1), local_get(1) + local_tee(0),
+                     local_get(0) + memory_op("i32.load8_u"), call(1)):
+            self.same(chain(65, 66, 74, read), results=1, arity=lambda _: (0, 1))
+        self.same(mask_tests(chain(9, 10, 41)), results=1)
+        wide = mask_tests(chain(9, 10, 32))
+        self.same(wide.replace(local_get(0), local_get(1), 1), results=1)
+        self.same(wide.replace(const(64, "i32"), const(65, "i32")), results=1)
+        self.same(wide.replace(OP["i64.shr_u"], OP["i64.shl"]), results=1)
+
     def test_consecutive_i32_offsets_wrap_and_preserve_accesses(self):
         def add(offset):
             return const(offset, "i32") + OP["i32.add"]

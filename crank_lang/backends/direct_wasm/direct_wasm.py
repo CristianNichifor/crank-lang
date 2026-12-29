@@ -1323,6 +1323,37 @@ class FunctionEmitter:
         if found is None: return low, high
         return max(low, found[0]), min(high, found[1])
 
+    def remember_range(self, binding, slot):
+        if not binding.attrs.get("mutable"):
+            found = self.value_range(binding.children[0])
+            if found is not None:
+                # A fresh local written only here keeps its initializer's range.
+                self.__dict__.setdefault("slot_ranges", {})[slot] = found
+        elif (binding.attrs.get("loop_index") and INTEGER_TYPES[binding.attrs["resolved"].name].signed
+              and self.value_range(binding.children[0])[0] >= 0):
+            # The only write is the generated unit step under i < end
+            # (inclusive loops exit before stepping at equality). The
+            # index stays nonnegative, but is not an immutable local.
+            self.__dict__.setdefault("nonnegative_indices", set()).add(slot)
+
+    def cast_range(self, source):
+        bounds = self.value_range(source)
+        if bounds is not None and bounds[0] < 0 and source.kind == "name":
+            slot = self.env.get(source.value)
+            if type(slot) is int and slot in self.__dict__.get("nonnegative_indices", ()):
+                return 0, bounds[1]
+        return bounds
+
+    @staticmethod
+    def low_word(source):
+        # i32.wrap_i64 already discards the high word. Retain the other
+        # operand, including any effects or traps, exactly once.
+        if source.kind == "binary" and source.value == "&":
+            left, right = source.children
+            if right.kind == "literal" and right.value == 0xffffffff: return left
+            if left.kind == "literal" and left.value == 0xffffffff: return right
+        return source
+
     def exact_range(self, n):
         """Range of the mathematical result of an integer +, - or *, or None."""
         a, b = (self.value_range(child) for child in n.children)
@@ -1636,7 +1667,7 @@ class FunctionEmitter:
                 # wasm32: a pointer is one 4-byte word.
                 return self.literal(4 * n.attrs["target_pointer_words"], ty, n)
             source = n.children[0]
-            fits = self.value_range(source) if ty.name in LANGUAGE_INTEGERS else None
+            fits = self.cast_range(source) if ty.name in LANGUAGE_INTEGERS else None
             if fits is not None:
                 bounds = wasm_numeric.numeric_type(ty.name).bounds
                 if bounds.lower <= fits[0] and fits[1] < bounds.upper:
@@ -1644,6 +1675,8 @@ class FunctionEmitter:
                     origin = wasm_numeric.numeric_type(source.attrs["resolved"].name)
                     widths = (origin.bits == 64, bounds.upper > 1 << 32 or bounds.lower < -(1 << 31))
                     change = {(True, False): OP["i32.wrap_i64"], (False, True): OP[f"i64.extend_i32_{'s' if origin.signed else 'u'}"]}
+                    if origin.bits == 64 and ty.name == "u32":
+                        source = self.low_word(source)
                     return self.expr(source) + change.get(widths, b"")
             return self.expr(source) + self.numeric("cast", (source.attrs["resolved"].name, ty.name), n)
         if n.kind == "prefix":
@@ -1894,16 +1927,13 @@ class FunctionEmitter:
             return self.block(n.attrs["body"])
         if k == "bind":
             code = self.expr(n.children[0])
-            found = None if n.attrs.get("mutable") else self.value_range(n.children[0])
             slot = self.local(n.attrs["resolved"])
+            self.remember_range(n, slot)
             self.env[n.value] = slot
             if self.backend.dwarf_slots is not None:
                 # The memory emitter delegates promoted scalar bindings here.
                 # Frame storage and borrowed aliases never take this path.
                 self.backend.dwarf_slots[id(n)] = slot
-            if found is not None:
-                # A fresh local written only here: its range is the initializer's.
-                self.__dict__.setdefault("slot_ranges", {})[slot] = found
             return code + local_set(slot)
         if k == "assign":
             lhs, rhs = n.children
