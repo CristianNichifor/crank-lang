@@ -63,7 +63,7 @@ class SemanticSessionTests(unittest.TestCase):
         script = self.root / 'client.py'
         script.write_text('from pathlib import Path\nfrom crank_lang.incremental.semantic_session import SemanticSession, CompilerDrift\n'
                           'root = Path(__file__).parent\n' + textwrap.dedent(body))
-        result = subprocess.run([sys.executable, '-I', '-S', str(compiler / 'crank_lang/incremental/semantic_session.py'), str(script)],
+        result = subprocess.run([sys.executable, '-I', '-S', str(compiler / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -373,7 +373,7 @@ class SemanticSessionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('strict source bootstrap', result.stderr)
         code = ('import sys, runpy; sys.path.insert(0, ' + repr(str(ROOT)) + '); from crank_lang.frontend import frontend; '
-                'sys.argv=[' + repr(str(ROOT / 'crank_lang/incremental/semantic_session.py')) + ',"unused.py"]; '
+                'sys.argv=[' + repr(str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py')) + ',"unused.py"]; '
                 'runpy.run_path(sys.argv[0],run_name="__main__")')
         result = subprocess.run([sys.executable, '-I', '-S', '-c', code], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)

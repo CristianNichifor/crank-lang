@@ -170,7 +170,7 @@ class IntrinsicBodyReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'client.py'
             script.write_text(client)
-            result = subprocess.run([sys.executable, '-I', '-S', str(root / 'crank_lang/incremental/semantic_session.py'), str(script),
+            result = subprocess.run([sys.executable, '-I', '-S', str(root / 'crank_lang/incremental/compiler_bootstrap.py'), str(script),
                                      str(Path(directory) / 'program.crk')], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

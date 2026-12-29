@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRELUDE = '''
 from pathlib import Path
 from unittest.mock import patch
-from crank_lang.backends.c import emitted_c
+from crank_lang.backends.c import emission_fragments
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emitted_c import CEmissionSession
 from tools.bench.benchmark_semantic_session import compile_fresh_stable
@@ -57,11 +57,11 @@ def fresh(profile='hosted'):
 def emit(session, profile='hosted'):
     """The bundle, checked against a fresh one, and the bodies written for it."""
     written = []
-    capture = emitted_c._FragmentRecorder.capture
+    capture = emission_fragments._FragmentRecorder.capture
     def observe(recorder, body):
         written.append(recorder._pending and recorder._pending[0][0])
         return capture(recorder, body)
-    with patch.object(emitted_c._FragmentRecorder, 'capture', observe):
+    with patch.object(emission_fragments._FragmentRecorder, 'capture', observe):
         result = session.emit(path, profile=profile)
     assert (result.source, result.manifest, result.native_header,
             tuple(result.native_modules.items()), result.native_entry) == fresh(profile)
@@ -80,7 +80,7 @@ class ContentReuseTests(unittest.TestCase):
             script = Path(directory) / 'client.py'
             script.write_text(PRELUDE + textwrap.dedent(body))
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -194,7 +194,7 @@ class ContentReuseTests(unittest.TestCase):
         ''')
 
     def test_task_bodies_are_never_cached_by_content(self):
-        from crank_lang.backends.c.emitted_c import _content
+        from crank_lang.backends.c.emission_fragments import _content
         from crank_lang.frontend.frontend import Node, Token
         near, far = (Token('id', 'x', at, at + 1, at, 1, 'a.crk') for at in (1, 90))
         self.assertEqual(_content(Node('name', near, 'x')), _content(Node('name', far, 'x')))
@@ -210,7 +210,7 @@ class ContentReuseTests(unittest.TestCase):
         self.assertIsNone(_content(cyclic))
 
     def test_reads_of_the_program_are_recorded(self):
-        from crank_lang.backends.c.emitted_c import _ObservedFunctions
+        from crank_lang.backends.c.emission_fragments import _ObservedFunctions
         functions = _ObservedFunctions({'a': 1, 'b': 2, 'c': 3})
         self.assertIn('a', functions)
         self.assertEqual((functions['b'], functions.get('c'), functions.get('d')), (2, 3, None))

@@ -467,7 +467,7 @@ class TypedErrors(unittest.TestCase):
                 path.write_text(path.read_text().replace('print(5)', 'print(7)'))
                 assert bundle(session.compile(path)) == fresh()
             '''))
-            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/compiler_bootstrap.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
@@ -505,7 +505,7 @@ class TypedErrors(unittest.TestCase):
                 path.write_text(path.read_text().replace('== Error.BadDigit', '== Error.Empty'))
                 assert bundle(session.compile(path)) == fresh()
             '''))
-            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/compiler_bootstrap.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 

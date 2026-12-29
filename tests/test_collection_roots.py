@@ -209,7 +209,7 @@ class CollectionRootTests(unittest.TestCase):
             assert session._manifests[str(entry)].collections == (
                 ('geo', str(folder / 'third')), ('project', str(folder / 'app')))
         '''))
-        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
+        run = subprocess.run([sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(client)],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 

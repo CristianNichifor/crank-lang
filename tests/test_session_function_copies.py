@@ -89,7 +89,7 @@ class FunctionCopyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "session.py"
             script.write_text(SESSION)
-            run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+            run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
                                   str(script), program], cwd=ROOT, capture_output=True, text=True, timeout=300)
         self.assertEqual((run.returncode, run.stdout), (0, "done\n"), run.stderr)
 

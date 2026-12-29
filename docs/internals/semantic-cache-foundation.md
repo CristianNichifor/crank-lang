@@ -139,7 +139,7 @@ session.close()
 Run from the compiler root:
 
 ```sh
-python -I -S crank_lang/incremental/semantic_session.py /tmp/semantic-client.py examples/numeric.crk
+python -I -S crank_lang/incremental/compiler_bootstrap.py /tmp/semantic-client.py examples/numeric.crk
 ```
 
 This runs the client in the same interpreter as the compiler and session. The

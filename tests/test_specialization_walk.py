@@ -264,7 +264,7 @@ class ReplacedAttributes(_Folder):
 class WarmSession(unittest.TestCase):
     """A session needs the strict source bootstrap and an interpreter of its own: one process per test."""
     def in_a_session(self, name):
-        result = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+        result = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
                                  str(Path(__file__).resolve()), "--warm", name], capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 1 test", result.stderr)

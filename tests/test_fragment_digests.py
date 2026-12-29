@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c import emission_fragments
-from crank_lang.backends.c.emitted_c import _content
+from crank_lang.backends.c.emission_fragments import _content
 from crank_lang.frontend.frontend import Node, Token, Ty
 
 
@@ -225,7 +225,7 @@ class FragmentSessionTests(unittest.TestCase):
             script = Path(directory) / 'client.py'
             script.write_text(PRELUDE + textwrap.dedent(body) + 'session.close()\n')
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

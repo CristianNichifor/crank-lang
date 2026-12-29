@@ -68,7 +68,7 @@ class FunctionReuseBenchmarkTests(unittest.TestCase):
                 assert all(row['duration_ns'] is None for row in reused['samples'])
             '''))
             result = subprocess.run([sys.executable, '-I', '-S',
-                str(bench.ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                str(bench.ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

@@ -9,7 +9,7 @@ from unittest import mock
 
 from crank_lang.backends.c import backend
 from crank_lang.backends.c.backend import CBackend, _NameScan, _Survey, referenced_names
-from crank_lang.backends.c.emitted_c import _FunctionContents
+from crank_lang.backends.c.emission_fragments import _FunctionContents
 from crank_lang.backends.shared import backend_arena
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import clone_ast, static_tables

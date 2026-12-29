@@ -298,7 +298,7 @@ assert session.compile(path).body_hits > 0
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "client.py"
             script.write_text(client)
-            session = Path(__file__).resolve().parents[1] / "crank_lang/incremental/semantic_session.py"
+            session = Path(__file__).resolve().parents[1] / "crank_lang/incremental/compiler_bootstrap.py"
             result = subprocess.run([sys.executable, "-I", "-S", str(session), str(script)],
                                     capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

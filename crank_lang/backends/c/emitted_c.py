@@ -25,29 +25,14 @@ import copy
 import gc
 from dataclasses import dataclass
 from hashlib import sha256
-from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from crank_lang.support.compiler_profile import collector_paused, phase
 from crank_lang.incremental.incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
-
-
-# Re-export the fragment helpers for existing clients of this module.
 from crank_lang.backends.c.emission_fragments import (
     CEmission,
     _Body,
-    _ContentDigest,
     _EmissionTransaction as _FragmentTransaction,
-    _Fragment,
     _FragmentRecorder,
-    _FunctionContents,
-    _ObservedFunctions,
-    _ObservedSpellings,
-    _SELECTIONS,
-    _content,
-    _declaration_content,
-    _node_content,
-    _token_content,
-    _type_content,
 )
 
 
@@ -122,44 +107,14 @@ def _backend_data():
 
 
 def _inputs_unchanged(manifest, backend_data):
-    """Observe every recorded request input again, without parsing.
-
-    Discovery is a function of the entry path, each selected file's bytes and
-    each search predicate it evaluated. When all of them repeat, a fresh
-    discovery would record this same manifest, which is the identity
-    ``SemanticSession`` already accepts for a whole-program hit. The checks
-    mirror ``semantic_dependencies._manifest_for_loader``; an unreadable or
-    undecodable input is a miss, so the ordinary request reports it. The
-    caller checks the compiler identity afterwards.
-    """
-    from crank_lang.frontend.frontend import Fault
-    from crank_lang.incremental.semantic_dependencies import _collection_table, _permissions_identity
-    try:
-        for probe in manifest.resolution_probes:
-            if Path(probe.path).is_file() != probe.is_file:
-                return False
-        for source in manifest.sources:
-            raw = Path(source.path).read_bytes()
-            if sha256(raw).hexdigest() != source.bytes_sha256:
-                return False
-            with TextIOWrapper(BytesIO(raw)) as stream:
-                text = stream.read()
-            if sha256(text.encode("utf-8")).hexdigest() != source.text_sha256:
-                return False
-        if str(Path(manifest.entry_path).resolve()) != manifest.resolved_entry:
-            return False
-        for edge in manifest.imports:
-            if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
-                return False
-        if manifest.collections and _collection_table(manifest.entry_path) != manifest.collections:
-            return False
-        if _permissions_identity(manifest.resolved_entry) != manifest.permissions:
-            return False
-        if _backend_data() != backend_data:
-            return False
-    except (OSError, ValueError, Fault):
+    """Revalidate the same source inputs as semantic reuse, plus runtime headers."""
+    from crank_lang.incremental.semantic_dependencies import manifest_still_holds
+    if not manifest_still_holds(manifest, manifest.resolved_entry):
         return False
-    return True
+    try:
+        return _backend_data() == backend_data
+    except (OSError, ValueError):
+        return False
 
 
 @dataclass(frozen=True, slots=True)

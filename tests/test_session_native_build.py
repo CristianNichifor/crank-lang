@@ -19,7 +19,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                               "program = host_target().program_name\n"
                               "root = Path(__file__).resolve().parent\n" + textwrap.dedent(body))
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"), str(script)],
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

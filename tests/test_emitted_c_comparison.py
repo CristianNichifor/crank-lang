@@ -108,7 +108,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                     assert actual['emitted_bundle_sha256'] == expected['emitted_bundle_sha256']
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -142,7 +142,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 assert 'emission_counters' not in emitted['samples'][0]
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -167,7 +167,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 session.close()
             '''))
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -209,7 +209,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 for phase in ('verify', 'measure'):
                     with self.subTest(scenario=scenario, phase=phase):
                         result = subprocess.run(
-                            [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'),
+                            [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'),
                              str(script), scenario, phase], capture_output=True, text=True, timeout=90)
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

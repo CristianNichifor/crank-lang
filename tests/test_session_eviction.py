@@ -24,7 +24,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
             'root = Path(__file__).parent\n' + textwrap.dedent(body)
         )
         result = subprocess.run(
-            [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+            [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
             capture_output=True, text=True, timeout=90,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
