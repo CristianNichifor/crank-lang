@@ -215,6 +215,31 @@ revision and host in `host.txt`. Compare the two revisions within each job.
   Earlier runs such as [#452](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
   stored the instrumented pair in `private-edits-paired-*`.
 
+### Interpreting the 1% cold overhead target
+
+Use the two JSON files from one control artifact. The report checks architecture
+and Python version, but those fields alone cannot identify a runner. Keep each
+runner separate, including the two-round comparison from the five-project job.
+
+For each of six rounds, divide the candidate's median cold time by the base
+median. Repeat with the same revision on both sides. Take the largest ratio
+or reciprocal from those six controls as a sensitivity factor. Divide the
+smallest comparison ratio by that factor and multiply the largest by it.
+If the resulting range stays at or below 1.01, the report marks this run
+**within** target. If the entire range exceeds 1.01, it marks **above**.
+Otherwise the result is **unresolved**. The report uses unrounded ratios.
+
+One noisy round can leave the result unresolved. This check asks how the
+conclusion would change under the observed control variation. It provides
+no statistical confidence guarantee, and host load can change between
+trials. Repeat the run before drawing conclusions across projects or hosts.
+
+For example, the [#465 controls](https://github.com/CristianNichifor/crank-lang/actions/runs/52531392576)
+leave both results unresolved. On ARM64, all six comparisons met the 1% target,
+but one identical-revision round took almost twice as long in the second arm.
+On x64, three comparisons met the target and the largest control factor was
+about 1.20.
+
 ## Paired check in #389
 
 The [x86-64 Linux run](https://github.com/CristianNichifor/crank-lang/actions/runs/52131080915)
