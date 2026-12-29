@@ -919,10 +919,16 @@ class Lowerer:
         if audit:
             pass_verify.slab_proofs(self.ir)
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
-        with phase("arena provenance"):
-            provenance = analyze_arena_provenance(self.ir)
-        if self.ir.task_functions: refuse_extern(self.ir)
-        if self._observe is not None: self._observe(self.ir, provenance, brands)
+        # Request the gate's allocation finding only for the pre-drop observer.
+        # It is no longer valid once lowering resumes and rewrites the bodies.
+        if self._observe is not None: self.ir._summary_default_allocation = None
+        try:
+            with phase("arena provenance"):
+                provenance = analyze_arena_provenance(self.ir)
+            if self.ir.task_functions: refuse_extern(self.ir)
+            if self._observe is not None: self._observe(self.ir, provenance, brands)
+        finally:
+            if self._observe is not None: del self.ir._summary_default_allocation
         with phase("drop insertion"):
             if audit:
                 evidence = pass_verify.CleanupEvidence(self.ir)

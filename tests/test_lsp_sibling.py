@@ -133,6 +133,46 @@ class SiblingTests(unittest.TestCase):
         self.assertFalse(self.server.reference_stores.held)
         self.verify(text)
 
+    def test_first_references_after_an_edit_reuse_the_open_importer(self):
+        self.server = self.open(2, self.worker.read_text())
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        self.verify(text)
+        importer = self.server.stores.held[str(self.main)][0]
+        self.assertEqual(list(self.server.reference_stores.held), [str(self.checks)])
+        closed = self.server.reference_stores.held[str(self.checks)][0]
+        self.assertEqual(closed.rechecked, [str(self.checks)])
+        for shared in (self.worker, self.helper):
+            self.assertIsNot(closed.modules[shared], importer.modules[shared])
+            self.assertIs(closed.held[shared], importer.held[shared])
+            self.assertIsNot(closed.index.sound[str(shared)], importer.index.sound[str(shared)])
+        self.assertFalse(closed.captured)
+
+    def test_navigation_adapter_counts_only_the_new_importer(self):
+        from tools.bench.profile_lsp_navigation import NavigationServer
+        self.server = NavigationServer(self.root)
+        for path in (self.main, self.worker):
+            self.server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": path.as_uri(), "text": path.read_text()}}})
+        self.change("\n" + self.worker.read_text())
+        first = self.server.references(self.params)
+        self.assertEqual(len(first), 3)
+        self.assertEqual(self.server.rechecked, 1)
+        self.assertEqual(self.server.module_reused, 0)
+        self.assertEqual(self.server.references(self.params), first)
+        self.assertEqual(self.server.rechecked, 1)
+        self.assertEqual(self.server.module_reused, 1)
+
+    def test_first_references_after_an_edit_detect_a_changed_dependency(self):
+        self.server = self.open(2, self.worker.read_text())
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        self.helper.write_text(self.helper.read_text().replace("7", "8"))
+        self.verify(text)
+        closed = self.server.reference_stores.held[str(self.checks)][0]
+        self.assertIn(str(self.helper), closed.rechecked)
+        self.assertEqual(closed.sources[self.helper], self.helper.read_text())
+
     def test_only_one_cold_importer_borrows_without_navigation(self):
         self.server = self.open(3, self.worker.read_text())
         self.server.handle({"method": "textDocument/didOpen", "params": {

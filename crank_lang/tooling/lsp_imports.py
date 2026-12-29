@@ -40,12 +40,15 @@ def _insertion(source, tokens):
     return offset
 
 
-def _candidates(name, roots):
+def _candidates(name, roots, documents):
     bundled = bundled_spelling(name)
     if bundled:
         yield bundled
     for collection, root in roots.items():
-        if has_module(root / (name + SOURCE_SUFFIX)):
+        # Match OverlayLoader.source_exists for new plain files. Target
+        # variants still follow the compiler's on-disk selection.
+        plain = root / (name + SOURCE_SUFFIX)
+        if str(plain) in documents or has_module(plain):
             yield f"{collection}:{name}"
 
 
@@ -83,7 +86,7 @@ def auto_import_actions(server, params):
         if not name or name in tried or any(alias == name for _, _, alias in imports):
             continue
         tried.add(name)
-        candidates = list(_candidates(name, roots))
+        candidates = list(_candidates(name, roots, server.documents))
         if len(candidates) != 1 or any(module == candidates[0] for module, _, _ in imports):
             continue
         statement = f'import "{candidates[0]}"'

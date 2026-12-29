@@ -22,7 +22,7 @@ from crank_lang.frontend.frontend import Fault, Node, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
 from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST
-from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole, error_text_uses
+from crank_lang.tooling.lsp_store import BufferStore, Later, NeedsWhole, error_text_uses
 
 
 def _outside(node):
@@ -293,6 +293,10 @@ class SiblingStore(BufferStore):
             self.index = IndexStore()
             self.index.sound = sound
             self.index.texts = sibling.index.texts
+
+
+class SiblingReferenceStore(SiblingStore, ReferenceStore):
+    """Reuse an open entry's dependencies for a closed importer's first index."""
 
 
 class FirstEditStore(SiblingStore, _CaptureStore):
@@ -567,3 +571,37 @@ class ModuleAnalysis(Analysis):
     def effect_documentation(self, site):
         if self._faulty() or site not in self.index.documented: return None
         raise NeedsWhole(self.later)
+
+
+class _MovedIndex:
+    """Only plain occurrences move. Requests for declaration trees need fresh tokens."""
+
+    def __init__(self, later, occurrences, file, delta):
+        self.later = later
+        self.occurrences = {}
+        for path, spans in occurrences.items():
+            offset = delta if path == file else 0
+            moved = self.occurrences[path] = []
+            for start, end, hover, target in spans:
+                if target and target[0] == file:
+                    target = file, target[1] + delta, target[2] + delta
+                moved.append((start + offset, end + offset, hover, target))
+
+    at = SymbolIndex.at
+    uses = SymbolIndex.uses
+
+    def __getattr__(self, name):
+        if name.startswith("__"): raise AttributeError(name)
+        raise NeedsWhole(self.later)
+
+
+class LeadingLines(Later):
+    """A successful open importer after complete comment lines moved a dependency."""
+
+    def __init__(self, path, loader, digests, analyse, previous, file, delta):
+        self.path, self.analyse = path, analyse
+        self.texts = self.sources = loader.sources
+        self.digests = dict(digests)
+        self.grouped = {path: []}
+        self.loaded, self.audit, self.ownership, self.whole = True, True, False, False
+        self.made = ModuleAnalysis(self, _MovedIndex(self, previous.index.occurrences, file, delta))

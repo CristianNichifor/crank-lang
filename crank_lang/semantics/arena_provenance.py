@@ -259,7 +259,7 @@ class ArenaProvenance:
     fold_enforcement = True
     reuse_operands = True
 
-    def __init__(self, ir):
+    def __init__(self, ir, *, defer_index=False):
         self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
         self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
@@ -276,7 +276,10 @@ class ArenaProvenance:
         self.received = defaultdict(set)
         self.sources = {}  # binding -> the (function, atom) pairs its value may come from
         self.passed_at = {}  # caller -> {(function, index, atom): the first call that passes it}, for a message
-        for function in ir.functions.values():
+        if not defer_index: self.index_functions(ir.functions.values())
+
+    def index_functions(self, functions):
+        for function in functions:
             for param in function.attrs['params']:
                 self.scope_of[param.attrs['binding']] = (function.value,)
                 self.nodes[param.attrs['binding']] = param
@@ -1153,10 +1156,16 @@ def needs_arena_provenance(ir):
         return True
     # A module can pass an allocator effect through a plain scalar call.
     # Only the provider sees the intrinsic or foreign declaration itself.
+    allocating = False if hasattr(ir, '_summary_default_allocation') else None
     for imported in ir.imported.values():
         memory = imported.memory
-        if memory.constructs or memory.allocates_from or memory.unknown_foreign:
+        if memory.constructs or memory.unknown_foreign:
             return True
+        if memory.allocates_from:
+            # Like a direct default allocation, a system-only effect belongs in
+            # summaries but does not enable arena marks in the whole program.
+            if any(atom.kind != 'system' for atom in memory.allocates_from): return True
+            if allocating is not None: allocating = True
 
     def authority(ty):
         if ty.elem is None and not ty.args:
@@ -1166,7 +1175,7 @@ def needs_arena_provenance(ir):
     if any(authority(f.attrs['type']) for record in ir.records.values() for f in record.children):
         return True
     intrinsics = ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
-    for fn in ir.functions.values():
+    for name, fn in ir.functions.items():
         if authority(fn.attrs['return']) or any(authority(p.attrs['type']) for p in fn.attrs['params']):
             return True
         pending = [fn]
@@ -1181,14 +1190,20 @@ def needs_arena_provenance(ir):
             if type(ty) is Ty and authority(ty):
                 return True
             if node.kind == 'call':
-                if node.children[0].value in intrinsics:
+                callee = node.children[0].value
+                if callee in intrinsics:
                     return True
+                if (allocating is False and callee in _DEFAULT_ALLOCATION_CALLS
+                        and name not in ir.imported and 'indirect' not in attrs):
+                    allocating = True
                 extend(expression_children(node))
             else:
                 extend(node.children)
                 if 'fields' in attrs: extend(attrs['fields'].values())
             if 'body' in attrs: extend(attrs['body'])
             if 'else' in attrs: extend(attrs['else'])
+    # Only a complete traversal can rule out default allocation.
+    if allocating is not None: ir._summary_default_allocation = allocating
     return False
 
 
@@ -1212,13 +1227,18 @@ def summaries_without_allocators(ir, names):
     with a plain signature can still allocate through a local helper. Keep its complete
     call chain when the lowered module has default-domain allocation operations."""
     if not names: return {}
-    allocating = any(node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS
-                     for name, fn in ir.functions.items() if name not in ir.imported for node in walk(fn))
+    allocating = getattr(ir, '_summary_default_allocation', None)
+    if allocating is None:
+        allocating = any(imported.memory.allocates_from for imported in ir.imported.values()) or any(
+            node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS
+            for name, fn in ir.functions.items() if name not in ir.imported for node in walk(fn))
     def plain(function):
         return function.attrs['return'].name in PLAIN_TYPES and all(
             p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])
     if not allocating and all(plain(ir.functions[name]) for name in names): return dict.fromkeys(names, Summary())
-    analysis = ArenaProvenance(ir)
+    # Graph discovery reads signatures and call sites only. Index bindings once we
+    # know which bodies will participate in the fixed point.
+    analysis = ArenaProvenance(ir, defer_index=True)
 
     def carries(function):
         if allocating: return True
@@ -1233,9 +1253,11 @@ def summaries_without_allocators(ir, names):
         graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
         for callee in graph[name]: callers[callee].add(name)
         pending += graph[name]
+    functions = {name: function for name, function in ir.functions.items() if name in graph}
+    analysis.index_functions(functions.values())
     # The program does not run the pass, so its tree gets no mark of it: a kept module is joined as it is.
     _MARKS[0] = False
-    try: analysis.converge(callers, graph, {name: function for name, function in ir.functions.items() if name in graph})
+    try: analysis.converge(callers, graph, functions)
     finally: _MARKS[0] = True
     return analysis.summaries
 

@@ -66,6 +66,8 @@ def traffic(index, peer, start, ready):
     ready.wait(timeout=10)
     origin = start[0]
     due = origin
+    previous = gap_start = origin
+    longest = 0
     end = origin + WINDOW_SECONDS * SECOND
     while due < end:
         now = time.monotonic_ns()
@@ -79,16 +81,24 @@ def traffic(index, peer, start, ready):
         samples.append(finished - now)
         if finished < end:
             counts[(finished - origin) // SECOND] += 1
+            if finished - previous > longest:
+                gap_start, longest = previous, finished - previous
+            previous = finished
         # Always skip missed ticks, even when the previous batch ran late.
         due = origin + ((finished - origin) // TICK_NS + 1) * TICK_NS
+    # Include both window edges. A pause can straddle two occupied
+    # one-second bins, and the final reply can arrive after the window.
+    if end - previous > longest:
+        gap_start, longest = previous, end - previous
     row = {"peer": index, "depth": depth, "batches_per_second": counts,
+           "max_gap": {"offset_us": (gap_start - origin) / 1000, "us": longest / 1000},
            "verified_replies": len(samples) * depth,
            "batch_us": percentiles(samples) if samples else None}
     return row, samples
 
 
 def extremes_by_depth(windows):
-    """Keep the weakest peer-second and worst peer and pooled p99 at each depth."""
+    """Keep the weakest peer-second, longest gap and worst p99s at each depth."""
     result = {}
     for window in windows:
         for row in window["clients"]:
@@ -102,6 +112,9 @@ def extremes_by_depth(windows):
                 minimum = group.get("min_progress")
                 if minimum is None or count < minimum["batches"]:
                     group["min_progress"] = {**origin, "second": second, "batches": count}
+            gap = row.get("max_gap")
+            if gap and ("max_gap" not in group or gap["us"] > group["max_gap"]["us"]):
+                group["max_gap"] = {**origin, **gap}
             if row["batch_us"] is not None:
                 p99 = row["batch_us"]["p99"]
                 worst = group.get("max_peer_p99_us")

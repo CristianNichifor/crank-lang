@@ -6,6 +6,10 @@ on:
     paths:
       - .github/workflows/private-edit-evidence.yml
       - crank_lang/incremental/module_c.py
+      - crank_lang/incremental/module_unit.py
+      - crank_lang/incremental/module_store.py
+      - crank_lang/incremental/module_schedule.py
+      - crank_lang/incremental/program_join.py
       - tools/bench/benchmark_private_edits.py
       - tools/bench/private_edit_evidence.py
       - tests/test_private_edit_evidence.py
@@ -52,7 +56,8 @@ jobs:
           python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
             --projects kv edit-reuse generated formatter build_tool --collection off --emit-c --samples 3 --rounds 2 \
             --json "$out/paired.json" | tee "$out/paired.md"
-          cat "$out/paired.md" >> "$GITHUB_STEP_SUMMARY"
+          python tools/bench/private_edit_evidence.py --paired-kv "$out/paired.json" | tee "$out/paired-kv.md"
+          cat "$out/paired.md" "$out/paired-kv.md" >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
             --projects kv --collection off --emit-c --samples 1 --rounds 1 \
             --profile-passes --profile-bodies --json "$out/paired-profiles.json" | tee "$out/paired-profiles.md"

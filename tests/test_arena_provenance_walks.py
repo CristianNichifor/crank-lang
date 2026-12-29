@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend import frontend
 from crank_lang.frontend.frontend import Fault, Ty, VOID, expression_children
+from crank_lang.ir.ir import lower
 from crank_lang.semantics import arena_provenance
 from crank_lang.semantics.arena_provenance import (ALLOCATOR_INTRINSICS, ARENA_INTRINSICS, AUTHORITY_TYPES, ArenaProvenance,
                                                    all_atoms, contains_arena, needs_arena_provenance, walk)
@@ -233,6 +234,32 @@ class TypeTests(unittest.TestCase):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_allocator_free_summaries_index_only_reachable_memory_bodies(self):
+        _, _, checker, diagnostics = frontend.compile_source("""pub fn pick(a: []u8, b: []u8) -> []u8 { return choose(a, b) }
+fn choose(a: []u8, b: []u8) -> []u8 { let selected = b return selected }
+pub fn plain(x: i32) -> i32 { return x + 1 }
+fn unused(x: []u8) -> []u8 { return x }
+fn main() {}
+""")
+        self.assertEqual(diagnostics, [])
+        ir = lower(checker)
+        self.assertFalse(needs_arena_provenance(ir))
+        reference = ArenaProvenance(copy.deepcopy(ir))
+        reference.run()
+        indexed = []
+        original = ArenaProvenance.index_scope
+
+        def count(analysis, body, scope):
+            if len(scope) == 1: indexed.append(scope[0])
+            original(analysis, body, scope)
+
+        with patch.object(ArenaProvenance, 'index_scope', count):
+            summaries = arena_provenance.summaries_without_allocators(ir, ['pick', 'plain'])
+        self.assertCountEqual(indexed, ['pick', 'choose'])
+        self.assertTrue(summaries['pick'].return_backing)
+        for name in ('pick', 'choose', 'plain'):
+            self.assertEqual(summaries[name], dataclasses.replace(reference.summaries[name], checked=False))
+
     def check(self, compared):
         self.assertEqual(compared.mismatches, [])
         self.assertEqual(compared.runs, 1)

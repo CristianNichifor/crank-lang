@@ -45,6 +45,30 @@ class ServiceClients(unittest.TestCase):
         self.assertEqual(row["verified_replies"], 1)
         self.assertEqual(row["batches_per_second"], [0])
 
+    def test_progress_in_every_second_can_hide_a_gap_between_fast_batches(self):
+        # Both batches take one millisecond, but their completions are
+        # separated by nearly the entire two-second window.
+        start = 7 * service.SECOND
+        times = [start + ms * 1_000_000 for ms in (0, 1, 1998, 1999)]
+        with patch.object(service, "WINDOW_SECONDS", 2), patch.object(service, "exchange"), \
+                patch.object(service.time, "monotonic_ns", side_effect=times):
+            row, samples = service.traffic(3, Mock(), [start], Mock())
+        self.assertEqual(samples, [1_000_000, 1_000_000])
+        self.assertEqual(row["batches_per_second"], [1, 1])
+        self.assertEqual(row["max_gap"], {"offset_us": 1000, "us": 1_998_000})
+        short = dict(row, peer=2, max_gap={"offset_us": 0, "us": 50_000})
+        groups = service.extremes_by_depth([{"number": 1, "clients": [short]},
+                                            {"number": 2, "clients": [short, row]}])
+        self.assertEqual(groups["1"]["max_gap"], {"peer": 3, "window": 2, **row["max_gap"]})
+
+    def test_gap_includes_window_edges_and_stops_before_late_completion(self):
+        for times, offset in [([0, 800, 1000], 0), ([0, 200, 300, 1500], 200)]:
+            with self.subTest(times=times), patch.object(service, "WINDOW_SECONDS", 1), \
+                    patch.object(service, "exchange"), \
+                    patch.object(service.time, "monotonic_ns", side_effect=[ms * 1_000_000 for ms in times]):
+                row, _ = service.traffic(1, Mock(), [0], Mock())
+                self.assertEqual(row["max_gap"], {"offset_us": offset * 1000, "us": 800_000})
+
     def test_busy_peer_cannot_compensate_for_a_stalled_peer(self):
         def traffic(index, *_):
             counts = [100, 100] if index == 0 else [99, 0]
@@ -84,6 +108,8 @@ class ServiceClients(unittest.TestCase):
             service.sustained([Mock()], window)
         self.assertIsNone(window["by_depth"]["32"]["batch_us"])
         self.assertEqual(window["by_depth"]["32"]["verified_batches"], 0)
+        self.assertEqual(window["by_depth"]["32"]["max_gap"],
+                         {"peer": 0, "window": 1, "offset_us": 0, "us": service.WINDOW_SECONDS * 1_000_000})
         self.assertNotIn("max_window_p99_us", service.extremes_by_depth([window])["32"])
 
     def test_slowest_peer_and_lowest_progress_can_come_from_different_windows(self):

@@ -20,7 +20,7 @@ import re
 
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
 from crank_lang.frontend.frontend import Fault, in_source_order, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
-from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
+from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, parse_import, COLLECTION_ROOTS, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.frontend.target_files import asked, file_target
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
@@ -194,7 +194,15 @@ class ModuleStore:
 
     def _follow(self, path, spellings, loader):
         # Links and files may have changed since the last request, so every import is resolved again.
-        targets = {name: self._file(loader.resolve_import(path, name)) for name, _ in spellings if name not in COMPILER_MODULES}
+        targets = {}
+        for name, _ in spellings:
+            if name in COMPILER_MODULES: continue
+            # Reused spellings bypass parse_import. A collection may since have
+            # disappeared, and only the ordinary loader has every import token.
+            if ":" in name:
+                collection = name.partition(":")[0]
+                if collection not in COLLECTION_ROOTS and collection not in self.named: raise WholeProgram("E291")
+            targets[name] = self._file(loader.resolve_import(path, name))
         self.targets[path] = spellings, targets
         self.imports += [(path, name, targets[name], token) for name, token in spellings if name in targets]
         return targets.values()

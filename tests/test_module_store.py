@@ -377,6 +377,33 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("middle.crk", MIDDLE)
         self.check()
 
+    def test_redirecting_the_import_behind_a_public_alias(self):
+        self.write("deep.crk", "pub type Name = i32\n")
+        self.write("other.crk", "pub type Name = i64\n")
+        self.write("main.crk", "import middle.{Forward}\nfn id(x: Forward) -> i32 { return x }\nfn main() {}\n")
+        for target in ("deep", "other", "deep"):
+            self.write("middle.crk", f"import {target}.{{Name}}\npub type Forward = Name\n")
+            found = self.store.check()
+            self.assertEqual([d.code for d in found.diagnostics], ["E103"] if target == "other" else [])
+            self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+
+    def test_removing_a_collection_used_by_an_unchanged_dependency(self):
+        (self.folder / "lib").mkdir()
+        settings = '[collections]\nlib = "lib"\n'
+        self.write("crank.toml", settings)
+        self.write("lib/loud.crk", "pub fn act() { print(1) }\n")
+        self.write("middle.crk", 'import "lib:loud"\npub fn relay() { loud.act() }\n')
+        self.write("main.crk", "import middle.{relay}\nfn main() { relay() }\n")
+        self.assertEqual(lock_command(self.folder, out=lambda line: None), 0)
+        self.check()
+        self.assertEqual(self.check(), [])
+        self.write("crank.toml", '[collections]\nother = "lib"\n')
+        found = self.store.check()
+        self.assertEqual([d.code for d in found.diagnostics], ["E291"])
+        self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+        self.write("crank.toml", settings)
+        self.check()
+
     def test_the_lock_and_the_settings_are_read_for_every_request(self):
         def settings(folder="lib", permissions=""):
             self.write("crank.toml", f'[collections]\nlib = "{folder}"\n{permissions}')

@@ -175,6 +175,24 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
         self.assertIn("| small | candidate | 1 | leaf.crk | undo | emit 1.0 |", lines)
         self.assertFalse(bench.describe_passes({"projects": {"small": {"candidate": [{}]}}}))
 
+    def test_body_summary_separates_edited_file_and_other_body_checks(self):
+        def row(count, ms, closures=0):
+            return {"checks": count, "cpu_ns": ms * 1_000_000, "closure_cpu_ns": closures * 1_000_000}
+
+        modules = {"leaf.crk": {"source": row(2, 9, 3)},
+                   "main.crk": {"source": row(1, 4), "concrete": row(1, 3)},
+                   "<compiler>/core/map.crk": {"source": row(3, 5, 2)}}
+        profiles = [{"direction": "new", "file": "leaf.crk", "modules": modules},
+                    {"direction": "old", "file": "leaf.crk", "modules": {}}]
+        run = {"body_checks": {"body": profiles}}
+        lines = bench.describe_bodies({"projects": {"small": {"candidate": [run]}}})
+        self.assertIn("| small | candidate | 1 | body | edit | source | 2 | 9.000 | "
+                      "4 | 9.000 | 2.000 | `<compiler>/core/map.crk` (5.000) |", lines)
+        self.assertIn("| small | candidate | 1 | body | edit | concrete | 0 | 0.000 | "
+                      "1 | 3.000 | 0.000 | `main.crk` (3.000) |", lines)
+        self.assertIn("| small | candidate | 1 | body | undo | source | 0 | 0.000 | 0 | 0.000 | 0.000 | — |", lines)
+        self.assertFalse(bench.describe_bodies({"projects": {"small": {"candidate": [{}]}}}))
+
     def test_two_trees_and_the_written_samples(self):
         printed, path = io.StringIO(), self.folder / "out/report.json"
         with patch.object(bench, "PROJECTS", {"small": small}), contextlib.redirect_stdout(printed):
@@ -192,6 +210,7 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
             rows[0]["counter_unavailable"] = "refused"
         text = bench.describe(report)
         self.assertIn("| small | body | n/a | n/a | n/a |", text)
+        self.assertIn("| small | candidate | 1 | body | edit | source |", text)
         self.assertIn("No instruction counts: refused", text)
         report["failures"] = ["small: wrong"]
         self.assertIn("FAILED small: wrong", bench.describe(report))

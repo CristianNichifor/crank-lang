@@ -160,3 +160,38 @@ class WatchRoundIOTests(unittest.TestCase):
         self.assertEqual(set(watch.changed_during_round()), {"compiler", str(path)})
         self.start(watch, [path])
         self.assertFalse(watch.changed_during_round())
+
+    def test_closed_output_stops_settling_before_probing_the_missing_file_again(self):
+        pauses = []
+        path = self.files[0]
+        watch = build_watch.Rounds(None, None, sleep=pauses.append, closed=lambda: check_watch.SETTLE in pauses)
+        self.start(watch, [path])
+        path.unlink()
+        with mock.patch.object(check_watch, "stamp", wraps=check_watch.stamp) as stamp:
+            with self.assertRaises(check_watch.Closed): watch.wait()
+        self.assertEqual(pauses, [check_watch.POLL, check_watch.SETTLE])
+        self.assertEqual(stamp.call_count, 1)
+
+    def test_closed_output_during_a_build_cancels_the_retry(self):
+        path = self.files[0]
+        finished = False
+
+        def build(watch):
+            nonlocal finished
+            watch.files.note(path)
+            path.write_bytes(b"edited")
+            finished = True
+            return 1, "", "changed during build"
+
+        check, publish, pause = mock.Mock(side_effect=build), mock.Mock(), mock.Mock()
+        watch = build_watch.Rounds(check, publish, sleep=pause, closed=lambda: finished)
+        with self.assertRaises(check_watch.Closed): watch.round(1, set())
+        check.assert_called_once_with(watch)
+        publish.assert_not_called()
+        pause.assert_not_called()
+
+    def test_closed_output_after_settling_prevents_another_build(self):
+        check = mock.Mock(return_value=(0, "", ""))
+        watch = build_watch.Rounds(check, mock.Mock(), closed=lambda: True)
+        with self.assertRaises(check_watch.Closed): watch.round(2, {str(self.files[0])})
+        check.assert_not_called()
