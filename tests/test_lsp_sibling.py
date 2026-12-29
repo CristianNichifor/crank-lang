@@ -148,6 +148,34 @@ class SiblingTests(unittest.TestCase):
             self.assertIsNot(closed.index.sound[str(shared)], importer.index.sound[str(shared)])
         self.assertFalse(closed.captured)
 
+    def test_first_references_after_leading_lines_borrow_from_the_edited_module(self):
+        # The main graph is larger than worker's, so the first edit
+        # relocates its open index without building a main module store.
+        extra = self.root / "extra.crk"
+        extra.write_text("pub fn amount() -> i32 { return 1 }\n")
+        self.main.write_text('import "project:worker"\nimport "project:extra"\n'
+                             'fn main() { print(worker.value() + extra.amount()) }\n')
+        self.params["position"]["line"] = 2
+        text = "// notice\r\n" + self.worker.read_text()
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                self.server = self.open(2, self.worker.read_text())
+                self.change(text)
+                self.assertNotIn(str(self.main), self.server.stores.held)
+                edited = self.server.stores.held[str(self.worker)][0]
+                if changed:
+                    self.helper.write_text(self.helper.read_text().replace("7", "8"))
+                self.verify(text)
+                self.assertEqual(list(self.server.reference_stores.held), [str(self.checks)])
+                closed = self.server.reference_stores.held[str(self.checks)][0]
+                self.assertIn(str(self.worker), closed.rechecked)
+                self.assertIn(str(self.checks), closed.rechecked)
+                self.assertEqual(str(self.helper) in closed.rechecked, changed)
+                self.assertEqual(closed.sources[self.helper], self.helper.read_text())
+                self.assertIsNot(closed.modules[self.helper], edited.modules[self.helper])
+                if not changed:
+                    self.assertIs(closed.held[self.helper], edited.held[self.helper])
+
     def test_navigation_adapter_counts_only_the_new_importer(self):
         from tools.bench.profile_lsp_navigation import NavigationServer
         self.server = NavigationServer(self.root)

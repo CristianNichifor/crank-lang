@@ -1404,10 +1404,13 @@ class Server:
             if reuse and (first or path in stores.held or cached is not None and cached.loaded
                           and declaring_file in cached.sources and cached.sources[declaring_file] != text):
                 self.scanned.pop(path, None)
-                # After an edit the requesting entry has already checked
-                # and indexed the graph. The closed importer still resolves
-                # every input and keeps its own module and index cursors.
-                source_store = self.stores.held.get(references_from) if first else None
+                # A leading comment edit can relocate the requesting
+                # entry's index without building its module store. Borrow
+                # the declaring file's checked dependencies in that case.
+                # The closed importer still resolves every input itself.
+                source_store = None
+                if first:
+                    source_store = self.stores.held.get(references_from) or self.stores.held.get(declaring_file)
                 if source_store and source_store[0].entry.parent == file.parent:
                     current_analysis = self._importer_references(path, sibling=source_store[0])
                 else:
