@@ -150,6 +150,25 @@ class ImplementationReachTests(unittest.TestCase):
         self.unit.adopted["dep"] = self.dep
         self.unit.named.add("dep")
 
+    def test_imports_select_facts_and_reuse_keys_without_rescanning(self):
+        class Facts(dict):
+            def __iter__(self):
+                raise AssertionError("rescanned all imported functions")
+
+            def __getitem__(self, key):
+                if key == "unused": raise AssertionError("loaded unreachable facts")
+                return super().__getitem__(key)
+
+        self.dep.forms = {name: Node("fn", None, name) for name in ("last", "generic", "unused", "first")}
+        self.dep.imported = Facts(last=1, unused=2, first=3)
+        other = self.unit.adopted["other"] = CheckedModule("other", "", (), {})
+        other.forms["unrelated"] = Node("fn", None, "unrelated")
+        selected = self.unit._take_imports({"generic", "first", "last"})
+        self.assertEqual([node.value for node in selected], ["last", "generic", "first"])
+        self.assertEqual(self.unit.import_facts, {"last": 1, "first": 3})
+        self.assertEqual(self.unit.used_forms, {"dep": {"last", "generic", "first"}, "other": set()})
+        self.assertIsNot(selected[0], self.dep.forms["last"])
+
     def test_declaration_copies_share_leaves_and_isolate_nested_writes(self):
         ty = Ty("m1__Key")
         param = Node("param", None, "k", attrs={"type": ty})

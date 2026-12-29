@@ -228,7 +228,7 @@ class CheckedModule(PlainData):
         self.used = dict(unit.adopted)
         self.direct_reach = tuple(self.used[path].reach for path in self.direct)
         self.direct_versions = tuple(self.used[path].graph_version for path in self.direct)
-        self.items = {held.path: unit.taken & held.forms.keys() for held in unit.adopted.values()}
+        self.items = unit.used_forms
 
     def facts_of(self, name):
         """A declaration and its facts as plain data: what an importer that uses it depends on."""
@@ -349,8 +349,7 @@ class ModuleUnit(ModuleLoader):
         direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]
         self.named.update(direct)
         for file in direct: self.named.update(self.store.modules[file].named)
-        self.taken = self._reached(own)
-        units = [module.take(name) for module in self.adopted.values() for name in module.forms if name in self.taken]
+        units = self._take_imports(self._reached(own))
         program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
@@ -358,6 +357,24 @@ class ModuleUnit(ModuleLoader):
         if self.store.keep_lowered: self.store.keep_lowered.taken(self, program, units)
         program.attrs["module_names"] = self.store.names()
         return program
+
+    def _take_imports(self, reached):
+        """Collect declarations, their function facts and invalidation keys together.
+
+        Walk in declaration order. A stored module decodes a fresh copy on
+        every subscript, so only read values after testing reachability.
+        Even a module providing no declarations needs an entry for reuse.
+        """
+        self.used_forms, self.import_facts = {}, {}
+        units = []
+        for module in self.adopted.values():
+            used = self.used_forms[module.path] = set()
+            for name in module.forms:
+                if name not in reached: continue
+                used.add(name)
+                units.append(module.take(name))
+                if name in module.imported: self.import_facts[name] = module.imported[name]
+        return units
 
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
@@ -429,7 +446,6 @@ class ModuleUnit(ModuleLoader):
 
     def check(self, program, **options):
         # Only what has facts stands without a body.
-        imported = {name: module.imported[name] for module in self.adopted.values() for name in module.imported if name in self.taken}
-        checker, diagnostics = super().check(program, imported=imported, _owned_generic_data=True, **options)
+        checker, diagnostics = super().check(program, imported=self.import_facts, _owned_generic_data=True, **options)
         checker.may_be_native_only = self._spells(_NATIVE_ONLY_SPELLINGS)
         return checker, diagnostics
