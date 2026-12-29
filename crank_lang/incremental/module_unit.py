@@ -69,12 +69,15 @@ def copy_form(value):
     """A copy of a parsed declaration, for a checker to write into. No node occurs twice in one, which spares clone_ast's record of them."""
     kind = value.__class__
     if kind is Node:
-        return Node(value.kind, value.token, value.value if value.value.__class__ in _SHARED else copy_form(value.value),
-                    [copy_form(child) for child in value.children],
-                    {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()})
+        item = value.value if value.value.__class__ in _SHARED else copy_form(value.value)
+        children = [copy_form(child) for child in value.children] if value.children else []
+        attrs = {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()} if value.attrs else {}
+        return Node(value.kind, value.token, item, children, attrs)
     if kind in _SHARED: return value
-    if kind is list or kind is tuple: return kind([copy_form(held) for held in value])
-    if kind is dict: return {key: copy_form(held) for key, held in value.items()}
+    if kind is list or kind is tuple:
+        items = [held if held.__class__ in _SHARED else copy_form(held) for held in value]
+        return items if kind is list else tuple(items)
+    if kind is dict: return {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.items()}
     return deepcopy(value)
 
 

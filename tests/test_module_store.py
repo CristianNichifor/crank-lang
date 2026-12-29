@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.frontend.frontend import Fault, Node, Ty  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.incremental import module_unit  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, names_in  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
@@ -148,6 +149,28 @@ class ImplementationReachTests(unittest.TestCase):
         self.dep = CheckedModule("dep", "", (), {})
         self.unit.adopted["dep"] = self.dep
         self.unit.named.add("dep")
+
+    def test_declaration_copies_share_leaves_and_isolate_nested_writes(self):
+        ty = Ty("m1__Key")
+        param = Node("param", None, "k", attrs={"type": ty})
+        body = Node("name", None, "k")
+        attrs = {"params": [param], "meta": (ty, {"constant": 1, "flags": [False, True]})}
+        self.dep.forms["method"] = Node("fn", None, "method", [body], attrs)
+        with patch.object(module_unit, "copy_form", wraps=module_unit.copy_form) as copy:
+            first = self.dep.take("method")
+            # Three nodes, two lists, one tuple and one dictionary.
+            self.assertEqual(copy.call_count, 7)
+        self.assertIs(first.attrs["meta"][0], ty)
+        self.assertIsInstance(first.attrs["meta"], tuple)
+        first.attrs["params"][0].attrs["type"] = None
+        first.attrs["params"].clear()
+        first.attrs["meta"][1]["flags"].append(True)
+        first.children[0].attrs["checked"] = True
+        first.children[0].children.append(param)
+        second = self.dep.take("method")
+        self.assertIs(second.attrs["params"][0].attrs["type"], ty)
+        self.assertEqual(second.attrs["meta"][1]["flags"], [False, True])
+        self.assertEqual((second.children[0].attrs, second.children[0].children), ({}, []))
 
     def test_shared_type_arguments_are_walked_once_without_recursive_hashing(self):
         class Counted(tuple):
