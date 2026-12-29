@@ -589,29 +589,41 @@ class ServiceTests(unittest.TestCase):
 
     def test_what_was_answered_survives_a_kill(self):
         rng = random.Random(5)
-        items = {}
+        touched = set()
         for turn in range(12):
             with self.service(3, status=-signal.SIGKILL) as (peers, child):
-                sent = [None] * 3
+                # Each client owns a disjoint set of keys and has at most one
+                # outstanding change. Only a verified reply advances the model.
+                sent = {}
                 for step in range(rng.randrange(40, 80)):
                     slot = rng.randrange(3)
-                    if sent[slot]:
-                        read_answer(peers[slot])
-                        items[sent[slot][0]] = sent[slot][1]
+                    if slot in sent:
+                        _, previous = sent[slot]
+                        self.assertEqual(read_answer(peers[slot]), self.model.talk(previous)[0])
                     name, value = f"k{slot}-{rng.randrange(5)}", b'"%d-%d-%s"' % (turn, step, b"v" * rng.randrange(20000))
-                    peers[slot].sendall(put(name, value))
-                    sent[slot] = name, value
+                    touched.add(name)
+                    if step % 4 == 0 and name in self.model.items:
+                        request = b"DELETE /items/%s HTTP/1.1\r\nHost: here\r\n\r\n" % name.encode()
+                    else:
+                        request = put(name, value)
+                    peers[slot].sendall(request)
+                    sent[slot] = name, request
                 child.send_signal(signal.SIGKILL)
                 child.wait()
-            # The last request of each client may have been taken or not.
+            # Each outstanding PUT or DELETE may have committed. Keep checking
+            # previously deleted keys too, so a stale value cannot reappear.
+            pending = dict(sent.values())
             with self.service(1) as ([peer], _):
-                for name in sorted(items.keys() | {name for name, _ in sent}):
-                    peer.sendall(GET % f"/items/{name}".encode())
+                for name in sorted(touched):
+                    request = GET % f"/items/{name}".encode()
+                    peer.sendall(request)
                     answer = read_answer(peer)
-                    allowed = [b"HTTP/1.1 404 " if name not in items else oracle.answer(200, items[name])]
-                    allowed += [oracle.answer(200, value) for asked, value in sent if asked == name]
-                    self.assertTrue(any(answer.startswith(one) for one in allowed), (name, answer[:80]))
-                    if answer.startswith(b"HTTP/1.1 200 "): items[name] = answer.partition(b"\r\n\r\n")[2]
+                    expected = self.model.talk(request)[0]
+                    if answer != expected and name in pending:
+                        self.model.talk(pending[name])
+                        expected = self.model.talk(request)[0]
+                    self.assertEqual(answer, expected, (turn, name, answer[:80]))
+            self.assertEqual(self.stored(), self.model.items)
 
     def test_a_file_that_ends_anywhere_in_the_last_record_is_taken_up(self):
         first = MAGIC + record(b"a", b"1") + record(b"b", b"[2]") + record(b"a", b"3") + record(b"c", b"4") + record(b"c", b"", True)
