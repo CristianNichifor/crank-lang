@@ -123,6 +123,7 @@ class StoreTests(unittest.TestCase):
         # Run the boundary corpus in this same all-backend probe so the
         # Windows and macOS Node runs receive the directory addon too.
         self.check_batch_keys_at_word_and_utf8_boundaries()
+        self.check_batch_preserves_old_reads_across_a_split_record()
         for way in BACKENDS:
             with self.subTest(way, case="flush reuse"):
                 self.assert_key_batch(way, self.flush_script())
@@ -343,7 +344,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.kv("interpreter", "batch", given=script), (status, output.decode(), ""))
         self.assertEqual(self.store.read_bytes(), image)
 
-    def test_batch_preserves_old_reads_across_a_split_record(self):
+    def check_batch_preserves_old_reads_across_a_split_record(self):
         # The final record crosses the 1152 KiB scan window. Its prefix must
         # slide to the front, while the first key needs a positional read.
         initial = oracle.store({b"early": b"old", b"one": b"x" * (1 << 20), b"two": b"y" * 130950,
