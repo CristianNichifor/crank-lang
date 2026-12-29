@@ -5,10 +5,10 @@ compiler = "crank sha256:2abb96be9b3a31f065fdb8f20393a2e5533abf883fd7babdf681566
 [[root]]
 name = "crc"
 path = "../kv/log"
-tree = "sha256:f137f0695029b59b1735ed917f5e851e3a02017bcef5a05bc73caa2390b10ef4"
+tree = "sha256:4297ebc2b069063c915a1a217331c0cfcfaf554611c6e43ced0434e04d1a691f"
 files = [
   ["checksum.crk", "sha256:45e1408ca5ee78c63d626ebc1c6206e88f35f574e4147372f895c2a8a375d9ac"],
-  ["record.crk", "sha256:3f7276599dfe58dd3d965818710b2b95b6162b92eba9f64f23c6ab592012e0de"],
+  ["record.crk", "sha256:c934fd16d3c6abc247a3c2bf7f92db688d3a3df6c352576b77937249bed39aec"],
 ]
 
 [[root]]

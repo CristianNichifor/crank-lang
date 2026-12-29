@@ -51,6 +51,21 @@ test "a record comes back, and every cut and every changed byte shows" {
     assert_equal(state(tables, [16]u8 { repeat 0 }), 1)
 }
 
+test "unaligned records keep the exact store format" {
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    mut log = try buffer.reserve(u8, mut heap, 64)
+    try buffer.append(mut log, record.MAGIC)
+    try record.write(tables, mut log, "a", "xy", false)
+    try record.write(tables, mut log, "b", "", true)
+    // Independent bytes from applications.kv.oracle.record.
+    assert_equal(log[0..11], view(record.MAGIC))
+    let set_record = [19]u8 { 0x5c, 0xc7, 0x0f, 0x20, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x63, 0x42, 0x6b, 0x78, 0x61, 0x78, 0x79 }
+    let deletion = [17]u8 { 0x63, 0x86, 0xb1, 0x82, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0xf9, 0xef, 0xbe, 0x71, 0x62 }
+    assert_equal(log[11..30], view(set_record))
+    assert_equal(log[30..log.len], view(deletion))
+}
+
 test "a delete has a key and no value" {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
