@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT))
 
 from tools.checks import ownership_programs as programs  # noqa: E402
 
-SEEDS = range(45)
+# Nightly 19003340 starts a consuming arm with an empty conditional before another statement.
+SEEDS = (*range(45), 19003340)
 
 
 def drive(*body, functions=None):

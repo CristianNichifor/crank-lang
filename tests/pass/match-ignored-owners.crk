@@ -108,7 +108,23 @@ fn ends_whole(kind: i64) -> mem.Error!i64 {
     return -1
 }
 
+fn observe() -> bool {
+    print("condition", live_allocations())
+    return false
+}
+
 fn main() -> mem.Error!void {
+    match try new_job(0) {
+        Job.Read(_) { if observe() {} }
+        _ {}
+    }
+    match try new_job(1) {
+        Job.Read(_) {}
+        _ {
+            if true {}
+            print("following", live_allocations())
+        }
+    }
     for kind in 0 as i64..6 {
         print("kind", kind)
         try each(kind)
