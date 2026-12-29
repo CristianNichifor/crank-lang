@@ -127,6 +127,12 @@ back to a positional read for earlier records. A deletion removes the
 index entry, so it cannot expose an older value. After repair the writer
 reopens and scans the replacement before reading batch commands.
 
+The scan asks for the size of the open file and initializes that many
+bytes plus 16 bytes for the next header, capped at 1,152 KiB. If the
+size is unavailable it starts with the full window. If the file outgrows
+the estimate, the window expands once to the same cap. Only a read
+returning zero establishes EOF.
+
 The window keeps up to 1,152 KiB of existing storage live alongside the
 batch input. An empty index, a standalone command or a repair releases
 the window after scanning. If the scan slides the buffer to check for

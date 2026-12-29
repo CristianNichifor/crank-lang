@@ -54,10 +54,27 @@ pub type Store {
 // The part of the file that the scan is at: room[start..end].
 type Window { room: Buffer(u8), start: usize, end: usize }
 
+// Leave room to probe for another header at EOF without sliding away
+// records the batch can still use. The hint never limits what we read.
+fn window_size(hint: u64) -> usize {
+    if hint >= (WINDOW - record.HEADER) as u64 { return WINDOW }
+    return hint as usize + record.HEADER
+}
+
 // Whether the window has so many bytes, after reading what it needs.
-fn reach(window: mut Window, file: mut host.FileAccess, size: usize) -> fs.Error!bool {
+fn reach(window: mut Window, file: mut host.FileAccess, size: usize) -> Error!bool {
     while window.end - window.start < size {
-        if window.room.len - window.start < size {
+        if window.room.len < WINDOW {
+            // Read to the edge first. A torn record can claim far more
+            // bytes than exist. Only a full short window needs to grow.
+            if window.end == window.room.len {
+                mut heap = system_allocator()
+                mut room = try buffer.reserve(u8, mut heap, WINDOW)
+                try buffer.append(mut room, window.room)
+                try buffer.extend(mut room, WINDOW - window.end, 0 as u8)
+                window.room = move room
+            }
+        } else if WINDOW - window.start < size {
             bytes.copy_within(mut window.room, window.start, window.end, 0)
             window.end -= window.start
             window.start = 0
@@ -71,7 +88,7 @@ fn reach(window: mut Window, file: mut host.FileAccess, size: usize) -> fs.Error
 
 // Whether there are only zeros to the end of the file: a file system may make a file
 // longer before it writes the bytes, and a power cut can come in between.
-fn blank(window: mut Window, file: mut host.FileAccess) -> fs.Error!bool {
+fn blank(window: mut Window, file: mut host.FileAccess) -> Error!bool {
     while true {
         for byte in window.room[window.start..window.end] { if byte != 0 { return false } }
         window.start = window.end
@@ -97,8 +114,13 @@ fn initial_index(heap: mut Allocator, read: usize, batch: bool) -> map.Error!map
 
 // Read the whole log and check every record.
 pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess, batch: bool) -> Error!Store {
+    let hint = fs.size(file) catch (WINDOW as u64)
+    return try scan_with_hint(tables, mut file, batch, hint)
+}
+
+fn scan_with_hint(tables: ref checksum.Tables, file: mut host.FileAccess, batch: bool, hint: u64) -> Error!Store {
     mut heap = system_allocator()
-    mut window = Window { room: try buffer.fill(mut heap, WINDOW, 0 as u8), start: 0, end: 0 }
+    mut window = Window { room: try buffer.fill(mut heap, window_size(hint), 0 as u8), start: 0, end: 0 }
     let magic = view(record.MAGIC)
     if !try reach(mut window, mut file, magic.len) or window.room[0..magic.len] != magic { fail Error.NotAStore }
     window.start = magic.len
@@ -313,4 +335,70 @@ pub fn repaired(store: ref Store, file: mut host.FileAccess) -> Error!Buffer(u8)
 // Make an empty store.
 pub fn make(folder: ref host.DirectoryAccess, at: ref path.Path) -> Error!void {
     return try dir.replace_file(folder, at, view(record.MAGIC))
+}
+
+fn remove_test_file(folder: ref host.DirectoryAccess, at: ref path.Path) { dir.delete_file(folder, at) catch return }
+
+test "scan window keeps the batch prefix across short and stale size hints" (system: Host) {
+    assert_equal(window_size(0), record.HEADER)
+    assert_equal(window_size((WINDOW - record.HEADER) as u64), WINDOW)
+    assert_equal(window_size(18446744073709551615), WINDOW)
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    mut log = try buffer.reserve(u8, mut heap, 0)
+    try buffer.append(mut log, record.MAGIC)
+    try record.write(tables, mut log, "key", "value", false)
+    let at = try path.parse(mut heap, "kv-scan-hint-test.kv")
+    mut writer = try dir.create_new(system.files, at)
+    defer remove_test_file(system.files, at)
+    defer fs.discard(move writer)
+    try fs.write(mut writer, log)
+    mut reader = try dir.open_read(system.files, at)
+    defer fs.discard(move reader)
+    let store = try scan(tables, mut reader, true)
+    assert_equal(buffer.capacity(store.scanned), log.len + record.HEADER)
+    assert(store.scanned == log)
+
+    // Split the header, split the value, fill the window exactly, overestimate,
+    // and use the fallback for a host that cannot report the size.
+    let magic = view(record.MAGIC)
+    let hints = [5]u64 { 0, (magic.len + 4) as u64, (log.len - record.HEADER) as u64, 500, WINDOW as u64 }
+    for hint in hints {
+        mut file = try dir.open_read(system.files, at)
+        defer fs.discard(move file)
+        let opened = try scan_with_hint(tables, mut file, true, hint)
+        assert_equal(opened.whole, log.len as u64)
+        assert(opened.scanned == log)
+    }
+}
+
+test "scan window distinguishes torn, zero and damaged tails after growth" (system: Host) {
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, "kv-scan-tail-test.kv")
+    mut writer = try dir.create_new(system.files, at)
+    defer remove_test_file(system.files, at)
+    defer fs.discard(move writer)
+    let magic = view(record.MAGIC)
+    try fs.write(mut writer, magic)
+    mut tail = try buffer.reserve(u8, mut heap, 0)
+    try record.write(tables, mut tail, "k", "value", false)
+    try fs.write(mut writer, tail[0..tail.len - 1])
+    mut reader = try dir.open_read(system.files, at)
+    defer fs.discard(move reader)
+    let torn = try scan_with_hint(tables, mut reader, true, magic.len as u64)
+    assert(torn.unfinished and !torn.damaged)
+    assert_equal(torn.whole, magic.len as u64)
+
+    try fs.resize(mut writer, magic.len as u64)
+    try fs.resize(mut writer, (magic.len + record.HEADER + 5) as u64)
+    mut zeros = try dir.open_read(system.files, at)
+    defer fs.discard(move zeros)
+    let blank_tail = try scan_with_hint(tables, mut zeros, true, magic.len as u64)
+    assert(blank_tail.unfinished and !blank_tail.damaged)
+    try fs.write(mut writer, "x")
+    mut damaged = try dir.open_read(system.files, at)
+    defer fs.discard(move damaged)
+    let bad = try scan_with_hint(tables, mut damaged, true, magic.len as u64)
+    assert(bad.damaged and !bad.unfinished)
 }
