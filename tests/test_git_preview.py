@@ -162,6 +162,39 @@ class GitPreviewTests(unittest.TestCase):
         self.assertEqual((self.app / ".crank-registry/prices/prices.crk").read_bytes(), SOURCE)
         self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), (config, lock))
 
+    def test_preview_lists_remaining_caches_on_restore_reuse_and_completion(self):
+        with redirect_stdout(io.StringIO()):
+            git_collection.add_git("taxes", REMOTE, NEXT)
+        store = self.lose_two_caches()
+        pending = [dict(name="prices", kind="registry", revision="1.0.0"),
+                   dict(name="taxes", kind="git", revision=NEXT)]
+        plan = self.preview()
+        self.assertEqual((plan["cache"], plan["pending_caches"]), ("restore", pending))
+        self.assertNotIn(REMOTE, json.dumps(plan))
+        self.install()
+        self.snapshot.reset_mock()
+        reuse = self.preview()
+        self.assertEqual((reuse["status"], reuse["pending_caches"]), ("current", pending))
+        self.assertEqual((reuse["changes"], reuse["diagnostics"]), ([], []))
+        args = SimpleNamespace(name="rates", git=LOCAL, rev=REV, dry_run=True, json=False,
+                               version=None, registry=None, path=None, update=False, diff=True)
+        before = self.state()
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(add_collection.preview_command(args), 0)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(out.getvalue().splitlines()[-2:], [
+            "  Still missing prices. Restore with crank add prices --registry DIRECTORY --version 1.0.0",
+            f"  Still missing taxes. Restore with crank add taxes --git REPOSITORY --rev {NEXT}",
+        ])
+        self.assertNotIn(REMOTE, out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            registry.add_registry("prices", store, "1.0.0")
+        plan = registry.add_registry("prices", store, "1.0.0", preview=True)
+        self.assertEqual(plan["pending_caches"], pending[1:])
+        self.snapshot.assert_not_called()
+        (self.app.parent / ".crank-git/taxes").rename(self.app / ".crank-git/taxes")
+        self.assertEqual(self.preview()["pending_caches"], [])
+
     def test_restore_registry_first_but_refuse_a_different_commit_or_changed_sibling(self):
         store = self.lose_two_caches()
         before = self.state()
