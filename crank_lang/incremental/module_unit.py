@@ -80,6 +80,16 @@ class CheckedModule(PlainData):
     # The immutable reach tuples whose ordered union gave reach. A module
     # loaded from disk or a worker establishes this on its first comparison.
     direct_reach = None
+    direct_versions = None
+
+    @cached_property
+    def graph_version(self):
+        """Identity of this module and every module below it, local to the store.
+
+        Replace it after accepting a changed dependency, even if its interface
+        was equivalent here. Another importer may use different declarations.
+        """
+        return object()
 
     def __init__(self, path, source, spellings, targets):
         self.path, self.source = path, source   # source is a digest
@@ -206,6 +216,7 @@ class CheckedModule(PlainData):
         self.direct = tuple(dict.fromkeys(held for held in unit.asked if held != path))
         self.used = dict(unit.adopted)
         self.direct_reach = tuple(self.used[path].reach for path in self.direct)
+        self.direct_versions = tuple(self.used[path].graph_version for path in self.direct)
         self.items = {held.path: unit.taken & held.forms.keys() for held in unit.adopted.values()}
 
     def facts_of(self, name):

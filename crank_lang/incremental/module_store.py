@@ -295,9 +295,14 @@ class ModuleStore:
     def _current_below(self, known):
         """Whether everything that a module used of others is as it was."""
         # A current dependency may have removed one of the files it used to reach.
+        versions = []
         for path in known.direct:
             if path not in self.modules and path not in self.texts and not self.exists(path): return False
-            self.module(path)
+            versions.append(self.module(path).graph_version)
+        versions = tuple(versions)
+        if versions == known.direct_versions:
+            # FaultStore can stand in for changed text with the old module.
+            return all(self.texts[path] == text for path, text in known.warned.items())
         # The ordered union depends only on the direct paths and their
         # reach tuples. Rebuild it when one of those tuples changes or
         # when reading a module without this information from disk.
@@ -310,9 +315,13 @@ class ModuleStore:
         if any(self.texts[path] != text for path, text in known.warned.items()): return False
         # Even with identical reach, any transitive dependency may have
         # been checked again and supplied different declarations.
+        # A failed comparison may already have updated part of known.used.
+        known.direct_versions = None
         for path in known.reach:
             current = self.modules[path]
             if known.used[path] is not current and not known.reads_the_same(path, current): return False
+        known.direct_versions = versions
+        known.graph_version = object()
         return True
 
     def _check(self, path):
