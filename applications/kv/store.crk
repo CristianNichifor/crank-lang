@@ -248,12 +248,20 @@ pub fn compacted(all: ref Keys, file: mut host.FileAccess) -> Error!Buffer(u8) {
     mut heap = system_allocator()
     mut whole = try buffer.fill(mut heap, size, 0 as u8)
     for place in 0..magic.len { whole[place] = magic[place] }
+    // Copy each run of adjacent live records with its checksums intact.
+    // A gap or a change of order starts a new positional read.
     mut to = magic.len
-    for row in all.rows {
-        let next = to + record_size(row)
-        // As it is, with its checksums.
-        try read_whole(mut file, mut whole[to..next], row.place.at)
-        to = next
+    mut i: usize = 0
+    while i < all.rows.len {
+        let start = all.rows[i].place.at
+        mut length = record_size(all.rows[i])
+        i += 1
+        while i < all.rows.len and all.rows[i].place.at == start + length as u64 {
+            length += record_size(all.rows[i])
+            i += 1
+        }
+        try read_whole(mut file, mut whole[to..to + length], start)
+        to += length
     }
     return move whole
 }

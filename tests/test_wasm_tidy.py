@@ -159,6 +159,17 @@ for (const n of [-1, 0, 1, 8, 9, 10, 11, 0x7fffffff]) {
                      b"\xad" + const(8, "i64") + OP["i64.lt_s"]):
             self.same(local_get(0) + code, results=1)
 
+    def test_unsigned_increment_keeps_the_wrap_trap_and_sum(self):
+        one = const(1, "i64")
+        prefix = local_get(0) + one + OP["i64.add"] + local_tee(0)
+        suffix = IF + TRAP + END + local_get(0)
+        code = prefix + one + OP["i64.lt_u"] + suffix
+        self.assertEqual(clean(code, results=1)[0], prefix + OP["i64.eqz"] + suffix)
+        widened = local_get(0) + OP["i64.extend_i32_u"] + one + OP["i64.lt_u"]
+        self.assertEqual(clean(widened, results=1)[0], local_get(0) + OP["i32.eqz"])
+        for test in (one + OP["i64.lt_s"], one + OP["i64.le_u"], const(2, "i64") + OP["i64.lt_u"]):
+            self.same(prefix + test + suffix, results=1)
+
     def test_i32_rejection_keeps_the_first_write_and_exact_signed_bounds(self):
         for first in (local_get(0), local_get(1) + local_tee(0)):
             code = rejects_i32(first=first)

@@ -1001,25 +1001,34 @@ class Server:
 
     @staticmethod
     def _index_imports(program, index):
-        named = Server._importable(program.children)
-        for file in list(index.sources): Server._index_import_lists(file, named, index)
+        # Qualified imports need no second pass over declarations. Only
+        # materialize the lookup at the first selected import in this graph.
+        named = None
+
+        def lookup(sink):
+            nonlocal named
+            if named is None:
+                named = Server._importable(program.children, sink)
+            return named
+
+        for file in index.sources:
+            Server._index_import_lists(file, lookup, index)
 
     @staticmethod
-    def _importable(nodes):
+    def _importable(nodes, index):
         """The spelling of a declaration -> (file, declaration), in the order of the program."""
-        declarations, resolved = {}, {}
+        declarations = {}
         for node in nodes:
             if node.kind in _DECLARATION_KINDS and node.value and node.token.file:
-                if node.token.file not in resolved:
-                    resolved[node.token.file] = str(Path(node.token.file).resolve())
-                file = resolved[node.token.file]
+                file = index._file(node.token)
                 declarations.setdefault(short_name(node.attrs.get("display_name", node.value)), []).append((file, node))
         return declarations
 
     @staticmethod
-    def _index_import_lists(file, declarations, index):
+    def _index_import_lists(file, lookup, index):
         """Names in the import lists of a file refer to the declaration in the imported module's file."""
         for listed in _IMPORT_LIST.finditer(index.sources[file]):
+            declarations = lookup(index)
             module_file = "/" + listed.group(1).replace(".", "/")
             for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
                 node = next((node for declared, node in declarations.get(name.group(), ())
@@ -1261,6 +1270,15 @@ class Server:
                     return True
             except (OSError, RuntimeError, ValueError):
                 # Leave unreadable roots and symlink loops to ordinary discovery.
+                return False
+        for match in _IMPORT_LIST.finditer(source):
+            module = match[1]
+            if module.rsplit(".", 1)[-1] != stem:
+                continue
+            try:
+                if str(resolve_import(path, module).resolve()) == declaring_file:
+                    return True
+            except (Fault, OSError, RuntimeError, ValueError):
                 return False
         return False
 

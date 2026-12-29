@@ -88,6 +88,14 @@ class Rewrites(ViewArgumentCase):
         again = self.run_rule(self.AFTER)
         self.assertEqual((again.text, again.done, again.refused), (self.AFTER, [], []))
 
+    def test_grouped_places_and_trailing_commas(self):
+        before = HEAD % ("view((items))", "view((holder).items,)", "view(\n        holder.name,\n    )")
+        after = HEAD % ("(items)", "(holder).items", "holder.name")
+        main = MAIN % ("values", "grown", "part", "values")
+        result = self.run_rule(before + main)
+        self.assertEqual(result.text, after + main)
+        self.assertEqual((len(result.done), result.refused), (3, []))
+
     def test_both_spellings_print_the_same_on_every_backend(self):
         outputs = []
         for name, text in (("before.crk", self.BEFORE), ("after.crk", self.AFTER)):
@@ -139,7 +147,7 @@ class Kept(ViewArgumentCase):
         self.untouched("    let head = first(view(values))\n    print(head[0])\n")
 
     def test_a_temporary_or_an_element_is_not_a_named_place(self):
-        self.untouched("    let rows = [2][2]i32 { [2]i32 { 1, 2 }, [2]i32 { 3, 4 } }\n    print(total(view(made())), total(view(rows[1])), values[0])\n")
+        self.untouched("    let rows = [2][2]i32 { [2]i32 { 1, 2 }, [2]i32 { 3, 4 } }\n    print(total(view(made())), total(view((made()),)), total(view(rows[1])), values[0])\n")
 
     def test_builtins_and_function_values_are_not_declared_callees(self):
         # apply calls its ref fn parameter with view(items); the checker puts the closure in its place.
@@ -154,6 +162,12 @@ class Kept(ViewArgumentCase):
         self.assertEqual((result.text, result.done), (text, []))
         line = text[:text.index("view( //")].count("\n") + 1
         self.assertEqual([(place.rule, place.line, place.refused) for place in result.refused], [(RULE, line, "a comment would be lost")])
+
+    def test_a_comment_after_a_trailing_comma_stays(self):
+        text = HEAD % PLAIN + "fn main() { let values = [2]i32 { 1, 2 } print(total(view(values, // keep\n))) }\n"
+        result = self.run_rule(text)
+        self.assertEqual((result.text, result.done), (text, []))
+        self.assertEqual([place.refused for place in result.refused], ["a comment would be lost"])
 
     def test_a_file_that_does_not_compile_is_left_alone(self):
         text = HEAD % PLAIN + "fn main() {\n    let values = [4]i32 { 1, 5, 2, 8 }\n    print(total(view(values)), missing())\n}\n"

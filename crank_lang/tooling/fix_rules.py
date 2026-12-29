@@ -350,9 +350,11 @@ def view_arguments(p, evidence):
         close = p.match.get(index)
         # The view is one whole argument: not mut view(...), not view(...)[a..b] and not a member of it.
         if close is None or p.tokens[index - 2].text not in {"(", ","} or p.tokens[close + 1].text not in {",", ")"}: continue
-        if any(t.kind != "id" and t.text != "." for t in p.tokens[index + 1:close]): continue
+        # Keep grouping within the checked place, but drop the view call's optional trailing comma.
+        last = close - 2 if p.tokens[close - 1].text == "," else close - 1
+        if any(t.kind != "id" and t.text not in {".", "(", ")"} for t in p.tokens[index + 1:last + 1]): continue
         name = p.tokens[index - 1]
-        place = Place("view-arguments", name.line, [(name.start, p.tokens[index + 1].start, ""), (p.tokens[close - 1].end, p.tokens[close].end, "")])
+        place = Place("view-arguments", name.line, [(name.start, p.tokens[index + 1].start, ""), (p.tokens[last].end, p.tokens[close].end, "")])
         if p.commented(name.start, p.tokens[close].end): place.refused = "a comment would be lost"
         yield place
 

@@ -303,6 +303,26 @@ class RandomProgramTests(unittest.TestCase):
                 self.assertEqual(programs.judge(wrong['moved'], [0]), ('wrong', 'use of a view whose owner was moved'))
                 self.assertEqual(programs.judge(wrong['changed'], [0]), ('wrong', 'use of a view whose owner was changed'))
 
+    def test_generic_reference_fields_release_the_owner_after_the_last_read(self):
+        valid = {}
+        with tempfile.TemporaryDirectory() as work:
+            for index, (right, wrong) in enumerate(programs.generic_record_pairs()):
+                valid[f'p{index}_'] = right
+                source = programs.source({'': wrong}, [0])
+                with self.subTest(index=index):
+                    self.assertEqual(programs.judge(right, [0])[0], 'right')
+                    self.assertEqual(programs.judge(wrong, [0])[0], 'wrong')
+                    code, message, _ = programs.check(source, work)
+                    self.assertEqual(code, 'E715', source + message)
+            # Check all accepted specializations together, including copies of inferred results.
+            source = programs.source(valid, [0])
+            self.assertIn('Held(P) { item: ref x1 }', source)
+            self.assertIn('held(ref x1.a)', source)
+            self.assertIn('heldBuffer(ref x1.a)', source)
+            self.assertIn('let w1 = w1Original', source)
+            code, message, _ = programs.check(source, work)
+            self.assertEqual(code, 'ok', message)
+
     def test_some_seeds_write_records_and_the_others_did_not_change(self):
         with patch.object(programs, 'RECORDS', True):
             forced = [programs.source({'': programs.generate(seed)}) for seed in range(40)]

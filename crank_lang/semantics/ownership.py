@@ -241,6 +241,10 @@ class Ownership:
         """E160. For a dead binding, moved names it and the note points to where it gave up its value."""
         site=self.moved.get(moved)
         raise Fault("E160",msg,n.token,hint,notes=() if site is None else ((f"{moved!r} {site[1]} here",site[0]),))
+    def borrowed_transfer(self,n,name):
+        self.fail(n,f"Cannot move borrowed binding {name!r}",
+                  hint="Use a ref or mut parameter if the next call only needs access. "
+                       "To forward ownership, take the owner by value and move it at both calls.")
     def borrowed_take(self,n):
         """E754: a field pattern takes its source apart, so the source must be owned here."""
         source=n.children[0] if n.kind=="prefix" and n.value=="move" else n
@@ -309,7 +313,9 @@ class Ownership:
             if n.value in self.env:
                 ty,live,borrowed=self.env[n.value]
                 if not live: self.fail(n,f"Use of moved or possibly moved value {n.value!r}",n.value)
-                if consume and self.affine(ty): self.fail(n,f"Moving {n.value!r} requires 'move {n.value}'")
+                if consume and self.affine(ty):
+                    if borrowed: self.borrowed_transfer(n,n.value)
+                    self.fail(n,f"Moving {n.value!r} requires 'move {n.value}'")
             return
         if k=="prefix" and n.value=="move":
             target=n.children[0]
@@ -321,7 +327,7 @@ class Ownership:
                 return
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
             if not live: self.fail(n,f"Value {name!r} was already moved",name)
-            if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")
+            if borrowed: self.borrowed_transfer(n,name)
             if self.repeats and any(name in loop.outer for loop in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop",
                 hint="The deferred call would take it in every iteration. Register the call in the block that declares it." if self.repeats=="defer" else "")
             if self.protecting and self.protects(name): self.fail(n,f"Cannot move {name!r} while an earlier operand or destination still accesses it")

@@ -50,6 +50,7 @@ class BuildFiles(Files):
     compiler = None
     runtime = ()
     pending = None
+    rejected = None
 
     def observe(self, path, seen):
         # The module store will read and hash each selected source even at
@@ -76,6 +77,7 @@ class BuildFiles(Files):
             self.held[path] = seen or UNKNOWN_STAMP, ("file", path, bytes.fromhex(digest.removeprefix("sha256:")))
 
     def __enter__(self):
+        self.rejected = None
         self.compiler = _compiler()
         self.runtime = set()
         self.token = runtime_files.reader.set(self.read_runtime)
@@ -116,6 +118,10 @@ class BuildFiles(Files):
         if current != self.compiler:
             path = (current or self.compiler)[0]
             found[path] = (current[2] if current else None, ("compiler", current))
+        # An install already refused to publish. A reversal before the
+        # final check must still retry this attempt. Polls during settling
+        # only need the current state, and the next attempt starts clean.
+        if during and self.rejected: return self.rejected | found
         return found
 
 
@@ -200,7 +206,17 @@ class Rounds(Watch):
             # -MG: a header that does not exist yet is named and is no error.
             rule = subprocess.run(["clang", "-x", "c", "-std=c11", "-MM", "-MG", "-MT", "native", "-"], input=text,
                                   capture_output=True, text=True, timeout=60)
-            if rule.returncode == 0: self.headers[key] = rule_prerequisites(rule.stdout, ["-"])
+            if rule.stdout.startswith("native:"):
+                paths = {Path(name) for name in rule_prerequisites(rule.stdout, ["-"])}
+                # -MG leaves missing includes as written. The flat rule does
+                # not name the including header, so watch for a repair beside
+                # each possible parent until Clang gives us the selected path.
+                folders = {path.parent for path in paths if path.is_absolute()}
+                relative = {path for path in paths if not path.is_absolute()}
+                paths.update(folder / name for folder in folders for name in relative)
+                # A preprocessing error can still produce a partial rule.
+                if rule.returncode: paths.update(self.headers.get(key, ()))
+                self.headers[key] = sorted(paths)
         except (OSError, subprocess.TimeoutExpired): pass
         return self.headers.get(key, ())
 
@@ -208,7 +224,8 @@ class Rounds(Watch):
         """Move the files of a complete build into output; backend.build() calls it."""
         from crank_lang.backends.c.native_build import host_target
         from crank_lang.backends.shared.resource_profile import PROFILE_ARTIFACT
-        if self.changed_during_round():  # then round() starts again
+        if moved := self.changed_during_round():
+            self.files.rejected = moved
             raise ValueError("A file changed while the program was compiled")
         # The program first: when it cannot be replaced, everything else stays that of the last build too.
         for path in sorted(staged, key=lambda path: path.name != host_target().program_name):
