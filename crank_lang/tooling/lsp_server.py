@@ -932,8 +932,13 @@ class Server:
         previous = self.analyses.unfinished(path)
         if not isinstance(previous, Analysis) or previous.open_inputs is None:
             return None
-        if any(file in texts and texts[file] != source for file, source in previous.sources.items()):
-            return None
+        # A normalized overlay can match the decoded disk text but not
+        # its bytes. Skip speculative discovery on either known mismatch.
+        for file, digest in previous.open_inputs[2]:
+            if file not in texts: continue
+            if texts[file] != previous.sources[file]: return None
+            current = digests[file] if digests is not None else bytes_digest(texts[file].encode("utf-8"))
+            if current != digest: return None
         from crank_lang.tooling.lsp_store import DiscoveryCache
         loader = OverlayLoader(texts, DiscoveryCache(self.parse_cache, previous.sources), digests=digests, stop=stop)
         try:
