@@ -55,6 +55,59 @@ class StdinReadinessTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node'), 'needs Node')
 class WasmWorkerCancellationTests(unittest.TestCase):
+    def test_final_write_keeps_success_but_short_write_rechecks_deadline(self):
+        module = (ROOT / 'runtime/js/wasm-task-files.mjs').as_uri()
+        run = subprocess.run(
+            ['node', '--input-type=module', '-'],
+            input='''
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {hrtime} from 'node:process';
+import {fileImports} from MODULE;
+
+const shared = n => new Int32Array(new SharedArrayBuffer(n * 4));
+const entries = shared(4);
+const fd = 123;
+entries.set([0, 1024, 2, fd]); // First directory-created writable handle.
+const writes = shared(1);
+const host = fileImports(new WebAssembly.Memory({initial: 1}), {
+    entries, writes, streams: [-1, fd], streamLocks: shared(2), pollable: [false, true]
+});
+let now, accepted, calls;
+const deadline = (100n + 2n) * 2n + 1n;
+hrtime.bigint = () => now;
+const original = fs.writeSync;
+fs.writeSync = (handle, ...args) => {
+    if (handle !== fd) return original(handle, ...args);
+    ++calls;
+    now = 101n;
+    return accepted;
+};
+syncBuiltinESMExports();
+
+for (const write of [
+    () => host.file_write_cancel(1024, 0, 4, deadline),
+    () => host.stream_write_cancel(1, 0, 4, deadline),
+]) {
+    calls = 0;
+    now = 99n;
+    accepted = 2;
+    assert.equal(write(), -2);
+    assert.equal(calls, 1);
+    now = 99n;
+    accepted = 4;
+    assert.equal(write(), 0);
+    assert.equal(calls, 2);
+    assert.equal(write(), -2);
+    assert.equal(calls, 2);
+}
+assert.equal(writes[0], 1);
+'''.replace('MODULE', json.dumps(module)),
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_wait_observes_deadline_and_accepts_a_later_operation(self):
         module = (ROOT / 'runtime/js/wasm-task-cancel.mjs').as_uri()
         run = subprocess.run(

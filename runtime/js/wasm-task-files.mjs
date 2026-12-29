@@ -238,6 +238,8 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
                 const count = writeSync(fd, buffer, offset, Math.min(chunk, buffer.length - offset));
                 if (count > 0) {
                     offset += count;
+                    // A deadline reached during the final write cannot undo its success.
+                    if (offset === buffer.length) return 0;
                     continue;
                 }
                 if (!windowsNowait) return invalid;
