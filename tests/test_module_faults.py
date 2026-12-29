@@ -73,6 +73,79 @@ class FaultTests(unittest.TestCase):
         self.write(name, text)
         return self.answer()
 
+    def test_dormant_importers_see_shared_alias_changes_and_repairs(self):
+        self.write("middle.crk", "import deep.{Name}\npub type Copy = Name\n")
+        for name, ty in (("prior", "i32"), ("later", "i64")):
+            self.write(f"{name}.crk", f"import middle.{{Copy}}\npub fn f(x: Copy) -> {ty} {{ return x }}\n")
+
+        def check(name, ty, expected):
+            self.write("deep.crk", f"pub type Name = {ty}\n")
+            self.write("main.crk", f"import {name}.{{f}}\nfn main() {{ print(f(1)) }}\n")
+            # check() keeps modules outside current reach, unlike check_resident().
+            found = self.store.check()
+            self.assertEqual([d.code for d in found.diagnostics], expected)
+            self.assertEqual(found.diagnostics, whole(self.entry)[1])
+            return self.store.modules[self.folder / f"{name}.crk"]
+
+        prior = check("prior", "i32", [])
+        later = check("later", "i64", [])
+        for name, held, invalid, valid in (("prior", prior, "i64", "i32"), ("later", later, "i32", "i64")):
+            previous = held.graph_version
+            self.assertIs(check(name, invalid, ["E103"]), held)
+            self.assertIs(check(name, valid, []), held)
+            self.assertIsNot(held.graph_version, previous)
+            self.assertEqual(self.store.check_modules().modules, [])
+
+    def test_partial_comparison_and_repair_are_local_to_each_importer(self):
+        from crank_lang.tooling.lsp_index import SiblingStore
+
+        other = self.folder / "other.crk"
+        middle, first, second = (self.folder / name for name in ("middle.crk", "a.crk", "b.crk"))
+        self.entry.write_text("import middle.{answer}\nfn main() { print(answer()) }\n")
+        other.write_text(self.entry.read_text())
+        middle.write_text("import a.{one}\nimport b.{two}\npub fn answer() -> i32 { return one() + two() }\n")
+
+        def edit(value, ty):
+            first.write_text(f"pub fn one() -> i32 {{ return {value} }}\n")
+            second.write_text(f"pub fn two() -> {ty} {{ return {value} }}\n")
+
+        def check(store, codes):
+            found = store.check()
+            self.assertEqual([d.code for d in found.diagnostics], codes)
+            self.assertEqual(found.diagnostics, whole(store.entry)[1])
+            return found.modules
+
+        edit(1, "i32")
+        original = SiblingStore(self.entry, {})
+        check(original, [])
+        reopened = SiblingStore(other, {}, sibling=original)
+        self.assertEqual(check(reopened, []), [str(other)])
+        shared = original.modules[middle].graph_version
+        self.assertIs(reopened.modules[middle].graph_version, shared)
+        self.assertIsNot(original.modules[middle].used, reopened.modules[middle].used)
+
+        # The first edit is accepted before the second invalidates the caller.
+        # The failed check restores the last sound module with a partial comparison.
+        for value in (2, 3):
+            edit(value, "i64")
+            check(reopened, ["E103"])
+            held = reopened.modules[middle]
+            self.assertIs(held.used[first], reopened.modules[first])
+            self.assertIsNot(held.used[second], reopened.modules[second])
+            self.assertIsNone(held.direct_versions)
+            self.assertIs(original.modules[middle].used[first], original.modules[first])
+            self.assertIs(original.modules[middle].graph_version, shared)
+
+        # The other store missed both faults. Each must propagate the repair.
+        edit(4, "i32")
+        for store in (original, reopened):
+            self.assertEqual(check(store, []), [str(first), str(second)])
+            self.assertIsNot(store.modules[middle].graph_version, shared)
+            for leaf in (first, second):
+                self.assertIs(store.modules[store.entry].used[leaf], store.modules[leaf])
+            self.assertEqual(check(store, []), [])
+        self.assertIsNot(original.modules[middle].graph_version, reopened.modules[middle].graph_version)
+
     def test_a_fault_of_each_kind_is_answered(self):
         cases = {"E101": ("return held", "return missing"), "E104": ("fn helper", "fn helper(a: i32) { }\nfn helper"), "E102": ("let held = a", "let held: Nope = a"),
                  "E105": ("return held }", "}"), "E103": ("let held = a", 'let held: i32 = "a"')}
