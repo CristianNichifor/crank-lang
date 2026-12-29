@@ -79,6 +79,26 @@ fn main() {}
                 self.assertEqual([e.code for e in errors], ["E223"])
                 self.assertIn("bool does not implement Allowed", errors[0].message)
 
+    def test_open_wrapper_can_close_a_nested_reference_constraint(self):
+        source = """trait Allowed {}
+impl Allowed for i32 {}
+type Pick(comptime T: Type) where T: Allowed { item: ref T }
+type Pair(comptime K: Type, comptime V: Type) { key: Pick(K), value: V }
+type Forward(comptime A: Type, comptime B: Type) { pair: Pair(B, A) }
+type Unused(comptime T: Type) { field: Forward(T, KEY) }
+fn main() {}
+"""
+        for key in ("i32", "T", "bool"):
+            with self.subTest(key=key):
+                _, _, checker, issues = compile_source(source.replace("KEY", key))
+                if key == "bool":
+                    issue, = issues
+                    self.assertEqual((issue.code, issue.token.line), ("E223", 6))
+                    self.assertIn("bool does not implement Allowed", issue.message)
+                else:
+                    self.assertEqual(issues, [])
+                    self.assertEqual(checker.data.instances, {})
+
     def test_editing_imported_bound_matches_fresh_check(self):
         with tempfile.TemporaryDirectory() as folder:
             entry = Path(folder) / "main.crk"
