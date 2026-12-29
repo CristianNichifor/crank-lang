@@ -1223,32 +1223,41 @@ class CBackend(NativeBoundsFacts):
         borrow is shared for the whole call, so no one changes either word.
         """
         if "_passed_buffers" not in self.__dict__:
-            from crank_lang.semantics.arena_provenance import walk
             functions = self.ir.functions
-            kept = {fn.value for fn in self.ir.tests} | self.native_shared_functions
-            def found(reader):
-                return {p.attrs["binding"] for p in reader.attrs["params"]
-                        if p.attrs.get("readonly") and p.attrs["type"].name == "buffer"}
-            nodes = {name: list(walk(reader)) for name, reader in functions.items()
-                     if name not in kept and found(reader)}
-            if nodes:
-                for caller in functions.values():
-                    for name in self.linkage_facts(caller)[5]: nodes.pop(name, None)
+            kept = {test.value for test in self.ir.tests} | self.native_shared_functions
             passed = {}
-            for name in nodes:
-                reader = functions[name]
-                words = [2 if p.attrs["binding"] in found(reader) or (p.attrs["type"].name in {"slice", "str"}
-                                                                   and not p.attrs.get("readonly")) else 1
-                         for p in reader.attrs["params"]]
+            for name, reader in functions.items():
+                if name in kept: continue
+                params = reader.attrs["params"]
+                bindings = {p.attrs["binding"] for p in params
+                            if p.attrs.get("readonly") and p.attrs["type"].name == "buffer"}
+                if not bindings: continue
                 hidden = (reader.attrs["return"].name not in CTYPES) + (reader.attrs.get("using") is not None)
-                if sum(words) + hidden <= self.ARGUMENT_REGISTERS: passed[name] = found(reader)
+                extra = sum(p.attrs["type"].name in {"slice", "str"} and not p.attrs.get("readonly")
+                            for p in params)
+                if len(params) + len(bindings) + extra + hidden <= self.ARGUMENT_REGISTERS:
+                    passed[name] = bindings
+            if passed:
+                for caller in functions.values():
+                    for name in self.linkage_facts(caller)[5]: passed.pop(name, None)
+            # Resolve forwarding against this request's signatures. A changed
+            # callee can force all its callers to retain their descriptors.
+            edges = []
+            for name, bindings in passed.items():
+                needed, calls = self.descriptor_uses(functions[name], bindings)
+                bindings.difference_update(needed)
+                for binding, target, i in calls:
+                    params = functions[target].attrs["params"] if target in passed else ()
+                    if i < len(params):
+                        edges.append((bindings, binding, passed[target], params[i].attrs["binding"]))
+                    else:
+                        bindings.discard(binding)
             changed = True
             while changed:
                 changed = False
-                for name, bindings in passed.items():
-                    needed = self.descriptor_uses(nodes[name], bindings, passed)
-                    if needed:
-                        bindings -= needed
+                for bindings, binding, targets, target in edges:
+                    if binding in bindings and target not in targets:
+                        bindings.remove(binding)
                         changed = True
             self._passed_buffers = passed
         return self._passed_buffers.get(fn.value, ())
@@ -1256,22 +1265,31 @@ class CBackend(NativeBoundsFacts):
         """What a caller's text depends on: each function and its parameters passed as two words."""
         return tuple((name, i) for name, fn in self.ir.functions.items()
                      for i, p in enumerate(fn.attrs["params"]) if p.attrs["binding"] in self.passed_buffers(fn))
-    def descriptor_uses(self, nodes, bindings, passed):
-        """The bindings with a use that needs the descriptor itself."""
-        uses = dict.fromkeys(bindings, 0)
+    def descriptor_uses(self, reader, bindings):
+        """Descriptor reads and forwarded arguments, independent of the callees' bodies and signatures."""
+        contents = self._contents
+        if contents is not None:
+            kept = contents.kept("descriptor uses", reader)
+            if kept is not None: return kept
+        from crank_lang.semantics.arena_provenance import walk
+        uses, calls = dict.fromkeys(bindings, 0), []
         def count(node, step):
-            if node.kind == "name" and node.attrs.get("binding") in uses: uses[node.attrs["binding"]] += step
-        for node in nodes:
+            if node.kind == "name" and node.attrs.get("binding") in uses:
+                uses[node.attrs["binding"]] += step
+                return True
+        for node in walk(reader):
             count(node, 1)
             if node.kind == "index" or (node.kind == "member" and node.value == "len"):
                 count(node.children[0], -1)
             elif node.kind == "call":
                 name, args = self.ir.call_parts(node)
                 if name == "view": count(args[0], -1)
-                elif name in passed:
-                    for p, arg in zip(self.ir.functions[name].attrs["params"], args):
-                        if p.attrs["binding"] in passed[name]: count(arg, -1)
-        return {binding for binding, left in uses.items() if left}
+                else:
+                    for i, arg in enumerate(args):
+                        if count(arg, -1): calls.append((arg.attrs["binding"], name, i))
+        facts = frozenset(binding for binding, left in uses.items() if left), tuple(calls)
+        if contents is not None: contents.keep("descriptor uses", reader, facts)
+        return facts
     def passed_argument(self, fn, parameter, value):
         """The C arguments for one parameter; value is its address when it is read-only."""
         if parameter.attrs["binding"] in self.passed_buffers(fn): return f"({value})->data, ({value})->len"
@@ -1593,6 +1611,14 @@ class CBackend(NativeBoundsFacts):
     def small_fallible_leaf(self, fn):
         """A fallible function calling no program function, with a small body."""
         if fn.attrs["return"].name != "error": return False
+        contents = self._contents
+        if contents is None: return self._scan_small_leaf(fn)
+        kept = contents.kept("small fallible leaf", fn, self.ir.functions)
+        if kept is not None: return kept[0]
+        answer = self._scan_small_leaf(fn)
+        contents.keep("small fallible leaf", fn, (answer,), self.ir.functions)
+        return answer
+    def _scan_small_leaf(self, fn):
         count, pending = 0, list(fn.children)
         while pending:
             node = pending.pop()
