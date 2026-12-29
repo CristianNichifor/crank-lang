@@ -60,7 +60,7 @@ def reference(data, fields=None, *, column=1, header=None, merge=False, top=None
             amount = int(number)
         counts[key] += amount
         if counts[key] >= 2 ** 64:
-            return 1, b'', b'group count exceeds u64\n'
+            return 1, b'', f'record {record} field 2: group count exceeds u64\n'.encode()
     output = io.StringIO(newline='')
     if top is None:
         rows = sorted(counts.items())
@@ -306,7 +306,27 @@ class CsvCountsTests(unittest.TestCase):
     def test_top_keeps_all_groups_until_eof(self):
         full = b''.join(b'%04d\n' % i for i in range(1024)) + b'1023\n'
         self.check_native(full, ['--top', '1'], reference(full, top=1))
-        self.check_native(full + b'new', ['--top', '0'], (1, b'', b'more than 1024 distinct keys\n'))
+        self.check_native(full + b'new', ['--top', '0'],
+                          (1, b'', b'record 1026 field 1: more than 1024 distinct keys\n'))
+
+    def test_group_limit_still_validates_selected_key(self):
+        full = b'id,key\r\n' + b''.join(b',%04d\r\n' % i for i in range(1024))
+        for key, message in [(b'new', b'more than 1024 distinct keys'), (b'\xff', b'invalid UTF-8')]:
+            with self.subTest(key=key):
+                self.check_native(full + b'"a\r\nb",' + key, ['--header', 'key', '--top', '0'],
+                                  (1, b'', b'record 1026 field 2: ' + message + b'\n'))
+
+    def test_merge_overflow_after_split_crlf_counts_logical_records(self):
+        key = b'"a\r\nb""c"'
+        first = key + b',18446744073709551615'
+        # Four padding rows put the record terminator across the 1024-byte read boundary.
+        padding = (b'p' * 246 + b',1\r\n') * 3
+        padding += b'q' * (1023 - len(padding) - len(first) - 4) + b',1\r\n'
+        data = padding + first + b'\r\n' + key + b',1'
+        self.assertEqual(data[1023:1025], b'\r\n')
+        expected = reference(data, merge=True, top=0)
+        self.assertEqual(expected, (1, b'', b'record 6 field 2: group count exceeds u64\n'))
+        self.check_backends(data, *expected, args=['--merge', '--top', '0'], steps=600000)
 
     def test_top_arguments(self):
         for suffix in ([], [''], ['+1'], ['-1'], ['1x'], ['4294967296'], ['0', '--top', '1'],

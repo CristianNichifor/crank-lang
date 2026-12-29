@@ -110,7 +110,11 @@ fn options(args: []u8) -> Failure!Width {
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
-    if map.len(counts) == GROUPS and !map.contains(counts, key) { fail Failure.TooManyGroups }
+    if map.len(counts) == GROUPS and !map.contains(counts, key) {
+        // This path bypasses the key validation in get_or_add.
+        try utf8.validate(key)
+        fail Failure.TooManyGroups
+    }
     let count = mut try map.get_or_add(mut counts, key, 0)
     if count > 18446744073709551615 - amount { fail Failure.CountOverflow }
     count += amount
@@ -343,12 +347,13 @@ fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!
             try format.write(mut out, "record {} field 2: expected a positive u64 count", width.record)
         }
         Failure.UnexpectedQuote, Failure.AfterQuote, Failure.MissingQuote, Failure.MissingLF,
-        Failure.FieldTooLong, Failure.InvalidUtf8 {
+        Failure.FieldTooLong, Failure.InvalidUtf8, Failure.TooManyGroups, Failure.CountOverflow {
             // The ordinary reader and the header count completed fields.
             // A selector can encounter malformed syntax in a skipped field.
             mut field: u64 = 0
             if width.header.len != 0 and width.record == 1 { field = width.fields + 1 }
-            else if why == Failure.InvalidUtf8 {
+            else if why == Failure.CountOverflow and width.merge { field = 2 }
+            else if why == Failure.InvalidUtf8 or why == Failure.TooManyGroups or why == Failure.CountOverflow {
                 field = 1
                 if width.column != 0 { field = width.column as u64 }
             } else if width.column == 0 { field = width.fields + 1 }
