@@ -216,6 +216,40 @@ class _CaptureStore(BufferStore):
                 self.captured.clear()
 
 
+class _OpeningUnit(_ReferenceUnit):
+    def check(self, program, **options):
+        if self.path != self.store.entry:
+            return ModuleUnit.check(self, program, **options)
+        return super().check(program, **options)
+
+
+class OpeningStore(_CaptureStore):
+    """Keep only the first entry's resolved spans until its first navigation."""
+
+    unit_type = _OpeningUnit
+    may_name_errors = False  # Check the graph's actual text helpers before using the capture.
+    opening = None
+
+    def check_resident(self):
+        previous, self.opening = self.opening, None
+        if self.turn: self.unit_type = ModuleUnit
+        answer = super().check_resident()
+        if self.modules_checked and not self.ownership and self.found is None:
+            version = self.modules[self.entry].graph_version
+            if self.captured:
+                self.opening, self.captured = (version, self.captured), {}
+            elif previous and previous[0] is version:
+                # Opening an identical dependency overlay leaves every checked
+                # module intact. Even a private dependency edit changes version.
+                self.opening = previous
+        return answer
+
+    def take_opening(self):
+        if self.opening is not None:
+            self.captured = self.opening[1]
+            self.opening = None
+
+
 class ReferenceStore(_CaptureStore):
     """Unopened importers need an index on every references request."""
 
@@ -370,6 +404,11 @@ class IndexStore:
         """
         if self.faulty: return None
         if stop is not None and stop(): raise Superseded
+        if isinstance(store, OpeningStore) and store.opening is not None:
+            self.texts = self._texts(store)
+            store.take_opening()
+            if not self.texts.isdisjoint(store.captured[store.entry][0].missing_texts):
+                return None  # The full join rechecks the affected declaration.
         captured = store.captured.get(store.entry) if store.captured else None
         if captured is None:
             self.texts = self._texts(store)
@@ -431,6 +470,7 @@ class IndexStore:
             faulty = found.path
         declarations, checked = {}, []
         forms = (GENERIC, PLAIN) if found is None else (FAULTY,)
+        if isinstance(store, OpeningStore): store.take_opening()
         texts = self._texts(store)
         if texts != self.texts: self.sound, self.faulty, self.texts = {}, None, texts
 

@@ -244,10 +244,10 @@ class Later:
         """Try one qualified call before constructing a cold project's index."""
         if self.made is not None or self.audit: return None
         store = self.store
-        if (type(store) is not BufferStore or self.turn != store.turn
+        from crank_lang.tooling.lsp_index import IndexStore, OpeningStore
+        if (type(store) not in (BufferStore, OpeningStore) or self.turn != store.turn
                 or not store.modules_checked or any(self.grouped.values())):
             return None
-        from crank_lang.tooling.lsp_index import IndexStore
         from crank_lang.tooling.lsp_server import LineIndex
         try:
             if store.index is None: store.index = IndexStore()

@@ -1143,6 +1143,9 @@ class Server:
                        and len(self.documents) == 1 and Path(path).name == "main.crk"
                        and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
                        and Path(path).with_name("crank.toml").is_file())
+            if initial:
+                from crank_lang.tooling.lsp_index import OpeningStore
+                first_factory = OpeningStore
             make = initial or (can_start_store is not None and path not in self.stores.held and can_start_store())
             checked = self.stores.check(path, self.documents, make, saved, first_factory=first_factory)
             if initial and (checked is None or checked[0].diagnostics):
