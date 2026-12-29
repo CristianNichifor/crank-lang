@@ -306,7 +306,13 @@ def join(store):
     for held in kept:
         if getattr(held.ir, "growing", None): raise Unsupported("growing chain of copies")
         if None in getattr(held.ir, "requests", ()): raise Unsupported("copy asked outside a function")
-        if held.ir.foreign_functions or held.ir.native_providers: raise Unsupported("C interface")
+        if held.ir.native_providers or getattr(held.ir, "c_inputs", ()): raise Unsupported("C interface")
+        if held.ir.foreign_functions:
+            from crank_lang.incremental.module_store import _scalar_interface
+            if (held is not entry.kept or not store.scalar_imports or store.permissions is not None
+                    or held.ir.source_native_only_token is None
+                    or not all(_scalar_interface(fn, importing=True) for fn in held.ir.foreign_functions.values())):
+                raise Unsupported("C interface")
     # 1. Functions as written, module by module; then what the compiler made for them; then the tests.
     for group in ("own", "made"):
         for held in kept:
@@ -337,6 +343,11 @@ def join(store):
             if copied.setdefault(name, owner) != owner: raise Unsupported("type copy that belongs to its first user")
     # 3. Facts of the program.
     ir = ProgramIR(c_library=entry.lowered.c_library)
+    if entry.lowered.foreign_functions:
+        # Keep declaration order and the actual evidence chosen before
+        # specialization, which can differ from the first foreign symbol.
+        ir.foreign_functions = entry.lowered.foreign_functions.copy()
+        ir.source_native_only_token = entry.lowered.source_native_only_token
     keeping = store.keep_lowered
     facts = keeping.provenance, keeping.made_at and keeping.made_at[:5]
     if any(keeping.under[module.path] != facts for module in modules): raise RuntimeError("compiler error: kept modules were lowered under different facts of the program")
@@ -380,7 +391,9 @@ def join(store):
     ir.made_names, ir.module_names = made, store.names()
     # The store names every file it ever read, and a clean build those of the program: a second file of one name is ~2 in one of them only.
     if any("~" in ir.module_names[store.numbers[module.path]] for module in modules): raise Unsupported("two files under one module name")
-    ir.program = Node("program", entry.lowered.program.token, children=[*records.values(), *functions.values()], attrs={"c_library": ir.c_library})
+    ir.program = Node("program", entry.lowered.program.token,
+                      children=[*records.values(), *ir.foreign_functions.values(), *functions.values()],
+                      attrs={"c_library": ir.c_library})
     ir.source_folder, ir.source_collections = entry.lowered.source_folder, entry.lowered.source_collections
     ir.permissions = store.permissions
     COUNTS["joined"] += 1
@@ -438,6 +451,9 @@ class _Canonical:
                     "children": [self._raw(child, found) for child in value.children]}
             for key, part in value.attrs.items():
                 if key == "module_id": held["@module_id"] = self.names.modules[part] if part >= 0 else part  # -1: of no module
+                # C symbols are literal linker names, even when they start
+                # with a Crank module prefix such as m0__.
+                elif key == "c_symbol": held["@c_symbol"] = part
                 elif key == "binding" and type(part) is int:
                     found.add(part)
                     held["@binding"] = ("B", part)
@@ -524,6 +540,15 @@ def difference(joined, clean, limit=20):
     same("module_files", sorted(joined.module_files.items()), sorted(clean.module_files.items()))
     same("c_library", joined.c_library, clean.c_library)
     same("exports", ours.of(joined.exports), theirs.of(clean.exports))
+    if joined.foreign_functions or clean.foreign_functions:
+        # Backends can read either the ordered symbol table or the program
+        # declarations. Check both, including the placement before guest code.
+        def foreign_nodes(ir):
+            return [(at, form) for at, form in enumerate(ir.program.children) if form.attrs.get("foreign")]
+        same("foreign_functions", ours.of(joined.foreign_functions), theirs.of(clean.foreign_functions))
+        same("foreign declarations", ours.of(foreign_nodes(joined)), theirs.of(foreign_nodes(clean)))
+    same("source_native_only_token", joined.source_native_only_token, clean.source_native_only_token)
+    same("c_inputs", getattr(joined, "c_inputs", ()), getattr(clean, "c_inputs", ()))
     # Bindings: those of each function, in its order.
     def bindings(canonical, ir):
         result = {}

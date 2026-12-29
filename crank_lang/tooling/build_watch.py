@@ -185,9 +185,10 @@ class Rounds(Watch):
         store = self.store
         if store is None or store.entry != entry or store.crowded():
             store = ModuleStore(entry)
-            # Set once, before the first read. Only the executable entry
-            # may declare scalar exports. Exported bodies are regenerated.
-            store.scalar_exports = True
+            # Fix the interface policy before any cached reads. The module
+            # checker admits supported C layouts and exports only in the
+            # entry. The joined result must still provide an executable.
+            store.entry_exports = True
             self.store = module_c.keep(program_join.keep(store, include_tests=False))
         self.files.pending = []
         digests = {}

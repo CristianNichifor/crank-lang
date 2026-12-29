@@ -76,11 +76,7 @@ that schedule needs no additional flag. A cold fallback fails this check.
 `ModuleEditSession(scalar_exports=True)` admits entry functions taking
 and returning C scalar values by value for lowering and hosted C emission.
 The checker can reuse unchanged modules. Emission regenerates C bodies
-for programs with exports. The opt-in incremental Linux executable watcher
-uses this scalar subset when the entry also has a main function. An
-export-only library still requires an ordinary build. The native watch
-test compares generated C, both headers and executable behavior after
-an edit, a rejected save and repair.
+for programs with exports.
 
 For a wider hosted comparison, select `ModuleEditSession(entry_exports=True)`
 instead. The entry may export functions returning void, typed errors or
@@ -90,10 +86,33 @@ A layout without an export, opaque or pointer-bearing layouts, imported C
 declarations, permissions tables and linked C inputs retain the whole-program
 path. Default edit sessions remain unchanged.
 
+The opt-in incremental Linux executable watcher uses this wider entry
+mode when the entry also has a main function. An export-only library still
+requires an ordinary build. Native watch tests compare generated C, both
+headers and executable behavior after edits to scalar and record exports.
+They check that an invalid slice signature leaves the old publication
+usable and that repairing it restores the expected header and behavior.
+
 The aggregate fixture and a second entry with multiple exports exercise
 the library name, ordered bundle, IR, failed edit and recovery contracts in
 `tests/test_module_scalar_export_parity.py`. These checks cover source
 generation only. Native linking and artifact publication remain separate.
+
+## Checking scalar C imports during edits
+
+Use `ModuleEditSession(scalar_imports=True)` for entry declarations of
+external C functions with scalar arguments and a scalar or void result.
+Choose one interface mode per session. The comparison checks the order of
+foreign declarations, native target requirements and generated hosted C
+across edits. It does not resolve or link the external symbols.
+
+C declarations in dependencies, mixed imports and exports, permission
+tables, linked C inputs and non-hosted emission still need the whole program.
+The store also declines task and raw pointer uses when a foreign function
+is present, including uses in unchanged dependencies. A conservative
+source scan can decline a program because a pointer spelling occurs in a
+comment. See `tests/test_module_foreign_edits.py` and
+`tests/test_module_scalar_import_discovery.py`.
 
 ## C emission shared by both implementations
 
@@ -160,6 +179,16 @@ tool that Clang invokes, or a library outside the observed directories can
 still require a new invocation. Building a shared library as the output
 remains outside build watch. Keep the legacy native API and its tool identity
 checks.
+
+The Linux shared library comparison in `tests/test_native_shared_parity.py`
+builds each revision into both an existing directory and a fresh one. C
+and Python clients call the exported function in separate processes after
+an imported body edit, an export rename and a reversal. The test compares
+interface files and symbols and checks each library against its own build
+receipt. It also checks that a staged foreign object link failure leaves
+the previous library usable and publishes no library to a fresh directory.
+Both sides use ordinary CLI builds. This covers publication independently
+of incremental executable watch.
 
 ## Contract mapping
 

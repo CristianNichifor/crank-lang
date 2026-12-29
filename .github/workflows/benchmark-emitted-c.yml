@@ -86,7 +86,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          timeout 300s python -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_emitted_c_session.py --output-dir "$BENCH_OUTPUT/profile" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
+          timeout 300s python -I -S crank_lang/incremental/compiler_bootstrap.py tools/profiling/profile_emitted_c_session.py --output-dir "$BENCH_OUTPUT/profile" 2>&1 | tee "$BENCH_OUTPUT/driver.log"
       - name: Run bounded emitted C comparison
         if: inputs.mode == 'benchmark'
         shell: bash

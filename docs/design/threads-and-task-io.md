@@ -829,8 +829,28 @@ failure, and retrying the whole message can duplicate that prefix. The
 64 KiB interpreter output budget counts the requested bytes even if a
 write times out. Handle a timeout before returning from a fallible main
 because its default error report can itself block on stdout. This wait
-does not cover stderr, embedded callbacks, native stdio or an ongoing
-system call.
+does not cover stderr, embedded callbacks or an ongoing system call.
+
+On hosted Linux with glibc, `io.write_stream_cancellable` can also wait on
+a full native stdout pipe or FIFO. Keep the reader open, capacity stable
+and stdout exclusively owned, including all aliases and other processes.
+Use the normal byte stream on descriptor 1. Start with an empty buffer
+for a deadline that covers only the requested bytes. Earlier `print`
+output of up to `PIPE_BUF` pending bytes gets a separate readiness check
+before flushing. The runtime holds the stdout lock across that flush
+and subsequent bounded writes. It rechecks the original deadline after
+readiness, interruptions and partial progress, without changing file flags.
+A failed flush reports `OutputFailed` and is never replayed by this call.
+
+A busy stdout lock, an oversized pending buffer, a nonstandard stream,
+stderr, non-pipe destinations and other C libraries retain ordinary stdio
+and may block. A reader disconnect observed by the poll reports
+`OutputFailed`. A disconnect racing a write keeps the host's SIGPIPE
+behavior. No signal disposition changes. A deadline reached before a
+pending flush leaves the earlier bytes buffered. A later print, error
+report or exit flush may still block until the reader drains the pipe.
+The [scripted probe](../../tests/support/stdout-deadline.c) checks the
+ordering and retry boundaries.
 
 On hosted Linux, macOS or Windows, use
 `crank build --target native --file-read-deadlines` when the task has

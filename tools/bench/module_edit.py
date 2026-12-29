@@ -24,8 +24,13 @@ class _EntryExportStore(ModuleStore):
     entry_exports = True
 
 
-def _stage(previous, entry, *, scalar_exports=False, entry_exports=False):
-    if entry_exports: store_type = _EntryExportStore
+class _ScalarImportStore(ModuleStore):
+    scalar_imports = True
+
+
+def _stage(previous, entry, *, scalar_exports=False, entry_exports=False, scalar_imports=False):
+    if scalar_imports: store_type = _ScalarImportStore
+    elif entry_exports: store_type = _EntryExportStore
     elif scalar_exports: store_type = _ScalarExportStore
     else: store_type = ModuleStore
     if type(previous) is not store_type or previous.entry != entry or previous.crowded():
@@ -71,15 +76,17 @@ def _compilation(ir, emission):
 
 
 class ModuleEditSession:
-    """Optionally join entry-only C exports for lowering and hosted C.
+    """Optionally join entry-only C declarations for lowering and hosted C.
 
     scalar_exports keeps the original scalar-only comparison. entry_exports
     also supports slices, value records and void or fallible results.
-    Exported programs always regenerate their C bodies.
+    scalar_imports admits ordinary scalar C function declarations without
+    linking. Programs with C declarations always regenerate their C bodies.
     """
-    def __init__(self, *, scalar_exports=False, entry_exports=False):
-        if scalar_exports and entry_exports:
-            raise ValueError("Choose either scalar_exports or entry_exports")
+    def __init__(self, *, scalar_exports=False, entry_exports=False, scalar_imports=False):
+        if sum((scalar_exports, entry_exports, scalar_imports)) > 1:
+            raise ValueError("Choose one of scalar_exports, entry_exports or scalar_imports")
+        self._scalar_imports = scalar_imports
         self._scalar_exports = scalar_exports
         self._entry_exports = entry_exports
         self._store = None
@@ -126,7 +133,8 @@ class ModuleEditSession:
         entry = Path(entry).resolve()
         supported = result_kind == "lower" or profile == "hosted"
         store = _stage(previous, entry, scalar_exports=supported and self._scalar_exports,
-                       entry_exports=supported and self._entry_exports)
+                       entry_exports=supported and self._entry_exports,
+                       scalar_imports=supported and self._scalar_imports)
         try:
             program_join.check_program(store)
             result = self._from_modules(store, profile, result_kind)

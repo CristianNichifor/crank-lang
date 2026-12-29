@@ -5304,13 +5304,16 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "uses_file_time", False):
                 header += "\n#ifndef __wasm__\n" + self.runtime_text("c_file_time_runtime.h") + "\n#endif\n"
             header += "\n" + self.runtime_text("c_files_runtime.h")
-        # Token-aware stdin can be the only input. It needs poll and pread
-        # declarations on Linux, without the file runtime or any file grant.
+        # Token-aware streams need Linux host declarations even without
+        # the file runtime or any file grant.
         timed_file = getattr(self, "uses_files", False) and search.has("uni_file_read_cancel(")
         timed_stdin = search.has("uni_stdin_read_cancel(")
+        timed_stdout = search.has("uni_stream_write_cancel(")
+        if (timed_file or timed_stdin or timed_stdout) and not getattr(self, "uses_files", False):
+            header = "#if defined(__linux__) && !defined(__wasm__)\n#define _DEFAULT_SOURCE 1\n#endif\n" + header
+        if timed_stdout:
+            header += "\n" + self.runtime_text("c_cancel_stream_write.h")
         if timed_file or timed_stdin:
-            if not getattr(self, "uses_files", False):
-                header = "#if defined(__linux__) && !defined(__wasm__)\n#define _DEFAULT_SOURCE 1\n#endif\n" + header
             header += "\n#if defined(__linux__) && !defined(__wasm__)\n"
             if timed_file: header += "#define UNI_TOKEN_FIFO_READ 1\n"
             if timed_stdin: header += "#define UNI_TOKEN_STDIN_READ 1\n"
@@ -5624,7 +5627,7 @@ class _BodySearch:
     """
     markers = (LISTEN_CALL, SERVE_CALL, *OS_HOST_SYMBOLS, "uni_file_read_cancel(",
                "uni_stdin_read_cancel(", "uni_random_fill(", "uni_enlarge(",
-               "uni_float(", *_SMALL_INTEGERS.values())
+               "uni_float(", *_SMALL_INTEGERS.values(), "uni_stream_write_cancel(")
 
     bits = {marker: 1 << index for index, marker in enumerate(markers)}
 

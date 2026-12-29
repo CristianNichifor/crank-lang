@@ -256,6 +256,65 @@ class RoundTests(unittest.TestCase):
         self.assertEqual((self.out / "module.hpp").read_bytes(), (fresh / "module.hpp").read_bytes())
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_executable_export_layout_edit_validation_and_repair(self):
+        original = '''extern "C" type Point { value: i32 }
+error Status { Empty }
+
+export extern "C" fn bump(points: mut []Point) {
+    for mut point in points { point.value += 1 }
+}
+
+export extern "C" fn pick(points: []Point) -> Status!Point {
+    if points.len == 0 { fail Status.Empty }
+    return points[0]
+}
+
+fn main() {
+    mut points = [1]Point { Point { value: 7 } }
+    bump(mut points)
+    let first = pick(points) catch return
+    print(first.value)
+}
+'''
+        edited = original.replace("value: i32", "value: i64").replace("+= 1", "+= 2")
+        invalid = edited + 'export extern "C" fn ignore_bits(bits: []bool) {}\n'
+        options = ("--scalar", "--build-facts")
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+
+        def build(number, source, valid=True):
+            self.entry.write_text(source)
+            watch.round(number, {str(self.entry)} if number > 1 else set())
+            report = watch.rounds[-1]
+            self.assertEqual((report.status, report.incremental), (0, True) if valid else (1, False), report.errors)
+            if valid:
+                facts = json.loads((self.out / "build.json").read_text())
+                self.assertEqual(facts["inputs"]["main.crk"], digest_file(self.entry))
+                self.assertEqual(facts["outputs"][PROGRAM], digest_file(self.out / PROGRAM))
+            else:
+                self.assertIn("E325", report.errors)
+                self.assertIsNone(watch.store)
+
+        build(1, original)
+        self.assertEqual(printed(self.out), ["8"])
+        initial = (self.out / "module.h").read_bytes()
+        store = watch.store
+        build(2, edited)
+        self.assertIs(watch.store, store)
+        self.assertNotEqual(initial, (self.out / "module.h").read_bytes())
+        self.assertEqual(printed(self.out), ["9"])
+        self.compare(*options)
+        self.assertEqual((self.out / "module.hpp").read_bytes(), (self.folder / "fresh/module.hpp").read_bytes())
+        outputs = (PROGRAM, "module.c", "module.h", "module.hpp", "module.json", "build.json")
+        before = {name: digest_file(self.out / name) for name in outputs}
+        build(3, invalid, valid=False)
+        self.assertEqual(before, {name: digest_file(self.out / name) for name in outputs})
+        self.assertEqual(printed(self.out), ["9"])
+        build(4, original)
+        self.assertEqual(initial, (self.out / "module.h").read_bytes())
+        self.assertEqual(printed(self.out), ["8"])
+        self.compare(*options)
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_incremental_native_object_reuse_matches_a_fresh_build(self):
         lib = self.folder / "lib.crk"
         options = ("--scalar", "--build-facts")
