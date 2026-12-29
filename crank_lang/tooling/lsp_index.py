@@ -172,11 +172,14 @@ class _Sink(SymbolIndex):
 class _ReferenceUnit(ModuleUnit):
     """Observe the module check before lowering consumes declaration bodies."""
 
+    always_capture_entry = False
+
     def check(self, program, **options):
         # Skip enum modules without local text calls when another module
         # might need the generated helpers. A spelling is only a reason
         # to try capture. IndexStore checks the actual declarations below.
-        if (self.store.may_name_errors and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
+        if (self.store.may_name_errors and not (self.always_capture_entry and self.path == self.store.entry)
+                and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
                 and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
         sink = _Sink(self.store.capture_sources, str(self.path), frozenset())
@@ -199,7 +202,7 @@ class _CaptureStore(BufferStore):
 
     def _start(self):
         super()._start()
-        if self.unit_type is not _ReferenceUnit:
+        if self.unit_type is ModuleUnit:
             return
         # A caller anywhere in this graph can need the text functions. A
         # spelling in a comment merely sends an enum to the separate pass.
@@ -227,6 +230,10 @@ class _CaptureStore(BufferStore):
 
 
 class _OpeningUnit(_ReferenceUnit):
+    # The first definition can use the entry before the full graph is indexed.
+    # Its actual missing helpers are checked in IndexStore.entry_definition.
+    always_capture_entry = True
+
     def check(self, program, **options):
         answer = super().check(program, **options)
         if self.path in self.store.captured:
@@ -246,7 +253,6 @@ class OpeningStore(_CaptureStore):
     """Reuse the first project's checked spans until navigation needs them."""
 
     unit_type = _OpeningUnit
-    may_name_errors = False  # Check the graph's actual text helpers before using the capture.
     opening_parts = None
 
     @property

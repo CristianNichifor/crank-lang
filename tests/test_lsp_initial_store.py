@@ -115,6 +115,28 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(self.server.references(params), expected)
         self.assertFalse(store.opening_parts)
 
+    def test_skip_redundant_dependency_capture_then_recheck_changed_helpers(self):
+        self.worker.write_text(self.worker.read_text() + 'pub error Failure { Missing = "missing" }\n')
+        base = self.main.read_text() + 'error Error { Empty = "empty" }\n'
+        source = base + "fn show() { print(error_message(Error.Empty)) }\n"
+        self.open(self.server, self.main, source)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertIn(self.main, store.opening_parts)
+        self.assertNotIn(self.worker, store.opening_parts)
+        for helper in ("error_message", "error_name", None):
+            text = source.replace("error_message", helper) if helper else base
+            if text != source:
+                self.server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.main.as_uri()}, "contentChanges": [{"text": text}]}})
+            fresh = Server(io.BytesIO(), stores=0)
+            self.open(fresh, self.main, text)
+            self.assertEqual(self.server.published, fresh.published)
+            for method in ("definition", "references"):
+                expected = self.query(fresh, method)
+                self.assertTrue(expected)
+                self.assertEqual(self.query(self.server, method), expected)
+            self.assertEqual(store.index.texts, {helper} if helper else set())
+
     def test_opening_missing_a_program_wide_error_helper_rechecks_entry(self):
         self.main.write_text(self.main.read_text() + 'error Error { Empty = "empty" }\n')
         self.worker.write_text(self.worker.read_text() + 'error Failure { Missing = "missing" }\n'
