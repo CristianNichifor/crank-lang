@@ -1193,6 +1193,20 @@ def paired_timings(workload, timings):
     return result
 
 
+@contextmanager
+def progress(stage):
+    """Report CI wall time outside samples, leaving measured commands and data alone."""
+    if os.environ.get('CRANK_BENCH_PROGRESS') != '1':
+        yield
+        return
+    print(f'Starting {stage}', file=sys.stderr, flush=True)
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        print(f'{stage} elapsed {time.monotonic() - start:.2f}s', file=sys.stderr, flush=True)
+
+
 def runtimes(dest, cases, tools, samples, *, orders=None):
     """Time one size and one kind of runner at a time.
 
@@ -1208,16 +1222,23 @@ def runtimes(dest, cases, tools, samples, *, orders=None):
         if case.name not in SIZES:
             continue
         for runners, rounds in ((native, NATIVE_ROUNDS[case.name]), (WASM, samples)):
-            for key in runners:
-                execute(dest, key, case, tools)
-            for order in round_orders(runners, rounds, f'{SEED}/{dest.name}/{case.name}/{runners[0]}'):
-                if orders is not None:
-                    group = 'wasm' if runners == WASM else 'native'
-                    orders.setdefault(case.name, {}).setdefault(group, []).append(order)
-                for key in order:
-                    _, metrics = execute(dest, key, case, tools)
-                    for name, value in metrics.items():
-                        records[case.name][key].setdefault(name, []).append(value)
+            group = 'wasm' if runners == WASM else 'native'
+            stage = f'{dest.name}/{case.name}/{group} warmup and {rounds} rounds'
+            with progress(stage):
+                for key in runners:
+                    execute(dest, key, case, tools)
+                for order in round_orders(runners, rounds, f'{SEED}/{dest.name}/{case.name}/{runners[0]}'):
+                    if orders is not None:
+                        orders.setdefault(case.name, {}).setdefault(group, []).append(order)
+                    for key in order:
+                        _, metrics = execute(dest, key, case, tools)
+                        for name, value in metrics.items():
+                            records[case.name][key].setdefault(name, []).append(value)
+            if os.environ.get('CRANK_BENCH_PROGRESS') == '1':
+                # Exclude warmups and file staging. Show which runner dominated a slow group.
+                totals = {key: sum(records[case.name][key]['process_ms']) for key in runners}
+                detail = ', '.join(f'{key}={ms / 1000:.2f}s' for key, ms in totals.items())
+                print(f'{dest.name}/{case.name}/{group} timed processes {detail}', file=sys.stderr, flush=True)
     return {size: {key: {metric: summarize(v) for metric, v in metrics.items()}
                    for key, metrics in runners.items()} for size, runners in records.items()}
 
@@ -1227,16 +1248,18 @@ def build_times(workload, dest, tools, env, samples):
     typed = frontend(source)
     # This tree is separate from the correctness-checked launch artifacts.
     dest.mkdir(parents=True, exist_ok=True)
-    results = {
-        'frontend_through_typed_ir': measure(lambda: frontend(source), samples),
-        'direct_binary_and_manifest_in_memory': measure(lambda: DirectWasmBackend(typed).generate(), samples),
-        'direct_artifacts_from_typed_ir': measure(lambda: build_direct(typed, dest / 'direct-wasm'), samples),
-    }
+    with progress(f'{workload}/compiler stages'):
+        results = {
+            'frontend_through_typed_ir': measure(lambda: frontend(source), samples),
+            'direct_binary_and_manifest_in_memory': measure(lambda: DirectWasmBackend(typed).generate(), samples),
+            'direct_artifacts_from_typed_ir': measure(lambda: build_direct(typed, dest / 'direct-wasm'), samples),
+        }
     for key, args in build_commands(workload, dest, tools).items():
         if key == 'unified-debug':
             continue
-        results[key + '_full_command'] = summarize(
-            [compile_program(workload, dest, key, args, env) for _ in range(samples)])
+        with progress(f'{workload}/{key} build samples'):
+            results[key + '_full_command'] = summarize(
+                [compile_program(workload, dest, key, args, env) for _ in range(samples)])
     return results
 
 
@@ -1324,7 +1347,8 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
     compile_bytecode(ROOT)
     env = build_env(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    inputs = {k: GENERATORS[k]() for k in workloads}
+    with progress(f'{phase} input generation'):
+        inputs = {k: GENERATORS[k]() for k in workloads}
     sources = [source_path(k) for k in workloads]
     for name in set(workloads).intersection(APPLICATIONS):
         app = source_path(name).parent
@@ -1355,30 +1379,32 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
             commands = build_commands(workload, base, tools)
             artifacts = {}
             for key, args in commands.items():
-                with validation_check(failures, f'{workload}/{key}/build'):
+                with validation_check(failures, f'{workload}/{key}/build'), progress(f'{workload}/{key} validation build'):
                     compile_program(workload, base, key, args, env)
                     artifacts.update(artifact_inventory(base, [key]))
             checks = {case.name: {} for case in cases}
             # Never launch a stale executable after its replacement failed to build.
-            for case in cases:
-                for key in artifacts:
-                    with validation_check(failures, f'{workload}/{key}/{case.name}'):
-                        checks[case.name][key] = execute(base, key, case, tools)[0]
-            interpreter_checks = {}
-            source = source_path(workload)
-            for case in cases:
-                if interpreted(workload, case):
-                    steps = {'log-summary': '2000000', 'config-check': '20000000', 'kv': '20000000'}.get(workload, '200000')
-                    args = [sys.executable, ROOT / 'crank', 'run', source, '--steps', steps]
-                    if case.args:
-                        args.append('--')
-                    with validation_check(failures, f'{workload}/interpreter/{case.name}'):
-                        result = run_case(args, case)
-                        check_outcome(case, result.returncode, result.stdout, 'interpreter', result.stderr)
-                        checked = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
-                        if case.final_files is not None:
-                            checked['final_files'] = check_files(case, result, 'interpreter')
-                        interpreter_checks[case.name] = checked
+            with progress(f'{workload} compiled checks'):
+                for case in cases:
+                    for key in artifacts:
+                        with validation_check(failures, f'{workload}/{key}/{case.name}'):
+                            checks[case.name][key] = execute(base, key, case, tools)[0]
+            with progress(f'{workload} interpreter checks'):
+                interpreter_checks = {}
+                source = source_path(workload)
+                for case in cases:
+                    if interpreted(workload, case):
+                        steps = {'log-summary': '2000000', 'config-check': '20000000', 'kv': '20000000'}.get(workload, '200000')
+                        args = [sys.executable, ROOT / 'crank', 'run', source, '--steps', steps]
+                        if case.args:
+                            args.append('--')
+                        with validation_check(failures, f'{workload}/interpreter/{case.name}'):
+                            result = run_case(args, case)
+                            check_outcome(case, result.returncode, result.stdout, 'interpreter', result.stderr)
+                            checked = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
+                            if case.final_files is not None:
+                                checked['final_files'] = check_files(case, result, 'interpreter')
+                            interpreter_checks[case.name] = checked
             report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,
                                              'artifacts': artifacts}
             if workload == 'log-summary':

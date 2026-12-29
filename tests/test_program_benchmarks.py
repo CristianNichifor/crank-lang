@@ -1,6 +1,7 @@
 """Small independent checks on the benchmark generator and result gate."""
 import ast
 import base64
+import io
 import json
 import operator
 import re
@@ -360,6 +361,32 @@ class ProgramBenchmarkTests(unittest.TestCase):
                 rounds = orders[size][group]
                 self.assertEqual(sample_order[len(rounds[0]):], [key for row in rounds for key in row])
         return runs, result
+
+    def test_progress_preserves_orders_and_reports_only_timed_process_totals(self):
+        bench = benchmark_programs
+        with mock.patch.dict(bench.os.environ, CRANK_BENCH_PROGRESS='0'), mock.patch('sys.stderr', io.StringIO()) as quiet:
+            baseline = self.timed_runs('kv')
+        self.assertEqual(quiet.getvalue(), '')
+        with mock.patch.dict(bench.os.environ, CRANK_BENCH_PROGRESS='1'), mock.patch('sys.stderr', io.StringIO()) as log:
+            actual = self.timed_runs('kv')
+        self.assertEqual(actual, baseline)
+        lines = log.getvalue().splitlines()
+        for size in bench.SIZES:
+            for group, keys in [('native', NATIVE), ('wasm', WASM)]:
+                label = f'kv/{size}/{group}'
+                rounds = ROUNDS[size] if group == 'native' else 5
+                self.assertIn(f'Starting {label} warmup and {rounds} rounds', lines)
+                totals = [sum(actual[1][size][key]['process_ms']['samples_ms']) for key in keys]
+                detail = ', '.join(f'{key}={ms / 1000:.2f}s' for key, ms in zip(keys, totals))
+                self.assertIn(f'{label} timed processes {detail}', lines)
+
+    def test_progress_reports_elapsed_time_and_propagates_failure(self):
+        bench = benchmark_programs
+        with mock.patch.dict(bench.os.environ, CRANK_BENCH_PROGRESS='1'), mock.patch('sys.stderr', io.StringIO()) as log:
+            with mock.patch.object(bench.time, 'monotonic', side_effect=[2, 5.25]):
+                with self.assertRaisesRegex(RuntimeError, 'failed'), bench.progress('kv/c validation build'):
+                    raise RuntimeError('failed')
+        self.assertIn('kv/c validation build elapsed 3.25s', log.getvalue())
 
     def test_timed_runs_never_mix_sizes_or_kinds(self):
         for optional in ((), ('zig',), ('blood',), ('goose',), ('zig', 'blood', 'goose')):
@@ -775,6 +802,7 @@ class CompetitorWorkflowTests(unittest.TestCase):
         for setting in ('BLOOD_TOOLCHAIN: local', 'BLOOD_TOOLCHAIN_AUTO: "0"', 'BLOOD_CALLS: "off"'):
             self.assertIn(setting, programs)
         self.assertIn('WORKLOADS: ${{ matrix.workloads }}', programs)
+        self.assertIn("CRANK_BENCH_PROGRESS: '1'", programs)
         self.assertIn('read -r -a workloads <<< "$WORKLOADS"', programs)
         commands = re.findall(r'(?m)^ +python tools/bench/benchmark_programs.py (.+)$', programs)
         selection = '--workloads "${workloads[@]}" --output "$out/programs"'

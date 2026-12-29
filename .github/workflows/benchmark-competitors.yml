@@ -125,6 +125,7 @@ jobs:
         timeout-minutes: 60
         env:
           WORKLOADS: ${{ matrix.workloads }}
+          CRANK_BENCH_PROGRESS: '1'
         run: |
           out="$RUNNER_TEMP/bench"
           mkdir -p "$out"
