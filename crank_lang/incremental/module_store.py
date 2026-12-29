@@ -31,6 +31,7 @@ from crank_lang.semantics.host_uses import Libraries, join_library_uses
 # Without one of these in the text of a module or of one below it, some passes over its unit have nothing to find.
 WORDS = (*_NATIVE_ONLY_SPELLINGS, *TEXT_INTRINSICS, PROGRAM_START)
 _COMMENT = re.compile(r"//[^\n]*")
+IMPORT_DEPTH_LIMIT = 128  # Same boundary as ModuleLoader.visit, with the entry at depth zero.
 SPARE_FILES = 64  # files that a store of a session may remember besides twice those of the program
 # own fn: which closures a call reaches follows from the whole program.
 _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
@@ -323,6 +324,17 @@ class ModuleStore:
         A chain of copies without end (E183) is not one: it starts in an ordinary function, and the unit
         of that function compiles every generic body of the chain."""
         modules = [self.modules[path] for path in (*self.modules[self.entry].reach, self.entry)]
+        # ModuleLoader.visit checks depth before skipping a visited module.
+        # Replay that order, including implicit imports, even when every
+        # interface was reused or the scheduler checked dependencies first.
+        if len(modules) > IMPORT_DEPTH_LIMIT:
+            seen, pending = set(), [(self.entry, 0)]
+            while pending:
+                path, depth = pending.pop()
+                if depth > IMPORT_DEPTH_LIMIT: raise WholeProgram("import nesting")
+                if path in seen: continue
+                seen.add(path)
+                pending.extend((child, depth + 1) for child in reversed(self.modules[path].direct))
         # A task holds the arenas that callers pass to the function around it (E172), so which function
         # passes which arena matters. Without an arena in the program there is nothing to hold.
         if any(module.asks_arenas for module in modules) and any(module.makes_arenas for module in modules): raise WholeProgram("arena of a task")

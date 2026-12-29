@@ -18,7 +18,7 @@ import re
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import module_owners
-from crank_lang.incremental.module_store import Checked, ModuleStore
+from crank_lang.incremental.module_store import IMPORT_DEPTH_LIMIT, Checked, ModuleStore
 from crank_lang.incremental.module_unit import WholeProgram
 
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_])(m|@template_|@constant_)(\d+)(?=_)")
@@ -130,19 +130,23 @@ class FaultStore(ModuleStore):
         visited, imports, found = {}, [], self.found
         stops = found.path if found is not None and found.stage in {"parse", "load"} else None
 
-        def visit(path):
+        def visit(path, depth=0):
+            # An import-depth fault precedes a later fault in this unit,
+            # even if the visit is to a module we already saw.
+            if depth > IMPORT_DEPTH_LIMIT: raise WholeProgram("import nesting")
+            if path in visited: return
             visited[path] = len(visited)
             if path == stops:
                 for below in found.asked:
-                    if below not in visited: visit(below)
+                    visit(below, depth + 1)
                 raise _Answered
             spellings, targets = self.targets[path]
             for name, token in spellings:
                 if name not in targets: continue
                 imports.append((path, name, targets[name], token))
-                if targets[name] not in visited: visit(targets[name])
+                visit(targets[name], depth + 1)
             for below in found.asked if found is not None and path == found.path else self.modules[path].direct:
-                if below not in visited: visit(below)
+                visit(below, depth + 1)
         try: visit(self.entry)
         except _Answered: pass
         finally: visit = None
