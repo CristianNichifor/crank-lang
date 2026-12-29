@@ -2495,9 +2495,13 @@ def run(server, inbox):
 def _idle(server, inbox):
     """Finish what the next request may need, until a message arrives that makes it useless."""
     inbox.current = None
-    if not inbox.messages: server.finish_analyses(lambda: bool(inbox.messages))
-    # A collection cannot be stopped, so it waits until the client seems to rest.
-    if server.uncollected >= _COLLECT_AFTER or server.uncollected and inbox.quiet(_REST):
+    # A client may be waiting for diagnostics before asking for a single
+    # definition. Give it the existing quiet interval to send that request
+    # before starting a full index. Incoming messages wake quiet immediately.
+    if not inbox.messages and inbox.quiet(_REST):
+        server.finish_analyses(lambda: bool(inbox.messages))
+    # A busy session still collects at the same bound between messages.
+    if server.uncollected >= _COLLECT_AFTER or server.uncollected and not inbox.messages:
         server.uncollected = 0
         gc.collect()
 
