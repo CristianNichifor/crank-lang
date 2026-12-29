@@ -206,13 +206,18 @@ pub fn taken(space: mut Allocator, client: mut Session, all: mut items.Items, ke
 }
 
 // The service stops: a request that has begun is still answered, and then the connection ends.
-pub fn stop(client: mut Session, now: time.Instant) {
+pub fn stop(space: mut Allocator, client: mut Session, kept: mut budget.Budget, now: time.Instant) -> mem.Error!void {
     client.stopping = true
     if !wants_to_send(client) { rest_after(mut client, now) }
     else if client.stage == Stage.Open and !request.begun(client.reader) {
         // Drain queued answers without starting another turn from unread bytes.
         client.stage = Stage.Last
         client.refused = true
+        // Other clients still completing a request can use this space now.
+        if client.unread.len > 0 {
+            try tidy(mut space, mut client)
+            account(mut client, mut kept)
+        }
     }
 }
 

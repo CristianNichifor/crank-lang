@@ -36,7 +36,9 @@ client between two requests too (measured, 10,000 places against 8).
 
 SIGTERM or SIGINT to the launcher stops the service. Nobody new gets in, clients between two requests are let go, and a request that
 has begun is still answered, with `Connection: close`. Queued replies drain, but the service does not start
-another turn of pipelined requests. After 5 seconds the rest is closed. The status is 0.
+another turn of pipelined requests. It releases the unread pipeline bytes immediately so that clients
+finishing a request can still use the shared budget while replies drain. After 5 seconds the rest is closed.
+The status is 0.
 
 With `-- --clients N` the program ends, with status 0, when N clients have come and gone; the tests use it. Later ones
 are closed without an answer. Native builds on Linux only.

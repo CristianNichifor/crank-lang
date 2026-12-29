@@ -115,6 +115,7 @@ fn say(door: mut server.Server, world: mut World, peer: server.Peer, now: time.I
 // Those who are in the middle of a request get their answer; the others are let go. This is the one
 // time that every client is looked at. Nothing is sent here: what was changed has to be kept first.
 fn stop(door: mut server.Server, world: mut World, now: time.Instant) -> Failure!void {
+    mut heap = system_allocator()
     world.stopping = true
     world.end = now + time.from_millis(limits.STOP)
     server.end_all_by(mut door, world.end)
@@ -122,7 +123,7 @@ fn stop(door: mut server.Server, world: mut World, now: time.Instant) -> Failure
     for slot in 0..world.peers.len {
         let peer = world.peers[slot]
         if server.place(peer) != slot { continue }
-        session.stop(mut world.clients[slot], now)
+        session.stop(mut heap, mut world.clients[slot], mut world.kept, now) catch { session.lose(mut world.clients[slot]) }
         try buffer.push(mut world.busy, peer)
     }
 }
