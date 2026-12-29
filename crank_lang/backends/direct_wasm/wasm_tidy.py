@@ -41,7 +41,7 @@ _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
-_I64_ADD, _I64_LT_U, _I64_GE_U = 0x7c, 0x54, 0x5a
+_I64_ADD, _I64_LT_U = 0x7c, 0x54
 # i32.load8_u and i32.load16_u to their zero-extending i64 forms.
 _WIDE_LOAD = {0x2d: 0x31, 0x2f: 0x33}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
@@ -263,18 +263,9 @@ def _fold(instructions):
                     depth = out[-1][1] - 1
                     out[-2:] = [[BR_IF, depth, bytes((BR_IF,)) + _encode_u32(depth)]]
                     continue
-            if op == LOCAL_GET and out:
-                write = -1
-                # A checked shift reads the count before using the loaded
-                # value. Its void guard consumes only its own operands and
-                # either traps or leaves every local and stack value intact.
-                if (out[-1][0] == END and len(out) >= 7 and out[-2][0] == UNREACHABLE
-                        and out[-3][2] == b'\x04\x40' and out[-4][0] in (_I32_GE_U, _I64_GE_U)
-                        and out[-5][0] in (_I32_CONST, _I64_CONST) and out[-6][0] == LOCAL_GET):
-                    write = -7
-                if out[write][0] == LOCAL_SET and out[write][1] == immediate:
-                    out[write] = [LOCAL_TEE, immediate, bytes((LOCAL_TEE,)) + out[write][2][1:]]
-                    continue
+            if op == LOCAL_GET and out and out[-1][0] == LOCAL_SET and out[-1][1] == immediate:
+                out[-1] = [LOCAL_TEE, immediate, bytes((LOCAL_TEE,)) + out[-1][2][1:]]
+                continue
             out.append(item)
             continue
         if op == LOCAL_SET or op == LOCAL_TEE:

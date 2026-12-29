@@ -62,21 +62,6 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(clean(local_get(0) + b"\x28\x02\x00" + local_set(2), locals_=("i32",)),
                          (local_get(0) + b"\x28\x02\x00" + DROP, ()))
 
-    def test_checked_shift_holds_a_load_across_the_count_guard(self):
-        for width, bits in (("i32", 32), ("i64", 64)):
-            load = local_get(0) + memory_op(width + ".load")
-            guard = local_get(1) + const(bits, width) + OP[width + ".ge_u"] + IF + TRAP + END
-            shift = local_get(1) + OP[width + ".shr_u"]
-            original = load + local_set(2) + guard + local_get(2) + shift
-            self.assertEqual(clean(original, results=1, locals_=(width,)), (load + guard + shift, ()))
-            # The scatter pass uses the original word again after extracting the bucket.
-            tail = local_get(2) + OP[width + ".xor"]
-            self.assertEqual(clean(original + tail, results=1, locals_=(width,)),
-                             (load + local_tee(2) + guard + shift + tail, (width,)))
-            # A guard that writes the local cannot be crossed.
-            changed = guard[:-2] + const(1, width) + local_set(2) + END
-            self.same(load + local_set(2) + changed + local_get(2) + shift, results=1, locals_=(width,))
-
     def test_untargeted_blocks_go_and_branches_are_renumbered(self):
         code = BLOCK + BLOCK + local_get(0) + br_if(1) + call(1) + END + call(2) + END
         self.assertEqual(clean(code)[0], BLOCK + local_get(0) + br_if(0) + call(1) + call(2) + END)
