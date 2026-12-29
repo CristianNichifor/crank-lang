@@ -93,6 +93,22 @@ class Origins:
         return tuple((f"Storage {self.info[root]['name']} declared here", self.info[root]["token"])
                      for root in sorted(roots) if root >= 0)
 
+    def loan_use_region(self):
+        """Find the innermost returning branch containing the conflict, on the error path only."""
+        body = self.function.children
+        pending = [(body, body)]
+        while pending:
+            block, region = pending.pop()
+            for statement in block:
+                if statement is self.statement: return region
+                for key in ("body", "else"):
+                    nested = statement.attrs.get(key)
+                    if nested:
+                        # A later use outside this branch cannot follow its return.
+                        returning = statement.kind == "if" and nested[-1].kind == "return"
+                        pending.append((nested, nested if returning else region))
+        return body
+
     def loan_notes(self, roots, holder):
         """Show source order, not a purported execution order through loops or defers."""
         info = self.info[holder]
@@ -100,12 +116,14 @@ class Origins:
         notes = self.storage_notes(roots - {holder})
         if "@" in name: return notes
         notes += ((f"Borrower {name} declared here", token),)
-        uses = (item.token for item in every_node(self.function.children)
+        region = self.loan_use_region()
+        uses = (item.token for item in every_node(region)
                 if item.kind == "name" and item.attrs.get("binding") == holder
                 and item.token.file == token.file and item.token.text == name)
         last = max(uses, key=lambda use: use.start, default=None)
         if last is not None and last.start > token.start:
-            notes += ((f"Last explicit use of {name} in source order", last),)
+            where = "in source order" if region is self.function.children else "in this branch (source order)"
+            notes += ((f"Last explicit use of {name} {where}", last),)
         return notes
 
     def view_record(self, ty):
