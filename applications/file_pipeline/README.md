@@ -146,7 +146,7 @@ A successful copy prints `copied 3` and exits with status 0. A failed
 transfer prints its first error on stderr and exits with status 2. A
 zero budget reports `deadline exceeded` and leaves the destination intact.
 
-Pass `--progress` before the millisecond budget to add one line on
+Pass `--progress` before the millisecond budget to show the phase and byte count on
 failure. For example, a disk that fills during the second block can
 produce this diagnostic.
 
@@ -170,6 +170,12 @@ retrying a short or interrupted write. Any prefix already accepted by
 the staging file stays out of the completed count if the retry expires.
 The command never retries a failed block. It closes the staging file and attempts to
 remove it on failure. If cleanup fails, the staging file may remain.
+For transfer or source-close failures, `--progress` also reports an error
+removing the staging file, for example `could not remove the .part file
+(permission denied)`. The original error still comes first. Before retrying,
+check that no copy is active and that `DESTINATION.part` belongs to the failed
+copy. Move it aside or remove it only after confirming both. A retry never
+overwrites an existing staging file.
 
 The budget covers the transfer. Opening the files, closing the source,
 syncing and closing the staging file and replacing the destination can

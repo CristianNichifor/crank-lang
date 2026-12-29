@@ -6,8 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.backends.c.native_build import host_target
+from crank_lang.interpreter import os_dirs
+from tests.program_runs import Interpreted
 from tests.stop_at_write import build_stopper
 
 
@@ -106,6 +109,37 @@ class TimedCopyTests(unittest.TestCase):
 
     def execute(self, command, **kwargs):
         return subprocess.run(command, cwd=self.folder, capture_output=True, timeout=120, **kwargs)
+
+    def test_cleanup_failure_keeps_the_first_error_and_explains_a_blocked_retry(self):
+        program = Interpreted(APP, 200_000)
+        self.source.write_bytes(b'new')
+        self.out.write_bytes(b'old')
+        for flags in ((), ('--progress',)):
+            with self.subTest(flags=flags):
+                with patch.object(os_dirs, 'change', return_value=os_dirs.DENIED) as cleanup:
+                    result = program.run((*flags, '0', 'src', 'out'), folder=self.folder)
+                cleanup.assert_called_once()
+                self.assertEqual(cleanup.call_args.args[1:], (b'out.part', 1))
+                error = b'deadline exceeded\n'
+                if flags:
+                    error += (b'before dispatch, 0 bytes in completed writes, destination unchanged\n'
+                              b'could not remove the .part file (permission denied)\n')
+                self.assertEqual(result, (2, b'', error))
+                self.assertEqual(self.part.read_bytes(), b'')
+                self.assertEqual(self.out.read_bytes(), b'old')
+                self.assertEqual(program.run(('60000', 'src', 'out'), folder=self.folder),
+                                 (2, b'', b'file already exists\n'))
+                self.part.unlink()
+        # A missing staging file leaves no obstacle to a retry.
+        def already_gone(root, path, kind):
+            self.part.unlink()
+            return os_dirs.NOT_FOUND
+
+        with patch.object(os_dirs, 'change', side_effect=already_gone):
+            self.assertEqual(program.run(('--progress', '0', 'src', 'out'), folder=self.folder),
+                             (2, b'', b'deadline exceeded\nbefore dispatch, 0 bytes in completed writes, destination unchanged\n'))
+        self.assertEqual(program.run(('60000', 'src', 'out'), folder=self.folder), (0, b'copied 3\n', b''))
+        self.assertEqual(self.out.read_bytes(), b'new')
 
     def test_deadline_and_replace_on_interpreter_and_native(self):
         self.check_deadline_and_replace(('interpreter', 'native'))

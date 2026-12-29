@@ -23,7 +23,7 @@ enum Phase { Open, Start, Read, Write, Check, Marker, CloseSource, Publish }
 
 enum Signal { Disabled, File(path.Path) }
 
-type Copy { completed: u64, phase: Phase, signal: Signal }
+type Copy { completed: u64, phase: Phase, signal: Signal, cleanup_error: str }
 
 // A copied cancellation token carries a live deadline but cannot see a
 // later request from another process. A separate file is a cooperative
@@ -136,7 +136,9 @@ fn run(system: ref Host, raw: []u8, job: mut Copy) -> Failure!void {
     }
     stage(system.files, time.monotonic(system), opts.span, move source, mut writer, mut job) catch |why| {
         fs.discard(move writer)
-        dir.delete_file(system.files, temporary) catch {}
+        dir.delete_file(system.files, temporary) catch |cleanup| {
+            if cleanup != fs.Error.NotFound { job.cleanup_error = error_message(cleanup) }
+        }
         fail why
     }
     job.phase = Phase.Publish
@@ -163,6 +165,11 @@ fn progress(stream: ref host.Stream, job: ref Copy) -> Output!void {
     try io.write_stream(stream, ", ")
     try io.write_stream(stream, digits[0..n])
     try io.write_stream(stream, " bytes in completed writes, destination unchanged\n")
+    if job.cleanup_error != "" {
+        try io.write_stream(stream, "could not remove the .part file (")
+        try io.write_stream(stream, view(job.cleanup_error))
+        try io.write_stream(stream, ")\n")
+    }
 }
 
 fn main(system: Host) -> Output!i32 {
@@ -175,7 +182,7 @@ fn main(system: Host) -> Output!i32 {
     let flag = view("--progress\x00")
     mut start: usize = 0
     if args.len >= flag.len and args[0..flag.len] == flag { start = flag.len }
-    mut job = Copy { completed: 0, phase: Phase.Open, signal: Signal.Disabled }
+    mut job = Copy { completed: 0, phase: Phase.Open, signal: Signal.Disabled, cleanup_error: "" }
     run(ref system, args[start..], mut job) catch |why| {
         try io.write_stream(system.stderr, view(error_message(why)))
         try io.write_stream(system.stderr, "\n")
