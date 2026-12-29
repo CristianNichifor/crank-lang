@@ -281,13 +281,16 @@ class Model:
     def closure(self, names, form, argument, captured):
         """The closure reads the place `captured`, or writes it in rcl."""
         def capture():
-            held = names.get(captured[0])
-            if held is None: raise Skip
-            if not isinstance(held, Reference) and held.moved: raise Skip
-            reference = self.reference(held.use(), (held, *held.through)) if isinstance(held, Reference) else self.reference(held)
-            if form == 'rcl': self.touch(reference.to, (reference, *reference.through))
-            return reference
-        def body(): return total(self.place({captured[0]: closure}, captured)[0])
+            closure = {}
+            for name, mode in captures(form, captured).items():
+                held = names.get(name)
+                if held is None: raise Skip
+                if not isinstance(held, Reference) and held.moved: raise Skip
+                reference = self.reference(held.use(), (held, *held.through)) if isinstance(held, Reference) else self.reference(held)
+                if mode == 'mut': self.touch(reference.to, (reference, *reference.through))
+                closure[name] = reference
+            return closure
+        def body(): return total(self.place(closure, captured)[0])
         if form == 'fcl': closure = capture()
         if form == 'rcl': lent = self.shown(names, argument)
         else:
@@ -295,9 +298,9 @@ class Model:
             self.touch(storage, through)
             lent = self.reference(storage, through)
         if form != 'fcl': closure = capture()
-        closure.use()
+        closure[captured[0]].use()
         if form == 'rcl':
-            written = self.write(*self.place({captured[0]: closure}, captured))
+            written = self.write(*self.place(closure, captured))
             return self.say(total(lent), written)
         if form == 'fcl': self.say(body())
         self.write_through(lent)
@@ -324,8 +327,19 @@ class Model:
         self.say(printed)
 
 
-CLOSURES = {'wcl': 'wcl(mut {0}, fn [ref {1}]() -> u64 {{ return r_O({2}) }})', 'fcl': 'fcl(fn [ref {1}]() -> u64 {{ return r_O({2}) }}, mut {0})',
-            'rcl': 'rcl({0}, fn [mut {1}]() -> u64 {{ return w_O(mut {2}) }})'}
+CLOSURES = {'wcl': 'wcl(mut {0}, fn [{1}]() -> u64 {{ return r_O({2}) }})', 'fcl': 'fcl(fn [{1}]() -> u64 {{ return r_O({2}) }}, mut {0})',
+            'rcl': 'rcl({0}, fn [{1}]() -> u64 {{ return w_O(mut {2}) }})'}
+
+
+def captures(form, place):
+    """Only the written base needs mut, even if it also supplies an index."""
+    def roots(path):
+        yield path[0]
+        for step in path[1:]:
+            if isinstance(step, tuple): yield from roots(step[1])
+    names = dict.fromkeys(roots(place), 'ref')
+    if form == 'rcl': names[place[0]] = 'mut'
+    return names
 
 
 def indexed(place): return any(isinstance(step, tuple) or step.isdigit() for step in place[1:])
@@ -410,7 +424,9 @@ class Writer:
         if form == 'each': return f'for {a[2]} in {placed(a[0])} {block(a[1])}'
         if form == 'arm': return f'match borrow {placed(a[0])} {{ En.A(_) {{ }} En.B({a[2]}) {block(a[1])} }}'
         if form == 'defer': return f'defer {self.line(a[0], indent)}'
-        if form in CLOSURES: return CLOSURES[form].format(text(a[0]) if form == 'rcl' else placed(a[0]), a[1][0], placed(a[1]))
+        if form in CLOSURES:
+            names = ', '.join(f'{mode} {name}' for name, mode in captures(form, a[1]).items())
+            return CLOSURES[form].format(text(a[0]) if form == 'rcl' else placed(a[0]), names, placed(a[1]))
         scope, first, beside = self.new('w'), self.new('j'), a[1]
         lines = f'try task_scope {scope} = task.scope(task.sequential(), task.Policy.join_all) {{ let {first} = try spawn {scope}, {self.spawned(a[0])}'
         if beside and beside[0] == 'task':
