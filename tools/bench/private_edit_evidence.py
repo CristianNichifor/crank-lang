@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
+from math import isfinite
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -80,9 +81,9 @@ def stress_evidence(report, schedule, worker, cycle_steps):
     return cycles, failures
 
 
-def kv_evidence(report, samples, rounds):
+def kv_evidence(report, samples, rounds, *, arm="candidate"):
     failures = [f"KV {failure}" for failure in report["failures"]]
-    workers = report["projects"].get("kv", {}).get("candidate", [])
+    workers = report["projects"].get("kv", {}).get(arm, [])
     if not report["emit_c"] or report["collection"] != "off" or len(workers) != rounds:
         return None, [*failures, "KV did not complete the isolated C-emission rounds"]
     edits = private.KV_EDITS
@@ -102,6 +103,10 @@ def kv_evidence(report, samples, rounds):
             timings = worker["requests"].get(label, {}).get("ms", [])
             if len(timings) != count:
                 failures.append(f"KV round {index} did not measure {count} {label} requests")
+                timings = []
+            elif any(type(value) not in (int, float) or not isfinite(value) or value <= 0 for value in timings):
+                failures.append(f"KV round {index} has invalid timings for {label}")
+                timings = []
             instructions = worker["requests"].get(label, {}).get("instructions", [])
             if not reason and (len(instructions) != count or any(value <= 0 for value in instructions)):
                 unavailable.append(f"Round {index} had incomplete counts for {label}")
@@ -111,10 +116,15 @@ def kv_evidence(report, samples, rounds):
         if worker["answers_compared"] != expected_answers:
             failures.append(f"KV round {index} did not check all {expected_answers} answers")
         by_edit = worker["memory"].get("by_edit", {})
-        if any(set(by_edit.get(label, {})) != {"new", "old"} for label in edits):
+        if set(by_edit) != set(edits) or any(set(by_edit[label]) != {"new", "old"} for label in edits):
             failures.append(f"KV round {index} did not record retained data for both directions of every edit")
         else:
-            retained.append(worker["memory"]["after_edit_bytes"])
+            values = [by_edit[label][direction] for label in edits for direction in ("new", "old")]
+            if (any(type(value) is not int or value <= 0 for value in values)
+                    or worker["memory"].get("after_edit_bytes") != max(values)):
+                failures.append(f"KV round {index} has inconsistent retained bytes")
+            else:
+                retained.append(max(values))
     store_ms = elapsed["store.crk"]
     return {
         "request_ms": {
@@ -131,6 +141,44 @@ def kv_evidence(report, samples, rounds):
         "store_median_ms": median(store_ms) if store_ms else None,
         "store_range_ms": [min(store_ms), max(store_ms)] if store_ms else None,
     }, failures
+
+
+def describe_paired_kv(report):
+    """Check the two counterbalanced CI rounds before interpreting their medians."""
+    arms = ("base", "candidate")
+    if (report["rounds"] != 2 or report["samples"] != KV_SAMPLES or report["profile_passes"]
+            or report.get("profile_bodies") or set(report["projects"].get("kv", {})) != set(arms)):
+        raise ValueError("Expected the two unprofiled, paired KV rounds")
+    workers = report["projects"]["kv"]
+    for arm in arms:
+        _, failures = kv_evidence(report, KV_SAMPLES, 2, arm=arm)
+        if failures:
+            raise ValueError(f"{arm}: " + ", ".join(failures))
+
+    lines = ["## Matched KV rounds", "",
+             "Cold and store times are medians through hosted C. Retained bytes are the largest "
+             "measurement after any edit or undo in a separate traced replay.", "",
+             "| Round | First tree | Tree | Cold ms | Store ms | Peak bytes | Peak file | Direction |",
+             "| ---: | --- | --- | ---: | ---: | ---: | --- | --- |"]
+    cold_ratios = []
+    for number, order in enumerate((arms, arms[::-1]), 1):
+        cold = {}
+        for position, arm in enumerate(order, 1):
+            worker = workers[arm][number - 1]
+            if (worker.get("round"), worker.get("position")) != (number, position):
+                raise ValueError(f"Unexpected launch order for {arm} round {number}")
+            cold[arm] = median(worker["requests"][private.COLD]["ms"])
+            store = median(worker["requests"]["store.crk"]["ms"])
+            peak, file, direction = max(
+                (worker["memory"]["by_edit"][label][key], label, direction)
+                for label in private.KV_EDITS for key, direction in (("new", "edit"), ("old", "undo")))
+            lines.append(f"| {number} | {order[0]} | {arm} | {cold[arm]:.2f} | {store:.2f} | "
+                         f"{peak:,} | {file} | {direction} |")
+        cold_ratios.append(cold["candidate"] / cold["base"])
+    lines += ["", f"Median paired cold change {100 * (median(cold_ratios) - 1):+.2f}%. "
+              f"Review targets are at most 1% cold overhead, at most {KV_TARGET_MS} ms per store edit "
+              "and less than 20,000,000 retained bytes. These measurements do not set pass or fail."]
+    return "\n".join(lines) + "\n"
 
 
 EMISSION_PHASES = ("IR join", "emitter setup", "C generation", "fragment publication")
@@ -276,9 +324,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output-dir", type=Path)
+    mode.add_argument("--paired-kv", type=Path, help="Validate the two matched CI rounds from paired.json")
     mode.add_argument("--profiles", type=Path, help="Validate and summarize a separate C profile JSON report")
     args = parser.parse_args()
     try:
+        if args.paired_kv:
+            print(describe_paired_kv(json.loads(args.paired_kv.read_text(encoding="utf-8"))), end="")
+            return 0
         if args.profiles:
             print(describe_profiles(json.loads(args.profiles.read_text(encoding="utf-8"))), end="")
             return 0

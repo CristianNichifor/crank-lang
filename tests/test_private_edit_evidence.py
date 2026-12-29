@@ -153,6 +153,52 @@ class EmissionEvidenceTests(unittest.TestCase):
             evidence.describe_profiles(report)
 
 
+class PairedKVEvidenceTests(unittest.TestCase):
+    def report(self):
+        launches = []
+
+        def worker(tree, project, samples, folder, options):
+            launches.append(tree)
+            cold = [100, 103, 206, 200][len(launches) - 1]
+            requests = {"cold": {"ms": [cold] * samples}, "no change": {"ms": [2] * samples}}
+            requests.update({label: {"ms": [204, 206] * samples} for label in evidence.private.KV_EDITS})
+            by_edit = {label: {"new": 16_000_000, "old": 17_000_000} for label in evidence.private.KV_EDITS}
+            by_edit["commands.crk"]["old"] = 20_000_001
+            return {"requests": requests, "answers_compared": 8 * samples + 7, "failures": [],
+                    "memory": {"by_edit": by_edit, "after_edit_bytes": 20_000_001}}
+
+        with patch.object(evidence.private, "_commit"), patch.object(evidence.private, "prepare"), \
+                patch.object(evidence.private, "_launch", side_effect=worker):
+            report = evidence.private.run({"base": "old", "candidate": "new"}, ["kv"], 3, 2,
+                                          collection="off", emit_c=True)
+        self.assertEqual(launches, ["old", "new", "new", "old"])
+        return report
+
+    def test_orders_and_measured_target_misses_are_visible(self):
+        display = evidence.describe_paired_kv(self.report())
+        self.assertIn("| 2 | candidate | candidate | 206.00 | 205.00 | 20,000,001 | commands.crk | undo |", display)
+        self.assertIn("cold change +3.00%", display)
+
+    def test_order_and_both_arms_have_to_be_complete(self):
+        report = self.report()
+        base = report["projects"]["kv"]["base"][1]
+        base["position"] = 1
+        with self.assertRaisesRegex(ValueError, "launch order"):
+            evidence.describe_paired_kv(report)
+        base["position"] = 2
+        base["memory"]["after_edit_bytes"] -= 1
+        with self.assertRaisesRegex(ValueError, "base: .*retained bytes"):
+            evidence.describe_paired_kv(report)
+        base["memory"]["after_edit_bytes"] += 1
+        candidate = report["projects"]["kv"]["candidate"][0]
+        candidate["requests"]["cold"]["ms"][0] = 0
+        with self.assertRaisesRegex(ValueError, "candidate: .*invalid timings"):
+            evidence.describe_paired_kv(report)
+        candidate["requests"]["cold"]["ms"].pop(0)
+        with self.assertRaisesRegex(ValueError, "did not measure"):
+            evidence.describe_paired_kv(report)
+
+
 class KVEvidenceTests(unittest.TestCase):
     def test_target_is_observed_and_both_directions_are_required(self):
         requests = {"cold": {"ms": [350]}, "no change": {"ms": [150]},

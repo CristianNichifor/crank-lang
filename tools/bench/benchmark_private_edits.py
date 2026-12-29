@@ -484,11 +484,13 @@ def run(trees, projects, samples, rounds, collection="on", keep_lowered=False, *
         for name in projects:
             found = report["projects"][name] = {arm: [] for arm in trees}
             for turn in range(rounds):
-                for arm in list(trees)[::-1 if turn % 2 else 1]:
+                for position, arm in enumerate(list(trees)[::-1 if turn % 2 else 1], 1):
                     result = _launch(trees[arm], prepared[name], samples, folder,
                                      {"collection": collection, "keep_lowered": keep_lowered and arm == "candidate",
                                       "emit_c": emit_c, "profile_passes": profile_passes,
                                       "profile_bodies": profile_bodies})
+                    result["round"] = turn + 1
+                    result["position"] = position
                     found[arm].append(result)
                     report["failures"] += [f"{name}, {arm}, round {turn + 1}: {failure}" for failure in result["failures"]]
     return report
