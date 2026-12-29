@@ -1688,6 +1688,20 @@ class Server:
         return None
 
     @staticmethod
+    def _nested_receiver(source, end):
+        """A field after a dot cannot be an import alias, even across a comment."""
+        from crank_lang.frontend.frontend import lex
+
+        while end > 0:
+            start = source.rfind("\n", 0, end) + 1
+            tokens, _ = lex(source[start:end])
+            for token in reversed(tokens):
+                if token.kind not in {"space", "nl", "comment", "eof"}:
+                    return token.text == "."
+            end = start - 1
+        return False
+
+    @staticmethod
     def _record_items(record, path, display):
         return {f.value: {"label": f.value, "kind": 5,
                           "detail": f"{f.value}: {display(str(f.attrs['type']))}"}
@@ -1750,13 +1764,21 @@ class Server:
         source = analysis.sources.get(path) or self.text_of(path)
         typed = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:offset])
         typed = typed.group() if typed else ""
-        qualifier = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\.$", source[:offset - len(typed)])
+        qualifier = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\Z", source[:offset - len(typed)])
         if qualifier is not None:
-            items = self._module_members(path, source, qualifier.group(1))
+            items = None
+            if not self._nested_receiver(source, qualifier.start(1)):
+                items = self._module_members(path, source, qualifier.group(1))
             if items is None:
-                items = self._indexed_fields(analysis, path, qualifier.end())
-            if items is None:
-                items = self._field_members(path, source, qualifier.start(1), qualifier.end())
+                # The cursor may sit just after the dot, before spaces
+                # separating it from an already resolved field name.
+                field = qualifier.end()
+                if analysis.loaded:
+                    while field < len(source) and source[field].isspace():
+                        field += 1
+                items = self._indexed_fields(analysis, path, field)
+                if items is None:
+                    items = self._field_members(path, source, qualifier.start(1), field)
             if items is None:
                 return None
             return {"isIncomplete": False,
