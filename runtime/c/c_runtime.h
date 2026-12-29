@@ -333,12 +333,10 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
 #if !defined(__wasm__) && !defined(UNI_FREESTANDING)
     if (from >= length) return length;
     const uni_u8 *hit = __builtin_memchr(data + from, byte, (__SIZE_TYPE__)(length - from));
-    if (!hit) return length;
-    uni_u64 at = (uni_u64)(hit - data);
-    /* A hit lies in [from, length). Keep the miss separate so callers
-       testing the sentinel can branch on the memchr result directly. */
+    uni_u64 at = hit ? (uni_u64)(hit - data) : length;
+    /* memchr looks at from up to length only; callers slice with the result. */
     UNI_ASSUME(at >= from);
-    UNI_ASSUME(at < length);
+    UNI_ASSUME(at <= length);
     return at;
 #else
     uni_u64 at = from;
