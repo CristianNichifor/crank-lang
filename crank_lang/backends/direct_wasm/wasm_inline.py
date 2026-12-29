@@ -38,7 +38,7 @@ expansion may enclose later expansions, so it gets fresh locals.
 """
 from crank_lang.backends.shared.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
 from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, decode, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
-                       BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE, _signed_leb)
+                       BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE, _signed_leb, _stack_effect)
 
 MAX_LEAF_BYTES = 256
 MAX_HOT_LOOP_BYTES = 192
@@ -133,6 +133,31 @@ def _slots(body, caller, pool):
             caller.locals.append(valtype)
         mapping.append(slots[position])
     return mapping
+
+
+def _stack_operator(body):
+    """An operator whose operands are already on the caller's stack.
+
+    A pair of computed arguments cannot be forwarded as local reads. If the
+    leaf uses each argument once, in order, just replace the call with the
+    operator. Even a trapping division then runs after both arguments. Match
+    the complete body, including the optional dead tail after a final return.
+    """
+    args, code = body.params, body.instructions
+    if args not in (2, 3) or not args < len(code) <= args + 3:
+        return None
+    operator = code[args]
+    op = operator[0]
+    if args == 3:
+        if op != 0x1b: return None  # select
+    elif _stack_effect(op) != (2, 1) or len(operator[2]) != 1:
+        return None  # binary numeric comparisons and arithmetic only
+    for index in range(args):
+        if code[index][0] != LOCAL_GET or code[index][1] != index:
+            return None
+    if len(code) > args + 1 and code[args + 1][0] != RETURN: return None
+    if len(code) > args + 2 and code[args + 2][0] != UNREACHABLE: return None
+    return operator
 
 
 def _forwarded(body, arguments):
@@ -306,7 +331,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             for callee in caller.calls:
                 if callee in sites:
                     sites[callee] += 1
-        chosen = {}
+        chosen, operators = {}, {}
         for index in alive:
             decoded = body(index)
             if decoded is None or index in decoded.calls:
@@ -324,6 +349,9 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 chosen[index] = (decoded, False)
             elif not decoded.calls and decoded.size <= limit:
                 chosen[index] = (decoded, True)
+            # Debuggers need the expansion's parameter locations and markers.
+            if not debug and index in chosen and (operator := _stack_operator(decoded)) is not None:
+                operators[index] = operator
         # A per-record handler may hand parsing to a private function that
         # itself contains a loop. It cannot move into the handler, but can
         # still benefit from expanding small scanning loops. Stop at one
@@ -364,6 +392,11 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     callee, leaf = chosen[immediate]
                     if not reentered and (leaf == "move" or (leaf == "hot" and LOOP not in kinds)):
                         parts.append(instructions[position])
+                        continue
+                    if immediate in operators:
+                        parts.append(operators[immediate])
+                        expanded.add(immediate)
+                        done = True
                         continue
                     site = call_sites.get(position)
                     pushed_at = position - 2 if site is not None else position
