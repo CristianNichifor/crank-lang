@@ -70,9 +70,26 @@ def packed(text): return zlib.compress(text.encode("utf-8"), 1) if PACK else tex
 def unpacked(text): return zlib.decompress(text).decode("utf-8") if type(text) is bytes else text
 
 
+def _record_entries(records, previous):
+    """Reuse a digest only for the same immutable lowered declaration.
+
+    Task marks and re-lowering produce new nodes, even for an unchanged
+    name. Weak references let intervening IR-only edits retire old records.
+    """
+    entries = {}
+    for name, record in records.items():
+        entry = previous.get(name)
+        if entry is None or entry[0]() is not record:
+            content = _content(_declaration_content(record))
+            if content is None: return None
+            entry = ref(record), content[0]
+        entries[name] = entry
+    return entries
+
+
 class _Contents(_FunctionContents):
     """_FunctionContents in which a function of a kept module is known by itself, and any other by its content."""
-    __slots__ = ("joined", "prior", "named")
+    __slots__ = ("joined", "prior", "named", "records", "_cleanup_records", "_cleanup_key")
 
     def __init__(self, previous, held, functions):
         super().__init__(previous)
@@ -82,6 +99,19 @@ class _Contents(_FunctionContents):
         self.joined = functions
         self.prior = held.digests
         self.named = None
+        self.records = held.records
+        self._cleanup_records = self._cleanup_key = None
+
+    def cleanup_key(self, records):
+        """Cleanup reachability also reads nested fields and the selected drop functions."""
+        if self._cleanup_records is not records:
+            entries = _record_entries(records, self.records)
+            if entries is None: return None
+            key = _content(tuple((name, entry[1]) for name, entry in entries.items()))
+            if key is None: return None
+            self.records = entries
+            self._cleanup_records, self._cleanup_key = records, key[0]
+        return self._cleanup_key
 
     def digest(self, function):
         known = self.digests.get(id(function))
@@ -255,7 +285,8 @@ class _Recorder(_FragmentRecorder):
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
         self.support = ()
-        self.previous_records, self.records = held.records, {}
+        self.previous_records = contents.records if isinstance(contents, _Contents) else held.records
+        self.records = {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
 
     def keep_support(self, runtime, definitions, signatures=(), entry=None):
@@ -293,18 +324,10 @@ class _Recorder(_FragmentRecorder):
             REASONS["a mode that keeps no text"] += 1
             return None
         if "facts" in FORGET: return ()
-        # program_join keeps a lowered declaration immutable. Task marks and
-        # re-lowering produce new nodes, even for an unchanged name. Weak
-        # references let intervening IR-only edits retire the old records.
-        declarations = []
-        for name, record in ir.records.items():
-            entry = self.previous_records.get(name)
-            if entry is None or entry[0]() is not record:
-                content = _content(_declaration_content(record))
-                if content is None: return None
-                entry = ref(record), content[0]
-            self.records[name] = entry
-            declarations.append((name, entry[1]))
+        entries = _record_entries(ir.records, self.previous_records)
+        if entries is None: return None
+        self.records = entries
+        declarations = [(name, entry[1]) for name, entry in entries.items()]
         # Compare declaration order and all program-wide facts on every edit.
         facts = _content((declarations, ir.closure_environments, sorted(ir.must_consume),
                           sorted(ir.must_close), ir.module_names, ir.made_names))
