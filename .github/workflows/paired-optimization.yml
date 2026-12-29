@@ -26,6 +26,7 @@ on:
       - examples/word-count.crk
       - applications/log_summary/entry.crk
       - applications/log_summary/main.crk
+      - tests/test_c_byte_sum.py
       - benchmarks/programs/split-once/main.crk
       - examples/packet-report.crk
 permissions: { contents: read }

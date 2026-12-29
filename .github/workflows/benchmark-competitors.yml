@@ -45,6 +45,7 @@ on:
       - benchmarks/programs/config-check/**
       - benchmarks/programs/kv/**
       - benchmarks/programs/hash-mix/**
+      - tests/test_c_byte_sum.py
       - benchmarks/programs/split-once/**
       - applications/kv/**/*.crk
       - applications/kv/oracle.py
