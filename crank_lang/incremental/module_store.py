@@ -258,7 +258,16 @@ class ModuleStore:
                 if path != self.entry or self.permissions is not None:
                     raise WholeProgram("C interface")
                 if self.entry_exports:
-                    if not _entry_interface(interface): raise WholeProgram("C interface")
+                    # A linked watch can also name C providers. Keep imports
+                    # separate so they cannot qualify an orphan layout as an
+                    # export. The checker sees both sets together, in order.
+                    exports = interface
+                    if self.scalar_imports:
+                        exports = [node for node in interface if "foreign" not in node.attrs]
+                        if not all(_scalar_interface(node, importing=True)
+                                   for node in interface if "foreign" in node.attrs):
+                            raise WholeProgram("C interface")
+                    if exports and not _entry_interface(exports): raise WholeProgram("C interface")
                 elif not (self.scalar_exports or self.scalar_imports) or not all(
                         _scalar_interface(node, importing=self.scalar_imports) for node in interface):
                     raise WholeProgram("C interface")
@@ -267,7 +276,8 @@ class ModuleStore:
             # The entry is always read first. A foreign function changes
             # pointer erasure in the entire program, including warm imports.
             if path == self.entry:
-                self._has_imports = bool(interface if interface is not None else known.lowered.foreign_functions)
+                self._has_imports = (bool(known.lowered.foreign_functions) if interface is None
+                                     else any("foreign" in node.attrs for node in interface))
             # Task reachability also needs the complete foreign call graph.
             if self._has_imports and (
                     path in self.tasks or any(name in {"base:ptr", "base:c"} for name, _ in spellings)
