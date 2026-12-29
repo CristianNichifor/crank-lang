@@ -7,6 +7,7 @@
 #define UNI_FILE_NOWAIT 1
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -14,7 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { UNI_NOWAIT_FALLBACK = -4, UNI_NOWAIT_EXPIRED = -2, UNI_NOWAIT_FAILED = -1 };
+enum { UNI_NOWAIT_CANCELLED = -5, UNI_NOWAIT_FALLBACK = -4, UNI_NOWAIT_EXPIRED = -2, UNI_NOWAIT_FAILED = -1 };
 
 /* Return at most one millisecond of the remaining budget, in nanoseconds.
    A non-positive value is a terminal result, never a sleep duration. */
@@ -29,11 +30,32 @@ static inline int uni_nowait_budget(const struct timespec *end) {
     return left < 1000000 ? (int)left : 1000000;
 }
 
+/* Observe a borrowed sticky wake without consuming it. Poll interruptions
+   return to the absolute deadline check before another attempt. */
+static inline int uni_nowait_wait(int wake, const struct timespec *pause) {
+    struct pollfd signal = {wake, POLLIN, 0};
+    int ready = ppoll(&signal, 1, pause, NULL);
+    if (ready > 0 && (signal.revents & POLLIN)) return UNI_NOWAIT_CANCELLED;
+    if (ready < 0 && errno == EINTR) return 1;
+    return ready == 0 ? 0 : UNI_NOWAIT_FAILED;
+}
+
+static inline int uni_nowait_check(const struct timespec *end, int wake) {
+    if (wake < 0) return uni_nowait_budget(end);
+    const struct timespec zero = {0, 0};
+    for (;;) {
+        int stopped = uni_nowait_wait(wake, &zero);
+        if (stopped < 0) return stopped;
+        int budget = uni_nowait_budget(end);
+        if (!stopped || budget <= 0) return budget;
+    }
+}
+
 /* An offset of -1 delegates the sequential read and cursor advance to
    the kernel in one operation. An explicit offset leaves the cursor alone. */
-static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
-                                  off_t offset, const struct timespec *end, int known_regular) {
-    int budget = uni_nowait_budget(end);
+static inline int uni_nowait_read_until(int file, uint8_t *into, uint32_t capacity,
+                                  off_t offset, const struct timespec *end, int known_regular, int wake) {
+    int budget = uni_nowait_check(end, wake);
     if (budget <= 0) return budget;
     /* Linux 5.9 and 5.10 can report a false EOF with RWF_NOWAIT. */
     struct utsname host;
@@ -43,7 +65,7 @@ static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
     if (!known_regular) {
         struct stat status;
         for (;;) {
-            budget = uni_nowait_budget(end);
+            budget = uni_nowait_check(end, wake);
             if (budget <= 0) return budget;
             if (fstat(file, &status) == 0) break;
             if (errno != EINTR) return UNI_NOWAIT_FALLBACK;
@@ -53,7 +75,7 @@ static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
     const struct iovec request = {into, capacity};
     int hinted = 0;
     for (;;) {
-        budget = uni_nowait_budget(end);
+        budget = uni_nowait_check(end, wake);
         if (budget <= 0) return budget;
         ssize_t got = preadv2(file, &request, 1, offset, RWF_NOWAIT);
         /* Partial transfers and EOF win a race with expiry. Never replay. */
@@ -70,7 +92,7 @@ static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
                 /* Query the cursor only to locate the hint. Never emulate
                    sequential input with a separate read and seek. */
                 do {
-                    budget = uni_nowait_budget(end);
+                    budget = uni_nowait_check(end, wake);
                     if (budget <= 0) return budget;
                     hint = lseek(file, 0, SEEK_CUR);
                 } while (hint == (off_t)-1 && errno == EINTR);
@@ -78,7 +100,7 @@ static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
             }
             int error;
             do {
-                budget = uni_nowait_budget(end);
+                budget = uni_nowait_check(end, wake);
                 if (budget <= 0) return budget;
                 error = posix_fadvise(file, hint, capacity > 65536 ? 65536 : capacity,
                                       POSIX_FADV_WILLNEED);
@@ -86,11 +108,19 @@ static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
             if (error) return UNI_NOWAIT_FALLBACK;
             hinted = 1;
         }
-        budget = uni_nowait_budget(end);
+        budget = uni_nowait_check(end, wake);
         if (budget <= 0) return budget;
         struct timespec pause = {0, budget};
-        if (nanosleep(&pause, NULL) && errno != EINTR) return UNI_NOWAIT_FAILED;
+        if (wake >= 0) {
+            int stopped = uni_nowait_wait(wake, &pause);
+            if (stopped < 0) return stopped;
+        } else if (nanosleep(&pause, NULL) && errno != EINTR) return UNI_NOWAIT_FAILED;
     }
+}
+
+static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
+                                  off_t offset, const struct timespec *end, int known_regular) {
+    return uni_nowait_read_until(file, into, capacity, offset, end, known_regular, -1);
 }
 #endif
 #endif

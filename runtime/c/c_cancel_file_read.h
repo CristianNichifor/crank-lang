@@ -157,8 +157,12 @@ static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, 
     } else if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
     if (capacity > 0x40000000u) capacity = 0x40000000u;
 #ifdef UNI_FILE_NOWAIT
-    if (capacity && deadline && !wake && S_ISREG(status.st_mode)) {
-        int got = uni_nowait_read(file, into, capacity, at ? offset : (off_t)-1, deadline, 1);
+    /* A finite deadline bounds retries even if read-ahead makes no progress.
+       Keep the ordinary path for an unlimited wake-only request. */
+    if (capacity && deadline && S_ISREG(status.st_mode)) {
+        int got = uni_nowait_read_until(file, into, capacity, at ? offset : (off_t)-1,
+                                        deadline, 1, wake ? wake->descriptor : -1);
+        if (got == UNI_NOWAIT_CANCELLED) return UNI_CANCEL_READ_CANCELLED;
         if (got == UNI_NOWAIT_EXPIRED) return UNI_CANCEL_READ_DEADLINE;
         if (got != UNI_NOWAIT_FALLBACK) return got;
     }
