@@ -125,3 +125,18 @@ the check. The summaries by pipeline depth identify the last client to
 finish each check in `latest_active_us` and `latest_tail_us`. After the
 drain the queued write must be readable too. A new process then verifies
 both values for every window.
+
+The separate `turnover` trial fills a server configured for 128 connections.
+Twelve clients keep reading at the usual pipeline depths. A thirteenth
+worker cycles through the other 116 places, closing one connection and
+verifying a GET on its replacement each time. It checks every rotating
+connection before and after each four-second window. Each persistent
+reader and the replacement worker must finish a batch in every second.
+The trial checks shutdown and reopens the store in a fresh process.
+
+Each window reports the replacement worker's `turnover.batch_us` separately
+from the persistent readers' `by_depth` latencies. A replacement sample
+includes closing through EOF, connecting and reading the first full reply.
+The ordinary CI run uses one window. The sustained run uses eight on the
+same server. These measurements describe loopback service at the configured
+limit. They do not establish the maximum number of HTTP clients.

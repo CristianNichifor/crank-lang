@@ -19,6 +19,7 @@ from tools.connected_stream import _listen
 
 TRIALS = 3
 CLIENTS = 12
+TURNOVER_SLOTS = 128
 PIPELINE = 32
 WINDOW_SECONDS = 4
 SUSTAINED_WINDOWS = 8
@@ -60,11 +61,12 @@ def active_value(number):
     return b'{"active":%d}' % number
 
 
-def traffic(index, peer, start, ready, number=None):
+def traffic(index, peer, start, ready, number=None, replace=None):
     """A slow connection can miss its own ticks without stopping another client."""
     depth = PIPELINE if index == 0 else 1
-    request = (GET % index) * depth
-    expected = oracle.answer(200, value(index)) * depth
+    key = index if replace is None else 0
+    request = (GET % key) * depth
+    expected = oracle.answer(200, value(key)) * depth
     counts = [0] * WINDOW_SECONDS
     if number is not None:
         # Replace one GET in each of the first two batches of every
@@ -96,6 +98,8 @@ def traffic(index, peer, start, ready, number=None):
             seen = visibility[second]
             if "tail" not in seen:
                 probe = "active" if "active" not in seen else "tail"
+        if replace is not None:
+            peer = replace()
         if probe:
             try:
                 exchange(peer, *checks[probe])
@@ -168,12 +172,16 @@ def extremes_by_depth(windows):
     return result
 
 
-def sustained(peers, trial):
+def sustained(peers, trial, replace=None):
     start = []
-    ready = threading.Barrier(len(peers), action=lambda: start.append(time.monotonic_ns()))
-    with ThreadPoolExecutor(max_workers=len(peers)) as pool:
-        futures = [pool.submit(traffic, i, peer, start, ready, trial.get("number"))
+    workers = len(peers) + int(replace is not None)
+    ready = threading.Barrier(workers, action=lambda: start.append(time.monotonic_ns()))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pressure = trial.get("number") if replace is None else None
+        futures = [pool.submit(traffic, i, peer, start, ready, pressure)
                    for i, peer in enumerate(peers)]
+        if replace is not None:
+            fresh = pool.submit(traffic, len(peers), None, start, ready, None, replace)
         rows, pooled = [], {}
         for future in futures:
             row, samples = future.result()
@@ -181,6 +189,10 @@ def sustained(peers, trial):
             # One sample per whole batch, even for pipelined requests. Keep
             # raw times only until the pooled distribution has been computed.
             pooled.setdefault(str(row["depth"]), []).extend(samples)
+        if replace is not None:
+            # A fresh connection pays for close, connect and a first GET.
+            # Do not pool that with reads on persistent connections.
+            trial["turnover"], _ = fresh.result()
     trial["clients"] = rows
     trial["verified_replies"] = sum(row["verified_replies"] for row in rows)
     trial["by_depth"] = extremes_by_depth([trial])
@@ -188,6 +200,8 @@ def sustained(peers, trial):
         trial["by_depth"][depth].update(verified_batches=len(samples),
                                         batch_us=percentiles(samples) if samples else None)
     # Check every connection independently. A large aggregate can hide a stalled client.
+    if replace is not None and not all(trial["turnover"]["batches_per_second"]):
+        raise AssertionError("no verified replacement in a one-second interval")
     for row in rows:
         if not all(row["batches_per_second"]):
             raise AssertionError(f"no progress in a one-second interval for peer {row['peer']}")
@@ -334,6 +348,56 @@ def run_windows(program, folder, scenario, checkpoint):
         stop(child, connections, scenario)
 
 
+def turnover(program, scenario, checkpoint):
+    """Replace one occupied slot at a time alongside the usual twelve readers."""
+    from tests.test_http_service import put
+
+    with tempfile.TemporaryDirectory() as folder, service(program, folder, scenario["connections"]) as (child, peers):
+        for i, peer in enumerate(peers[:CLIENTS]):
+            exchange(peer, put(str(i), value(i)), oracle.answer(201, CREATED))
+        address = peers[0].getpeername()
+        slot = CLIENTS
+
+        def replace():
+            nonlocal slot
+            old = peers[slot]
+            old.shutdown(socket.SHUT_WR)
+            eof(old)
+            old.close()
+            peer = peers[slot] = socket.create_connection(address, timeout=8)
+            peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            slot = slot + 1 if slot + 1 < len(peers) else CLIENTS
+            return peer
+
+        try:
+            for number in range(1, scenario["expected_windows"] + 1):
+                window = {"number": number, "status": "running"}
+                scenario["windows"].append(window)
+                checkpoint()
+                try:
+                    # A queued TCP connection alone does not establish occupancy.
+                    for peer in peers[CLIENTS:]:
+                        exchange(peer, GET % 0, oracle.answer(200, value(0)))
+                    sustained(peers[:CLIENTS], window, replace)
+                    for peer in peers[CLIENTS:]:
+                        exchange(peer, GET % 0, oracle.answer(200, value(0)))
+                except Exception:
+                    window["status"] = "failed"
+                    raise
+                window["status"] = "passed"
+                scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
+                checkpoint()
+                fresh = window["turnover"]
+                print(f"turnover window {number}: {fresh['verified_replies']} replacements, "
+                      f"p99 {fresh['batch_us']['p99']} us", flush=True)
+            stop(child, peers, scenario)
+        finally:
+            # The service context owns only the original sockets.
+            for peer in peers[CLIENTS:]:
+                peer.close()
+        reopen(program, folder, scenario)
+
+
 def exercise(program, trial):
     from tests.test_http_service import put
 
@@ -367,7 +431,7 @@ def reopen(program, folder, report, windows=0):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--sustained", action="store_true", help="repeat pressure windows on the same connections")
+    parser.add_argument("--sustained", action="store_true", help="repeat pressure and turnover windows")
     args = parser.parse_args(argv)
     if os.environ.get("GITHUB_ACTIONS") != "true":
         parser.error("service measurements run only in GitHub Actions")
@@ -377,6 +441,8 @@ def main(argv=None):
     report = {"schema": "crank.server-service.v2", "backpressure": scenario, "status": "running", "trials": [],
               "window_seconds": WINDOW_SECONDS, "tick_ns": TICK_NS, "expected_trials": TRIALS,
               "clients": CLIENTS, "pipeline": PIPELINE}
+    rotation = report["turnover"] = {"status": "pending", "connections": TURNOVER_SLOTS,
+                                     "expected_windows": scenario["expected_windows"], "windows": []}
     publish(args.output, report)
     try:
         from tests.test_http_service import compile_service
@@ -398,14 +464,16 @@ def main(argv=None):
                 trial["status"] = "passed"
                 publish(args.output, report)
                 print(f"trial {number}: {trial['verified_replies']} verified replies, stop {trial['stop_ms']} ms")
-            scenario["status"] = "running"
-            try:
-                with timeout(45 + 10 * scenario["expected_windows"]):
-                    backpressure(program, scenario, lambda: publish(args.output, report))
-            except Exception:
-                scenario["status"] = "failed"
-                raise
-            scenario["status"] = "passed"
+            for run, stage in ((backpressure, scenario), (turnover, rotation)):
+                stage["status"] = "running"
+                publish(args.output, report)
+                try:
+                    with timeout(45 + 10 * stage["expected_windows"]):
+                        run(program, stage, lambda: publish(args.output, report))
+                except Exception:
+                    stage["status"] = "failed"
+                    raise
+                stage["status"] = "passed"
     except Exception as exc:
         report.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
         print(report["reason"], file=sys.stderr)
