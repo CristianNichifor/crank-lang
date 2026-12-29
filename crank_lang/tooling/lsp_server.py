@@ -1201,8 +1201,8 @@ class Server:
                 "range": {"start": lines.position(start, self.encoding),
                           "end": lines.position(end, self.encoding)}}
 
-    def _occurrence(self, params):
-        path = path_from_uri(params["textDocument"]["uri"])
+    def _occurrence(self, params, path=None):
+        if path is None: path = path_from_uri(params["textDocument"]["uri"])
         analysis = self.analysis(path)
         offset = self.lines_of(analysis, path).offset(params["position"], self.encoding)
         return path, analysis, offset, analysis.index.at(path, offset)
@@ -1218,7 +1218,13 @@ class Server:
         return good, found, unchanged
 
     def definition(self, params):
-        path, analysis, offset, found = self._occurrence(params)
+        path = path_from_uri(params["textDocument"]["uri"])
+        pending = self.analyses.unfinished(path)
+        if isinstance(pending, Later):
+            target = pending.entry_definition(params["position"], self.encoding)
+            if target is not None:
+                return [self._location(Analysis(pending.sources, None, None, pending.grouped), *target)]
+        path, analysis, offset, found = self._occurrence(params, path)
         if not analysis.loaded:
             if (before := self._before_the_fault(path, offset)) is None or before[1][3] is None: return None
             good, (*_, (file, start, end)), unchanged = before

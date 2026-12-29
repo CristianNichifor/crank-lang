@@ -220,6 +220,25 @@ class Later:
         self.ownership = ownership and isinstance(found, Refused)  # whether the Analysis has to find a fault of ownership again
         self.audit = ownership  # after a save: whether the Analysis checks the permissions again as well
 
+    def entry_definition(self, position, encoding):
+        """Try one qualified call before constructing a cold project's index."""
+        if self.made is not None or self.audit: return None
+        store = self.store
+        if (type(store) is not BufferStore or self.turn != store.turn
+                or not store.modules_checked or any(self.grouped.values())):
+            return None
+        from crank_lang.tooling.lsp_index import IndexStore
+        from crank_lang.tooling.lsp_server import LineIndex
+        try:
+            if store.index is None: store.index = IndexStore()
+            if store.index.sound: return None
+            self.checks()
+            offset = LineIndex(self.sources[self.path]).offset(position, encoding)
+            return store.index.entry_definition(store, self.path, offset, self.stop)
+        except Exception:
+            store.clear_capture()
+            return None  # The ordinary index or whole analysis must answer.
+
     def analysis(self):
         """The ordinary analysis after a save, else one from the parts of the modules (lsp_index), if they are enough."""
         if self.made is None:

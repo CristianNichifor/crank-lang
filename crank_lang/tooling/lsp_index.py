@@ -22,7 +22,7 @@ from crank_lang.frontend.frontend import Fault, Node, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
 from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST
-from crank_lang.tooling.lsp_store import BufferStore, Later, NeedsWhole, error_text_uses
+from crank_lang.tooling.lsp_store import BufferStore, Later, NeedsWhole, Superseded, error_text_uses
 
 
 def _outside(node):
@@ -360,6 +360,43 @@ class IndexStore:
         # The store said something else, or the check ended before the bodies: then the ordinary one leaves out all bodies.
         if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
         return sink, sink.forms(program), checker.program is not program, tuple(unit.adopted)
+
+    def entry_definition(self, store, file, offset, stop):
+        """One external function call resolved by the entry's own body check.
+
+        No dependency can import the entry, so none can contribute another
+        body at this site. Leave declarations, import lists and ambiguous
+        sites to the normal join. Never infer a target from the spelling.
+        """
+        if self.faulty: return None
+        if stop is not None and stop(): raise Superseded
+        captured = store.captured.get(store.entry) if store.captured else None
+        if captured is None:
+            self.texts = self._texts(store)
+            captured = self._recheck(store, store.entry, [], stop)
+            sink = captured[0]
+            del sink.nodes, sink.early
+            sink.stop = None
+            # A following references request can consume this same part.
+            # Like reference captures, it lasts at most until the next refresh.
+            store.captured = {store.entry: captured}
+        sink, _, generic, _ = captured
+        if self.texts and not generic: return None
+        source = sink.sources[file]
+        sites = {(start, end, target) for start, end, _, target in sink.occurrences.get(file, ())
+                 if start <= offset <= end}
+        if len(sites) != 1: return None
+        start, end, target = sites.pop()
+        if (target is None or target[0] == file or not start or source[start - 1] != "."
+                or source[end:end + 1] != "("):
+            return None
+        for path in store.modules[store.entry].direct:
+            if str(path) != target[0]: continue
+            module = store.modules[path]
+            if module.source != store.texts[path]: return None
+            if any(fn.kind == "fn" and sink.site(fn.token, fn.value) == target for fn in module.forms.values()):
+                return target
+        return None
 
     def _check(self, store, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
