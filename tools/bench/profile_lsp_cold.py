@@ -1,9 +1,9 @@
 """Attribute the formatter's first edit, definition and references in a separate server.
 
 Replay the paired workload without warming navigation. The in-process profile
-excludes transport. A literal edit also gets a separate stdio replay to measure
-the overlap of idle work with the client's first definition request. Neither
-instrumented replay contributes latency samples.
+excludes transport. A literal edit also gets two separate stdio replays to measure
+the overlap of idle work with the first request, once per navigation order.
+The instrumented replays contribute no latency samples.
 Each open entry lists reused modules and exclusive check time per module.
 Cold means no previous module in this store. Other checks distinguish changed
 source, changed import targets and invalidation below an unchanged module.
@@ -162,7 +162,7 @@ def comparison(base, candidate):
 
 @contextmanager
 def trace_stdio(workload):
-    """Trace the real server loop from didChange through its first definition.
+    """Trace the real server loop from didChange through its first navigation request.
 
     The reader thread can be blocked during collection, so arrival in Inbox is
     too late to start the client's clock. Keep server timestamps until the
@@ -180,8 +180,8 @@ def trace_stdio(workload):
         method = message.get("method")
         if method == "textDocument/didChange":
             phase = "edit"
-        elif method == NAVIGATION[0]:
-            phase = "definition"
+        elif phase == "idle" and method in NAVIGATION:
+            phase = method.split("/")[-1]
         else:
             return handle(server, message)
         begin = perf_counter_ns()
@@ -211,14 +211,19 @@ def trace_stdio(workload):
           trace(lsp_server, "_idle"), trace(lsp_server.Server, "finish_analyses"),
           trace(lsp_server.gc, "collect"), trace(lsp_server.Server, "_analyse", 1),
           trace(BufferStore, "_check", 1), trace(IndexStore, "_recheck", 2),
+          trace(lsp_server.Server, "_workspace_analyses"), trace(lsp_server.Server, "_importer_references", 1),
           trace(IndexStore, "entry_definition"), trace(IndexStore, "index")):
         yield events
 
 
-def stdio_report(events, begin, end):
+def stdio_report(events, begin, end, *, references_first=False):
     """Inclusive timers overlap. Only the handle and idle windows are disjoint."""
-    stages = {"edit": {}, "idle": {}, "definition": {}}
+    first = "references" if references_first else "definition"
+    stages = {"edit": {}, "idle": {}, first: {}}
+    passes = {}
     for phase, name, path, start, stop in events:
+        if phase not in stages:
+            raise AssertionError(f"expected {first} first, observed {phase}")
         row = stages[phase].setdefault(name, {"calls": 0, "ms": 0, "during_request_ms": 0})
         row["calls"] += 1
         row["ms"] += (stop - start) / 1e6
@@ -226,16 +231,22 @@ def stdio_report(events, begin, end):
         if path is not None:
             counts = row.setdefault("by_module", {})
             counts[path] = counts.get(path, 0) + 1
-    if any(stages[phase].get("handle", {}).get("calls") != 1 for phase in ("edit", "definition")):
-        raise AssertionError("expected one edit and definition in the stdio trace")
+            if name in ("_check", "_recheck"):
+                passes[path] = passes.get(path, 0) + 1
+    if any(stages[phase].get("handle", {}).get("calls") != 1 for phase in ("edit", first)):
+        raise AssertionError(f"expected one edit and {first} in the stdio trace")
     accounted = sum(stage.get(key, {}).get("during_request_ms", 0)
                     for stage, key in ((stages["edit"], "handle"), (stages["idle"], "_idle"),
-                                       (stages["definition"], "handle")))
+                                       (stages[first], "handle")))
     total = (end - begin) / 1e6
-    return {"definition_ms": total, "outside_handlers_and_idle_ms": total - accounted, "inclusive": stages}
+    # Count actual passes per file across diagnostics, idle indexing and the
+    # query. Different importers can legitimately check the same file.
+    return {f"{first}_ms": total, "outside_handlers_and_idle_ms": total - accounted, "inclusive": stages,
+            "module_passes": sum(passes.values()), "repeat_passes": sum(passes.values()) - len(passes),
+            "repeated_modules": {path: count for path, count in passes.items() if count > 1}}
 
 
-def profile_stdio(workload, initialize, entry, imported, text, navigation, answers, timeout):
+def profile_stdio(workload, initialize, entry, imported, text, navigation, answers, timeout, *, references_first=False):
     """Separate semantic replay with stdio and the production idle loop."""
     import json
     import sys
@@ -250,7 +261,7 @@ def profile_stdio(workload, initialize, entry, imported, text, navigation, answe
                                       str(workload), str(output)], **options)
 
         def request(self, method, params):
-            if method != NAVIGATION[0]:
+            if method != NAVIGATION[1 if references_first else 0]:
                 return super().request(method, params)
             window.append(perf_counter_ns())
             answer = super().request(method, params)
@@ -260,8 +271,8 @@ def profile_stdio(workload, initialize, entry, imported, text, navigation, answe
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder) / "trace.json"
         edit_before_navigation(initialize, entry, imported, text, navigation, answers, timeout,
-                               client_factory=ProfileClient)
-        return stdio_report(json.loads(output.read_text()), *window)
+                               client_factory=ProfileClient, references_first=references_first)
+        return stdio_report(json.loads(output.read_text()), *window, references_first=references_first)
 
 
 if __name__ == "__main__":

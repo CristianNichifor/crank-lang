@@ -237,10 +237,10 @@ def fresh_answers(initialize, documents, navigation):
     return active_diagnostics(published), answers
 
 
-def require_parity(client, navigation, expected, label, *, requests_ms=None):
+def require_parity(client, navigation, expected, label, *, requests_ms=None, references_first=False):
     diagnostics, answers = expected
     navigation_seconds = 0.0
-    for method in NAVIGATION:
+    for method in (NAVIGATION[::-1] if references_first else NAVIGATION):
         start = time.perf_counter()
         response = client.request(method, navigation)
         elapsed = time.perf_counter() - start
@@ -310,7 +310,8 @@ def time_change(client, uri, version, text):
     return time.perf_counter() - start
 
 
-def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout, *, client_factory=None):
+def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout, *,
+                           client_factory=None, references_first=False):
     """Use a fresh server once, with no request to warm the importer after opening."""
     client = (client_factory or Client)(timeout=timeout)
     try:
@@ -319,7 +320,7 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
         edit = time_change(client, uri, 2, moved)
         requests_ms = {}
         queries = require_parity(client, navigation, expected, f"{uri} edit before navigation",
-                                 requests_ms=requests_ms)
+                                 requests_ms=requests_ms, references_first=references_first)
         exit_code = client.close()
     finally:
         client.stop()
@@ -434,6 +435,10 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
             from tools.bench.profile_lsp_cold import profile_stdio
             extra["cold_profile"]["stdio"] = profile_stdio(
                 workload, initialize, entry_document, imported, text, navigation, answers, timeout)
+            # One extra formatter replay. No definition can warm this references query.
+            extra["cold_profile"]["stdio_references_first"] = profile_stdio(
+                workload, initialize, entry_document, imported, text, navigation, answers, timeout,
+                references_first=True)
     return {"edited_file": edited_name, "parity": "passed", "before_navigation": cold, **extra,
             **opened, "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
