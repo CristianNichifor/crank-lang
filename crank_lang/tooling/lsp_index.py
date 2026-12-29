@@ -88,7 +88,11 @@ class Moves:
             if to is None or old.where[old.keys[number]] is None: raise NeedsWhole
             begin, at = old.starts[number], new.starts[to]
             end, stop = (rows.starts[n + 1] if n + 1 < len(rows.starts) else len(rows.text) for rows, n in ((old, number), (new, to)))
-            shows = all(old.show(number, form) == new.show(to, form) for form in self.forms)
+            # A module checked with generic data rules out PLAIN for the
+            # entire graph. If an edit made that form possible again, the
+            # previous capture cannot vouch for a hover in that form.
+            shows = len(old.nodes) >= len(new.nodes) and all(
+                old.show(number, form) == new.show(to, form) for form in self.forms if form < len(new.nodes))
         same = len(os.path.commonprefix((old.text[begin:end], new.text[at:stop])))
         return begin, at, same, shows
 
@@ -155,24 +159,37 @@ class _Sink(SymbolIndex):
 
     def declared(self, program):
         # One use of error_message or error_name anywhere gives every error enum such a function.
-        declared = {node.value for node in program.children}
+        self.nodes = self.own(program)
+        enums = [node for node in self.nodes if node.attrs.get("error_enum") and node.token.file]
+        if enums: declared = {node.value for node in program.children}
         self.missing_texts = set()
-        for enum in [node for node in program.children if node.attrs.get("error_enum") and self._file(node.token) == self.file]:
+        for enum in enums:
             for text in TEXT_INTRINSICS:
                 if text_function(text, enum.value) in declared:
                     continue
                 if text in self.texts:
-                    program.children.append(text_declaration(text, enum))
+                    helper = text_declaration(text, enum)
+                    program.children.append(helper)
+                    self.nodes.append(helper)
                 else:
                     # An ordinary check has already synthesized the helpers
                     # used locally. A later importer may need another one.
                     self.missing_texts.add(text)
-        self.nodes = self.own(program)
         self.early = [*map(_outside, self.nodes)]
 
-    def forms(self, program):
-        """Declarations.nodes after the check of program."""
-        return self.early, [early if node.kind == "fn" else _outside(node) for node, early in zip(self.nodes, self.early)], [*map(_outside, self.own(program))]
+    def forms(self, program, generic):
+        """Only keep the declaration forms the joined index can select."""
+        checked = [early if node.kind == "fn" else _outside(node) for node, early in zip(self.nodes, self.early)]
+        # A generic check anywhere selects GENERIC for the whole graph.
+        # A plain module may still have a generic importer, so keep both.
+        if generic: return self.early, checked
+        return self.early, checked, [*map(_outside, self.own(program))]
+
+    # Code actions require whole analysis. These callbacks contribute
+    # neither spans nor declarations to a module index.
+    def excess_mut(self, token, function, param): pass
+    def missing_arms(self, node, declaration, missing): pass
+    def missing_rest(self, node, first): pass
 
     def bodies(self): self.reached_bodies = True
 
@@ -196,9 +213,10 @@ class _ReferenceUnit(ModuleUnit):
         if not found and sink.reached_bodies:
             # Lowering can consume the AST. Keep only independent declaration
             # forms and resolved spans, never the checker or its function bodies.
-            forms = clone_ast(sink.forms(program))
+            generic = checker.program is not program
+            forms = clone_ast(sink.forms(program, generic))
             del sink.nodes, sink.early
-            self.store.captured[self.path] = sink, forms, checker.program is not program, tuple(self.adopted)
+            self.store.captured[self.path] = sink, forms, generic, tuple(self.adopted)
         return checker, found
 
 
@@ -252,8 +270,6 @@ class _OpeningUnit(_ReferenceUnit):
             sink._after_colon.clear()
             sink._resolved.clear()
             sink.shorthand.clear()
-            sink.removable_mut.clear()
-            sink.incomplete_matches.clear()
         return answer
 
 
@@ -434,7 +450,8 @@ class IndexStore:
         except (Fault, WholeProgram, RecursionError): raise NeedsWhole from None
         # The store said something else, or the check ended before the bodies: then the ordinary one leaves out all bodies.
         if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
-        return sink, sink.forms(program), checker.program is not program, tuple(unit.adopted)
+        generic = checker.program is not program
+        return sink, sink.forms(program, generic), generic, tuple(unit.adopted)
 
     def entry_definition(self, store, file, offset, stop, sources):
         """One external function call resolved by the entry's own body check.
