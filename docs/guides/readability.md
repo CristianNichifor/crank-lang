@@ -142,6 +142,11 @@ python3 tests/fixtures/readability/evaluate.py verify ../session-b --slot 2 \
   --rename trial_cedar --paired ../session-a/human.csv
 ```
 
+To hand off a single archive, append `--reader-zip ../reader-b.zip` to
+the verification command. Choose a new path outside the session. The ZIP
+contains only the verified starter files and quick reference under
+`reader/`. Keep the evaluator sheet and notes private.
+
 The evaluator regenerates the expected packet in a temporary directory.
 It compares the blank sheet, revision, order, held-out names, paired ID
 when supplied and every file in the reader folder. Extra files such as

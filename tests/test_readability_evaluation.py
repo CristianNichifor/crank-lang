@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from tests.fixtures.readability import evaluate
@@ -37,6 +38,26 @@ class HumanEvaluationTests(unittest.TestCase):
             self.assertEqual(row["first_check_ok"], "")
         with self.assertRaises(FileExistsError):
             self.packet()
+
+    def test_export_only_verified_starters_outside_session(self):
+        sheet = self.packet()
+        folder = sheet.parent
+        target = self.root / "trial.zip"
+        (folder / "notes").write_text("private")
+        with self.assertRaisesRegex(ValueError, "outside"):
+            evaluate.verify(folder, "a" * 40, 1, reader_zip=folder / "reader" / "trial.zip")
+        evaluate.verify(folder, "a" * 40, 1, reader_zip=target)
+        with zipfile.ZipFile(target) as archive:
+            files = {f.relative_to(folder).as_posix(): f.read_bytes()
+                     for f in (folder / "reader").rglob("*") if f.is_file()}
+            self.assertEqual({name: archive.read(name) for name in archive.namelist()}, files)
+        with self.assertRaises(FileExistsError):
+            evaluate.verify(folder, "a" * 40, 1, reader_zip=target)
+        (folder / "reader" / "notes").write_text("private")
+        another = self.root / "invalid.zip"
+        with self.assertRaises(ValueError):
+            evaluate.verify(folder, "a" * 40, 1, reader_zip=another)
+        self.assertFalse(another.exists())
 
     def test_verify_pristine_pair_against_planned_assignment(self):
         options = dict(suite="workflows", rename="trial_lime")
