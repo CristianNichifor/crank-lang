@@ -24,22 +24,28 @@ pub enum Command {
     Batch,
 }
 
-// All four bytes must be in '!' through '~'. For ASCII the additions
-// cannot carry between bytes. Adding 95 sets the high bit from '!' up,
-// and adding 1 sets it only for DEL.
-fn visible_ascii(word: u32) -> bool {
-    if word & 0x80808080 != 0 { return false }
-    return ((word + 0x5f5f5f5f) ^ (word + 0x01010101)) & 0x80808080 == 0x80808080
+// A high bit flags a byte outside '!' through '~'. For ASCII, adding
+// 95 sets that bit from '!' up and adding 1 sets it only for DEL. Only
+// non-ASCII bytes can carry between lanes, and those already force the
+// full UTF-8 check through their own high bit.
+fn flagged(word: u32) -> u32 {
+    return word | ~int.wrapping_add(word, 0x5f5f5f5f) | int.wrapping_add(word, 0x01010101)
 }
 
 fn ascii_key(key: []u8) -> bool {
+    let last = key.len - 4
+    // Two loads cover a short key, overlapping for lengths below eight.
+    if last <= 4 {
+        let first = load_little_endian(key, u32, 0)
+        let tail = load_little_endian(key, u32, last)
+        return (flagged(first) | flagged(tail)) & 0x80808080 == 0
+    }
     mut at: usize = 0
-    while at < key.len - 4 {
-        if !visible_ascii(load_little_endian(key, u32, at)) { return false }
+    while at < last {
+        if flagged(load_little_endian(key, u32, at)) & 0x80808080 != 0 { return false }
         at += 4
     }
-    // Overlap the last word when the key ends partway through a group.
-    return visible_ascii(load_little_endian(key, u32, key.len - 4))
+    return flagged(load_little_endian(key, u32, last)) & 0x80808080 == 0
 }
 
 fn check_key(key: []u8) -> Error!void {
