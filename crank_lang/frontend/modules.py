@@ -1292,9 +1292,8 @@ class ModuleLoader:
             size = t.size
             if t.name.endswith(".Vector"): size = None
             elif size is not None and type(size) is not int: size = ty(size, context, parameters, strict)
-            # Ty is immutable. Most scalar and slice annotations resolve
-            # to themselves, even inside a renamed function.
-            if not t.args and name == t.name and element is t.elem and size is t.size: return t
+            # Rebuild even an unchanged type. Separate worker parses
+            # do not share the parser's singleton types across modules.
             return Ty(name, element, size, args)
         vector_aliases = {name: target for name, target in alias_imports.items()
                           if target.name == "@simd.Vector"}

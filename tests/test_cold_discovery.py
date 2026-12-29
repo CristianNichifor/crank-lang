@@ -54,7 +54,7 @@ assert "base64" not in sys.modules
         self.assertEqual(caught.exception.diagnostic.code, "E208")
         self.assertIn("core:text imports core:bytes", str(caught.exception))
 
-    def test_unchanged_slice_reuses_immutable_type_but_private_types_are_qualified(self):
+    def test_module_resolution_normalizes_type_sharing_and_qualifies_private_types(self):
         path = Path("private.crk").resolve()
         source = "type Detail { value: i32 }\nfn sample(data: []u8, item: Detail) {}\n"
         loader = modules.ModuleLoader()
@@ -64,5 +64,12 @@ assert "base64" not in sys.modules
         original = data.attrs["type"]
         with patch.object(modules, "_parse_module", return_value=program):
             loader.visit(path)
-        self.assertIs(data.attrs["type"], original)
+        self.assertEqual(data.attrs["type"], original)
+        self.assertIsNot(data.attrs["type"], original)
+        self.assertIsNot(data.attrs["type"].elem, original.elem)
+        # Parser singletons in a serial load must not leak into joined
+        # declarations. Each transported tree has its own copy.
+        from crank_lang.frontend.frontend import VOID
+        self.assertEqual(program.children[1].attrs["return"], VOID)
+        self.assertIsNot(program.children[1].attrs["return"], VOID)
         self.assertEqual(item.attrs["type"].name, "m0__Detail")
