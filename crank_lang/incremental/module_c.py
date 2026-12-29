@@ -251,22 +251,32 @@ class _Recorder(_FragmentRecorder):
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
         self.support = ()
+        self.shared = {}  # dependency pairs interned by the bodies rewritten this request
 
     def keep_support(self, runtime, definitions):
         """Keep exact text keys only for the runtime and definitions, never unpacked bodies."""
         if self.environment is None: return
         self.support = (runtime, *definitions)
 
-    # Hits validate their own dependencies directly. Only a miss needs
-    # these indexes, and a changed environment discards previous first.
+    # Hits and dependency misses already have the exact key. Only a
+    # missing key needs this index, after any environment change.
     @cached_property
     def known(self):
         return {key[0]: key for key in self.previous}
 
-    @cached_property
-    def shared(self):
-        # One object for each (what was read, its answer): most functions read the same few.
-        return {pair: pair for fragment in self.previous.values() for pair in fragment.dependencies}
+    def _dependencies(self, key, dependencies):
+        # The new body has already recorded all its reads. Share storage
+        # with the same caller without walking unrelated fragments.
+        if not dependencies: return ()
+        if self.previous:
+            prior = self.previous.get(key)
+            if prior is None:
+                prior = self.previous.get(self.known.get(key[0]))
+            if prior is not None:
+                if prior.dependencies == dependencies: return prior.dependencies
+                for pair in prior.dependencies: self.shared.setdefault(pair, pair)
+        shared = self.shared
+        return tuple(shared.setdefault(pair, pair) for pair in dependencies)
 
     def _program_facts(self):
         backend, ir = self.backend, self.backend.ir
@@ -369,13 +379,13 @@ class _Recorder(_FragmentRecorder):
             # Emitted in every request: the text is not kept.
             reason = "read the whole of a table" if self._functions.whole else "read a function without a canonical form"
         elif pending is not None:
-            fragment, shared = self.staged[pending[0]], self.shared
+            fragment = self.staged[pending[0]]
             self.texts[pending[0]] = body.text
             dependencies = fragment.dependencies
             if FORGET:
-                dependencies = (pair for pair in dependencies if "dependencies" not in FORGET
-                                and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
-            kept = tuple(shared.setdefault(pair, pair) for pair in dependencies)
+                dependencies = tuple(pair for pair in dependencies if "dependencies" not in FORGET
+                                     and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
+            kept = self._dependencies(pending[0], dependencies)
             recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network, _MarkerFacts())
             self.staged[pending[0]] = type(fragment)(recorded, kept, () if "types" in FORGET else fragment.types,
                                                      () if "selections" in FORGET else fragment.selections)
