@@ -464,9 +464,22 @@ class Origins:
             if grant in self.iterations and not self.suspended(grant, node):
                 allowed.add(grant)
                 allowed |= self.ancestors(grant)
-        if any(roots & backing for identity, backing in self.iterations.items()
-               if identity not in allowed and not self.disjoint_iteration(identity, node)):
-            self.fail("E172", "Access overlaps an exclusive iteration", node)
+        # Scoped aliases and loop elements share the same access check.
+        # Start with the innermost reborrow: its parent is suspended.
+        for identity, backing in reversed(self.iterations.items()):
+            if identity in allowed or not roots & backing or self.disjoint_iteration(identity, node): continue
+            holder = self.info[identity]
+            notes = self.storage_notes(roots & backing)
+            name = holder["name"]
+            if holder["kind"] == "iteration":
+                element = name if "@" not in name else "the current element"
+                self.fail("E172", "Access overlaps an exclusive iteration", node,
+                          f"Use {element} for the current item, or access the collection outside the loop.",
+                          notes=notes + (("Mutable iteration starts here", holder["token"]),))
+            alias = name if "@" not in name else "the alias"
+            self.fail("E172", "Access overlaps a scoped mutable alias", node,
+                      f"Use {alias} for the borrowed value, or access the original storage after the block ends.",
+                      notes=notes + (("Mutable alias declared here", holder["token"]),))
 
     def readonly_view(self, node):
         # Whether the place goes through a view field without mut, or a view payload: the
