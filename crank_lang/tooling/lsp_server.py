@@ -1643,6 +1643,34 @@ class Server:
                          if node.kind == "fn" and node.value == name), None)
         return None
 
+    @staticmethod
+    def _record_items(record, path, display):
+        return {f.value: {"label": f.value, "kind": 5,
+                          "detail": f"{f.value}: {display(str(f.attrs['type']))}"}
+                for f in record.children if not f.attrs.get("private") or record.token.file == path}
+
+    def _indexed_fields(self, analysis, path, end):
+        """Use the field's declaration site, never the unqualified type name from hover."""
+        index = analysis.index
+        if not analysis.loaded or any(analysis.grouped.values()) or not isinstance(index, SymbolIndex):
+            return None
+        # The same expression in a generic body can resolve differently in each copy.
+        targets = {target for start, _, _, target in index.listed(path) if start == end and target is not None}
+        if len(targets) != 1:
+            return None
+        site = targets.pop()
+        checker = analysis._checker
+        records = checker.records.values() if checker is not None else analysis.declarations()
+        matches = [record for record in records if record.kind == "type" and record.token.file == site[0]
+                   and any(field.token.start == site[1] for field in record.children)]
+        # Multiple specializations share one source site. A declaration-only
+        # index can also contain a template instead of its concrete fields.
+        if len(matches) != 1 or matches[0].attrs.get("type_params"):
+            return None
+        if checker is None and any("@data_" in str(f.attrs["type"]) for f in matches[0].children):
+            return None
+        return self._record_items(matches[0], path, checker.data.readable if checker is not None else spell)
+
     def _field_members(self, path, source, start, end):
         """Resolve the exact receiver in a disposable overlay, including a bare trailing dot."""
         types = set()
@@ -1670,9 +1698,7 @@ class Server:
         record = checker.records.get(types.pop().name)
         if record is None or record.kind != "type":
             return None
-        return {f.value: {"label": f.value, "kind": 5,
-                          "detail": f"{f.value}: {checker.data.readable(str(f.attrs['type']))}"}
-                for f in record.children if not f.attrs.get("private") or record.token.file == path}
+        return self._record_items(record, path, checker.data.readable)
 
     def completion(self, params):
         """Offer in-scope bindings, qualified exports and accessible record fields."""
@@ -1683,6 +1709,8 @@ class Server:
         qualifier = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\.$", source[:offset - len(typed)])
         if qualifier is not None:
             items = self._module_members(path, source, qualifier.group(1))
+            if items is None:
+                items = self._indexed_fields(analysis, path, qualifier.end())
             if items is None:
                 items = self._field_members(path, source, qualifier.start(1), qualifier.end())
             if items is None:
