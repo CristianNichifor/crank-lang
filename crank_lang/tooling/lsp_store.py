@@ -226,6 +226,7 @@ class Stores:
 class Later:
     """The Analysis of a state that a store checked, made when something asks for it."""
 
+    opening_importer = None     # weak reference until the first index lookup
     stop = None                 # as in SymbolIndex
     checks = lambda self: None  # told that modules are checked again, which leaves garbage
 
@@ -277,7 +278,20 @@ class Later:
         if not self.loaded: return Analysis(self.sources, None, SymbolIndex(self.sources), self.grouped)
         if self.store.turn != self.turn: raise NeedsWhole
         self.checks()
-        if self.store.index is None: self.store.index = IndexStore()
+        if self.store.index is None:
+            index = self.store.index = IndexStore()
+            # A request on the original entry may just have built the
+            # dependency index. Borrow its read-only parts, keeping private
+            # relocation cursors and checking each transitive graph identity.
+            importer = self.opening_importer() if self.opening_importer is not None else None
+            if importer is not None and importer.index is not None:
+                from copy import copy
+                for path, module in self.store.modules.items():
+                    held = importer.index.sound.get(str(path))
+                    if held is None or held.module.graph_version is not module.graph_version: continue
+                    part = index.sound[str(path)] = copy(held)
+                    part.module = module
+                index.texts = importer.index.texts
         try:
             return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
         finally:
