@@ -18,6 +18,13 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/server-contract.yml
+      - tests/test_ci_posix_cancellation.py
+      - tests/test_cancel_file_read.py
+      - tests/support/cancel-file-pair.c
+      - benchmarks/paired-file-read/cancel.h
+      - runtime/c/c_cancel_file_read.h
+      - runtime/c/c_task_file_identity.h
+      - runtime/c/c_runtime.h
       - core/server.crk
       - runtime/c/c_server*.h
       - tools/connected_stream/_listen.py
@@ -70,7 +77,7 @@ jobs:
           else
             lscpu
           fi
-      - name: Require every shared case and the Darwin queue and descriptor probes
+      - name: Require server cases, private POSIX cancellation and Darwin queue and descriptor probes
         id: contract
         shell: python
         run: |
@@ -78,6 +85,7 @@ jobs:
           import unittest
           sys.path.insert(0, ".")
           from tests import test_server
+          from tests.test_cancel_file_read import CancelFileReadTests
 
           cases = [test_server.ServerContract]
           if sys.platform == "linux":
@@ -91,6 +99,9 @@ jobs:
               if not tests.countTestCases():
                   sys.exit(f"No tests found for {case.__name__}")
               suite.addTests(tests)
+          # The full class also contains a Linux-only FIFO reconnect case.
+          suite.addTest(CancelFileReadTests("test_pipe_read_cancellation_and_wake_lifetime"))
+          suite.addTest(CancelFileReadTests("test_guarded_cancel_pair"))
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           sys.exit(int(not result.wasSuccessful() or bool(result.skipped)))
       - name: Measure loopback capacity

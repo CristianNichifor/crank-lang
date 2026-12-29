@@ -1,5 +1,6 @@
 // expect: 3
 import "core:io_chunks"
+import "core:io_sink"
 import "core:option"
 
 error Fault { Cancelled, Truncated, OutputFailed }
@@ -37,7 +38,10 @@ fn count_bytes() -> usize {
     return seen
 }
 
-fn main() { print(count_bytes()) }
+fn main() {
+    check_bounds()
+    print(count_bytes())
+}
 
 test "one-byte reads deliver one EOF to the decoder" { assert_equal(count_bytes(), 3) }
 
@@ -83,3 +87,72 @@ test "a stopping or failed consumer prevents another read" {
         }
     }
 }
+
+// Generate three-byte records without storing the input. The sink checks
+// every retry against its own cursor and never retains the output.
+type Drain { written: usize, stop: usize }
+
+impl io_sink.Sink for Drain {
+    fn write(self: mut Self, data: []u8) -> io_sink.Error!usize {
+        if self.written == self.stop { fail io_sink.Error.SinkFull }
+        assert_equal(data[0], (self.written % 251) as u8)
+        self.written += 1
+        return 1
+    }
+}
+
+fn transfer(length: usize, cancel: bool, stop: usize, expected: usize) -> option.Option(Fault) {
+    mut scratch = [4]u8 { repeat 0 }
+    mut supplied: usize = 0
+    mut sink = Drain { written: 0, stop }
+    mut ended = false
+    let result = io_chunks.read(Fault, mut scratch, fn [mut supplied, copy length, copy cancel](loan) {
+            if supplied == length {
+                if cancel { return io_chunks.ReadStep.Failed(Fault.Cancelled) }
+                return io_chunks.ReadStep.Bytes(0)
+            }
+            mut block = move loan
+            assert_equal(block.bytes.len, 4)
+            mut n: usize = 0
+            while n < block.bytes.len and supplied < length {
+                block.bytes[n] = (supplied % 251) as u8
+                n += 1
+                supplied += 1
+            }
+            return io_chunks.ReadStep.Bytes(n)
+        }, fn [mut sink, mut ended](data) {
+            assert(!ended)
+            if data.len == 0 {
+                ended = true
+                if sink.written % 3 != 0 { return io_chunks.ConsumeStep.Failed(Fault.Truncated) }
+            }
+            io_sink.write_all(mut sink, data) catch return io_chunks.ConsumeStep.Failed(Fault.OutputFailed)
+            return io_chunks.ConsumeStep.More
+    })
+    assert_equal(sink.written, expected)
+    assert_equal(ended, !cancel and stop >= length)
+    return result
+}
+
+fn check_bounds() {
+    for size in [2]usize { 30, 300 } {
+        match transfer(size, false, size, size) {
+            option.Option.None {}
+            option.Option.Some(_) { assert(false) }
+        }
+        match transfer(size - 1, false, size, size - 1) {
+            option.Option.None { assert(false) }
+            option.Option.Some(why) { assert_equal(why, Fault.Truncated) }
+        }
+        match transfer(size - 1, true, size, size - 1) {
+            option.Option.None { assert(false) }
+            option.Option.Some(why) { assert_equal(why, Fault.Cancelled) }
+        }
+        match transfer(size, false, size - 3, size - 3) {
+            option.Option.None { assert(false) }
+            option.Option.Some(why) { assert_equal(why, Fault.OutputFailed) }
+        }
+    }
+}
+
+test "ten times as many records use the same scratch and preserve short writes" { check_bounds() }

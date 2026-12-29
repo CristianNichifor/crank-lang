@@ -33,6 +33,18 @@ dotted keys need a manual edit first. A dependency must contain Crank
 sources. It cannot contain the project, overlap another named dependency,
 replace a built-in root or reuse a name for another directory.
 
+## Restore a checkout with several missing caches
+
+Use the original [Git](git-dependencies.md) or [registry](local-registry.md)
+add command for each missing cache, in either order. The repository or
+registry must provide the pinned sources. Preview each command with
+`--dry-run` and look for the `restore` action. Restoring one cache preserves
+the exact manifest and lock bytes, even while other pinned caches are absent.
+
+Keep local path dependencies available throughout. Missing local directories,
+changed pins and modified sibling sources still stop the restore. Once all
+caches are present, run `crank lock --check` before updating any dependency.
+
 ## Preview a local addition or update
 
 Use `--dry-run` before editing the project. The first example checks a new

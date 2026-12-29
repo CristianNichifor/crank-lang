@@ -321,12 +321,16 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
             "parity": "passed", "server_exit": exit_code}
 
 
+def semantic_source(name, text):
+    old, new = SEMANTIC_EDITS[name]
+    if text.count(old) != 1:
+        raise ValueError(f"{name}: expected one semantic edit anchor {old}")
+    return text.replace(old, new)
+
+
 def semantic_edit(name, initialize, entry, imported, navigation, original_answers, timeout):
     document = imported["textDocument"]
-    old, new = SEMANTIC_EDITS[name]
-    if document["text"].count(old) != 1:
-        raise ValueError(f"{name}: expected one semantic edit anchor {old}")
-    changed = document["text"].replace(old, new)
+    changed = semantic_source(name, document["text"])
     # Check the edited text independently of both the measured server and
     # the original answers. The literal must leave navigation unchanged.
     expected = fresh_answers(initialize, (entry, open_document(document["uri"], changed)), navigation)
@@ -407,8 +411,13 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
             workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout)
     if profile_cold:
         from tools.bench.profile_lsp_cold import profile
-        extra["cold_profile"] = profile(workload, initialize, entry_document, imported, moved,
-                                        navigation, expected["valid"])
+        # Spend the one instrumented replay on the literal when requested.
+        # semantic_edit already checked its fresh answers against the original.
+        text = semantic_source(workload.name, original) if semantic else moved
+        answers = expected["repair" if semantic else "valid"]
+        extra["cold_profile"] = profile(workload, initialize, entry_document, imported, text,
+                                        navigation, answers)
+        extra["cold_profile"]["edit_kind"] = "literal" if semantic else "comment"
     return {"edited_file": edited_name, "parity": "passed", "before_navigation": cold, **extra,
             **opened, "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
@@ -496,7 +505,7 @@ def main():
     parser.add_argument("--semantic-edit", action="store_true",
                         help="also measure one literal edit before navigation per project with --projects")
     parser.add_argument("--profile-formatter", action="store_true",
-                        help="attribute cold formatter work in a separate in-process replay with --projects")
+                        help="profile one cold formatter edit (literal with --semantic-edit, otherwise comment)")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per response for --projects")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()

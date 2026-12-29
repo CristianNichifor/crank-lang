@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.frontend.lockfile import bytes_digest
-from crank_lang.tooling import add_collection, git_collection
+from crank_lang.frontend.lockfile import bytes_digest, lock_command
+from crank_lang.tooling import add_collection, git_collection, registry
 
 REMOTE = "https://example.invalid/rates"
 LOCAL = "../local repository"
@@ -126,6 +126,72 @@ class GitPreviewTests(unittest.TestCase):
         self.snapshot.side_effect = self.materialize
         self.config.write_bytes(self.config.read_bytes().replace(b".crank-git/rates", b"moved"))
         self.preview(error="already names")
+
+    def lose_two_caches(self):
+        self.install()
+        library = self.app.parent / "library"
+        library.mkdir()
+        (library / "crank.toml").write_text('[package]\nname = "prices"\n')
+        (library / "prices.crk").write_bytes(SOURCE)
+        store = self.app.parent / "releases"
+        with redirect_stdout(io.StringIO()):
+            with chdir(library):
+                registry.publish(store, "1.0.0", "MIT")
+            registry.add_registry("prices", store, "1.0.0")
+        for cache in (".crank-git", ".crank-registry"):
+            (self.app / cache).rename(self.app.parent / cache)
+        return store
+
+    def test_restore_git_then_registry_preserves_exact_project_bytes(self):
+        store = self.lose_two_caches()
+        config = self.config.read_bytes()
+        lock = self.lock.read_bytes() + b"# local note\n"
+        self.lock.write_bytes(lock)
+        plan = self.preview()
+        self.assertEqual((plan["cache"], plan["lock"]["changed"]), ("restore", False))
+        self.install()
+        self.assertEqual(self.cached.read_bytes(), SOURCE)
+        self.assertFalse((self.app / ".crank-registry").exists())
+        self.assertEqual(self.lock.read_bytes(), lock)
+        self.assertEqual(self.preview()["cache"], "reuse")
+        messages = []
+        self.assertEqual(lock_command(self.app, check=True, out=messages.append), 2)
+        self.assertIn("prices root is not a directory", messages[0])
+        with redirect_stdout(io.StringIO()):
+            registry.add_registry("prices", store, "1.0.0")
+        self.assertEqual((self.app / ".crank-registry/prices/prices.crk").read_bytes(), SOURCE)
+        self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), (config, lock))
+
+    def test_restore_registry_first_but_refuse_a_different_commit_or_changed_sibling(self):
+        store = self.lose_two_caches()
+        before = self.state()
+        self.preview(rev=NEXT, update=True, error="prices root is not a directory")
+        with self.assertRaisesRegex(ValueError, "prices root is not a directory"):
+            self.install(rev=NEXT, update=True)
+        self.assertEqual(self.state(), before)
+        plan = registry.add_registry("prices", store, "1.0.0", preview=True)
+        self.assertEqual((plan["cache"], plan["lock"]["changed"]), ("restore", False))
+        with redirect_stdout(io.StringIO()):
+            registry.add_registry("prices", store, "1.0.0")
+        self.assertFalse((self.app / ".crank-git").exists())
+        (self.app / ".crank-registry/prices/prices.crk").write_bytes(SOURCE + b"\n")
+        self.preview(error="unrelated pin prices")
+
+    def test_restore_still_requires_local_roots_and_exact_cache_locations(self):
+        self.lose_two_caches()
+        config = self.config.read_bytes()
+        self.config.write_bytes(config.replace(b".crank-registry/prices", b"elsewhere"))
+        self.preview(error="prices root is not a directory")
+        self.config.write_bytes(config + b'local = "../missing"\n')
+        self.preview(error="local root is not a directory")
+        self.config.write_bytes(config)
+        lock = self.lock.read_bytes()
+        self.lock.write_bytes(lock.replace(b"registry+1.0.0#MIT", b"registry+unknown"))
+        self.preview(error="prices root is not a directory")
+        self.lock.write_bytes(lock)
+        (self.app / ".crank-registry").mkdir()
+        (self.app / ".crank-registry/prices").write_bytes(b"keep")
+        self.preview(error="prices root is not a directory")
 
     def test_https_is_cache_only_even_when_updating(self):
         self.preview(REMOTE, error="offline")

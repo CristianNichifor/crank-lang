@@ -213,6 +213,44 @@ class MoveDiagnostics(unittest.TestCase):
         self.assertEqual(issue["message"], "Moving 'data' requires 'move data'")
         self.assertEqual(check(self.written(forward("", "move data")))[0], 0)
 
+    def test_one_path_transfer_pairs_the_declaration_with_its_move(self):
+        for stem, code, declaration, moved, message in (
+                ("drop-conditional-move", "E332", 6, 7, "'h' moved here"),
+                ("must-consume-one-path-move", "E331", 17, 18, "'f' moved here"),
+                ("defer-owner-one-path", "E332", 14, 15, "'a' moved by a deferred call here"),
+                ("host-file-deferred-in-branch", "E331", 4, 5, "'file' moved by a deferred call here"),
+                ("catch-fall-through-drop-move", "E332", 11, 12, "'h' moved here")):
+            with self.subTest(stem=stem):
+                path = self.fixture(stem)
+                status, data = check(path)
+                self.assertNotEqual(status, 0)
+                issue, = data["issues"]
+                self.assertEqual((issue["code"], issue["line"]), (code, declaration))
+                note, = issue["notes"]
+                self.assertEqual((note["line"], note["message"]), (moved, message))
+                self.assertEqual(path.read_text()[note["start"]:note["end"]], "move")
+                self.assertIn("note: " + message, data["diagnostics"][0])
+                if code == "E331":
+                    self.assertIn("other path", issue["hint"])
+
+    def test_branch_note_ignores_a_later_move_on_a_returning_path(self):
+        source = self.fixture("drop-conditional-move").read_text().replace(
+            "    print(0)", "    else { if h.fd == 0 { take(move h) return } }\n    print(0)")
+        _, data = check(self.written(source))
+        issue, = data["issues"]
+        self.assertEqual(issue["code"], "E332")
+        note, = issue["notes"]
+        self.assertEqual((note["line"], note["message"]), (7, "'h' moved here"))
+
+    def test_branch_replacement_does_not_blame_a_move_before_the_fork(self):
+        source = self.fixture("local-replace-cleanup-half").read_text().replace(
+            "if first { swallow(move token) }", "swallow(move token)\n    if first { token = Token { id: 3 } }")
+        _, data = check(self.written(source))
+        issue, = data["issues"]
+        self.assertEqual(issue["code"], "E332")
+        self.assertIn("holds a value on only one path", issue["message"])
+        self.assertNotIn("notes", issue)
+
     def test_imported_module(self):
         main = self.written(MAIN)
         store = main.with_name("store.crk")

@@ -41,6 +41,12 @@ EXPORT_PROBES = (
     'tests.test_c_export_errors.WasmErrorTests.test_void_results_need_no_memory_helpers',
     'tests.test_c_export_errors.WasmErrorTests.test_node_sees_what_c_sees',
 )
+NATIVE_FILE_PROBES = (
+    'tests.test_task_file_windows_cancel.WindowsTaskFileTests.test_interrupt_generated_read',
+    'tests.test_task_file_windows_cancel.WindowsTaskFileTests.test_public_deadline_waits_without_a_wake',
+    'tests.test_cancel_windows_pipe.WindowsPipeTests.test_borrowed_pipe_cancellation',
+    'tests.test_cancel_windows_pipe.WindowsPipeTests.test_pending_overlapped_read',
+)
 ADDON_PROBES = (
     'test_host_watch.WatchTests.test_directory_and_file_changes',
     'test_file_lock.FileLockTests.test_lock_lifetime',
@@ -138,10 +144,10 @@ def check_workers(xml, shard=None):
     for case in ET.fromstring(xml).iter('testcase'):
         name = f"{case.get('classname')}.{case.get('name')}"
         cases.setdefault(name, []).append(case)
-    for probe in worker_probes(shard, WORKER_PROBES + EXPORT_PROBES):
+    for probe in worker_probes(shard, WORKER_PROBES + EXPORT_PROBES + NATIVE_FILE_PROBES):
         found = cases.get(probe, [])
         if len(found) != 1 or len(found[0]):
-            raise ValueError(f'Windows worker probe missing, duplicate or unsuccessful: {probe}')
+            raise ValueError(f'Windows probe missing, duplicate or unsuccessful: {probe}')
 
 
 def worker_report(xml, shard=None):
@@ -151,6 +157,8 @@ def worker_report(xml, shard=None):
     check_workers(xml, shard)
     for probe in worker_probes(shard, WORKER_PROBES + EXPORT_PROBES):
         print(f'PASS Windows probe (Clang Wasm and Direct Wasm) {probe}', flush=True)
+    for probe in worker_probes(shard, NATIVE_FILE_PROBES):
+        print(f'PASS Windows native file probe {probe}', flush=True)
 
 
 def addon_report():

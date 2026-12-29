@@ -610,10 +610,33 @@ class SymbolIndex:
             self.shorthand.add(where)
             self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
             return
-        found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, token.start, token.start + 4096)
-        if found is not None:
-            where = (file, found.start(), found.start() + len(name))
+        start = self._initializer_label(source, token.start, value.start, name)
+        if start is not None:
+            where = (file, start, start + len(name))
             self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+
+    @staticmethod
+    def _initializer_label(source, start, end, name):
+        """Locate the label before its value, excluding trivia and nested records."""
+        if end <= start: return None
+        found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, start, end)
+        # An earlier lookalike leaves the real field still to come. A
+        # comment can also separate the real name from its colon, leaving
+        # the first match in a *later* comment. Keep plain fields cheap.
+        if found is not None and source.find(name, found.end(), end) < 0:
+            line = source.rfind("\n", start, found.start()) + 1
+            if source.find("//", max(start, line), found.start()) < 0:
+                return found.start()
+        from crank_lang.frontend.frontend import lex
+        depth, previous = 0, None
+        for part in lex(source[start:end])[0]:
+            if part.kind in ("space", "nl", "comment"): continue
+            if part.text == "{": depth += 1
+            elif part.text == "}": depth -= 1
+            elif depth == 1 and part.text == ":" and previous is not None and previous.text == name:
+                return start + previous.start
+            previous = part
+        return None
 
     def pattern_field(self, token, name, field, ty):
         """A field name of a field pattern: "name: binding", or the binding itself in the shorthand."""
@@ -2012,6 +2035,34 @@ class Server:
         self._remember_diagnostics(path, later.made, targets)
         return True
 
+    def _resident_importer(self, entry, edited):
+        """Find a same-folder importer for one cold store before navigation."""
+        path = Path(entry)
+        previous = self.analyses.unfinished(entry)
+        if previous is None:
+            return None
+        best = None
+        for store, turn in self.stores.held.values():
+            if (store.entry == edited or not store.modules_checked or store.entry.parent != path.parent
+                    or edited not in store.modules or len(store.files) != len(store.modules)):
+                continue
+            if path == edited:
+                # Promote only the edited module's own dependencies. Prefer
+                # fewer unused file numbers when several importers qualify.
+                shared = store.modules[edited].reach
+                if (shared and (best is None or len(store.files) < len(best.files))
+                        and all(str(file) in previous.sources for file in shared)):
+                    best = store
+            elif (turn == self.stores.refresh and path not in store.modules
+                  and (best is None or len(store.files) > len(best.files))
+                  and all(str(file) in previous.sources for file in store.files[1:])):
+                # An importer already refreshed on this edit also checked
+                # the new module as an import. Its graph can cover more
+                # than the edited module alone. SiblingStore still resolves
+                # all current inputs and validates every borrowed module.
+                best = store
+        return best
+
     def _refresh_entries(self, changed, *, edited=(), rediscover=False, saved=False, typed=False, opening=False):
         """Refresh each affected open entry once, including transitive users.
 
@@ -2046,9 +2097,10 @@ class Server:
                     or (good is not None and good is not analysis and not paths.isdisjoint(good.sources)))
         sibling = None
         navigated = typed and navigation and navigation[1] in changed
-        if navigated:
+        if start_store or navigated:
             from functools import partial
             from crank_lang.tooling.lsp_index import FirstEditStore, SiblingStore
+        if navigated:
             sibling = next((store for store, _ in self.reference_stores.held.values()
                             if Path(navigation[1]) in store.modules), None)
 
@@ -2056,7 +2108,11 @@ class Server:
             if entry in self.documents:
                 others = changed - {entry}
                 if others and reads(entry, others): self.last_good.pop(entry, None)
-                factory = partial(SiblingStore, sibling=sibling) if sibling and entry == navigation[1] else None
+                donor = sibling if navigated and entry == navigation[1] else None
+                if (start_store and not navigated and len(edited) == 1 and self.stores.held
+                        and entry not in self.stores.held):
+                    donor = self._resident_importer(entry, Path(entry))
+                factory = partial(SiblingStore, sibling=donor) if donor else None
                 self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
                                          first_factory=factory)
             else:
@@ -2080,12 +2136,11 @@ class Server:
                     first_factory = partial(FirstEditStore, sibling=sibling)
                 elif (not navigated and sibling and entry not in self.stores.held
                       and sibling.entry.parent == Path(entry).parent):
-                    from functools import partial
-                    from crank_lang.tooling.lsp_index import SiblingStore
                     if self._reuse_open_importer(entry, sibling, targets):
                         sibling = None
                         continue
-                    first_factory = partial(SiblingStore, sibling=sibling)
+                    donor = self._resident_importer(entry, sibling.entry) or sibling
+                    first_factory = partial(SiblingStore, sibling=donor)
                     sibling = None
                 self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
                                          first_factory=first_factory)

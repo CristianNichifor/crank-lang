@@ -7,7 +7,7 @@ workflows together. The [#290 qualification record](qualification-290.md)
 covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371),
-[CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388) and [#398](#ci-coverage-for-398) for later changes.
+[CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398) and [#449](#ci-coverage-for-449) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -36,6 +36,31 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## CI coverage for #449
+
+All 50 checks passed on [#449](https://github.com/CristianNichifor/crank-lang/pull/449).
+The PR head `067131841`, GitHub’s test merge `55f24f91b` and the
+[merge on dev](https://github.com/CristianNichifor/crank-lang/commit/b717dedc9ef3146c1d2c86a7f3448c72d94b542d)
+share Git tree `57e9bd634`. Windows and macOS ran focused checks.
+The [full host runs for #398](#ci-coverage-for-398) cover an earlier tree.
+
+| Host | Verified scope |
+| --- | --- |
+| [Linux x86-64 and AArch64](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346048) | Units, pass corpus and Wasmtime on both architectures, plus kernel checks on x86-64. The tool jobs recorded Python 3.14.0, Node 24.11.1, Clang 22.1.8 and Wasmtime 51.0.0 bindings. |
+| [Windows x86-64](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346006) | Wasm C exports and focused PR checks with Python 3.14.0, Node 24.11.1 and Clang 20.1.8. The test runner reported 416 passes and 69 skips. A separate [SDK job](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346017) ran the SQLite probe, store and documentation index. |
+| [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346052) | Native scoped worker probe only. |
+| [macOS ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346042) | The SQLite store and documentation index ran with Apple Clang 21.0.0. The [server job](https://github.com/CristianNichifor/crank-lang/actions/runs/52435347404) checked the shared contract, Darwin queue and descriptor behavior, and repeated HTTP progress and shutdown on loopback. It establishes no connection capacity. |
+
+The [Linux x86-64 unit logs](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346048/artifacts/18109631029)
+record both [relocated tool tests](../../tests/test_local_install.py) passing.
+Shard 23 built the workspace outside the checkout, rebuilt after a same-size
+import edit and restored the original. Shard 41 checked the moved installation.
+
+The [competitor run](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346009)
+verified 351 timings across 13 workloads and three sizes on shared Linux
+x86-64 runners. Seven languages ran natively. Direct and Clang Wasm covered
+Crank only. Compare timings within each host and measurement mode.
 
 ## CI coverage for #398
 

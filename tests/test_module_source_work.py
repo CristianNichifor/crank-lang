@@ -62,6 +62,42 @@ class SourceIdentityTests(TemporarySource):
                 self.store._text(self.entry)
         self.assertIs(self.store.held[self.entry], record)
 
+    def test_unchanged_branches_skip_transitive_interface_lookups(self):
+        reads = []
+
+        class Counted(dict):
+            def __getitem__(self, path):
+                reads.append(path.stem)
+                return super().__getitem__(path)
+
+        leaf = self.root / "leaf.crk"
+        middle = self.root / "middle.crk"
+        leaf.write_text("pub fn value() -> i32 { return 1 }\n")
+        middle.write_text("import leaf.{value}\npub fn answer() -> i32 { return value() }\n")
+        main = "import middle.{answer}\nfn main() { print(answer()) }\n"
+        self.entry.write_text(main)
+        self.store.check_modules()
+        for module in self.store.modules.values(): module.used = Counted(module.used)
+        self.assertEqual(self.store.check_modules().modules, [])
+        self.entry.write_text(main + "// private edit\n")
+        self.assertEqual(self.store.check_modules().modules, [str(self.entry)])
+        self.assertEqual(reads, [])
+
+        # A leaf replacement must reach main even though middle remains valid.
+        entry = self.store.modules[self.entry]
+        leaf.write_text("pub fn value() -> i32 { return 2 }\n")
+        self.assertEqual(self.store.check_modules().modules, [str(leaf)])
+        self.assertIs(entry.used[leaf], self.store.modules[leaf])
+        reads.clear()
+        self.assertEqual(self.store.check_modules().modules, [])
+        self.assertEqual(reads, [])
+
+        leaf.write_text("pub fn value() -> i64 { return 2 }\n")
+        self.assertEqual([d.code for d in self.store.check().diagnostics], ["E103"])
+        leaf.write_text("pub fn value() -> i32 { return 3 }\n")
+        self.store.check_modules()
+        self.assertIs(self.store.modules[self.entry].used[leaf], self.store.modules[leaf])
+
     def test_implicit_and_explicit_imports_share_resolution_only_within_a_check(self):
         # The implicit Host module also imports base:mem.
         self.entry.write_text('import "base:mem"\nfn main(host: Host) {}\n')
