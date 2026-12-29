@@ -1738,7 +1738,7 @@ class Server:
             return actions
         uri = params["textDocument"]["uri"]
         for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
-            if diagnostic.get("code") in ("E107", "E111", "E170"):  # Only offer checked, opt-in actions.
+            if diagnostic.get("code") in ("E107", "E111", "E170", "E295"):  # Only offer checked, opt-in actions.
                 continue
             replacement = (diagnostic.get("data") or {}).get("replacement")
             if not replacement:
