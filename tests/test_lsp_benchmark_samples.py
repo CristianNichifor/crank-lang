@@ -104,6 +104,21 @@ class EditorSampleTests(unittest.TestCase):
                 bench.semantic_edit("kv", {}, {}, open_document("file", old), {}, ({}, {"locations": [1]}), 30)
             measure.assert_not_called()
 
+    def test_first_navigation_target_counts_pairs_and_keeps_slow_outlier(self):
+        from tools.bench import benchmark_lsp as bench
+
+        def session(ms):
+            return dict(open_ms=900, edit_ms=70, definition_ms=10, references_ms=ms - 10,
+                        navigation_ms=ms, samples=1, navigation_order=list(bench.NAVIGATION[::-1]),
+                        parity="passed", server_exit=0)
+
+        project = dict(semantic_references_first=session(200),
+                       references_first_repeats=[session(180), session(200.001)])
+        self.assertEqual(bench.first_navigation_coverage("kv", project, 3), (2, 200.001))
+        project["references_first_repeats"][1]["parity"] = "failed"
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            bench.first_navigation_coverage("kv", project, 3)
+
     def test_references_first_repeats_match_each_total_to_one_fresh_server(self):
         from tools.bench import benchmark_lsp as bench
 

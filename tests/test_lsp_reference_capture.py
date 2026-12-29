@@ -88,7 +88,7 @@ class ReferenceCaptureTests(unittest.TestCase):
         self.server.superseded = None
         self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
 
-    def test_program_wide_error_text_declarations_use_separate_index_pass(self):
+    def test_program_wide_error_text_declarations_complete_captured_dependency(self):
         self.source += 'pub error Error { Empty = "nothing here" }\n'
         self.checks.write_text(self.checks.read_text().replace("wrap, answer", "wrap, answer, Error")
                                + "fn message() { print(error_message(Error.Empty)) }\n")
@@ -103,12 +103,21 @@ class ReferenceCaptureTests(unittest.TestCase):
 
         with patch.object(IndexStore, "index", observe), self.observe_rechecks() as rechecked:
             self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
-        self.assertEqual(captured, [self.checks])
-        self.assertEqual(rechecked, [self.library])
+        self.assertCountEqual(captured, [self.library, self.checks])
+        self.assertEqual(rechecked, [])
         params = {"textDocument": self.document, "position": {"line": 3, "character": 11}}
         expected = self.fresh.references(params)
         self.assertTrue(any(site["uri"] == self.checks.as_uri() for site in expected))
         self.assertEqual(self.server.references(params), expected)
+
+    def test_generated_helper_parameter_with_a_source_site_still_rechecks(self):
+        self.source += 'pub error Error { Empty = "nothing here" } // e\n'
+        self.checks.write_text(self.checks.read_text().replace("wrap, answer", "wrap, answer, Error")
+                               + "fn message() { print(error_message(Error.Empty)) }\n")
+        self.move(1)
+        with self.observe_rechecks() as rechecked:
+            self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
+        self.assertEqual(rechecked, [self.library])
 
     def test_error_enum_without_text_calls_keeps_its_capture(self):
         self.source += 'pub error Error { Empty = "nothing here" }\n'
@@ -178,7 +187,7 @@ class ReferenceCaptureTests(unittest.TestCase):
         store = self.server.reference_stores.held[str(self.checks)][0]
         self.assertEqual(store.index.texts, {"error_name", "error_message"})
 
-    def test_new_helper_in_an_importer_requires_a_fresh_pass_in_the_dependency(self):
+    def test_new_helper_in_an_importer_completes_existing_dependency_helpers(self):
         self.source += ('pub error Error { Empty = "nothing here" }\n'
                         'fn show() { print(error_message(Error.Empty)) }\n'
                         '// error_name does not add a declaration\n')
@@ -188,9 +197,19 @@ class ReferenceCaptureTests(unittest.TestCase):
         self.move(1)
         with self.observe_rechecks() as rechecked:
             self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
-        self.assertEqual(rechecked, [self.library])
+        self.assertEqual(rechecked, [])
+        store = self.server.reference_stores.held[str(self.checks)][0]
+
+        def check_helpers(count):
+            for form in store.index.sound[str(self.library)].own.nodes:
+                names = [node.value for node in form if node.attrs.get("error_text")]
+                self.assertEqual(len(names), count)
+                self.assertEqual(len(set(names)), count)
+
+        check_helpers(2)
         self.checks.write_text(self.checks.read_text().replace("error_name(", "error_message("))
         self.move(2)
         with self.observe_rechecks() as rechecked:
             self.assertEqual(self.references(self.server, 2), self.references(self.fresh, 2))
         self.assertEqual(rechecked, [])
+        check_helpers(1)

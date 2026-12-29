@@ -73,6 +73,20 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
                 expected = [{'value': str(int(decode(a) == decode(b)))} for a,b in values]
                 self.assertEqual(actual, expected)
 
+    def test_tail_offsets_feed_the_first_load_directly(self):
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import bytes_equality_code
+        from crank_lang.backends.direct_wasm.wasm_code import decode
+        from crank_lang.backends.shared.wasm_binary import const, local_tee, memory_op
+
+        code = bytes_equality_code()
+        instructions = decode(code)
+        self.assertEqual(sum(raw == local_get(3) for _, _, raw in instructions), 3)
+        for width, op in ((2, 'i32.load16_u'), (4, 'i32.load'), (8, 'i64.load')):
+            with self.subTest(width=width):
+                offset = local_get(2) + const(width, 'i64') + OP['i64.sub'] + OP['i32.wrap_i64']
+                read = OP['i32.add'] + memory_op(op)
+                self.assertIn(local_get(0) + offset + local_tee(3) + read + local_get(1) + local_get(3) + read, code)
+
     @unittest.skipUnless(direct_tests.NODE, "Node is not installed")
     def test_byte_equality_at_linear_memory_end(self):
         _, _, checker, diagnostics = compile_source('fn main() {}')

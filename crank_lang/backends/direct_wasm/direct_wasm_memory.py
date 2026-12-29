@@ -4211,18 +4211,20 @@ def bytes_equality_code():
     """Compare n bytes at p and q, with scratch local 3 for the tail offset."""
     p, q, n, tail = (local_get(i) for i in range(4))
 
-    def compare(load_op, cmp_op, offset=b""):
-        return p + offset + memory_op(load_op) + q + offset + memory_op(load_op) + OP[cmp_op]
+    def compare(load_op, cmp_op):
+        load = memory_op(load_op)
+        return p + load + q + load + OP[cmp_op]
 
     def differ(load_op, ne):
         return (compare(load_op, ne) + OP["if"] + BLOCK_VOID
                 + const(0, "i32") + OP["return"] + OP["end"])
 
     def last(width, load_op, eq):
-        # Compare the word ending at the slice end, even when it overlaps a
-        # word already compared. The first and last words cover a short tail.
-        offset = n + const(width, "i64") + OP["i64.sub"] + OP["i32.wrap_i64"] + local_set(3)
-        return offset + compare(load_op, eq, tail + OP["i32.add"]) + OP["return"]
+        # The first and last words cover a short tail. Keep the final word's
+        # offset on the stack for p and save it for q with the same tee.
+        offset = n + const(width, "i64") + OP["i64.sub"] + OP["i32.wrap_i64"]
+        read = OP["i32.add"] + memory_op(load_op)
+        return p + offset + local_tee(3) + read + q + tail + read + OP[eq] + OP["return"]
 
     code = n + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
     # Eight bytes need just one comparison. For 9..16 the first and
