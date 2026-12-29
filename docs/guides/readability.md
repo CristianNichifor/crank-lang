@@ -206,6 +206,31 @@ these judgments. It does not execute submitted code.
 | Corrections, unrelated diagnostics, behavior changes, changed files | Nonnegative counts. Record observed zeroes as `0`. |
 | Declaration, token and nesting counts | Record both before and after for each measure or leave both blank. |
 
+### Review a returned sheet
+
+From the checkout that prepared the session, use the same assignment
+options as `pack`. Include `--paired` for the second variant. Confirm
+permission for every sheet supplied. The session directory needs only
+`human.csv`. The evaluator never opens submitted programs.
+
+```sh
+python3 "$tool" audit --consented ../workflows-a --suite workflows --slot 1 --rename trial_lime
+```
+
+The check rejects inconsistent observations and a mismatch in revision,
+suite, order, variant, held-out names or paired ID. Its private JSON lists
+the total tasks, explicit skips, tasks with timings and fields
+missing from each task. A recorded pre-feedback explanation calls for
+five grades. Explicit `unknown` and `na` count as recorded. Manual scores
+can omit timing. A skip needs no scores.
+
+Review gaps against the original observations. Keep unobserved values
+blank, including when someone stopped early. Gaps do not block scoring.
+The check cannot verify a person's independence, consent or the behavior
+of a patch. An empty gap list alone gives no evidence of comprehension.
+
+### Aggregate consented sheets
+
 Once permission is confirmed, supply only the sheets covered by that
 permission. Remove withdrawn sheets and regenerate any local report.
 Never commit completed sheets, submissions or the report.

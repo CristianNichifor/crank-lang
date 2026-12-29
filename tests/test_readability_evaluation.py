@@ -254,6 +254,44 @@ class HumanEvaluationTests(unittest.TestCase):
             writer.writerows(rows)
         return sheet
 
+    def test_audit_private_sheet_reports_only_gaps_and_protocol_counts(self):
+        sheet = self.ranking_sheet("synthetic", {
+            "offset-edit": dict(explanation_before_feedback="yes", owner="unknown", mutation="na"),
+            "lookup-edit": dict(first_check_ok="no", first_correct_patch="none", explanation_before_feedback="no"),
+        })
+        evaluate.record(sheet, "offset-edit", "complete", "1493", ["E111", "ok"])
+        evaluate.record(sheet, "field-repair", "skipped", "", [])
+        # No participant files or submitted patches are needed.
+        (sheet.parent / "reader").rename(self.root / "elsewhere")
+        before = sheet.read_bytes()
+        args = ["audit", str(sheet.parent), "--slot", "1", "--suite", "workflows", "--rename", "trial_lime"]
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            evaluate.main(args)
+        with patch.object(evaluate.subprocess, "check_output", return_value="a" * 40), \
+                patch.object(evaluate.subprocess, "run") as diff, redirect_stdout(io.StringIO()) as out:
+            diff.return_value.returncode = 0
+            evaluate.main([*args, "--consented"])
+        blank = ["first_check_ok", "first_correct_patch", "explanation_before_feedback"]
+        self.assertEqual(json.loads(out.getvalue()), {
+            "tasks": 6, "skipped": 1, "timed": 1, "missing": {
+                "offset-edit": ["allocation_or_blocking", "error", "view_lifetime"],
+                "offset-repair": blank, "lookup-repair": blank, "field-edit": blank}})
+        self.assertEqual(sheet.read_bytes(), before)
+
+    def test_audit_rejects_mismatched_assignment_and_inconsistent_return(self):
+        first = self.ranking_sheet("first", {})
+        other = self.ranking_sheet("other", {})
+        second = self.ranking_sheet("second", {}, slot=2, paired=first)
+        options = dict(suite="workflows", rename="trial_lime")
+        evaluate.audit(second.parent, "a" * 40, 2, paired=first, **options)
+        for revision, paired in (("b", first), ("a", other)):
+            with self.assertRaisesRegex(ValueError, "planned assignment"):
+                evaluate.audit(second.parent, revision * 40, 2, paired=paired, **options)
+        invalid = self.ranking_sheet("invalid", {"field-edit": dict(
+            outcome="complete", elapsed_ms="20", checks="ok", first_check_ok="no", first_correct_patch="1")})
+        with self.assertRaisesRegex(ValueError, "fields disagree"):
+            evaluate.audit(invalid.parent, "a" * 40, 1, **options)
+
     def test_rank_per_measure_suppression_ties_and_redaction(self):
         sheets = []
         for n in range(4):

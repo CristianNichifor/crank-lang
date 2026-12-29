@@ -57,9 +57,8 @@ def read_sheet(path):
     return rows
 
 
-def pack(destination, revision, slot, rename=None, paired=None, suite="original"):
+def _assignment(revision, slot, rename, paired, suite, participant):
     """Alternate variants in each direction. Keep order and names fixed for paired trials."""
-    participant = secrets.token_hex(8)
     tasks = ORDERS[suite] if slot in (1, 2) else ORDERS[suite][::-1]
     variant = "current" if slot in (1, 3) else "library"
     if paired:
@@ -75,6 +74,11 @@ def pack(destination, revision, slot, rename=None, paired=None, suite="original"
             raise ValueError("use the same held-out names for both variants")
         rows.append(dict(task=task, revision=revision, variant=variant, order=order,
                          identifier=identifier, anonymous_id=participant))
+    return rows
+
+
+def pack(destination, revision, slot, rename=None, paired=None, suite="original"):
+    rows = _assignment(revision, slot, rename, paired, suite, secrets.token_hex(8))
     destination.mkdir()
     reader = destination / "reader"
     reader.mkdir()
@@ -192,6 +196,31 @@ def validate(row):
         before, after = count(row, key + "_before"), count(row, key + "_after")
         if (before is None) != (after is None):
             raise ValueError(f"{row['task']}: record both {key} counts or neither")
+
+
+def audit(destination, revision, slot, rename=None, paired=None, suite="original"):
+    """Check a returned evaluator sheet without opening the reader's files or scoring answers."""
+    rows = read_sheet(destination / "human.csv")
+    plan = _assignment(revision, slot, rename, paired, suite, rows[0]["anonymous_id"])
+    if len(plan) != len(rows) or any(row[key] != str(value) for row, expected in zip(rows, plan)
+                                     for key, value in expected.items()):
+        raise ValueError("sheet does not match the checkout and planned assignment")
+    missing = {}
+    skipped = timed = 0
+    for row in rows:
+        validate(row)
+        if row["outcome"] == "skipped":
+            skipped += 1
+            continue
+        if row["outcome"]:
+            timed += 1
+        gaps = [key for key in ("first_check_ok", "first_correct_patch", "explanation_before_feedback")
+                if not row[key]]
+        if row["explanation_before_feedback"] == "yes":
+            gaps.extend(question for question in QUESTIONS if not row[question])
+        if gaps:
+            missing[row["task"]] = gaps
+    return {"tasks": len(rows), "skipped": skipped, "timed": timed, "missing": missing}
 
 
 def ratio(successes, observed):
@@ -350,7 +379,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("pack", help="prepare a fresh folder and blank evaluator sheet")
     inspect = commands.add_parser("verify", help="check the blank packet against the planned assignment")
-    for command in (make, inspect):
+    review = commands.add_parser("audit", help="check the returned human sheet for inconsistencies and gaps")
+    review.add_argument("--consented", action="store_true", required=True,
+                        help="confirm permission to check the submitted evaluator sheets")
+    for command in (make, inspect, review):
         command.add_argument("destination", type=Path)
         command.add_argument("--slot", type=int, choices=range(1, 5), required=True,
                              help="1 current forward, 2 library forward, 3 current reverse, 4 library reverse")
@@ -376,12 +408,14 @@ def main(argv=None):
         command.add_argument("sheets", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command in ("pack", "verify"):
+        if args.command in ("pack", "verify", "audit"):
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
                 raise ValueError("use a clean corpus and quick reference to pin the trial revision")
-            action = pack if args.command == "pack" else verify
-            action(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
+            action = {"pack": pack, "verify": verify, "audit": audit}[args.command]
+            result = action(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
+            if args.command == "audit":
+                print(json.dumps(result, indent=2))
         elif args.command == "record":
             record(args.sheet, args.task, args.outcome, args.elapsed_ms, args.check)
         else:
