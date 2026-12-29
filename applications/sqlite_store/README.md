@@ -138,7 +138,10 @@ The compiler rejects returning a statement that borrows a local database
 with E713.
 
 The native checks require zero live statements after failed prepares, binds, and writes.
-They verify that every database close succeeds and that SQLite's live allocation count
+A failed CSV upsert prepare must leave the same connection ready for a new write
+transaction. If a trigger rolls back an import, the CLI must preserve the constraint
+error, leave the original rows intact and accept a corrected import on retry.
+The checks verify that every database close succeeds and that SQLite's live allocation count
 returns to its initialized baseline after each of 24 failed opens and open/failure/close
 cycles. The CLI suite compares deterministic batches and queries against both table_store
 and a byte-dictionary model. It also checks malformed-input rollback, a SQLite constraint

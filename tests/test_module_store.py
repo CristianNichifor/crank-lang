@@ -280,6 +280,38 @@ class ModuleStoreTests(unittest.TestCase):
                 case.run(result)
                 self.assertTrue(result.failures)
 
+    def test_import_depth_counts_an_edge_to_an_already_checked_module(self):
+        from crank_lang.incremental.module_faults import FaultStore
+
+        def edge(number):
+            return f"import file{number}.{{value{number}}}\n"
+
+        def write(number, child=None):
+            prefix = edge(child) if child else ""
+            self.write(f"file{number}.crk", prefix + f"pub fn value{number}() -> i32 {{ return 1 }}\n")
+
+        # Warm two shorter chains. Joining them places file128 at the
+        # limit. file129 is already visited before the chain starts.
+        for number in range(1, 130):
+            write(number, None if number in (64, 128, 129) else number + 1)
+        imports = edge(129) + edge(1) + edge(65)
+        self.write("main.crk", imports + "fn main() {}\n")
+        self.store = FaultStore(self.folder / "main.crk")
+        self.check()
+        write(64, 65)
+        self.check()
+        write(128, 129)
+        for body in ("", "", 'let bad: i32 = "wrong"'):
+            self.write("main.crk", imports + "fn main() { " + body + " }\n")
+            found = self.store.check()
+            self.assertEqual(shown(found.diagnostics), whole(self.store.entry))
+            self.assertEqual(found.diagnostics[0].code, "E201")
+        # Visiting the midpoint first shortens discovery without
+        # changing any of the edges below the entry.
+        self.write("main.crk", edge(129) + edge(65) + edge(1) + "fn main() {}\n")
+        self.check()
+        self.assertEqual(self.check(), [])
+
     def test_a_new_file_can_stand_in_front_of_an_import(self):
         self.check()
         (self.folder / "deep.crk").rename(self.folder / "other.crk")

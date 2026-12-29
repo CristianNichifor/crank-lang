@@ -77,6 +77,7 @@ TESTS = (
     'test_sqlite_store.SqliteStoreTests.test_batch_size_boundary_matches_table_store',
     'test_sqlite_store.SqliteStoreTests.test_overlong_first_batch_rolls_back_schema_and_data',
     'test_sqlite_store.SqliteStoreTests.test_failed_sqlite_write_rolls_back_preceding_changes',
+    'test_sqlite_store.SqliteStoreTests.test_import_preserves_the_constraint_error_when_sqlite_already_rolled_back',
     'test_sqlite_store.SqliteStoreTests.test_busy_writer_and_busy_commit_leave_no_changes',
     'test_sqlite_store.SqliteStoreTests.test_failed_native_calls_release_allocations',
     'test_sqlite_store.SqliteStoreTests.test_native_sanitizers_on_binary_batch_and_rollback',

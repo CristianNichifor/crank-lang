@@ -15,17 +15,23 @@ standing rules. What was done and decided before is in the
   and the [#388 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-388).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through #391 (`6ca006383`).
+Selected changes since #290, through [#446](https://github.com/CristianNichifor/crank-lang/pull/446) (`b66d0a243`).
 
 | Area | Change |
 | --- | --- |
-| Language | Borrowing from collections, range loops and inference (#291). Errors that carry data (#331). A private C pointer in a type with a cleanup (#335). Owner replacement, field moves and `defer` on storage owners (#329, #337). Host token storage checks (#338). Shared `match` arms and text patterns (#341, #363). Reference fields (#355). Reassignable local views and disjoint field loans (#366). Checks for unread errors and base trait identity (#367, #368). |
+| Language | Borrowing from collections, range loops and inference (#291). Errors that carry data (#331). A private C pointer in a type with a cleanup (#335). Owner replacement, field moves and `defer` on storage owners (#329, #337). Host token storage checks (#338). Shared `match` arms and text patterns (#341, #363). Shared reference fields in ordinary and generic records (#355, #442). Reassignable local views and disjoint field loans (#366). Checks for unread errors and base trait identity (#367, #368). |
 | Library | Text output helpers (#326). Several child processes and `run_inherit` (#330, #332). Directory entries opened by place (#336). `core:listener` (#345) and Linux [`core:server`](docs/reference/server.md) (#362). Experimental native Linux [TLS client](docs/reference/tls.md) (#371). Bounded read callbacks (#372), [bounded line reading](docs/reference/lines.md) and iteration over terminated byte records. |
 | Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333). A type checker (#342). The persistent HTTP service on `core:server` (#370). `https_get` (#371). Optional SQLite index for the [documentation site](applications/doc_site/README.md#persistent-page-index) (#372). [JSON Lines query](applications/jsonl_query/README.md) filters streams and projects fields. [Gzip and SQLite](docs/reports/native-streaming.md) process tenfold input sizes under a fixed memory limit (#387, #390). |
 | Tools | `crank check --watch` (#324); faster editor answers and one error per mistake (#327); `crank check --json` from the cache (#307). Namespace shadowing errors point to the import (#379). [Editor and native watch comparisons](docs/reports/build-watch.md) check real projects and a generated workload against fresh builds (#384, #386). Workspace reference searches recheck [import resolution](docs/guides/editor-projects.md) for unopened files (#391). |
-| Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323). [Module comparisons](docs/design/session-parity.md) cover edits, lowering and C emission (#376–#378). The C emitter reuses fragments independently of legacy compiler sessions (#383). |
+| Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323). [Module comparisons](docs/design/session-parity.md) cover edits, lowering and C emission (#376–#378). The C emitter reuses fragments independently of legacy compiler sessions (#383) and shares call-cycle analysis across inlining and stack decisions (#444). |
 | Generated code | Size and work budgets for Wasm (#301); leaner Direct Wasm (#337) |
 | Correctness checks | Nightly safety tests (#360). Generated disjoint field loans checked against a model (#369). Generated programs combine language features with expected output and diagnostic checks (#372). The compiler refreshes transitive imports and distinguishes sibling mutable iterator specializations across edits (#388). |
+
+[Streaming applications](https://github.com/CristianNichifor/crank-lang/pull/445)
+now support custom CSV delimiters, JSON Lines pagination and quiet search.
+The SQLite documentation index can check its snapshot and list a subtree.
+On Linux, reads from an exclusively read stdin pipe honor live token deadlines.
+Regular files still have no guarantee of interruption during a blocking read.
 
 ## Next work
 
@@ -56,7 +62,12 @@ for native programs with up to eight clients.
 Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)
 since #355. A call can lend a field beside a disjoint reference field since #366.
 The [formatter and build tool measurements](docs/design/reference-field-applications.md)
-show where concrete reference fields simplify calls. The [generic map iterator](docs/reference/map.md#iteration) lends matching keys and values to CSV ranking and HTTP compaction. Both use shared reference fields in generic records.
+show where concrete reference fields simplify calls.
+The [generic map iterator](docs/reference/map.md#iteration) uses shared reference
+fields to lend matching keys and values to CSV ranking and HTTP compaction (#442).
+[Paired Linux checks](https://github.com/CristianNichifor/crank-lang/actions/runs/52409707567)
+verified exact output in all three cases. Allocation counts, measured copy bytes and
+code sizes stayed equal. Executables grew by 24 bytes for CSV and 96 for HTTP.
 
 Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-design.md),
 [text for enum variants](docs/design/enum-text-design.md), and a keyed hash for `core:map`
@@ -75,12 +86,11 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
    [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
    for imported facts and local captures before extending reuse.
 3. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
-   are opt-in on hosted Linux. The [#401 navigation replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52168731749)
-   matched all 60 location comparisons. Later formatter references went
-   from 90.4 to 57.6 ms and unchanged queries from 59.6 to 54.5 ms.
-   The first formatter request still took 2.90 seconds, and the first KV
-   edit rose from 276 to 282 ms. Measure workspace discovery, importer
-   analysis and index lookup separately on the same host.
+   are opt-in on hosted Linux. The [#444 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52413515664)
+   matched fresh checks in all three projects. The first valid edit took 776 ms
+   for the formatter, 1,856 ms for the build tool and 877 ms for KV. Measure
+   diagnostics for the entry and its import separately. Track navigation and
+   subsequent edits alongside the first edit.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
@@ -117,7 +127,7 @@ raised. Use the same workloads to judge the self-hosted compiler later.
 
 Keep the [per-workload target](docs/status/completeness.md) of at most
 1.0× C for both instructions and wall time. Aim to beat the fastest comparable
-implementation on each real workload. Report C, Rust, Go and Zig separately
+implementation on each real workload. Report C, Rust, Go, Zig, Blood and Goose separately
 where equivalent programs exist. A missing port is an unmeasured comparison.
 Include application workloads such as log processing and configuration validation
 alongside kernels. Compare Direct Wasm with Clang Wasm separately.
@@ -130,10 +140,26 @@ Show losses alongside wins. Report peak RSS, binary size and build time
 separately. For parallel workloads include single-thread performance, scaling
 and tail latency where relevant. Keep safety checks and resource limits intact.
 
-The [#290 competitor baseline](https://github.com/CristianNichifor/crank-lang/actions/runs/51210019666)
-shows where to start. On large inputs native N-body and sort each took
-1.04× C time. Direct Wasm expressions took 1.17× Clang Wasm time and group-by
-took 1.11×. These shared-runner timings guide profiling.
+The [#442 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52409707552)
+verified 351 timings across 13 workloads, three sizes, seven native programs
+per workload and two Crank Wasm backends. Use the
+[#444 paired trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52413515640)
+to guide the next checks.
+
+- On x64, compacting adjacent KV records took 0.659× and 0.657× the previous
+  time in two runs. Positional reads fell from 4,098 to 3 with both syncs and
+  the file replacement preserved. Reverse-order records still needed 4,098
+  reads and showed no clear timing change.
+- Profile large Direct Wasm log-summary, group-by and split-once against Clang
+  Wasm. Keep architectures separate. Large binary-trees took 165 ms with Direct
+  Wasm and 232 ms with Clang Wasm on x64, but 222 and 162 ms on Neoverse-N2.
+- The [isolated word-count comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52421337806)
+  saved 16 bytes with the unsigned comparison rewrite. All five timing intervals
+  included parity. The two slower large-input medians in #444 did not recur.
+- [Parsing delimiters directly](https://github.com/CristianNichifor/crank-lang/actions/runs/52421337877)
+  cut CSV instruction counts by 34–40% for comma input and 44–50% for tab and
+  semicolon input. Output, allocation counts and measured copy bytes matched.
+  The executable shrank from 122,192 to 106,968 bytes.
 
 ### Large builds before self-hosting
 

@@ -21,6 +21,17 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
+      # Run these small source checks while the compiler shards start.
+      # Keep the full checks in their ordinary shards as well.
+      - name: Check design status, native test registration, application pins and allocator calls
+        env:
+          PYTHONPATH: tests
+        run: >-
+          python3 -m unittest
+          test_design_status
+          test_ci_tool_tests
+          test_crank_lock.ApplicationLockTests
+          test_no_hidden_heap.NoHiddenHeap.test_no_library_source_names_the_heap
       - name: Check tracked .crk files are formatted
         # Syntax-rejection fixtures do not parse and are left as written. The
         # config-arena workload is pinned byte-for-byte by the A/B benchmark

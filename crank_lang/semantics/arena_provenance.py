@@ -25,6 +25,10 @@ ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_byte_buil
 _SOURCED_INTRINSICS = _STORAGE_OPERATIONS | {'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}
 _CHANGING_INTRINSICS = (BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
                         | {'byte_builder.with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+_DEFAULT_CONSTRUCTORS = frozenset({'buffer', 'buffer.reserve', 'slab_reserve', 'buffer.fill', 'clone', 'read_stdin', 'byte_builder.with_capacity'})
+_BUFFER_GROWTH = frozenset({'buffer.grow', 'buffer.push', 'buffer.append', 'buffer.extend'})
+_BUILDER_GROWTH = frozenset({'byte_builder.reserve', 'byte_builder.append_slice'})
+_DEFAULT_ALLOCATION_CALLS = _DEFAULT_CONSTRUCTORS | _BUFFER_GROWTH | _BUILDER_GROWTH
 # A read of a place holds no value of its own for cleanup to register.
 _PLACE_KINDS = frozenset({'name', 'member', 'index', 'enum_borrow'})
 _UNSET = object()
@@ -735,7 +739,7 @@ class ArenaProvenance:
             current = at(self.values.get(location.binding, Value()).pv, location.path) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             old = project(current, ELEMENT)
-            if name in {'buffer.grow', 'buffer.push', 'buffer.append', 'buffer.extend'}:
+            if name in _BUFFER_GROWTH:
                 self.found.allocates_from |= frozenset(current.get(SLAB, ())) or frozenset({Atom('system', 0)})
             if name in {'buffer.push', 'buffer.replace'}:
                 incoming = operands[0] if name == 'buffer.push' else operands[1]
@@ -807,10 +811,10 @@ class ArenaProvenance:
             return Value(self.substitute_pv(summary.returned, actuals), backing)
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
-        if name in {'buffer', 'buffer.reserve', 'slab_reserve', 'buffer.fill', 'clone', 'read_stdin', 'byte_builder.with_capacity'}:
+        if name in _DEFAULT_CONSTRUCTORS:
             self.found.allocates_from |= frozenset({Atom('system', 0)})
         values = [self.expr(arg) for arg in expression_children(node)]
-        if name in {'byte_builder.reserve', 'byte_builder.append_slice'}:
+        if name in _BUILDER_GROWTH:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
         if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
         if name == 'byte_builder.into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
@@ -1205,14 +1209,19 @@ def summaries_without_allocators(ir, names):
     """name -> Summary of these functions of a program that needs_arena_provenance() leaves out.
 
     No rule of the pass can be broken there, but a caller in another module may have an allocator. A function
-    that takes and returns plain values alone has nothing to say about memory, and is not walked."""
+    with a plain signature can still allocate through a local helper. Keep its complete
+    call chain when the lowered module has default-domain allocation operations."""
+    if not names: return {}
+    allocating = any(node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS
+                     for name, fn in ir.functions.items() if name not in ir.imported for node in walk(fn))
     def plain(function):
         return function.attrs['return'].name in PLAIN_TYPES and all(
             p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])
-    if all(plain(ir.functions[name]) for name in names): return dict.fromkeys(names, Summary())
+    if not allocating and all(plain(ir.functions[name]) for name in names): return dict.fromkeys(names, Summary())
     analysis = ArenaProvenance(ir)
 
     def carries(function):
+        if allocating: return True
         types = [function.attrs['return'], *(p.attrs['type'] for p in function.attrs['params'])]
         return not plain(function) and (any(p.attrs['mutable'] or p.attrs.get('readonly') for p in function.attrs['params']) or any(
             ty.name == 'slice' or borrowed_type(ty) or analysis.shape(ty, function) for ty in types))

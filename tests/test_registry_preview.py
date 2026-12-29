@@ -73,6 +73,16 @@ class RegistryPreviewTests(unittest.TestCase):
         self.cache.write_bytes(b"keep")
         self.preview(error=".crank-registry/math must be a directory")
 
+    def test_empty_release_leaves_no_cache_on_preview_or_install(self):
+        (self.store / "math/1.0.0/sources/numbers.crk").unlink()
+        plan = self.preview(error="no Crank sources")
+        with chdir(self.app), self.assertRaises(ValueError) as refusal:
+            registry.add_registry("math", self.store, "^1.0.0")
+        self.assertEqual(plan["diagnostics"], [str(refusal.exception)])
+        self.assertFalse(self.cache.parent.exists())
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(self.config.read_bytes(), b"# keep formatting\r\n")
+
     def test_select_reuse_and_explicit_replacement(self):
         plan = self.preview()
         self.assertEqual((plan["status"], plan["cache"], plan["origin"]),

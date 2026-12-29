@@ -28,7 +28,8 @@ class ServiceClients(unittest.TestCase):
         times = [0, 25_000_000, 25_000_000, 30_000_000, 32_000_000, second]
         with patch.object(service, "WINDOW_SECONDS", 1), patch.object(service, "exchange") as exchange, \
                 patch.object(service.time, "monotonic_ns", side_effect=times), patch.object(service.time, "sleep") as sleep:
-            row = service.traffic(0, Mock(), [0], Mock())
+            row, samples = service.traffic(0, Mock(), [0], Mock())
+        self.assertEqual(samples, [25_000_000, 2_000_000])
         sleep.assert_called_once_with(0.005)
         self.assertEqual(row["verified_replies"], 2 * service.PIPELINE)
         self.assertEqual(row["batches_per_second"], [2])
@@ -39,7 +40,8 @@ class ServiceClients(unittest.TestCase):
     def test_completion_outside_the_window_is_verified_but_cannot_mask_starvation(self):
         with patch.object(service, "WINDOW_SECONDS", 1), patch.object(service, "exchange"), \
                 patch.object(service.time, "monotonic_ns", side_effect=[0, service.SECOND]):
-            row = service.traffic(1, Mock(), [0], Mock())
+            row, samples = service.traffic(1, Mock(), [0], Mock())
+        self.assertEqual(samples, [service.SECOND])
         self.assertEqual(row["verified_replies"], 1)
         self.assertEqual(row["batches_per_second"], [0])
 
@@ -47,7 +49,7 @@ class ServiceClients(unittest.TestCase):
         def traffic(index, *_):
             counts = [100, 100] if index == 0 else [99, 0]
             return {"peer": index, "depth": 1, "verified_replies": sum(counts),
-                    "batches_per_second": counts, "batch_us": {"p99": 30}}
+                    "batches_per_second": counts, "batch_us": {"p99": 30}}, [30000] * sum(counts)
 
         trial = {}
         with patch.object(service, "traffic", traffic), self.assertRaisesRegex(AssertionError, "peer 1"):
@@ -55,6 +57,34 @@ class ServiceClients(unittest.TestCase):
         self.assertEqual(trial["verified_replies"], 299)
         self.assertEqual(len(trial["clients"]), 2)
         self.assertEqual(trial["by_depth"]["1"]["min_progress"], {"peer": 1, "second": 2, "batches": 0})
+
+    def test_window_pools_batches_by_depth_without_hiding_an_outlying_peer(self):
+        def traffic(index, samples, *_):
+            depth = service.PIPELINE if index == 0 else 1
+            return {"peer": index, "depth": depth, "verified_replies": len(samples) * depth,
+                    "batches_per_second": [len(samples)], "batch_us": service.percentiles(samples)}, samples
+
+        first, second = {"number": 1}, {"number": 2}
+        with patch.object(service, "traffic", traffic):
+            service.sustained([[8000], [1000] * 99, [90000]], first)
+            service.sustained([[9000], [2000] * 97, [30000] * 3], second)
+        self.assertEqual(first["by_depth"]["1"]["batch_us"], {"p50": 1, "p95": 1, "p99": 1, "p100": 90})
+        self.assertEqual(first["by_depth"]["1"]["verified_batches"], 100)
+        self.assertEqual(first["by_depth"]["32"]["verified_batches"], 1)
+        self.assertEqual(first["by_depth"]["32"]["batch_us"]["p99"], 8)
+        worst = service.extremes_by_depth([first, second])
+        self.assertEqual(worst["1"]["max_window_p99_us"], {"window": 2, "us": 30})
+        self.assertEqual(worst["1"]["max_peer_p99_us"], {"window": 1, "peer": 2, "us": 90})
+        self.assertEqual(worst["32"]["max_window_p99_us"], {"window": 2, "us": 9})
+
+    def test_no_completed_batches_leave_window_latency_unset(self):
+        with patch.object(service.time, "monotonic_ns", side_effect=[0, service.WINDOW_SECONDS * service.SECOND]), \
+                self.assertRaisesRegex(AssertionError, "peer 0"):
+            window = {"number": 1}
+            service.sustained([Mock()], window)
+        self.assertIsNone(window["by_depth"]["32"]["batch_us"])
+        self.assertEqual(window["by_depth"]["32"]["verified_batches"], 0)
+        self.assertNotIn("max_window_p99_us", service.extremes_by_depth([window])["32"])
 
     def test_slowest_peer_and_lowest_progress_can_come_from_different_windows(self):
         def client(peer, depth, counts, latency):
@@ -210,6 +240,7 @@ class SlowReader(unittest.TestCase):
         def run(active, slow, window):
             self.assertEqual(active, peers[:-1])
             self.assertIs(slow, peers[-1])
+            window["by_depth"] = {"32": {"batch_us": {"p99": 80 * window["number"]}}}
             if window["number"] == 2:
                 raise TimeoutError("stalled")
             window.update(verified_replies=300, drained_get_bytes=100,
@@ -222,6 +253,7 @@ class SlowReader(unittest.TestCase):
         launch.assert_called_once()
         self.assertEqual(checkpoint.call_count, 3)
         self.assertEqual(scenario["worst_by_depth"]["32"]["max_peer_p99_us"], {"window": 1, "peer": 0, "us": 80})
+        self.assertEqual(scenario["worst_by_depth"]["32"]["max_window_p99_us"], {"window": 1, "us": 80})
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "failed"])
 
 

@@ -424,9 +424,15 @@ The `backpressure` section of `crank.server-service.v2` records the
 effective receive buffer size, per-window progress and latency, marker
 observations, pause and drain times, and verified response bytes.
 For each pipeline depth, `by_depth` gives the lowest batch count by a
-single peer in one second and the highest individual peer p99. The
-`worst_by_depth` summary identifies the windows that produced those
-extremes across completed windows. After shutdown a fresh process
+single peer in one second and the highest individual peer p99. It also
+gives `verified_batches` and the pooled p50, p95, p99 and maximum in
+`batch_us`. Each verified batch contributes one latency sample regardless
+of pipeline length. A late batch contributes to verified totals and
+latency but cannot satisfy an interval's progress check. Compare the
+pooled p99 with the worst peer p99 to spot a slow client hidden by peers
+that complete more batches. The `worst_by_depth` summary identifies the
+completed windows with the weakest progress, highest peer p99 and highest
+pooled p99 (`max_window_p99_us`). After shutdown a fresh process
 must read every original value, the large value, every queued marker
 and the final PUT. Check for 15 reopened items with one window or 22
 with eight windows, and verify that every expected window passed.

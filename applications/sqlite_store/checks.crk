@@ -141,6 +141,31 @@ test "bound and returned blobs own their bytes independently" {
     assert(false)
 }
 
+test "a failed CSV prepare releases the write transaction on the same connection" (system: host.Host) {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    // Initialization succeeds, but preparing the upsert fails before reading stdin.
+    try api.execute(db, "CREATE TABLE entries (name BLOB)")
+    let chosen = try options.parse_sqlite(view("store.db\0import-csv\0fruit\0"))
+    store.batch(db, chosen.command, system, mut heap) catch |why| {
+        match why {
+            store.Error.Failed { code } { assert_equal(code, 1) }
+            _ { assert(false) }
+        }
+        assert(!api.in_transaction(db))
+        assert_equal(audit.live_statements(db), 0)
+        try api.execute(db, "BEGIN IMMEDIATE")
+        try api.execute(db, "DROP TABLE entries")
+        try store.initialize(db)
+        try api.execute(db, "COMMIT")
+        try store.check(db, mut heap)
+        assert_equal(audit.live_statements(db), 0)
+        assert(!api.in_transaction(db))
+        return
+    }
+    assert(false)
+}
+
 test "failed lookup leaves the same database ready to use" (system: host.Host) {
     mut heap = system_allocator()
     let db = try api.open(mut heap, ":memory:", true)

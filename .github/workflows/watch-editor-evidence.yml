@@ -110,7 +110,7 @@ jobs:
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
-          from tools.bench.benchmark_lsp import compare_projects, compare_startup
+          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Open through first valid edit in ms (base → candidate)")
@@ -121,6 +121,14 @@ jobs:
               before, after = base["projects"][name], candidate["projects"][name]
               cells = [f"{before[k]:.2f} → {after[k]:.2f}" for k in ("open_entry_ms", "open_import_ms")]
               cells.extend(f"{a:.2f} → {b:.2f}" for a, b in zip(old, new))
+              print(f"| {name} | " + " | ".join(cells) + " |")
+          print()
+          print("### First valid edit in ms (base → candidate)")
+          print("One fresh server per order. The final three columns cover the edit-first session.")
+          print("| Project | Diagnostics after navigation | Diagnostics before navigation | Open | Navigation after edit | Open + edit + navigation |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for name, old, new in compare_first_edits(base, candidate):
+              cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
           print("### Editor replay in ms (base → candidate)")

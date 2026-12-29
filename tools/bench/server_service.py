@@ -81,13 +81,14 @@ def traffic(index, peer, start, ready):
             counts[(finished - origin) // SECOND] += 1
         # Always skip missed ticks, even when the previous batch ran late.
         due = origin + ((finished - origin) // TICK_NS + 1) * TICK_NS
-    return {"peer": index, "depth": depth, "batches_per_second": counts,
-            "verified_replies": len(samples) * depth,
-            "batch_us": percentiles(samples) if samples else None}
+    row = {"peer": index, "depth": depth, "batches_per_second": counts,
+           "verified_replies": len(samples) * depth,
+           "batch_us": percentiles(samples) if samples else None}
+    return row, samples
 
 
 def extremes_by_depth(windows):
-    """Keep the weakest peer-second and highest individual p99 at each pipeline depth."""
+    """Keep the weakest peer-second and worst peer and pooled p99 at each depth."""
     result = {}
     for window in windows:
         for row in window["clients"]:
@@ -106,6 +107,15 @@ def extremes_by_depth(windows):
                 worst = group.get("max_peer_p99_us")
                 if worst is None or p99 > worst["us"]:
                     group["max_peer_p99_us"] = {**origin, "us": p99}
+        for depth, summary in window.get("by_depth", {}).items():
+            if summary.get("batch_us") is None:
+                continue
+            p99 = summary["batch_us"]["p99"]
+            worst = result[depth].get("max_window_p99_us")
+            if worst is None or p99 > worst["us"]:
+                result[depth]["max_window_p99_us"] = {"us": p99}
+                if "number" in window:
+                    result[depth]["max_window_p99_us"]["window"] = window["number"]
     return result
 
 
@@ -114,10 +124,19 @@ def sustained(peers, trial):
     ready = threading.Barrier(len(peers), action=lambda: start.append(time.monotonic_ns()))
     with ThreadPoolExecutor(max_workers=len(peers)) as pool:
         futures = [pool.submit(traffic, i, peer, start, ready) for i, peer in enumerate(peers)]
-        rows = [future.result() for future in futures]
+        rows, pooled = [], {}
+        for future in futures:
+            row, samples = future.result()
+            rows.append(row)
+            # One sample per whole batch, even for pipelined requests. Keep
+            # raw times only until the pooled distribution has been computed.
+            pooled.setdefault(str(row["depth"]), []).extend(samples)
     trial["clients"] = rows
     trial["verified_replies"] = sum(row["verified_replies"] for row in rows)
     trial["by_depth"] = extremes_by_depth([trial])
+    for depth, samples in pooled.items():
+        trial["by_depth"][depth].update(verified_batches=len(samples),
+                                        batch_us=percentiles(samples) if samples else None)
     # Check every connection independently. A large aggregate can hide a stalled client.
     for row in rows:
         if not all(row["batches_per_second"]):

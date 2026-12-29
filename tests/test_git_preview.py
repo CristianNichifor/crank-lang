@@ -65,6 +65,32 @@ class GitPreviewTests(unittest.TestCase):
         self.snapshot.assert_not_called()
         self.assertEqual(cache.read_bytes(), b"keep")
 
+    def test_empty_snapshot_does_not_leave_a_cache_or_remove_an_existing_one(self):
+        cache = self.cached.parent.parent
+        self.snapshot.side_effect = lambda *args: None
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    cache.mkdir(exist_ok=True)
+                before = self.state()
+                plan = self.preview(error="no Crank sources")
+                with self.assertRaises(ValueError) as refusal:
+                    self.install()
+                self.assertEqual(plan["diagnostics"], [str(refusal.exception)])
+                self.assertEqual(self.state(), before)
+
+    def test_failed_install_keeps_another_entry_added_during_staging(self):
+        sibling = self.cached.parent.parent / "other"
+
+        def fail(*args):
+            sibling.mkdir()
+            raise ValueError("unavailable commit")
+
+        self.snapshot.side_effect = fail
+        with self.assertRaisesRegex(ValueError, "unavailable commit"):
+            self.install()
+        self.assertTrue(sibling.is_dir())
+
     def test_preview_commit_and_update_match_published_bytes(self):
         first = self.preview()
         self.assertEqual(first["cache"], "install")
