@@ -1601,6 +1601,7 @@ class Server:
         from .lsp_match import match_actions
         from .lsp_call import call_actions
         from .lsp_trait import trait_actions
+        from .lsp_writable import writable_actions
 
         only = (params.get("context") or {}).get("only")
         actions = []
@@ -1614,7 +1615,7 @@ class Server:
             return actions
         uri = params["textDocument"]["uri"]
         for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
-            if diagnostic.get("code") == "E111":  # Only offer a checked, opt-in action.
+            if diagnostic.get("code") in ("E111", "E170"):  # Only offer a checked, opt-in action.
                 continue
             replacement = (diagnostic.get("data") or {}).get("replacement")
             if not replacement:
@@ -1626,6 +1627,7 @@ class Server:
         actions.extend(match_actions(self, params))
         actions.extend(call_actions(self, params))
         actions.extend(trait_actions(self, params))
+        actions.extend(writable_actions(self, params))
         return actions
 
     def signature_help(self, params):
