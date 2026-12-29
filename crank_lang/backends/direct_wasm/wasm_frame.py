@@ -573,15 +573,30 @@ def _promote(instructions, first_local, arity, retained):
     """Promote the first frame that allows it, in place. The value types of
     the locals added, or None."""
     ops = [item[0] for item in instructions]
-    writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
-    for start in range(len(ops) - len(_BARE_TAKE) + 1):
+    if GLOBAL_GET not in ops:
+        return None
+    # Inlined functions may contribute many frames. Look up only the
+    # reads of each frame address and share the store lookup across them.
+    reads, writes, stores, starts = {}, {}, {}, []
+    for at, (op, slot, _) in enumerate(instructions):
+        if op == LOCAL_GET:
+            reads.setdefault(slot, []).append(at)
+        elif op == LOCAL_SET or op == LOCAL_TEE:
+            writes[slot] = writes.get(slot, 0) + 1
+        elif op == GLOBAL_GET:
+            starts.append(at)
+    for start in starts:
         frame = _taken(instructions, ops, start)
         if frame is None:
             continue
         _, _, saved, root, size, below, _, _ = frame
         if below or size % 8 or root in retained or writes[saved] != 1 or writes[root] != 1:
             continue
-        plan = _promotion(instructions, ops, writes, start, frame, first_local, arity)
+        if size > _MAX_PROMOTED:
+            # Large frames can only profit from matching stores and loads.
+            if not reads.get(root) or not ((0x36 in ops and 0x28 in ops) or (0x37 in ops and 0x29 in ops)):
+                continue
+        plan = _promotion(instructions, ops, reads, writes, stores, start, frame, first_local, arity)
         if plan is None:
             continue
         edits, types = plan
@@ -594,99 +609,79 @@ def _promote(instructions, first_local, arity, retained):
     return None
 
 
-def _promotion(instructions, ops, writes, start, frame, first_local, arity):
+def _promotion(instructions, ops, reads, writes, stores, start, frame, first_local, arity):
     """Prove every use of a frame address before replacing any of them.
     Return the instruction edits and local types, or None."""
     body, pointer, saved, root, size, _, _, restore = frame
     count = len(instructions)
 
-    def derived(at):
-        """(index of the local.set, local, offset) for a frame address read
-        at index at and stored in a local, or None."""
-        base, last = offsets[instructions[at][1]][0], at + 1
-        if last + 2 < count and ops[last] == _I32_CONST and ops[last + 1] == _I32_ADD:
-            constant = _signed_leb(instructions[last][2])
-            if constant < 0:
-                return None
-            base, last = base + constant, last + 2
-        if last < count and ops[last] == LOCAL_SET:
-            return last, instructions[last][1], base
-        return None
-
-    # local: (offset, first index after its definition, end of that scope)
-    offsets = {root: (0, body, _scope_end(instructions, body))}
-    grown = True
-    while grown:
-        grown = False
-        for at in range(body, count):
-            if ops[at] == LOCAL_GET and instructions[at][1] in offsets:
-                target = derived(at)
-                if (target is not None and target[1] not in offsets and writes[target[1]] == 1
-                        and target[1] != saved):
-                    offsets[target[1]] = (target[2], target[0] + 1, _scope_end(instructions, target[0] + 1))
-                    grown = True
-    stores = {}
-    for at in range(count):
-        if ops[at] in _STORE_WIDTH:
-            address = _store_address(instructions, at, arity)
-            if address >= 0 and ops[address] == LOCAL_GET and instructions[address][1] in offsets:
-                stores[address] = at
+    end = _scope_end(instructions, body) if start else count
     edits = {at: () for at in range(start, body)}
+    for at in reads[saved]:
+        if at == restore:
+            continue
+        if (not body <= at < end or at + 1 >= count or ops[at + 1] != GLOBAL_SET
+                or instructions[at + 1][1] != pointer):
+            return None
+        edits[at] = edits[at + 1] = ()
 
     # Address instructions can precede other accesses to the same field.
     # Record the index of the actual access as well as that of its address.
     accesses, fills = [], []
-    for at in range(count):
-        op, local = ops[at], instructions[at][1]
-        if op in (LOCAL_SET, LOCAL_TEE) and (local in offsets or local == saved):
-            if at in edits:
-                continue
-            return None
-        if op != LOCAL_GET:
-            continue
-        if local == saved:
-            if at == restore:
-                continue
-            if (not body <= at < offsets[root][2] or at + 1 >= count or ops[at + 1] != GLOBAL_SET
-                    or instructions[at + 1][1] != pointer):
+    pending = [(root, 0, body, end)]
+    while pending:
+        local, base, defined, end = pending.pop()
+        for at in reads.get(local, ()):
+            if not defined <= at < end or at + 1 >= count:
                 return None
-            edits[at] = edits[at + 1] = ()
-            continue
-        if local not in offsets or at in edits:
-            continue
-        base, defined, end = offsets[local]
-        if not defined <= at < end or at + 1 >= count:
-            return None
-        following = ops[at + 1]
-        target = derived(at)
-        if following in _LOAD_WIDTH:
-            site = at + 1
-        elif target is not None:
-            if offsets.get(target[1], (None,))[0] != target[2] or offsets[target[1]][1] != target[0] + 1:
+            following = ops[at + 1]
+            if following in _LOAD_WIDTH:
+                site = at + 1
+            else:
+                first, next_op = base, at + 1
+                if at + 3 < count and following == _I32_CONST and ops[at + 2] == _I32_ADD:
+                    displacement = _signed_leb(instructions[at + 1][2])
+                    if displacement < 0:
+                        return None
+                    first += displacement
+                    next_op += 2
+                if ops[next_op] == LOCAL_SET:
+                    target = instructions[next_op][1]
+                    # Each address local has exactly one definition. Thus
+                    # none can be defined twice or lead back to an ancestor.
+                    if writes[target] != 1:
+                        return None
+                    pending.append((target, first, next_op + 1, _scope_end(instructions, next_op + 1)))
+                    for index in range(at, next_op + 1):
+                        edits[index] = ()
+                    continue
+                if (next_op + 2 < count and ops[next_op] == _I32_CONST and ops[next_op + 1] == _I32_CONST
+                        and instructions[next_op + 2][2] == b'\xfc\x0b\x00' and _signed_leb(instructions[next_op][2]) == 0):
+                    length = _signed_leb(instructions[next_op + 1][2])
+                    if first % 8 or length <= 0 or length % 8 or first + length > size:
+                        return None
+                    fills.append((at, next_op + 2, first, length))
+                    continue
+                # A computed address consumed by anything else escapes.
+                if next_op != at + 1 or following in (RETURN, LOCAL_TEE, GLOBAL_SET):
+                    return None
+                if following == _CALL:
+                    effect = arity(instructions[at + 1][1]) if arity is not None else None
+                    if effect is None or effect[0]:
+                        return None
+                if not stores:
+                    # An address may sit below the value's computation.
+                    for index, op in enumerate(ops):
+                        if op in _STORE_WIDTH:
+                            stores[_store_address(instructions, index, arity)] = index
+                site = stores.get(at)
+                if site is None:
+                    return None
+            offset = base + _memarg(instructions[site][2])
+            width = _LOAD_WIDTH.get(ops[site]) or _STORE_WIDTH[ops[site]]
+            if offset < 0 or offset + width > size:
                 return None
-            for index in range(at, target[0] + 1):
-                edits[index] = ()
-            continue
-        elif at in stores:
-            site = stores[at]
-        else:
-            first, fill = base, at + 1
-            if fill + 1 < count and ops[fill] == _I32_CONST and ops[fill + 1] == _I32_ADD:
-                first, fill = base + _signed_leb(instructions[fill][2]), fill + 2
-            if (fill + 2 >= count or ops[fill] != _I32_CONST or ops[fill + 1] != _I32_CONST
-                    or ops[fill + 2] != _MEMORY_FILL or instructions[fill + 2][2] != b'\xfc\x0b\x00'
-                    or _signed_leb(instructions[fill][2]) != 0):
-                return None
-            length = _signed_leb(instructions[fill + 1][2])
-            if first < 0 or first % 8 or length <= 0 or length % 8 or first + length > size:
-                return None
-            fills.append((at, fill + 2, first, length))
-            continue
-        offset = base + _memarg(instructions[site][2])
-        width = _LOAD_WIDTH.get(ops[site]) or _STORE_WIDTH[ops[site]]
-        if offset < 0 or offset + width > size:
-            return None
-        accesses.append((site, at, offset, width))
+            accesses.append((site, at, offset, width))
 
     if size > _MAX_PROMOTED or any(offset % 8 or ops[site] not in (0x28, 0x29, 0x36, 0x37)
                                    for site, _, offset, _ in accesses):
@@ -804,6 +799,8 @@ def _merge(instructions):
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
     count = len(ops)
     for start in range(count - len(_BARE_TAKE), 0, -1):
+        if ops[start] != GLOBAL_GET:
+            continue
         inner = _taken(instructions, ops, start)
         if inner is None:
             continue

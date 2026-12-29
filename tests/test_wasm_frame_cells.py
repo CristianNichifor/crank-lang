@@ -246,6 +246,24 @@ class PromoteMixedFields(unittest.TestCase):
     # A packed tag prevents replacing the complete frame.
     tag = local_get(1) + const(1, "i32") + memory_op("i32.store8")
 
+    def test_escaped_large_frame_never_scans_unrelated_stores(self):
+        from unittest.mock import patch
+        from crank_lang.backends.direct_wasm import wasm_frame
+
+        escape = local_get(1) + const(8, "i32") + OP["i32.add"] + OP["call"] + uleb(0)
+        code = take(0, 1, 320) + escape + (store(4, 2, base=2) + load(4, base=2) + SINK) * 16 + LEAVE
+        with patch.object(wasm_frame, "_taken", wraps=wasm_frame._taken) as guard, \
+                patch.object(wasm_frame, "_store_address", wraps=wasm_frame._store_address) as address:
+            self.assertEqual(promote_frame_cells(code, 3), (code, ()))
+        self.assertEqual(guard.call_count, 1)
+        address.assert_not_called()
+
+    def test_address_can_wait_for_a_zero_argument_call(self):
+        call = OP["call"] + uleb(1)
+        code = TAKE + self.tag + local_get(1) + call + memory_op("i32.store", offset=4) + load(4) + SINK + LEAVE
+        kept = TAKE + self.tag + call + local_set(4) + local_get(4) + SINK + LEAVE
+        self.assertEqual(promote_frame_cells(code, 4, lambda _: (0, 1)), (kept, ("i32",)))
+
     def test_promote_descriptor_alongside_tag_without_removing_guard(self):
         descriptor = (local_get(1) + local_get(2) + memory_op("i32.store", offset=4)
                       + local_get(1) + local_get(3) + memory_op("i64.store", offset=8))
