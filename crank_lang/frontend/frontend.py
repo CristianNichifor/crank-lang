@@ -5241,7 +5241,12 @@ class Checker(ViewTypes):
         elif n.kind == "return":
             if getattr(self, "return_candidates", None) is not None:
                 if n.children and not _numeric_literal(n.children[0]) and "open_data" not in n.children[0].attrs:
-                    self.return_candidates.append((self.expr(n.children[0]), n))
+                    try:
+                        self.return_candidates.append((self.expr(n.children[0]), n))
+                    except Fault as error:
+                        if error.diagnostic.code == "E361" and self.return_conflict is None:
+                            self.return_conflict = error.diagnostic
+                        raise
                 return
             if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
             if n.children and self.current is not None and self.current.attrs.get("dyn_return"):

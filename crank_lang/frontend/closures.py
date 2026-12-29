@@ -10,7 +10,7 @@ indirect call, and every backend sees only plain functions.
 from copy import copy
 import re
 
-from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _TYPE_TYPE,
+from crank_lang.frontend.frontend import (Binding, Fault, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _TYPE_TYPE,
                                           _numeric_literal, _string_literal, clone_ast, forget_declaration,
                                           is_function_type, type_operand)
 from crank_lang.frontend.instance_chains import asking
@@ -417,6 +417,7 @@ def _probe(checker):
     probe = copy(checker)
     probe.index_sink = None
     probe.diagnostics, probe.inferred_calls, probe.return_candidates = [], [], []
+    probe.return_conflict = None
     probe.instances, probe.allocating, probe.failed_catches = set(), set(), set()
     probe.generic_calls, probe.generic_numbers = {}, {}
     return probe
@@ -438,7 +439,7 @@ def _return_types(checker, literal, params):
         probe.scopes[0][p.value] = Binding(ty, False)
     probe.ret = VOID
     probe.block(clone_ast(literal).children)
-    return probe.return_candidates
+    return probe.return_candidates, probe.return_conflict
 
 
 def _infer_types(checker, template, n, expected):
@@ -477,6 +478,7 @@ def _infer_types(checker, template, n, expected):
             pending.append((p, arg))
     # A callback's result may supply the next callback's parameter type.
     # Each body gets at most one probe and no cyclic constraint is guessed.
+    conflicts = []
     while unbound and pending:
         before = len(unbound)
         deferred = []
@@ -487,7 +489,10 @@ def _infer_types(checker, template, n, expected):
                 deferred.append((p, arg))
                 continue
             inputs = [checker.substitute(t, mapping) for t in signature.args]
-            for result, statement in _return_types(checker, arg, inputs):
+            results, conflict = _return_types(checker, arg, inputs)
+            if conflict is not None and not results:
+                conflicts.append((signature.elem, conflict))
+            for result, statement in results:
                 bind(signature.elem, result, p, statement)
         if len(unbound) == before: break
         pending = deferred
@@ -500,6 +505,12 @@ def _infer_types(checker, template, n, expected):
                                      f"no other argument gives {min(missing)}", arg,
                              f"{p.value} is {p.attrs['type']}; write the types, e.g. fn ({written}) {{ ... }}, "
                              f"or write {min(missing)} in the call.")
+    # A later callback may have supplied the result type. Only replace the
+    # final missing-argument E360 if this result still needs that inference.
+    if unbound:
+        for result, conflict in conflicts:
+            if checker.mentions_unbound(result, unbound):
+                raise Fault(conflict.code, conflict.message, conflict.token, conflict.hint, notes=conflict.notes)
     checker.rewrite_inferred_call(n, callee.value, params, args, mapping, unbound)
 
 

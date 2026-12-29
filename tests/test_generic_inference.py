@@ -243,6 +243,43 @@ fn main() {
         self.assertEqual((token.line, token.text), (5, "return"))
         self.assertIn("T was inferred as bool", note)
 
+    def test_nested_callback_conflict_identifies_the_inner_returns(self):
+        source = """fn apply(comptime T: Type, cb: ref fn(i32) -> T) -> T { return cb(1) }
+fn main() {
+    let v = apply(fn (i) {
+        return apply(fn (j) {
+            if j == 0 { return true }
+            return j
+        })
+    })
+}
+"""
+        _, _, _, diagnostics = compile_source(source)
+        conflict, = diagnostics
+        self.assertEqual((conflict.code, conflict.token.line), ("E361", 6))
+        (note, token), = conflict.notes
+        self.assertEqual((token.line, token.text), (5, "return"))
+        self.assertIn("T was inferred as bool", note)
+        self.assertIn("T = i32", conflict.hint)
+
+    def test_nested_probe_does_not_override_other_inference_evidence(self):
+        prelude = """fn apply(comptime T: Type, cb: ref fn(i32) -> T) -> T { return cb(1) }
+fn alternate(comptime T: Type, fn1: ref fn(i32) -> T, fn2: ref fn(i32) -> T) -> T { return fn1(1) }
+"""
+        inner = 'apply(fn (j) { if j == 0 { return true } return j })'
+        for expr, expected in [
+            # A different return or callback fixes T. Check the real body with that context.
+            ('apply(fn (i) { if i == 0 { return ' + inner + ' } return i })', ['E103']),
+            ('alternate(fn (i) { return ' + inner + ' }, fn (i) { return i })', ['E103']),
+            # An unrelated failed local cannot explain a return with no type evidence.
+            ('apply(fn (i) { let x = ' + inner + ' return 7 })', ['E360']),
+            ('apply(fn (i) { return apply(fn (j) { return 1 }) })', ['E360']),
+            ('apply(fn (i) { return apply(fn (j) { return j }) })', []),
+        ]:
+            with self.subTest(expr=expr):
+                _, _, _, diagnostics = compile_source(prelude + 'fn main() { let v = ' + expr + ' }')
+                self.assertEqual([d.code for d in diagnostics], expected)
+
     def test_conflicting_bindings_name_the_actual_sources(self):
         pair = 'type Pair(comptime A:Type, comptime B:Type){ a:A, b:B }\n'
         for source, subject, values, origins in [
