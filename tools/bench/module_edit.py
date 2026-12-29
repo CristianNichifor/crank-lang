@@ -16,9 +16,14 @@ from crank_lang.ir.ir import ProgramIR
 from tools.bench.benchmark_semantic_session import compile_fresh_stable
 
 
-def _stage(previous, entry):
-    if previous is None or previous.entry != entry or previous.crowded():
-        return module_c.keep(ModuleStore(entry))
+class _ScalarExportStore(ModuleStore):
+    scalar_exports = True
+
+
+def _stage(previous, entry, *, scalar_exports=False):
+    store_type = _ScalarExportStore if scalar_exports else ModuleStore
+    if type(previous) is not store_type or previous.entry != entry or previous.crowded():
+        return module_c.keep(store_type(entry))
     # check_modules resets request-local state. Copy the persistent containers
     # it writes, sharing checked modules and the last read-only C fragments.
     store = copy(previous)
@@ -60,7 +65,13 @@ def _compilation(ir, emission):
 
 
 class ModuleEditSession:
-    def __init__(self):
+    """Optionally join entry-only scalar C exports for lowering and hosted C.
+
+    Exported programs always regenerate their C bodies. Only module checking
+    and lowering are reused for these requests.
+    """
+    def __init__(self, *, scalar_exports=False):
+        self._scalar_exports = scalar_exports
         self._store = None
         self._generation = 0
         self._module_succeeded = False
@@ -103,7 +114,8 @@ class ModuleEditSession:
         self._module_succeeded = False
         stats = self.stats = {"fallback": None, "checked": 0, "reused": 0}
         entry = Path(entry).resolve()
-        store = _stage(previous, entry)
+        scalar_exports = self._scalar_exports and (result_kind == "lower" or profile == "hosted")
+        store = _stage(previous, entry, scalar_exports=scalar_exports)
         try:
             program_join.check_program(store)
             result = self._from_modules(store, profile, result_kind)

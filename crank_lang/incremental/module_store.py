@@ -39,6 +39,22 @@ _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
 
 
+def _scalar_export(node):
+    """Only plain value parameters and results, before entry adaptation.
+
+    The ordinary checker still owns symbol validation and diagnostics.
+    """
+    from crank_lang.frontend.c_interop import c_scalar
+
+    attrs = node.attrs
+    if node.kind != "fn" or _FOREIGN.intersection(attrs) != {"c_export"}: return False
+    if any(attrs.get(key) for key in ("using", "constraints", "bounds", "mut_return")): return False
+    return c_scalar(attrs["return"]) and all(
+        not param.attrs.get("comptime") and not param.attrs.get("mutable")
+        and not param.attrs.get("readonly") and c_scalar(param.attrs["type"])
+        for param in attrs["params"])
+
+
 def _names_word(word, source):
     # The plain scan is far cheaper than the expression, and nearly every source ends there.
     return word in source and re.search(rf"\b{word}\b", source) is not None
@@ -54,6 +70,8 @@ class Checked:
 
 class ModuleStore:
     unit_type = ModuleUnit
+    # Fixed for the store lifetime because unchanged files skip parsing.
+    scalar_exports = False
     # Optional source of private syntax trees. A hit also replays the
     # parser's task marker for this file. Imports are always resolved anew.
     parse_cache = None
@@ -199,7 +217,13 @@ class ModuleStore:
                 # A deadline in one module changes the lowering of task helpers in every module.
                 from crank_lang.frontend.task_forms import _sets_deadline
                 if _sets_deadline(program): raise WholeProgram("task deadline")
-            if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
+            for node in program.children:
+                if _FOREIGN.isdisjoint(node.attrs): continue
+                # Only the entry can see all admitted C symbols. The permission
+                # walk starts at main and tests, so it cannot cover C callers.
+                if not (self.scalar_exports and path == self.entry and self.permissions is None
+                        and _scalar_export(node)):
+                    raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         return self._follow(path, spellings, loader)
 
