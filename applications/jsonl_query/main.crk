@@ -37,7 +37,7 @@ type Query {
     project: []u8,
     file: []u8,
 }
-type Selection { matched: bool, size: usize }
+type Selection { matched: bool, complete: bool, size: usize }
 type Counts { lines: u64, matched: u64, emitted: u64, errors: u64 }
 
 fn query(argv: []u8) -> Failure!Query {
@@ -153,7 +153,7 @@ fn matches(data: []u8, q: Query, decoded: mut []u8) -> json.Error!bool {
 
 // Stage a whole row before writing. A missing token, even the last one,
 // discards the partial array. Pointers stay in the original argv buffer.
-fn project_array(data: []u8, paths: []u8, row: mut format.Writer) -> json.Error!bool {
+fn project_array(data: []u8, paths: []u8, skip: bool, row: mut format.Writer) -> json.Error!bool {
     mut first: usize = 0
     mut root = false
     for i in 0..paths.len {
@@ -162,15 +162,20 @@ fn project_array(data: []u8, paths: []u8, row: mut format.Writer) -> json.Error!
         match try json.pointer(data, path) {
             option.Option.None { return false }
             option.Option.Some(value) {
-                mut separator: u8 = ','
-                if first == 0 { separator = '[' }
-                format.byte(mut row, separator) catch fail json.Error.NoRoom
-                format.bytes(mut row, value.raw) catch fail json.Error.NoRoom
+                // When skipping, only a projected root needs staging. One
+                // copy suffices to check its depth after all paths resolve.
+                if !skip or (path.len == 0 and !root) {
+                    mut separator: u8 = ','
+                    if row.used == 0 { separator = '[' }
+                    format.byte(mut row, separator) catch fail json.Error.NoRoom
+                    format.bytes(mut row, value.raw) catch fail json.Error.NoRoom
+                }
             }
         }
         if path.len == 0 { root = true }
         first = i + 1
     }
+    if skip and !root { return true }
     format.byte(mut row, ']') catch fail json.Error.NoRoom
     // Only the root can add a 65th nesting level inside the outer array.
     if root { try json.parse(row.out[0..row.used]) }
@@ -187,18 +192,21 @@ fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
             fail json.Error.InvalidSyntax
         }
     }
-    if !try matches(data, q, mut decoded) { return Selection { matched: false, size: 0 } }
+    if !try matches(data, q, mut decoded) { return Selection { matched: false, complete: false, size: 0 } }
     mut row = format.Writer { out: decoded[0..], used: 0 }
     if q.columns > 0 {
-        if !try project_array(data, q.project, mut row) { return Selection { matched: true, size: 0 } }
+        if !try project_array(data, q.project, q.skip > 0, mut row) { return Selection { matched: true, complete: false, size: 0 } }
     } else {
         match try find_value(data, q.project, q.pointers) {
-            option.Option.Some(value) { format.bytes(mut row, value.raw) catch fail json.Error.NoRoom }
-            option.Option.None { return Selection { matched: true, size: 0 } }
+            option.Option.Some(value) {
+                if q.skip == 0 { format.bytes(mut row, value.raw) catch fail json.Error.NoRoom }
+            }
+            option.Option.None { return Selection { matched: true, complete: false, size: 0 } }
         }
     }
+    if q.skip > 0 { return Selection { matched: true, complete: true, size: 0 } }
     format.byte(mut row, '\n') catch fail json.Error.NoRoom
-    return Selection { matched: true, size: row.used }
+    return Selection { matched: true, complete: true, size: row.used }
 }
 
 fn report(comptime T: Type, output: mut T, number: u64, message: str) -> Failure!void where T: io_sink.Sink {
@@ -230,7 +238,7 @@ fn report_counts(comptime T: Type, output: mut T, counts: ref Counts) -> Failure
 fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, output: mut T, errors: mut E,
     q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts where S: lines.Source, T: io_sink.Sink, E: io_sink.Sink {
     mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
-    mut remaining = q.skip
+    mut current = q
     while true {
         let next = try lines.next_line(mut reader, mut input)
         match next { lines.Next.End { return counts } _ {} }
@@ -238,15 +246,15 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
         counts.lines += 1
         match next {
             lines.Next.Line { start, end } {
-                let selection = select(lines.line_bytes(ref reader, start, end), q, mut decoded) catch |why| {
+                let selection = select(lines.line_bytes(ref reader, start, end), current, mut decoded) catch |why| {
                     counts.errors += 1
                     try report(mut errors, counts.lines, error_message(why))
                     continue
                 }
                 if selection.matched { counts.matched += 1 }
-                if selection.size > 0 {
-                    if remaining > 0 {
-                        remaining -= 1
+                if selection.complete {
+                    if current.skip > 0 {
+                        current.skip -= 1
                         continue
                     }
                     try io_sink.write_all(mut output, decoded[0..selection.size])
@@ -569,4 +577,18 @@ test "skip accepts zero and rejects duplicate prefixes and overflow" {
     invalid("--skip\x000\x00--skip\x001\x00k\x00x\x00v\x00")
     invalid("--limit\x001\x00--limit\x001\x00k\x00x\x00v\x00")
     invalid("--skip\x0018446744073709551616\x00k\x00x\x00v\x00")
+}
+
+test "skipped projections validate every path without staging the discarded output" {
+    let q = try query("--skip\x001\x00--project\x00/k\x00x\x00-\x00/v\x00/v\x00")
+    mut decoded = [2]u8 { repeat '?' }
+    let skipped = try select("{\"k\":\"x\",\"v\":123456789}", q, mut decoded)
+    assert(skipped.matched and skipped.complete and skipped.size == 0)
+    assert_equal(decoded[1], '?')
+    let partial = try query("--skip\x001\x00--project\x00/k\x00x\x00-\x00/v\x00/w\x00")
+    let missing = try select("{\"k\":\"x\",\"v\":123456789}", partial, mut decoded)
+    assert(missing.matched and !missing.complete)
+    let scalar = try query("--skip\x001\x00k\x00x\x00v\x00")
+    let single = try select("{\"k\":\"x\",\"v\":123456789}", scalar, mut decoded)
+    assert(single.complete and single.size == 0)
 }
