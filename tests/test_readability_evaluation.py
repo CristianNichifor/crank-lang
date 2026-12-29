@@ -59,6 +59,36 @@ class HumanEvaluationTests(unittest.TestCase):
             evaluate.verify(folder, "a" * 40, 1, reader_zip=another)
         self.assertFalse(another.exists())
 
+    def test_check_exported_zip_against_fresh_packet_without_writing(self):
+        options = dict(suite="workflows", rename="trial_lime")
+        first = self.packet(**options).parent
+        other = self.packet("other", **options).parent
+        reverse = self.packet("reverse", slot=3, **options).parent
+        target = self.root / "trial.zip"
+        copy = self.root / "other.zip"
+        evaluate.verify(first, "a" * 40, 1, **options, reader_zip=target)
+        evaluate.verify(other, "a" * 40, 1, **options, reader_zip=copy)
+        self.assertEqual(copy.read_bytes(), target.read_bytes())
+        with zipfile.ZipFile(target) as archive:
+            for info in archive.infolist():
+                self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+        with patch.object(evaluate.subprocess, "check_output", return_value="a" * 40), \
+                patch.object(evaluate.subprocess, "run") as diff, redirect_stdout(io.StringIO()) as out:
+            diff.return_value.returncode = 0
+            evaluate.main(["verify", str(first), "--slot", "1", "--suite", "workflows",
+                           "--rename", "trial_lime", "--check-reader-zip", str(target)])
+            self.assertEqual(out.getvalue(), "")
+        with self.assertRaisesRegex(ValueError, "reader ZIP differs"):
+            evaluate.verify(reverse, "a" * 40, 3, **options, check_reader_zip=target)
+        data = target.read_bytes()
+        for changed in (data[:-1], data + b"extra", b"unrelated"):
+            target.write_bytes(changed)
+            with self.assertRaisesRegex(ValueError, "reader ZIP differs"):
+                evaluate.verify(first, "a" * 40, 1, **options, check_reader_zip=target)
+            self.assertEqual(target.read_bytes(), changed)
+        with self.assertRaisesRegex(ValueError, "choose either"):
+            evaluate.verify(first, "a" * 40, 1, **options, reader_zip=copy, check_reader_zip=target)
+
     def test_verify_pristine_pair_against_planned_assignment(self):
         options = dict(suite="workflows", rename="trial_lime")
         first = self.packet(slot=3, **options)

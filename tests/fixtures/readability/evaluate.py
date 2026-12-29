@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import csv
 from fractions import Fraction
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -108,8 +109,23 @@ def _verify_reader(expected, reader):
             raise ValueError(f"reader file differs from the starter packet at {expected.name}/{name}")
 
 
-def verify(destination, revision, slot, rename=None, paired=None, suite="original", *, reader_zip=None):
+def _reader_archive(expected):
+    """Use a fixed timestamp and origin so the handoff can be checked byte for byte."""
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for path in sorted((expected / "reader").rglob("*")):
+            if path.is_file():
+                info = zipfile.ZipInfo(path.relative_to(expected).as_posix())
+                info.create_system = 3
+                archive.writestr(info, path.read_bytes())
+    return data.getvalue()
+
+
+def verify(destination, revision, slot, rename=None, paired=None, suite="original", *,
+           reader_zip=None, check_reader_zip=None):
     """Recreate a pristine packet and compare it before the reader sees any task."""
+    if reader_zip is not None and check_reader_zip is not None:
+        raise ValueError("choose either export or verification of an existing ZIP")
     rows = read_sheet(destination / "human.csv")
     with tempfile.TemporaryDirectory() as work:
         expected = Path(work) / "expected"
@@ -126,10 +142,14 @@ def verify(destination, revision, slot, rename=None, paired=None, suite="origina
             if reader_zip.resolve().is_relative_to(destination.resolve()):
                 raise ValueError("save the reader ZIP outside the session")
             # Export only regenerated starter files. No evaluator notes or sheet.
-            with zipfile.ZipFile(reader_zip, "x") as archive:
-                for path in sorted((expected / "reader").rglob("*")):
-                    if path.is_file():
-                        archive.writestr(path.relative_to(expected).as_posix(), path.read_bytes())
+            data = _reader_archive(expected)
+            with reader_zip.open("xb") as stream:
+                stream.write(data)
+        elif check_reader_zip is not None:
+            data = _reader_archive(expected)
+            with check_reader_zip.open("rb") as stream:
+                if stream.read(len(data) + 1) != data:
+                    raise ValueError("reader ZIP differs from the planned starter packet")
 
 
 def count(row, key):
@@ -461,7 +481,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("pack", help="prepare a fresh folder and blank evaluator sheet")
     inspect = commands.add_parser("verify", help="check the blank packet against the planned assignment")
-    inspect.add_argument("--reader-zip", type=Path, help="write a new ZIP containing only verified reader files")
+    archive = inspect.add_mutually_exclusive_group()
+    archive.add_argument("--reader-zip", type=Path, help="write a new ZIP containing only verified reader files")
+    archive.add_argument("--check-reader-zip", type=Path,
+                         help="compare an existing ZIP byte for byte with the planned export")
     review = commands.add_parser("audit", help="check the returned human sheet for inconsistencies and gaps")
     group = commands.add_parser("cohort", help="audit independent sheets for one variant and suite")
     group.add_argument("--assignment", nargs=2, action="append", required=True, metavar=("SLOT", "DIRECTORY"))
@@ -506,7 +529,9 @@ def main(argv=None):
                 print(json.dumps(cohort(args.assignment, revision, args.rename, args.suite, args.coverage), indent=2))
                 return
             action = {"pack": pack, "verify": verify, "audit": audit}[args.command]
-            options = {"reader_zip": args.reader_zip} if args.command == "verify" else {}
+            options = {}
+            if args.command == "verify":
+                options = {"reader_zip": args.reader_zip, "check_reader_zip": args.check_reader_zip}
             result = action(args.destination, revision, args.slot, args.rename, args.paired, args.suite, **options)
             if args.command == "audit":
                 print(json.dumps(result, indent=2))
