@@ -5734,6 +5734,15 @@ descends from the `Host` token like `stdio`.
   write of at most `PIPE_BUF` bytes. A written prefix stays written on
   failure. The deadline cannot interrupt a syscall in progress. This
   wait applies to stdout in `crank run` without `--json`.
+- On hosted Linux with glibc, `io.write_stream_cancellable` also honors
+  live monotonic deadlines while waiting for space on an exclusive stdout
+  pipe or FIFO. Keep the reader connected and the pipe capacity stable.
+  Use ordinary byte stdout with no other writers through any descriptor.
+  Up to `PIPE_BUF` pending bytes from earlier prints get a separate
+  readiness check before flushing. Each subsequent write is bounded by
+  `PIPE_BUF`. Busy streams and larger pending buffers keep ordinary stdio
+  behavior and can block. An accepted prefix stays written. The deadline
+  cannot interrupt a syscall or limit a later flush at process exit.
 - With `crank build --target native --file-read-deadlines` on hosted
   Linux and macOS, a monotonic scope deadline can also end a wait for
   input on an exclusively read FIFO. The caller must exclude competing
