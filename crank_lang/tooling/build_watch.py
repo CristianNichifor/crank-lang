@@ -184,13 +184,17 @@ class Rounds(Watch):
         entry = Path(args.file).resolve()
         store = self.store
         if store is None or store.entry != entry or store.crowded():
-            store = self.store = module_c.keep(program_join.keep(ModuleStore(entry), include_tests=False))
+            store = ModuleStore(entry)
+            # Set once, before the first read. Only the executable entry
+            # may declare scalar exports. Exported bodies are regenerated.
+            store.scalar_exports = True
+            self.store = module_c.keep(program_join.keep(store, include_tests=False))
         self.files.pending = []
         digests = {}
         try:
             checked = program_join.check_program(store)
             ir = program_join.lowered_program(store)
-            if ir is not None and ir.exports: ir = None
+            if ir is not None and ir.exports and "main" not in ir.functions: ir = None
             if ir is not None: digests = store.digests
         except (WholeProgram, OSError, UnicodeError):
             ir = None

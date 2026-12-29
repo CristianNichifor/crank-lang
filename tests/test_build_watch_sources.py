@@ -32,7 +32,7 @@ class BuildWatchSources(unittest.TestCase):
         self.watch = build_watch.Rounds(None, None, incremental=True)
         self.reads = []
 
-    def lower(self, *, probes=(), failure=None, exports=False):
+    def lower(self, *, probes=(), failure=None, exports=False, executable=False):
         def read_sources(store):
             # Real module reads, including raw byte digests and newline
             # conversion. The checker and lowerer themselves do no work.
@@ -50,7 +50,7 @@ class BuildWatchSources(unittest.TestCase):
             return read(path)
         with (mock.patch.object(Path, "read_bytes", counted),
               mock.patch.object(program_join, "check_program", read_sources),
-              mock.patch.object(program_join, "lowered_program", return_value=SimpleNamespace(exports=exports))):
+              mock.patch.object(program_join, "lowered_program", return_value=SimpleNamespace(exports=exports, functions={"main": None} if executable else {}))):
             asked(self.entry)
             self.watch.note_inputs(self.args)
             return self.watch.lowered(self.args, compiler_jobs=1)
@@ -105,6 +105,16 @@ class BuildWatchSources(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "file changed"):
                     watch.install([], self.root)
             self.assertEqual(set(watch.changed_during_round()), {str(self.dep)})
+
+    def test_scalar_entry_exports_require_an_executable(self):
+        with self.watch.files:
+            self.assertIsNotNone(self.lower(exports=True, executable=True))
+        self.assertTrue(self.watch.store.scalar_exports)
+        self.assertTrue(self.watch.used_incremental)
+        with self.watch.files:
+            self.assertIsNone(self.lower(exports=True))
+        self.assertIsNone(self.watch.store)
+        self.assertFalse(self.watch.used_incremental)
 
     def test_fallback_observes_every_input_before_ordinary_compilation(self):
         for failure, exports in ((WholeProgram("import"), False), (OSError("read"), False), (None, True)):
