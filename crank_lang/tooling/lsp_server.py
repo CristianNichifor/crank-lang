@@ -737,7 +737,9 @@ _CHANGES = frozenset({"textDocument/didOpen", "textDocument/didChange", "textDoc
 _REQUEST_CANCELLED = -32800
 _COLLECT_AFTER = 4  # checks and analyses that a busy session may do without a collection
 _REST = 0.3         # seconds without a message
-_COLLECT_LATEST = 16  # and that one message may take
+_COLLECT_LATEST = 16  # hard bound within a request or a navigation pair
+_NAVIGATION_PEER = {"textDocument/definition": "textDocument/references",
+                    "textDocument/references": "textDocument/definition"}
 
 
 class OverlayLoader(ModuleLoader):
@@ -879,6 +881,7 @@ class Server:
         self.navigated_import = None  # most recent cross-document references request
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
+        self.navigation_peer = None  # after an edit, at most one lookup of each kind
         self.collection_due = False  # one queued lookup may answer first if it needs no further analysis
         self.encoding = "utf-16"
         self.check_item_docs = False
@@ -904,7 +907,7 @@ class Server:
         return analysis
 
     def collect(self):
-        self.collection_due, self.uncollected = False, 0
+        self.collection_due, self.uncollected, self.navigation_peer = False, 0, None
         gc.collect()
 
     def count_garbage(self):
@@ -2597,19 +2600,37 @@ def run(server, inbox):
 
 def _idle(server, inbox):
     """Finish what the next request may need, until a message arrives that makes it useless."""
+    previous = inbox.current
     inbox.current = None
     if server.collection_due: server.collect()
     # A client may be waiting for diagnostics before asking for a single
     # definition. Give it the existing quiet interval to send that request
     # before starting a full index. Incoming messages wake quiet immediately.
     if not inbox.messages and inbox.quiet(_REST):
+        if server.navigation_peer and server.uncollected >= _COLLECT_AFTER: server.collect()
         server.finish_analyses(lambda: bool(inbox.messages))
+    # A private edit can use up the soft budget just before the client
+    # asks for references and definition. Allow that pair, in either
+    # order, without collecting between the diagnostics and the answers.
+    # count_garbage still enforces the hard limit during a workspace scan.
+    message = inbox.messages[0] if inbox.messages else None
+    if (server.uncollected < _COLLECT_LATEST and not server.unchecked
+            and isinstance(message, dict) and "cancelled" not in message and "id" in message
+            and isinstance(previous, dict) and "cancelled" not in previous):
+        method = message.get("method")
+        before = previous.get("method")
+        if server.navigation_peer and method == server.navigation_peer and before != method: return
+        if before == "textDocument/didChange" and isinstance(method, str) and method in _NAVIGATION_PEER:
+            server.navigation_peer = _NAVIGATION_PEER[method]
+            return
+    if server.navigation_peer:
+        server.navigation_peer = None
+        if server.uncollected >= _COLLECT_AFTER: server.collect()
     # A references scan can cross the collection bound just before a
     # follow-up lookup that only reads its index. Let one such request
     # through, collecting before its first analysis or upon the next idle
     # boundary. Never delay collection for pending edits or a workspace scan.
     if server.uncollected >= _COLLECT_AFTER or server.uncollected and not inbox.messages:
-        message = inbox.messages[0] if inbox.messages else None
         if (not server.unchecked and isinstance(message, dict) and "cancelled" not in message
                 and message.get("method") in ("textDocument/definition", "textDocument/prepareRename",
                                                "textDocument/documentHighlight")):
