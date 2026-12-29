@@ -31,6 +31,25 @@ def results(rows):
     return out
 
 
+class ReleaseCommandTests(unittest.TestCase):
+    def test_base_tree_keeps_its_flags_and_uses_the_current_output_path(self):
+        dest = Path('out/expressions')
+        flags = ['python', 'crank', 'build', 'main.crk', '--target', 'native', '--release']
+        previous = [*flags, '-o', 'out/expressions/previous']
+        commands = {'previous': previous, 'debug': flags[:-1],
+                    'wasm': ['crank', 'build', '--target', 'wasm', '--release'],
+                    'blood': ['blood', 'build', '--release', 'main']}
+        self.assertEqual(cg.release_command(commands, dest), [*flags, '-o', str(dest / 'crank')])
+        self.assertEqual(previous[-1], 'out/expressions/previous')
+        with self.assertRaises(SystemExit):
+            cg.release_command(dict(commands, duplicate=previous), dest)
+        del commands['previous']
+        with self.assertRaises(SystemExit):
+            cg.release_command(commands, dest)
+        current = [*flags, '-o', str(dest / 'crank')]
+        self.assertEqual(cg.release_command(dict(commands, crank=current), dest), current)
+
+
 class ParseTests(unittest.TestCase):
     def test_summary_totals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,45 +80,45 @@ class GateTests(unittest.TestCase):
         }
         for candidate, fails in cases.items():
             with self.subTest(candidate=candidate):
-                offenders = cg.gate(results([('nbody', 'unified-release', 1000000, candidate)]))
+                offenders = cg.gate(results([('nbody', 'crank', 1000000, candidate)]))
                 self.assertEqual(bool(offenders), fails)
 
     def test_c_port_is_never_gated(self):
         self.assertEqual(cg.gate(results([('nbody', 'c', 1000, 5000)])), [])
 
     def test_misses_are_report_only(self):
-        rows = results([('packets', 'unified-release', 1000, 1000)])
-        rows['packets']['unified-release']['candidate'].update(
+        rows = results([('packets', 'crank', 1000, 1000)])
+        rows['packets']['crank']['candidate'].update(
             d1_misses=10**6, ll_misses=10**6, branch_mispredicts=10**6)
         self.assertEqual(cg.gate(rows), [])
 
     def test_zero_base(self):
-        self.assertEqual(cg.gate(results([('w', 'unified-release', 0, 0)])), [])
-        self.assertEqual(len(cg.gate(results([('w', 'unified-release', 0, 1)]))), 1)
+        self.assertEqual(cg.gate(results([('w', 'crank', 0, 0)])), [])
+        self.assertEqual(len(cg.gate(results([('w', 'crank', 0, 1)]))), 1)
 
     def test_message_lists_every_offender(self):
         offenders = cg.gate(results([
-            ('nbody', 'unified-release', 1000, 1100),
-            ('packets', 'unified-release', 1000, 1000),
-            ('word-count', 'unified-release', 2000, 2010),
+            ('nbody', 'crank', 1000, 1100),
+            ('packets', 'crank', 1000, 1000),
+            ('word-count', 'crank', 2000, 2010),
             ('word-count', 'c', 1000, 9000),
         ]))
         self.assertEqual([(w, k) for w, k, *_ in offenders],
-                         [('nbody', 'unified-release'), ('word-count', 'unified-release')])
+                         [('nbody', 'crank'), ('word-count', 'crank')])
         message = cg.gate_message(offenders)
-        self.assertIn('nbody/unified-release: 1,000 -> 1,100 (+10.000%)', message)
-        self.assertIn('word-count/unified-release: 2,000 -> 2,010 (+0.500%)', message)
+        self.assertIn('nbody/crank: 1,000 -> 1,100 (+10.000%)', message)
+        self.assertIn('word-count/crank: 2,000 -> 2,010 (+0.500%)', message)
         self.assertNotIn('packets', message)
         self.assertNotIn('/c:', message)
 
     def test_custom_threshold(self):
-        rows = results([('nbody', 'unified-release', 1000, 1005)])
+        rows = results([('nbody', 'crank', 1000, 1005)])
         self.assertEqual(cg.gate(rows, 0.01), [])
         self.assertEqual(len(cg.gate(rows, 0.001)), 1)
 
 
 def builds(workload, crank, c):
-    return {workload: {'unified-release': {'base': metrics(crank), 'candidate': metrics(crank)},
+    return {workload: {'crank': {'base': metrics(crank), 'candidate': metrics(crank)},
                        'c': {'base': metrics(c), 'candidate': metrics(c)}}}
 
 
@@ -120,7 +139,7 @@ class AgainstCTests(unittest.TestCase):
 
     def test_the_ratio_uses_the_candidate(self):
         rows = builds('kv', 1000, 1000)
-        rows['kv']['unified-release']['base'] = metrics(10**6)
+        rows['kv']['crank']['base'] = metrics(10**6)
         [row] = cg.against_c(rows)
         self.assertEqual((row[3], row[5]), (1.0, False))
 
@@ -130,12 +149,12 @@ class AgainstCTests(unittest.TestCase):
 
 
 BASE = 'a' * 40
-ROW = f'0.30% [expressions/unified-release {BASE}] one nop per call'
+ROW = f'0.30% [expressions/crank {BASE}] one nop per call'
 
 
 class AcceptedTests(unittest.TestCase):
     def offenders(self, text, base, workload, candidate):
-        rows = results([(workload, 'unified-release', 1000000, candidate)])
+        rows = results([(workload, 'crank', 1000000, candidate)])
         return cg.gate(rows, accepted=cg.accepted_rises(text, base))
 
     def test_accepted_row_passes_up_to_its_percent(self):
@@ -155,11 +174,11 @@ class AcceptedTests(unittest.TestCase):
         self.assertEqual(cg.accepted_rises(f'# {ROW}\n\n', BASE), {})
 
     def test_malformed_rows_are_errors_for_every_base(self):
-        bad = (f'0.30% [expressions/unified-release {BASE}]', f'0.30% [expressions/unified-release {BASE}]  ',
-               f'0% [expressions/unified-release {BASE}] reason', f'-1% [expressions/unified-release {BASE}] reason',
-               f'nan% [expressions/unified-release {BASE}] reason', '0.30% [expressions/unified-release] reason',
-               f'0.30% [expressions/unified-release {BASE[:12]}] reason', '0.30% reason',
-               f'0.30% [unknown/unified-release {BASE}] reason', f'0.30% [expressions/c {BASE}] reason')
+        bad = (f'0.30% [expressions/crank {BASE}]', f'0.30% [expressions/crank {BASE}]  ',
+               f'0% [expressions/crank {BASE}] reason', f'-1% [expressions/crank {BASE}] reason',
+               f'nan% [expressions/crank {BASE}] reason', '0.30% [expressions/crank] reason',
+               f'0.30% [expressions/crank {BASE[:12]}] reason', '0.30% reason',
+               f'0.30% [unknown/crank {BASE}] reason', f'0.30% [expressions/c {BASE}] reason')
         for line in bad:
             for base in (BASE, 'b' * 40):
                 with self.subTest(line=line, base=base), self.assertRaises(SystemExit):

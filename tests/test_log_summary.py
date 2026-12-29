@@ -9,7 +9,7 @@ import unittest
 from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
-ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm', 'c')
+ENGINES = ('unified-debug', 'crank', 'clang-wasm', 'direct-wasm', 'c')
 APPLICATION = bench.ROOT / 'applications' / 'log_summary'
 
 
@@ -59,7 +59,7 @@ class LogSummaryTests(unittest.TestCase):
         case = self.cases['medium']
         log = self.folder / 'app.log'
         log.write_bytes(case.data)
-        for key in ('unified-debug', 'unified-release', 'c'):
+        for key in ('unified-debug', 'crank', 'c'):
             program = bench.artifact(self.folder, key)
             for args, status, out, err in (
                     ([log], 0, case.stdout, b''),

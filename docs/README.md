@@ -388,6 +388,7 @@ What is complete, what is missing and how Crank compares.
 Experiments and their measurements.
 
 - [Borrowed access and explicit copying](reports/borrowing-benchmark.md)
+- [Python compiler performance and cleanup](reports/python-compiler-priorities.md)
 - [Native watch and editor save latency](reports/build-watch.md)
 - [Native gzip and SQLite streaming](reports/native-streaming.md)
 - [KV private edits through hosted C](reports/private-edit-c-profile.md)

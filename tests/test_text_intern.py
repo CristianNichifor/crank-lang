@@ -238,7 +238,7 @@ class IdentifierInternProgramTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             dest = Path(directory)
             commands = bench.build_commands('identifier-intern', dest, TOOLS)
-            commands = {key: commands[key] for key in ('unified-release', 'clang-wasm', 'direct-wasm', 'c')}
+            commands = {key: commands[key] for key in ('crank', 'clang-wasm', 'direct-wasm', 'c')}
             for key, args in commands.items():
                 (dest / key).mkdir(parents=True, exist_ok=True)
                 bench.command(args, timeout=300)

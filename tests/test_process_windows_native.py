@@ -148,7 +148,7 @@ for enabled in (False, True, True, False):
     seen[enabled] = keys
 session.close()
 ''')
-        bootstrap = Path(__file__).resolve().parents[1] / "crank_lang/incremental/semantic_session.py"
+        bootstrap = Path(__file__).resolve().parents[1] / "crank_lang/incremental/compiler_bootstrap.py"
         subprocess.run([sys.executable, "-I", "-S", bootstrap, client], check=True, timeout=120)
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows native execution")

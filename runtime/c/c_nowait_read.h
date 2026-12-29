@@ -1,6 +1,6 @@
-/* A live deadline on a regular positioned read. Leave control of the
+/* A live deadline on a regular file read. Leave control of the
    buffer, descriptor and cursor with this call. No asynchronous reader
-   may outlive it. Metadata and unsupported pread paths can still block. */
+   may outlive it. Metadata and unsupported read paths can still block. */
 #if defined(__linux__) && defined(__GLIBC__) && !defined(UNI_FREESTANDING) && !defined(__wasm__)
 #include <sys/uio.h>
 #if defined(RWF_NOWAIT) && __GLIBC_PREREQ(2, 26)
@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <time.h>
+#include <unistd.h>
 
 enum { UNI_NOWAIT_FALLBACK = -4, UNI_NOWAIT_EXPIRED = -2, UNI_NOWAIT_FAILED = -1 };
 
@@ -28,8 +29,10 @@ static inline int uni_nowait_budget(const struct timespec *end) {
     return left < 1000000 ? (int)left : 1000000;
 }
 
-static inline int uni_nowait_read_at(int file, uint8_t *into, uint32_t capacity,
-                                     off_t offset, const struct timespec *end, int known_regular) {
+/* An offset of -1 delegates the sequential read and cursor advance to
+   the kernel in one operation. An explicit offset leaves the cursor alone. */
+static inline int uni_nowait_read(int file, uint8_t *into, uint32_t capacity,
+                                  off_t offset, const struct timespec *end, int known_regular) {
     int budget = uni_nowait_budget(end);
     if (budget <= 0) return budget;
     /* Linux 5.9 and 5.10 can report a false EOF with RWF_NOWAIT. */
@@ -62,11 +65,22 @@ static inline int uni_nowait_read_at(int file, uint8_t *into, uint32_t capacity,
         /* NOWAIT alone need not initiate I/O on a cold page. Request a
            bounded prefix once, then pace retries against the same deadline. */
         if (!hinted) {
+            off_t hint = offset;
+            if (offset == (off_t)-1) {
+                /* Query the cursor only to locate the hint. Never emulate
+                   sequential input with a separate read and seek. */
+                do {
+                    budget = uni_nowait_budget(end);
+                    if (budget <= 0) return budget;
+                    hint = lseek(file, 0, SEEK_CUR);
+                } while (hint == (off_t)-1 && errno == EINTR);
+                if (hint < 0) return UNI_NOWAIT_FALLBACK;
+            }
             int error;
             do {
                 budget = uni_nowait_budget(end);
                 if (budget <= 0) return budget;
-                error = posix_fadvise(file, offset, capacity > 65536 ? 65536 : capacity,
+                error = posix_fadvise(file, hint, capacity > 65536 ? 65536 : capacity,
                                       POSIX_FADV_WILLNEED);
             } while (error == EINTR);
             if (error) return UNI_NOWAIT_FALLBACK;

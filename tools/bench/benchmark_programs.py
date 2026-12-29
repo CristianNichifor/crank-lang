@@ -58,7 +58,7 @@ def source_path(workload: str) -> Path:
         return ROOT / 'benchmarks' / 'programs' / workload / 'main.crk'
     return ROOT / 'examples' / ({**WORKLOADS, **LIBRARY}[workload] + '.crk')
 WASM = ('clang-wasm', 'direct-wasm')
-NATIVE = ('unified-release', 'c', 'rust', 'go')
+NATIVE = ('crank', 'c', 'rust', 'go')
 SIZES = ('small', 'medium', 'large')
 # Rounds of the native runs per size; Wasm, with a Node process each, takes --samples.
 NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
@@ -1015,7 +1015,7 @@ def build_commands(workload, dest, tools):
     uni = [sys.executable, str(ROOT / 'crank'), 'build', str(source)]
     commands = {
         'unified-debug': [*uni, '--target', 'native'],
-        'unified-release': [*uni, '--target', 'native', '--release'],
+        'crank': [*uni, '--target', 'native', '--release'],
         'clang-wasm': [*uni, '--target', 'wasm', '--release'],
         'direct-wasm': [*uni, '--target', 'wasm', '--wasm-backend', 'direct', '--release'],
     }

@@ -17,19 +17,19 @@ not edited or rerun.
 
 | Native executable | Median process wall ms |
 | --- | ---: |
-| Unified release | 16.949 |
+| Crank | 16.949 |
 | C | 9.126 |
 | Rust | 10.126 |
 | Go | 10.859 |
 | Zig ReleaseSafe | 15.660 |
 
 These times include process startup, stdin/stdout, parsing and cleanup.
-Unified is about 1.86× C's median time here. This establishes a workload-specific
+Crank is about 1.86× C's median time here. This establishes a workload-specific
 gap worth profiling; it does not identify its cause. All ports use linear
 duplicate search and owned decoded fields, but runtime allocation, UTF-8
 validation, input buffering and record representation differ.
 
-| Unified Wasm backend | First guest call ms | Fourth guest call ms |
+| Crank Wasm backend | First guest call ms | Fourth guest call ms |
 | --- | ---: | ---: |
 | Direct | 53.849 | 34.817 |
 | Clang release | 113.950 | 66.749 |

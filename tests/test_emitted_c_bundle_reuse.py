@@ -37,7 +37,7 @@ assert seen[0][1] != seen[1][1]
 
 def bootstrap(script, timeout=300):
     return subprocess.run(
-        [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"), str(script)],
+        [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"), str(script)],
         capture_output=True, text=True, timeout=timeout)
 
 
@@ -90,6 +90,26 @@ def replace(name, old, new):
     assert text.count(old) == 1, (name, old)
     path.write_text(text.replace(old, new))
 '''
+
+
+class BundleValidationTests(unittest.TestCase):
+    def test_validate_sources_first_then_runtime_data(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from crank_lang.backends.c import emitted_c
+        from crank_lang.incremental import semantic_dependencies
+
+        manifest = SimpleNamespace(resolved_entry="entry")
+        with patch.object(semantic_dependencies, "manifest_still_holds", return_value=False) as valid, \
+                patch.object(emitted_c, "_backend_data", return_value=("runtime",)) as headers:
+            self.assertFalse(emitted_c._inputs_unchanged(manifest, ("runtime",)))
+            valid.assert_called_once_with(manifest, manifest.resolved_entry)
+            headers.assert_not_called()
+            valid.return_value = True
+            self.assertTrue(emitted_c._inputs_unchanged(manifest, ("runtime",)))
+            self.assertFalse(emitted_c._inputs_unchanged(manifest, ("changed",)))
+            headers.side_effect = OSError("missing header")
+            self.assertFalse(emitted_c._inputs_unchanged(manifest, ("runtime",)))
 
 
 class BundleReuseTests(unittest.TestCase):

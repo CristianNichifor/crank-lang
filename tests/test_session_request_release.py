@@ -63,7 +63,7 @@ class SessionRequestRelease(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             client = Path(folder) / 'client.py'
             client.write_text(SESSION)
-            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/compiler_bootstrap.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 

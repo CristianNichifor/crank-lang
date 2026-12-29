@@ -81,6 +81,9 @@ ssize_t read(int fd, void *data, size_t size) {
     return n;
 }
 
+static int pipeline_input(int fd) { return matches(fd, "left") || matches(fd, "right"); }
+#include "pipeline-clock-read.h"
+
 int close(int fd) {
     int (*real_close)(int) = dlsym(RTLD_NEXT, "close");
     int left = matches(fd, "left"), right = matches(fd, "right");
@@ -104,7 +107,7 @@ int close(int fd) {
 }
 """)
     library = folder / 'compare_io.so'
-    subprocess.run(['clang', '-shared', '-fPIC', source, '-o', library, '-ldl'],
+    subprocess.run(['clang', '-shared', '-fPIC', '-I', ROOT / 'tests/support', source, '-o', library, '-ldl'],
                    check=True, capture_output=True, timeout=30)
     return library
 
@@ -206,16 +209,21 @@ class FilePipelineTests(unittest.TestCase):
                     (60000, 8192 + 257, 8192 + 257, 'left', 'right', b'input read failed'),
                     (60000, len(data), len(data), '', 'right', b'file close failed'),
                     (60000, len(data), len(data), '', '', None)):
-                with self.subTest(millis=millis, fault=fault, close=close):
-                    env = {**os.environ, 'LD_PRELOAD': str(probe), 'PIPELINE_BYTE_CLOCK': '1',
-                           'LEFT_CURSOR': str(left), 'RIGHT_CURSOR': str(right),
-                           'FAIL_READ': fault, 'FAIL_CLOSE': close}
-                    run = subprocess.run([program, str(millis), 'left', 'right'], cwd=folder, env=env,
-                                         capture_output=True, timeout=30)
-                    expected = (2, b'') if diagnostic else (0, b'equal\n')
-                    self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
-                    self.assertEqual(run.stderr.splitlines(), [b'closed left', b'closed right'] +
-                                     ([diagnostic] if diagnostic else []))
+                for fallback in (False, True):
+                    with self.subTest(fallback=fallback, millis=millis, fault=fault, close=close):
+                        env = {**os.environ, 'LD_PRELOAD': str(probe), 'PIPELINE_BYTE_CLOCK': '1',
+                               'LEFT_CURSOR': str(left), 'RIGHT_CURSOR': str(right),
+                               'FAIL_READ': fault, 'FAIL_CLOSE': close}
+                        if fallback:
+                            env['PIPELINE_NO_NOWAIT'] = '1'
+                        else:
+                            env.pop('PIPELINE_NO_NOWAIT', None)
+                        run = subprocess.run([program, str(millis), 'left', 'right'], cwd=folder, env=env,
+                                             capture_output=True, timeout=30)
+                        expected = (2, b'') if diagnostic else (0, b'equal\n')
+                        self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
+                        self.assertEqual(run.stderr.splitlines(), [b'closed left', b'closed right'] +
+                                         ([diagnostic] if diagnostic else []))
             # Match one block, one left fragment and one right fragment,
             # then differ within the next right read.
             offset = BLOCK + 257 + 127 + 5

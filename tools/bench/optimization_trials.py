@@ -108,21 +108,21 @@ def engines(scope):
         for name in ('config-check', 'log-summary', 'group-by', 'split-once', 'word-count', 'kv', 'sort', 'expressions'):
             selected[name] = ('direct-wasm',)
     if scope == 'all' or 'config' in scope:
-        selected['config-check'] = ('unified-release', *programs.WASM)
+        selected['config-check'] = ('crank', *programs.WASM)
     if scope == 'all' or 'nbody' in scope:
-        selected['nbody'] = ('unified-release',)
+        selected['nbody'] = ('crank',)
     if scope == 'all' or 'kv' in scope:
-        selected['kv'] = ('unified-release', *programs.WASM)
+        selected['kv'] = ('crank', *programs.WASM)
     if scope == 'all' or 'scan' in scope:
         for name in ('word-count', 'log-summary', 'split-once'):
-            selected[name] = ('unified-release', *programs.WASM)
+            selected[name] = ('crank', *programs.WASM)
     if scope == 'all' or 'sort' in scope:
-        selected['sort'] = ('unified-release', *programs.WASM)
+        selected['sort'] = ('crank', *programs.WASM)
     if scope == 'all' or 'cross' in scope:
         for name in CROSS_HOST:
-            selected[name] = ('unified-release', *programs.WASM)
+            selected[name] = ('crank', *programs.WASM)
     if scope == 'all' or 'packets' in scope:
-        selected['packets'] = ('unified-release', *programs.WASM)
+        selected['packets'] = ('crank', *programs.WASM)
     return selected
 
 
@@ -515,7 +515,7 @@ def summary(report):
 
 def save_native_evidence(directory, engine, output, tools):
     output.mkdir(parents=True, exist_ok=True)
-    if engine == 'unified-release':
+    if engine == 'crank':
         for name in ('module.c', 'build.json'):
             shutil.copyfile(directory / engine / name, output / name)
     with (output / 'program.asm').open('wb') as assembly:
@@ -586,7 +586,7 @@ def kv_peak_rss(dirs, case):
         (root / 'input').write_bytes(case.data)
         for order in orders:
             for arm in order:
-                program = programs.artifact(dirs[arm], 'unified-release')
+                program = programs.artifact(dirs[arm], 'crank')
                 results, reason = counts.collect(counts.resource_sample, program, case, root, 1, 120)
                 if reason:
                     return {'unavailable': f'{arm} — {reason}'}
@@ -605,7 +605,7 @@ def kv_io_pair(dirs, case):
         root = Path(folder)
         (root / 'input').write_bytes(case.data)
         for arm in ARMS:
-            program = programs.artifact(dirs[arm], 'unified-release')
+            program = programs.artifact(dirs[arm], 'crank')
             results, reason = counts.collect(counts.kv_calls, program, case, root, 1, 60)
             pair[arm] = {'unavailable': reason} if reason else results[0]
     return pair
@@ -629,13 +629,13 @@ def run(base, scope, output):
     selected = engines(scope)
     names = set()
     for keys in selected.values():
-        if 'unified-release' in keys or 'clang-wasm' in keys:
+        if 'crank' in keys or 'clang-wasm' in keys:
             names.add('clang')
         if 'clang-wasm' in keys:
             names.add('wasm-ld')
         if set(keys).intersection(programs.WASM):
             names.add('node')
-    if any('unified-release' in selected.get(name, ()) for name in NATIVE_REFERENCES):
+    if any('crank' in selected.get(name, ()) for name in NATIVE_REFERENCES):
         names.add('objdump')
     tools = {name: shutil.which(name) for name in sorted(names)}
     if not all(tools.values()):
@@ -665,13 +665,13 @@ def run(base, scope, output):
                     print(f'{name} / {engine}', flush=True)
                     builds = {arm: build(trees[arm], dirs[arm], name, engine) for arm in ARMS}
                     save_scan_modules(name, engine, dirs, output)
-                    if engine == 'unified-release' and name in NATIVE_REFERENCES:
+                    if engine == 'crank' and name in NATIVE_REFERENCES:
                         reference = Path(work) / 'reference' / name
                         record['reference'] = native_reference(name, reference, output / name / 'c', cases, tools)
                         for arm, directory in dirs.items():
                             save_native_evidence(directory, engine, output / name / arm, tools)
                     compact = {}
-                    if name == 'kv' and engine == 'unified-release':
+                    if name == 'kv' and engine == 'crank':
                         compact = {case.name: case for case in compact_cases()}
                         record['inputs'].update({key: case.metadata() for key, case in compact.items()})
                     result = trial(name, engine, cases | compact, dirs, tools, [*focused, *compact])
@@ -682,7 +682,7 @@ def run(base, scope, output):
                     if compact:
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
                         record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}
-                if name == 'kv' and 'unified-release' in keys:
+                if name == 'kv' and 'crank' in keys:
                     rss = record['peak_rss'] = {size: kv_peak_rss(dirs, cases[size]) for size in programs.SIZES}
                     for case in kv_window_cases():
                         record['inputs'][case.name] = {**case.metadata(), 'store_bytes': len(case.files[0][1])}

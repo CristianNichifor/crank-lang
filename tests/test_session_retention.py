@@ -154,7 +154,7 @@ class SessionRetentionTests(unittest.TestCase):
             path = Path(directory) / 'client.py'
             path.write_text(client)
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(path)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(path)],
                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

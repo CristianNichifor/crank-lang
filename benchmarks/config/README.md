@@ -2,7 +2,7 @@
 
 This measures the [configuration application](../../docs/reports/config-format.md), not
 a subset of its syntax or a checksum-only kernel. The seven compiled variants
-are Unified native release, Unified direct Wasm, Unified Clang Wasm, C, Rust,
+are Crank native release, Crank direct Wasm, Crank Clang Wasm, C, Rust,
 Go and Zig. The compiler is unchanged by this benchmark.
 
 Each implementation validates the entire UTF-8 input first, checks the same

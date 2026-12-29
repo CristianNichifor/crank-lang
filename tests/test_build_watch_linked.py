@@ -19,7 +19,7 @@ class LinkedPolicyTests(unittest.TestCase):
             with self.subTest(option=option):
                 args = SimpleNamespace(native_artifact="exe", foreign_object=[], foreign_bitcode=[],
                                        link_library=[], foreign_header=[])
-                store = SimpleNamespace(permissions=None)
+                store = SimpleNamespace(permissions=None, c_inputs=(), _has_imports=False)
                 self.assertFalse(linked_imports(args))
                 getattr(args, option).append("input")
                 self.assertEqual(linked_imports(args), option != "foreign_header")
@@ -86,16 +86,16 @@ class LinkedWatchTests(unittest.TestCase):
             self.assertIs(watch.store, store)
             self.assertIn(str(worker), store.rechecked)
 
-            # A declaration below the entry needs the whole program. Moving
-            # it back must start a new store with the original interface.
+            # A scalar declaration can move across module boundaries
+            # without forgetting the checked store or its link inputs.
             entry.write_text("import worker.{bias}\nfn main() { print(bias(3)) }\n")
             worker.write_text(declaration + "pub fn bias(n: i32) -> i32 { unsafe { return c_work(n) } }\n")
-            build(5, entry, worker, expected=7, incremental=False)
-            self.assertIsNone(watch.store)
+            build(5, entry, worker, expected=7)
+            self.assertIs(watch.store, store)
             entry.write_text(original)
             worker.write_text(body)
             build(6, entry, worker, expected=8)
-            self.assertIsNot(watch.store, store)
+            self.assertIs(watch.store, store)
             fresh = root / "fresh"
             status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe",
                                          "-o", fresh, *options, entry)

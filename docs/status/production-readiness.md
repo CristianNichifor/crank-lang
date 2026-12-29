@@ -9,8 +9,8 @@ each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371),
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
-[#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458)
-and [host coverage through #460](#host-coverage-through-460) for later changes.
+[#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458), [host coverage through #460](#host-coverage-through-460) and
+[evidence through #477](#evidence-through-477) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,34 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #477
+
+The following checks cover particular workflows on the named revisions.
+The full qualification matrix above remains pinned to #290.
+
+- [#475](https://github.com/CristianNichifor/crank-lang/pull/475) merged
+  as `d66197cb4`. A [Linux HTTP replay on that merge](https://github.com/CristianNichifor/crank-lang/actions/runs/52603394448)
+  kept 10,000 slots occupied over 32 four-second windows. Twelve readers
+  progressed every second. The run verified 223,744 replies and 12,800
+  replacements covering all 9,988 rotating slots, then 13 reads after restart.
+  The [macOS server retry](https://github.com/CristianNichifor/crank-lang/actions/runs/52599998401/job/162775753120)
+  and [earlier SQLite retry](https://github.com/CristianNichifor/crank-lang/actions/runs/52587051710/job/162774843084)
+  passed once runners were available.
+- [#476](https://github.com/CristianNichifor/crank-lang/pull/476) merged
+  as `0024d1d8b`. [Compiler tests](https://github.com/CristianNichifor/crank-lang/actions/runs/52603585560)
+  exercised Linux executable watch, ordinary shared builds with C and
+  Python clients, failed links and deadlines on exclusive stdout pipes.
+- [#477](https://github.com/CristianNichifor/crank-lang/pull/477) merged
+  as `ba2a92909` with the tested tree of `40ff3d433`. All 45 PR checks
+  passed, including [compiler correctness](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668574),
+  [Linux and macOS server behavior](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668362),
+  [Windows](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668329)
+  and [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668517).
+  Shared library watch, explicit C providers and positioned cache misses
+  were tested on Linux. See [compiler measurements](../reports/python-compiler-priorities.md)
+  for performance gaps. Later changes to sequential reads and manifest
+  providers require their own checks.
 
 ## Host coverage through #460
 

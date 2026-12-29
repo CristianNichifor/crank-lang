@@ -196,12 +196,13 @@ class Rounds(Watch):
         entry = Path(args.file).resolve()
         imports = linked_imports(args)
         store = self.store
-        if store is None or store.entry != entry or store.scalar_imports != imports or store.crowded():
+        if store is None or store.entry != entry or store.explicit_provider != imports or store.crowded():
             store = ModuleStore(entry)
-            # Choose the entry interface before any cached reads. The
-            # store reuses parsed declarations under this policy.
-            store.entry_exports = True
-            store.scalar_imports = imports
+            # A provider may only become known after discovery has
+            # checked every reached manifest against the lock.
+            store.entry_exports = store.scalar_imports = True
+            store.dependency_imports = store.manifest_inputs = True
+            store.explicit_provider = imports
             self.store = module_c.keep(program_join.keep(store, include_tests=False))
         self.files.pending = []
         digests = {}

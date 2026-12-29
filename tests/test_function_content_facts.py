@@ -6,7 +6,8 @@ import sys
 import tempfile
 import unittest
 
-from crank_lang.backends.c.emitted_c import _EmissionTransaction, _FunctionContents
+from crank_lang.backends.c.emitted_c import _EmissionTransaction
+from crank_lang.backends.c.emission_fragments import _FunctionContents
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
 
@@ -16,7 +17,8 @@ SESSION = '''
 from pathlib import Path
 root = Path(__file__).parent
 from crank_lang.backends.c.backend import CBackend, _Survey
-from crank_lang.backends.c.emitted_c import CEmissionSession, _FunctionContents
+from crank_lang.backends.c.emitted_c import CEmissionSession
+from crank_lang.backends.c.emission_fragments import _FunctionContents
 from crank_lang.frontend.modules import ModuleLoader
 from crank_lang.ir.ir import lower
 
@@ -112,7 +114,7 @@ class FunctionContentFacts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             client = Path(folder) / 'client.py'
             client.write_text(SESSION)
-            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', client],
+            done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/compiler_bootstrap.py', client],
                                   capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 

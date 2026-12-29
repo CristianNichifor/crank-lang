@@ -451,7 +451,7 @@ class PermissionsTests(unittest.TestCase):
                     found = [code(table) for table, _ in steps]
                     assert found == [expected for _, expected in steps], found
                 '''))
-                done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/semantic_session.py', script],
+                done = subprocess.run([sys.executable, '-I', '-S', ROOT / 'crank_lang/incremental/compiler_bootstrap.py', script],
                                       capture_output=True, text=True, timeout=90)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 

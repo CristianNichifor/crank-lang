@@ -10,11 +10,11 @@ compiler's strict bootstrap so the repository is placed on the isolated
 interpreter's import path:
 
 ```sh
-python3 -I -S crank_lang/incremental/semantic_session.py emit_client.py
+python3 -I -S crank_lang/incremental/compiler_bootstrap.py emit_client.py
 ```
 
 ```python
-from emitted_c import CEmissionSession
+from crank_lang.backends.c.emitted_c import CEmissionSession
 
 session = CEmissionSession()
 try:
@@ -49,7 +49,7 @@ session build path. It keeps the C backend private through linking and returns
 only published artifact paths, the manifest, and reuse counters:
 
 ```python
-from emitted_c import CEmissionSession
+from crank_lang.backends.c.emitted_c import CEmissionSession
 
 session = CEmissionSession()
 try:

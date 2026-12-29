@@ -223,7 +223,7 @@ class InstallBytecodeTests(unittest.TestCase):
             assert not unpinned, unpinned
             print(len(first.functions))
         '''), encoding='utf-8')
-        command = [sys.executable, '-I', '-S', moved / 'crank_lang/incremental/semantic_session.py', client]
+        command = [sys.executable, '-I', '-S', moved / 'crank_lang/incremental/compiler_bootstrap.py', client]
         result = subprocess.run(command, cwd=self.root, text=True, capture_output=True, timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(inventory(moved), before)

@@ -180,6 +180,10 @@ def read_cancel(handle, capacity, token, clock):
             break
         except InterruptedError:
             continue
+    if stat.S_ISREG(mode) and capacity and clock is time.monotonic_ns:
+        result = _read_nowait(handle, min(capacity, 1 << 30), -1, deadline, clock)
+        if result is not NotImplemented:
+            return result
     if not stat.S_ISFIFO(mode):
         return _read_until(deadline, clock, os.read, handle, capacity)
 
@@ -230,25 +234,27 @@ def _nowait_available():
         return False
 
 
-def _read_at_nowait(handle, capacity, position, deadline, clock):
+def _read_nowait(handle, capacity, position, deadline, clock):
     """Try a Linux regular file without parking on a cache miss.
 
-    Keep all requests on the original descriptor and offset. A hint can
-    start readahead but cannot guarantee progress. Metadata and advisory
-    calls themselves can still block. NotImplemented requests plain pread.
+    Offset -1 asks Linux to read and advance the descriptor's real cursor.
+    The sequential caller already checked the file kind. A hint can start
+    readahead but cannot guarantee progress. Metadata and advisory calls
+    can still block. NotImplemented requests the ordinary read path.
     """
     if clock() >= deadline:
         return None
     if not _nowait_available():
         return NotImplemented
-    try:
-        info = _read_until(deadline, clock, os.fstat, handle)
-    except OSError:
-        return NotImplemented
-    if info is None:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        return NotImplemented
+    if position != -1:
+        try:
+            info = _read_until(deadline, clock, os.fstat, handle)
+        except OSError:
+            return NotImplemented
+        if info is None:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return NotImplemented
     if clock() >= deadline:
         return None
     data = bytearray(capacity)
@@ -268,9 +274,19 @@ def _read_at_nowait(handle, capacity, position, deadline, clock):
             return None
         if not hinted:
             hinted = True
+            hint_offset = position
+            if position == -1:
+                # A cursor snapshot is advisory only. Every retry still
+                # consumes from the current offset in one kernel operation.
+                try:
+                    hint_offset = _read_until(deadline, clock, os.lseek, handle, 0, os.SEEK_CUR)
+                except OSError:
+                    return NotImplemented
+                if hint_offset is None:
+                    return None
             while clock() < deadline:
                 try:
-                    os.posix_fadvise(handle, position, min(capacity, 65536), os.POSIX_FADV_WILLNEED)
+                    os.posix_fadvise(handle, hint_offset, min(capacity, 65536), os.POSIX_FADV_WILLNEED)
                     break
                 except InterruptedError:
                     continue
@@ -298,7 +314,7 @@ def read_at(handle, capacity, position, *, token=0, clock=None):
         if deadline is not None:
             # A simulated clock need not advance during real sleeps.
             if sys.platform == "linux" and capacity and clock is time.monotonic_ns:
-                result = _read_at_nowait(handle, capacity, position, deadline, clock)
+                result = _read_nowait(handle, capacity, position, deadline, clock)
                 if result is not NotImplemented:
                     return result
             return _read_until(deadline, clock, os.pread, handle, capacity, position)

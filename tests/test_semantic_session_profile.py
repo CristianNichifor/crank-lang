@@ -18,7 +18,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'profile'
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'),
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'),
                  str(ROOT / 'tools/profiling/profile_semantic_session.py'), '--output-dir', str(output),
                  '--lines', '40', '--modules', '2'],
                 cwd=ROOT, capture_output=True, text=True, timeout=90)
@@ -117,7 +117,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
                 'from tools.profiling import profile_semantic_session\n'
                 f'profile_semantic_session.run({str(destination)!r})\n')
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(client)],
                 cwd=ROOT, capture_output=True, text=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('absent or empty', result.stderr)
@@ -142,7 +142,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
                 '    return original(root)\n'
                 f'profile.scaling.inventory = inventory\nprofile.run({str(destination)!r}, lines=40, modules=2)\n')
             result = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(client)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(client)],
                 cwd=ROOT, capture_output=True, text=True, timeout=90)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('source changed during profile', result.stderr)

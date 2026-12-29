@@ -20,9 +20,9 @@ class TrialTests(unittest.TestCase):
         def trace(program, measured, directory, timeout):
             self.assertIs(measured, case)
             self.assertEqual((directory / 'input').read_bytes(), case.data)
-            if program == programs.artifact(dirs['base'], 'unified-release'):
+            if program == programs.artifact(dirs['base'], 'crank'):
                 raise FileNotFoundError('missing strace')
-            self.assertEqual(program, programs.artifact(dirs['candidate'], 'unified-release'))
+            self.assertEqual(program, programs.artifact(dirs['candidate'], 'crank'))
             return {'pread64': 0}
 
         with patch('tools.bench.competitor_counts.kv_calls', side_effect=trace):
@@ -33,7 +33,7 @@ class TrialTests(unittest.TestCase):
         from tools.bench import competitor_resources as resources
 
         dirs = {arm: Path(arm) for arm in trials.ARMS}
-        programs_by_path = {programs.artifact(path, 'unified-release'): arm for arm, path in dirs.items()}
+        programs_by_path = {programs.artifact(path, 'crank'): arm for arm, path in dirs.items()}
         case = programs.kv_case('medium', {}, b'set k value\nget k\n')
         calls = []
 
@@ -162,8 +162,8 @@ class TrialTests(unittest.TestCase):
             for case in compact:
                 self.assertEqual(record['inputs'][case.name], case.metadata())
                 for engine, cell in record['engines'].items():
-                    self.assertEqual(case.name in cell['checks'], engine == 'unified-release')
-                    self.assertEqual(case.name in cell['other_sizes'], engine == 'unified-release')
+                    self.assertEqual(case.name in cell['checks'], engine == 'crank')
+                    self.assertEqual(case.name in cell['other_sizes'], engine == 'crank')
 
     def test_selects_each_affected_cell_once(self):
         config = 'applications/config_check/main.crk'
@@ -203,17 +203,17 @@ class TrialTests(unittest.TestCase):
         def cells(scope):
             return [(name, key) for name, keys in trials.engines(scope).items() for key in keys]
 
-        self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
+        self.assertEqual(cells('config'), [('config-check', key) for key in ('crank', *programs.WASM)])
         self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by',
                                                                  'split-once', 'word-count', 'kv', 'sort', 'expressions')])
         self.assertEqual(cells('cross'), [(name, key) for name in ('group-by', 'binary-trees', 'hash-mix',
                                                                        'log-summary', 'split-once', 'sort', 'nbody')
-                                         for key in ('unified-release', *programs.WASM)])
-        self.assertEqual(cells('sort'), [('sort', key) for key in ('unified-release', *programs.WASM)])
-        self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
-        self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
+                                         for key in ('crank', *programs.WASM)])
+        self.assertEqual(cells('sort'), [('sort', key) for key in ('crank', *programs.WASM)])
+        self.assertEqual(cells('nbody'), [('nbody', 'crank')])
+        self.assertEqual(cells('kv'), [('kv', key) for key in ('crank', *programs.WASM)])
         self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary', 'split-once')
-                                         for key in ('unified-release', *programs.WASM)])
+                                         for key in ('crank', *programs.WASM)])
         for scope in trials.SCOPES:
             parts = trials.GROUPS if scope == 'all' else scope.split('+')
             self.assertCountEqual(cells(scope), {item for part in parts for item in cells(part)})
@@ -373,7 +373,7 @@ class TrialTests(unittest.TestCase):
     def test_packet_edits_pair_standard_sizes_and_check_bad_frames_on_both_revisions(self):
         path = programs.source_path('packets').relative_to(programs.ROOT).as_posix()
         self.assertEqual(trials.scope_for([path]), 'packets')
-        self.assertEqual(trials.engines('packets'), {'packets': ('unified-release', *programs.WASM)})
+        self.assertEqual(trials.engines('packets'), {'packets': ('crank', *programs.WASM)})
         self.assertNotIn('packets', trials.engines('cross'))
         errors = {'short-header': b'truncated frame', 'unknown-tag': b'invalid tag',
                   'partial-payload': b'truncated frame', 'missing-checksum': b'truncated frame',
@@ -584,7 +584,7 @@ class TrialTests(unittest.TestCase):
             cases = trials.trial_cases('config-check')
         focused = {case.name: case for case in trials.focused_cases('config-check', repeats=1)}
         with patch.object(programs, 'execute', return_value=({}, {'process_ms': 1})):
-            result = trials.trial('config-check', 'unified-release', cases | focused, dirs, {}, list(focused))
+            result = trials.trial('config-check', 'crank', cases | focused, dirs, {}, list(focused))
         for key in ('repeat-block', 'changing-block'):
             self.assertEqual(set(result['checks'][key]), set(trials.ARMS))
             self.assertEqual(result['other_sizes'][key]['ratios'], [1.0] * 20)
@@ -633,7 +633,7 @@ class TrialTests(unittest.TestCase):
         # targeted invocation writes the wrong record with matching stdout.
         replies = [valid] * (len(cases) * 2 + len(programs.SIZES) * 40) + [stale]
         with patch.object(programs, 'run_case', side_effect=replies), self.assertRaisesRegex(ValueError, 'final files'):
-            trials.trial('kv', 'unified-release', cases, dirs, {}, [case.name])
+            trials.trial('kv', 'crank', cases, dirs, {}, [case.name])
 
     def test_build_uses_each_trees_compiler_and_program(self):
         with tempfile.TemporaryDirectory() as work, patch.object(trials.subprocess, 'run') as command, \
@@ -666,7 +666,7 @@ class TrialTests(unittest.TestCase):
             cases = trials.trial_cases('kv')
         self.assertIn(b'line 3: a line is:', cases['bad-line'].stderr)
         self.assertEqual(cases['missing'].stderr.count(b'no such key'), 3)
-        for engine in ('unified-release', *programs.WASM):
+        for engine in ('crank', *programs.WASM):
             order = []
             by_input = {case.data: case for case in cases.values()}
 
@@ -712,7 +712,7 @@ class TrialTests(unittest.TestCase):
                                 final_files=case.metadata()['files'])
         replies = [valid] * (len(cases) * 2 + 1) + [stale]
         with patch.object(programs, 'run_case', side_effect=replies), self.assertRaisesRegex(ValueError, 'final files'):
-            trials.trial('kv', 'unified-release', cases, dirs, {})
+            trials.trial('kv', 'crank', cases, dirs, {})
 
     def test_native_nbody_checks_every_case_and_pairs_each_size(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
@@ -727,7 +727,7 @@ class TrialTests(unittest.TestCase):
             return {'status': case.status}, {'process_ms': 4 if dest.name == 'base' else 3}
 
         with patch.object(programs, 'execute', side_effect=execute):
-            cell = trials.trial('nbody', 'unified-release', cases, dirs, {})
+            cell = trials.trial('nbody', 'crank', cases, dirs, {})
         self.assertEqual(set(cell['checks']), set(cases))
         for size in programs.SIZES:
             record = cell if size == 'large' else cell['other_sizes'][size]
@@ -736,10 +736,10 @@ class TrialTests(unittest.TestCase):
             for arm in trials.ARMS:
                 self.assertEqual(calls.count((arm, size)), 21)
         report = {'base_sha': 'before', 'host': {'git_head': 'after'}, 'complete': True,
-                  'workloads': {'nbody': {'engines': {'unified-release': cell}}}}
+                  'workloads': {'nbody': {'engines': {'crank': cell}}}}
         summary = trials.summary(report)
         for size in programs.SIZES:
-            self.assertIn(f'| nbody | {size} | unified-release | process_ms |', summary)
+            self.assertIn(f'| nbody | {size} | crank | process_ms |', summary)
 
     def test_matching_native_binaries_still_must_match_independent_energy(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
@@ -753,8 +753,8 @@ class TrialTests(unittest.TestCase):
             return SimpleNamespace(returncode=case.status, stdout=b'1 3\n' if bad else case.stdout, stderr=b'')
 
         with patch.object(programs, 'run_case', side_effect=run):
-            with self.assertRaisesRegex(ValueError, 'unified-release/medium: expected'):
-                trials.trial('nbody', 'unified-release', cases, dirs, {})
+            with self.assertRaisesRegex(ValueError, 'crank/medium: expected'):
+                trials.trial('nbody', 'crank', cases, dirs, {})
         self.assertEqual(seen.count('medium'), 3)
 
     def test_nbody_reference_uses_standard_flags_and_archives_native_evidence(self):
@@ -769,10 +769,10 @@ class TrialTests(unittest.TestCase):
             self.assertIn('-O3', result['command'])
             self.assertEqual(command.call_args.args[0], ['objdump', '-d', programs.artifact(root, 'c')])
             self.assertTrue((root / 'out/program.asm').is_file())
-            (root / 'unified-release').mkdir()
+            (root / 'crank').mkdir()
             for name in ('build.json', 'module.c'):
-                (root / 'unified-release' / name).write_text(name)
-            trials.save_native_evidence(root, 'unified-release', root / 'base', tools)
+                (root / 'crank' / name).write_text(name)
+            trials.save_native_evidence(root, 'crank', root / 'base', tools)
             for name in ('build.json', 'module.c'):
                 self.assertEqual((root / 'base' / name).read_text(), name)
 
@@ -783,7 +783,7 @@ class TrialTests(unittest.TestCase):
         return trials.trial('config-check', key, cases, dirs, {'node': 'node'})
 
     def test_balanced_pairs_use_native_process_and_wasm_guest_times(self):
-        for key in ('unified-release', *programs.WASM):
+        for key in ('crank', *programs.WASM):
             order = []
 
             def execute(dest, engine, case, tools):
@@ -857,5 +857,5 @@ class TrialTests(unittest.TestCase):
             self.assertFalse(report['complete'])
             record = report['workloads']['config-check']
             self.assertEqual(record['inputs']['large']['sha256'], programs.digest(case.data))
-            self.assertEqual(record['engines']['unified-release']['ratios'], [0.5])
+            self.assertEqual(record['engines']['crank']['ratios'], [0.5])
             self.assertIn('Incomplete', (output / 'summary.md').read_text())

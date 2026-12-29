@@ -73,6 +73,9 @@ ssize_t read(int fd, void *data, size_t size) {
     return n;
 }
 
+static int pipeline_input(int fd) { return same(fd, "src"); }
+#include "pipeline-clock-read.h"
+
 ssize_t write(int fd, const void *data, size_t size) {
     ssize_t (*next)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
     ssize_t n = next(fd, data, size);
@@ -184,7 +187,7 @@ class TimedCopyTests(unittest.TestCase):
                       '-o', build], check=True)
         program = build / host_target().program_name
         clock = self.folder / 'clock.so'
-        self.execute(['clang', '-shared', '-fPIC', '-x', 'c', '-', '-o', clock, '-ldl'],
+        self.execute(['clang', '-shared', '-fPIC', '-I', ROOT / 'tests/support', '-x', 'c', '-', '-o', clock, '-ldl'],
                      input=CLOCK.encode(), check=True)
         stopper = build_stopper(self.folder)
         payload = bytes(range(256)) * 64 + b'x' * 19
@@ -213,21 +216,26 @@ class TimedCopyTests(unittest.TestCase):
             env = {**os.environ, 'LD_PRELOAD': f'{clock}:{stopper}', 'STOP': stop}
             if fail:
                 env['PIPELINE_FAIL_' + fail + '_CLOSE'] = '1'
-            for flags in ([], ['--progress']):
-                with self.subTest(budget=budget, stop=stop, fail=fail, flags=flags):
-                    self.out.write_bytes(b'old')
-                    run = self.execute([program, *flags, str(budget), 'src', 'out'], env=env)
-                    expected = (2, b'') if diagnostic else (0, f'copied {size}\n'.encode())
-                    self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
-                    trace = [f'read {read}'.encode(), f'staged {staged}'.encode()]
-                    if diagnostic:
-                        trace.append(diagnostic)
-                        if flags:
-                            trace.append(f'{phase}, {complete} bytes in completed writes, destination unchanged'.encode())
-                    self.assertEqual(run.stderr.splitlines(), trace)
-                    self.assertEqual(self.out.read_bytes(), b'old' if diagnostic else payload)
-                    self.assertFalse(self.part.exists())
-                    self.assertEqual(self.source.read_bytes(), payload)
+            for fallback in (False, True):
+                if fallback:
+                    env['PIPELINE_NO_NOWAIT'] = '1'
+                else:
+                    env.pop('PIPELINE_NO_NOWAIT', None)
+                for flags in ([], ['--progress']):
+                    with self.subTest(fallback=fallback, budget=budget, stop=stop, fail=fail, flags=flags):
+                        self.out.write_bytes(b'old')
+                        run = self.execute([program, *flags, str(budget), 'src', 'out'], env=env)
+                        expected = (2, b'') if diagnostic else (0, f'copied {size}\n'.encode())
+                        self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
+                        trace = [f'read {read}'.encode(), f'staged {staged}'.encode()]
+                        if diagnostic:
+                            trace.append(diagnostic)
+                            if flags:
+                                trace.append(f'{phase}, {complete} bytes in completed writes, destination unchanged'.encode())
+                        self.assertEqual(run.stderr.splitlines(), trace)
+                        self.assertEqual(self.out.read_bytes(), b'old' if diagnostic else payload)
+                        self.assertFalse(self.part.exists())
+                        self.assertEqual(self.source.read_bytes(), payload)
 
         (self.folder / 'signal-source').write_bytes(b'cancel')
         marker = self.folder / 'stop'

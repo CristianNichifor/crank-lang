@@ -185,7 +185,7 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
   documentation in the selected project files on every successful lowering
   before publishing the build. The compiler falls back to a fresh build for
   source errors and for unsupported modules or options, such as task deadlines,
-  C input manifests, `--verify-ir` and memory limits. The IR and layout reports use
+  linked projects with permission tables, `--verify-ir` and memory limits. The IR and layout reports use
   the session's internal numbering and can differ from the reports of a fresh build.
 - `--cache`, `--reproduce-check`, `--emit c`, the freestanding profile and all
   options for Wasm are refused.
@@ -207,8 +207,10 @@ Readers can see different generations of individual files during installation,
 and a crash can interrupt it. Existing clients can keep the previously loaded
 image until they reopen it.
 
-With explicit foreign objects, bitcode, headers or link libraries, eligible
-projects can reuse checked Crank modules. The backend still validates the
+Eligible projects can reuse checked Crank modules with explicit foreign
+objects, bitcode, headers, link libraries or pinned `c-inputs.toml` files.
+The watcher rechecks the lock on each save and can follow private scalar C
+function declarations into dependencies. The backend still validates the
 link inputs on each build. A change to a foreign input can require a new
 link even when every Crank source file is unchanged.
 

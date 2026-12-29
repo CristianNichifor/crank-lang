@@ -272,7 +272,7 @@ def uses_allocator_authority(ir):
 def uses_regions_and_authority(ir, contents=None, *, functions=None):
     """(uses_fixed_regions(ir), uses_allocator_authority(ir)).
 
-    contents is emitted_c._FunctionContents of a session, which may know the answer of a function already.
+    contents is emission_fragments._FunctionContents of a session, which may know the answer of a function already.
     The C setup survey may exclude functions already known to use neither feature."""
     if functions is None: functions = ir.functions.values()
     if contents is None: return _region_and_authority(functions, False, False)

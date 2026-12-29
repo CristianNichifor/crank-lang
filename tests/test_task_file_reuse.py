@@ -54,7 +54,7 @@ class TaskFileReuseTests(unittest.TestCase):
                 'entry.write_text(program, encoding="utf-8")\n'
                 + textwrap.dedent(body), encoding='utf-8')
             result = subprocess.run([sys.executable, '-I', '-S',
-                                     str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                                     str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                                     capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

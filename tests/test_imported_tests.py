@@ -205,7 +205,7 @@ assert names(session.compile(main)) == names(fresh(main))
 assert names(session.compile(library))[1] == ["doubles", "generic"]
 assert names(session.compile(main))[1] == ["root only"]
 ''')
-        run = command([sys.executable, "-I", "-S", ROOT / "crank_lang/incremental/semantic_session.py", script], timeout=120)
+        run = command([sys.executable, "-I", "-S", ROOT / "crank_lang/incremental/compiler_bootstrap.py", script], timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout.decode() + run.stderr.decode())
 
 

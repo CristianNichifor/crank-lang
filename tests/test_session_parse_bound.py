@@ -85,7 +85,7 @@ class SessionParseBoundTests(unittest.TestCase):
             script = Path(tmp) / 'client.py'
             script.write_text(textwrap.dedent(SCRIPT).replace('ROOT', repr(str(ROOT))))
             done = subprocess.run(
-                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(done.returncode, 0, done.stderr[-4000:])
             self.assertEqual(done.stdout.strip(), 'ok')

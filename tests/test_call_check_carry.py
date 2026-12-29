@@ -61,7 +61,7 @@ class CallCheckCarryTests(unittest.TestCase):
             script.write_text('from pathlib import Path\nroot = Path(__file__).parent\n'
                               + PRELUDE + textwrap.dedent(body))
             result = subprocess.run([sys.executable, '-I', '-S',
-                str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(script)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

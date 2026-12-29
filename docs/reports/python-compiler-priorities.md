@@ -1,0 +1,119 @@
+# Python compiler performance and cleanup
+
+This plan uses the tested [#477 revision](https://github.com/CristianNichifor/crank-lang/pull/477)
+`40ff3d433`, merged as `ba2a92909`. The measurements below precede the
+expanded C input support. Repeat them on the new base before crediting a
+change. The proposed targets below are review criteria. Existing CI limits
+still apply.
+
+## Where the time goes
+
+The [editor run](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668376)
+recorded five fresh references-first sessions per project in `editor.json`.
+Each pair includes references and definition after a semantic edit. Opening
+and editing are timed separately. The ranges below use those same sessions.
+
+| Project | Open, ms | Pairs within 200 ms | Slowest pair, ms |
+| --- | ---: | ---: | ---: |
+| Formatter | 2008.6–2099.1 | 1/5 | 224.900 |
+| Build Tool | 1393.0–1428.3 | 5/5 | 177.356 |
+| KV | 815.9–868.2 | 4/5 | 201.628 |
+
+In a separate formatter trace, collection overlapped 135.5 ms of a 180.0 ms
+definition request. When references came first, collection in the idle
+handler overlapped 122.0 ms of 193.8 ms. These are inclusive times from
+individual profiles. Moving that wait to a different request would hide
+the cost. Record the entire interval from open to both answers.
+
+The [private edit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668433)
+covers checker, lowering and hosted C work. In the sustained x64 KV replay,
+nine cold requests had a 593.8 ms median. Unchanged requests took 20.7 ms
+at the median. The 18 store edits and reversals ranged from 134.7 to
+154.8 ms, with a 139.9 ms median and a maximum retained size of 17.94 MB
+for the KV run. In the separate six-round comparisons, all 36 candidate
+store samples on each architecture met 200 ms. The slowest ARM64 sample
+took 187.4 ms. This leaves less margin than on x64. Cold overhead within
+1% remains unresolved against same-revision noise.
+
+A separate instrumented pass on the new version of each file showed the
+following costs. Do not add these to timings from other processes.
+
+| Edit | Reused C bodies | Emitter setup, ms | C generation, ms |
+| --- | ---: | ---: | ---: |
+| Formatter options | 420/422 | 7.99 | 49.34 |
+| Build tool messages | 233/235 | 22.25 | 52.50 |
+| KV store | 175/177 | 11.13 | 16.60 |
+
+The [native watch samples](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668376/job/162799759800)
+cover five saves to a 143-line program. Incremental medians were 16.2 ms
+to C, 137.1 ms to publication and 138.0 ms to running. Fresh builds reached
+running in 139.5 ms. The gap after C includes external tools, validation
+and publication. These samples cannot isolate link time.
+
+The [x64 compiler instruction report](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668335/job/162799760321)
+measures the complete Python helper in millions of simulated instructions.
+Each column includes its own startup and front end. Guest runtime and
+individual optimization passes require separate measurements.
+
+| Input | Check | Emit C | Emit Direct Wasm |
+| --- | ---: | ---: | ---: |
+| Numeric | 371 | 612 | 1,272 |
+| Graph analyzer | 1,646 | 2,524 | 3,806 |
+| Collection imports | 567 | 936 | 1,179 |
+
+## Proposed implementation batches
+
+1. **Editor opening and first navigation.** In `tooling/lsp_server.py`
+   measure `Server.collect`, `_idle` and `_run` against message arrival.
+   Try one bounded deferral when a read-only lookup is waiting. Preserve
+   forced collection, edit ordering, cancellation and close. Count repeated
+   checks of the edited file in `lsp_store.py` and `lsp_index.py` before
+   reusing a checked snapshot. Target 15/15 pairs within 200 ms on three
+   independent runs and a 15% reduction in median formatter open time.
+   Reject a change that shifts the delay to typing or increases retained
+   memory after close.
+2. **Cold compiler and private edits.** Split Python import, project
+   discovery, parsing, checking, specialization and lowering in the paired
+   runner. KV store checking alone took 35.5 ms on the profiled edit.
+   Trace imported bodies with `tools/profiling/trace_kv_specialization.py`.
+   Compare candidate reuse keys with fresh answers before enabling reuse.
+   Change a trait, a capture, an imported declaration and a source position
+   separately, then undo each change. Keep checks for diagnostics, ownership
+   and canonical IR. Require cold overhead within 1% on the five projects
+   after same-revision controls, private edits within 200 ms and KV retained
+   memory below 20 MB.
+3. **C output and native builds.** Split `CBackend.generate` into measured
+   regions for signature construction, fragment validation and decompression,
+   runtime selection, debug locations and final assembly. First target the
+   largest repeated region on the two high-hit projects. Aim for 10% lower
+   median C emission time. In `native_build.build_objects` and the backend
+   separately time tool discovery, object validation, Clang, linking, cache
+   publication and receipts. Include shared builds and foreign-only edits.
+   Compare each emitted file and client result with a clean build. Keep
+   same-stamp replacement, failed link and rollback tests.
+4. **Direct Wasm compiler work.** Measure `_rewritten` in
+   `backends/direct_wasm/direct_wasm.py` by pass and count decoded
+   instruction copies in `wasm_code.py`. Try immutable decoded sequences
+   for read-only consumers first. Compare plain emission separately from
+   emission with trap reports. Target 5% fewer compiler instructions on
+   the affected workloads. Retain verifier and debug coverage and measure
+   guest byte size, executed work and elapsed time independently.
+
+## Cleanup and measurement rules
+
+- Keep shared manifest checks in `semantic_dependencies.py` and C fragment
+  types in `emission_fragments.py`. Delete an adapter only after finding
+  every caller and comparing errors, output files, invalidation and recovery.
+  Preserve the independent historical benchmark arms while they measure
+  different cache policies. Record fallback counts separately from hits.
+- Consolidate duplicate timing and revision checks behind one report reader.
+  Reject reports with different inputs, flags, revision identities or missing
+  samples. Keep raw observations, architecture, tool versions and run order.
+  Run both arms on the same runner, alternate their order and repeat major
+  wins on independent hosts. Report medians and ranges for small samples.
+- Use Python's [import timing](https://docs.python.org/3/using/cmdline.html#cmdoption-X)
+  and [collection callbacks](https://docs.python.org/3/library/gc.html#gc.callbacks)
+  in attribution runs. Collect [allocation snapshots](https://docs.python.org/3/library/tracemalloc.html)
+  separately from wall timing. Compare retained bytes after repeated edits
+  and close with process peak RSS. An unavailable hardware counter stays
+  unreported. Preserve the existing compiler and guest regression limits.

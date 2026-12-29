@@ -129,9 +129,9 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             self.programs(folder, 'oK')
-            with self.assertRaisesRegex(ValueError, 'unified-release/small: expected'):
+            with self.assertRaisesRegex(ValueError, 'crank/small: expected'):
                 apps.runtime(folder, self.CASE, TOOLS, 3, 'seed')
-            with self.assertRaisesRegex(ValueError, 'unified-release/small: expected'):
+            with self.assertRaisesRegex(ValueError, 'crank/small: expected'):
                 apps.validate(folder, [self.CASE], TOOLS)
 
     @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('clang'), 'Linux wait4 collector required')

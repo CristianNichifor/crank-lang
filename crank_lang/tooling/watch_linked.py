@@ -6,7 +6,7 @@ resolves libraries, stages objects and bitcode and verifies them after linking.
 
 
 def linked_imports(args):
-    """Enable entry imports only when the build names a provider.
+    """Whether the command line names a provider.
 
     This applies to executables and shared libraries alike. A header alone
     checks prototypes and supplies no definitions.
@@ -15,10 +15,7 @@ def linked_imports(args):
 
 
 def accepts_linked(args, store):
-    """Defer externally linked projects with a permission table to the full check.
-
-    The table may have appeared since the last round, even when no Crank
-    module changed. Manifest-provided C inputs are already declined by
-    ModuleStore.check_pins independently of the command line.
-    """
-    return store.permissions is None or not (linked_imports(args) or args.foreign_header)
+    """Reconsider providers and permissions on every save, even on cache hits."""
+    provider = linked_imports(args) or bool(store.c_inputs)
+    if store._has_imports and not provider: return False
+    return store.permissions is None or not (provider or args.foreign_header)

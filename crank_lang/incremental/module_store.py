@@ -105,6 +105,10 @@ class ModuleStore:
     scalar_exports = False
     entry_exports = False
     scalar_imports = False
+    dependency_imports = False
+    manifest_inputs = False
+    c_inputs = ()
+    _has_imports = False
     # Optional source of private syntax trees. A hit also replays the
     # parser's task marker for this file. Imports are always resolved anew.
     parse_cache = None
@@ -148,6 +152,7 @@ class ModuleStore:
     def check_modules(self):
         """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
         self.modules_checked = False
+        self._has_imports, self.c_inputs = False, ()
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
         self.parsed, self.imports, self.texts, self.targets, self.digests = {}, [], {}, {}, {}
         self.real, self.folders = {}, {}  # file, folder as spelled -> without links, for this request alone
@@ -228,12 +233,29 @@ class ModuleStore:
 
     def check_pins(self):
         """crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check."""
-        from crank_lang.frontend.lockfile import check_pinned
+        from crank_lang.frontend.lockfile import check_pinned, pinned_roots
         brought = []
-        self.lock_sha256 = check_pinned(self.entry, self.imports, self.named,
+        imports = self.imports
+        if self.manifest_inputs and pinned_roots(self.named):
+            # The first import of each named root supplies its diagnostic
+            # token. Match ModuleLoader.visit's depth-first source order
+            # without changing module numbers or the resident graph.
+            outgoing = {}
+            for edge in imports: outgoing.setdefault(edge[0], []).append(edge)
+            imports, seen, pending = [], {self.entry}, list(reversed(outgoing.get(self.entry, ())))
+            while pending:
+                edge = pending.pop()
+                imports.append(edge)
+                if edge[2] not in seen:
+                    seen.add(edge[2])
+                    pending.extend(reversed(outgoing.get(edge[2], ())))
+        self.lock_sha256 = check_pinned(self.entry, imports, self.named,
                                         {str(path): source for path, source in self.sources.items()}, self.digests,
                                         c_inputs=brought)
-        if brought: raise WholeProgram("C interface")
+        if brought:
+            if not self.manifest_inputs or self.permissions is not None:
+                raise WholeProgram("C interface")
+            self.c_inputs = tuple(brought)
 
     def _read(self, path, loader):
         asked(path)
@@ -253,11 +275,15 @@ class ModuleStore:
                 if _sets_deadline(program): raise WholeProgram("task deadline")
             interface = [node for node in program.children if not _FOREIGN.isdisjoint(node.attrs)]
             if interface:
-                # Only the entry can see all admitted C symbols. The permission
-                # walk starts at main and tests, so it cannot cover C callers.
-                if path != self.entry or self.permissions is not None:
-                    raise WholeProgram("C interface")
-                if self.entry_exports:
+                # The permission walk starts at main and tests, so it
+                # cannot cover C callers. Layouts and exports stay local
+                # to the entry even when dependencies may import symbols.
+                if self.permissions is not None: raise WholeProgram("C interface")
+                if path != self.entry:
+                    if not (self.dependency_imports and self.scalar_imports and
+                            all(_scalar_interface(node, importing=True) for node in interface)):
+                        raise WholeProgram("C interface")
+                elif self.entry_exports:
                     # A linked watch can also name C providers. Keep imports
                     # separate so they cannot qualify an orphan layout as an
                     # export. The checker sees both sets together, in order.
@@ -273,17 +299,22 @@ class ModuleStore:
                     raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         if self.scalar_imports:
-            # The entry is always read first. A foreign function changes
-            # pointer erasure in the entire program, including warm imports.
-            if path == self.entry:
+            # One foreign declaration affects pointer erasure and task
+            # reachability in the entire graph, even on warm modules read
+            # before the module introducing that declaration.
+            if not self._has_imports and (path == self.entry or self.dependency_imports):
                 self._has_imports = (bool(known.lowered.foreign_functions) if interface is None
                                      else any("foreign" in node.attrs for node in interface))
-            # Task reachability also needs the complete foreign call graph.
-            if self._has_imports and (
-                    path in self.tasks or any(name in {"base:ptr", "base:c"} for name, _ in spellings)
-                    or any(_names_word(name, source) for name in RAW_POINTER_TYPES | {"CFn", "NativeAllocator"})):
-                raise WholeProgram("C interface")
+                if self._has_imports:
+                    for earlier, (names, _) in self.targets.items():
+                        self._check_foreign_uses(earlier, names)
+            if self._has_imports: self._check_foreign_uses(path, spellings)
         return self._follow(path, spellings, loader)
+
+    def _check_foreign_uses(self, path, spellings):
+        if (path in self.tasks or any(name in {"base:ptr", "base:c"} for name, _ in spellings)
+                or any(_names_word(name, self.sources[path]) for name in RAW_POINTER_TYPES | {"CFn", "NativeAllocator"})):
+            raise WholeProgram("C interface")
 
     def _follow(self, path, spellings, loader):
         # Links and files may have changed since the last request, so every import is resolved again.

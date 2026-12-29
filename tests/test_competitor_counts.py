@@ -9,7 +9,7 @@ from unittest.mock import patch
 from tools.bench import competitor_counts as counts
 
 
-RELEASES = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+RELEASES = ('crank', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
 WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
              'sort', 'group-by', 'log-summary', 'config-check', 'kv', 'hash-mix', 'split-once')
 EVENTS = 'Ir I1mr ILmr Dr D1mr DLmr Dw D1mw DLmw Bc Bcm Bi Bim'.split()
@@ -160,7 +160,7 @@ class CompetitorCounts(unittest.TestCase):
 
         report = dict(system={}, workloads=rows, size='medium', samples=1, resource_samples=0)
         table = counts.summary(report)
-        self.assertIn('| unified-release | +400 | +300 | -100 |', table)
+        self.assertIn('| crank | +400 | +300 | -100 |', table)
         self.assertIn('| goose | — | — | -100 |', table)
         self.assertIn('split-once/goose/last-byte Cachegrind — missing profiler', table)
         self.assertIn('| I1 misses | Data reads | Data writes | Conditional branches | Indirect branches |', table)
@@ -393,7 +393,7 @@ class CompetitorCounts(unittest.TestCase):
         self.assertIsNone(rows['blood']['median'])
 
     def test_cli_reports_validation_identity_and_medians_of_per_run_misses(self):
-        evidence = {'unified-release': {'interpreter': '/lib/ld.so', 'needed': ['libc.so', 'libm.so']},
+        evidence = {'crank': {'interpreter': '/lib/ld.so', 'needed': ['libc.so', 'libm.so']},
                     'zig': {'interpreter': None, 'needed': []}}
         self.linkage.side_effect = lambda path, timeout: evidence.get(path.parent.name, {'unavailable': 'no readelf'})
         self.manifest['system'].update(git_head='test-revision', platform='test-os', cpu='test-cpu')
@@ -423,7 +423,7 @@ class CompetitorCounts(unittest.TestCase):
         self.assertIn('| packets | blood | 1,000 | 101 | 9 | 7 |', summary)
         self.assertIn('| packets | goose | unavailable |' + ' — |' * 8, summary)
         self.assertIn('missing profiler', summary)
-        self.assertEqual(report['workloads']['packets']['unified-release']['elf_linkage'], evidence['unified-release'])
-        self.assertIn('| packets | unified-release | /lib/ld.so | libc.so, libm.so |', summary)
+        self.assertEqual(report['workloads']['packets']['crank']['elf_linkage'], evidence['crank'])
+        self.assertIn('| packets | crank | /lib/ld.so | libc.so, libm.so |', summary)
         self.assertIn('| packets | zig | None | None |', summary)
         self.assertIn('packets/blood ELF linkage — no readelf', summary)

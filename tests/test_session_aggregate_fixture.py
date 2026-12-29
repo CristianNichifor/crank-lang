@@ -124,7 +124,7 @@ class SessionAggregateFixtureTests(unittest.TestCase):
                 session.close()
             '''))
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
                  str(script)], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

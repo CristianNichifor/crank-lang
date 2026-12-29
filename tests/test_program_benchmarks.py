@@ -20,7 +20,7 @@ from tools.bench.benchmark_programs import (Case, binary_trees_output, check_out
 GROUPS = {'kv': ('kv',), 'config': ('json', 'config-check', 'nbody'),
           'trees': ('packets', 'binary-trees', 'sort'), 'logs': ('word-count', 'expressions', 'log-summary'),
           'ports': ('hash-mix', 'split-once', 'group-by')}
-NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+NATIVE = ('crank', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
 WASM = ('clang-wasm', 'direct-wasm')
 ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 
@@ -185,7 +185,7 @@ class ProgramBenchmarkTests(unittest.TestCase):
             commands = bench.build_commands(name, Path('results'), tools)
             self.assertEqual(set(commands), {*bench.NATIVE, *bench.WASM, 'unified-debug', 'zig'})
             app = bench.ROOT / 'applications' / name.replace('-', '_') / 'main.crk'
-            self.assertIn(str(app), commands['unified-release'])
+            self.assertIn(str(app), commands['crank'])
             for key, suffix in (('c', 'c'), ('rust', 'rs'), ('go', 'go'), ('zig', 'zig')):
                 source = bench.ROOT / 'benchmarks/programs' / name / ('main.' + suffix)
                 self.assertTrue(source.is_file(), source)
@@ -419,11 +419,11 @@ class ProgramBenchmarkTests(unittest.TestCase):
             if guest:
                 data['guest_ms'] = summarize(guest)
             return data
-        runtime = {'large': {'c': runner([5, 10, 15]), 'unified-release': runner([10, 20, 30]),
+        runtime = {'large': {'c': runner([5, 10, 15]), 'crank': runner([10, 20, 30]),
                              'clang-wasm': runner([80, 90, 100], [2, 4, 6]),
                              'direct-wasm': runner([80, 90, 100], [1, 2, 3])}}
         comparisons = benchmark_programs.paired_timings('log-summary', runtime)
-        native = comparisons['large']['unified-release']
+        native = comparisons['large']['crank']
         self.assertEqual((native['reference'], native['interval95']), ('c', [2.0, 2.0]))
         wasm = comparisons['large']['direct-wasm']
         self.assertEqual((wasm['reference'], wasm['interval95']), ('clang-wasm', [0.5, 0.5]))
@@ -487,7 +487,7 @@ class CompetitorCoverageTests(CompetitorReport):
     def test_kv_report_requires_every_port_and_the_exact_file_outcome(self):
         checks = self.report['workloads']['kv']['checks']
         for name, key, change in (
-                ('medium', 'unified-release', {'stdout': 'wrong'}),
+                ('medium', 'crank', {'stdout': 'wrong'}),
                 ('missing', 'unified-debug', {'status': 0}),
                 ('bad-line', 'blood', {'final_files': {}}),
                 ('list', 'goose', {'stdout': 'wrong'}),
