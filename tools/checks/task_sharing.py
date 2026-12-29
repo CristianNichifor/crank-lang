@@ -320,7 +320,8 @@ class Case:
             self.write(path, self.read(path) + [6] * 60)
             self.version[path] += 1
             return [f'try more(mut {".".join(path)}, 6)']
-        if kind == 'load': return ['let _l = atomic.load(i64, k, atomic.MemoryOrder.sequentially_consistent)']
+        if kind == 'load':
+            return [f"let {self.fresh('_load')} = atomic.load(i64, k, atomic.MemoryOrder.sequentially_consistent)"]
         if kind == 'carve':
             home = r.choice(('s1', 's2'))
             self.touch((home,), 'arena', f'the caller allocates in {home}')

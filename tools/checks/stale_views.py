@@ -373,12 +373,15 @@ def captures(body):
     return ', '.join(lent(name) + name for name in sorted(names))
 
 
-def line(statement, pad='    '):
+def line(statement, pad='    ', captured=()):
     form, *a = statement
-    def inside(body): return '\n'.join(line(s, pad + '    ') for s in body)
+    def inside(body): return '\n'.join(line(s, pad + '    ', captured) for s in body)
     if form == 'let':
         kind = 'mut' if re.match(r'k?b\d', a[0]) else 'let'
-        shown = f'{kind} {a[0]} = {"ref " if a[1][0] == "{0} place" else ""}{text(a[1])}'
+        # A captured Q names the borrowed aggregate inside the closure.
+        # Reborrow that place. A plain local alias still copies the reference.
+        borrow = a[1][0] == "{0} place" or (a[1][0] == "var" and a[1][1] in captured)
+        shown = f'{kind} {a[0]} = {"ref " if borrow else ""}{text(a[1])}'
     elif form == 'show': shown = {'V': 'show({})', 'Q': 'shr({}, 0)', 'CN': 'print({}.n)'}[a[1]].format(text(a[0]))
     elif form == 'write': shown = f'let z{a[1]} = {write_text(a[0])}'
     elif form == 'assign': shown = f'{placed(a[0])} = try {"mr" if a[0] == ("r",) else "mk"}(9)'
@@ -394,10 +397,13 @@ def line(statement, pad='    '):
         shown = f'appk({text(a[0])}, fn [{captures(write)}](given{a[2]}) {{ let z = {write} return total(view(given{a[2]}.names)) }})'
     else:
         header, body, n = a
+        if form == 'closure':
+            bindings = captures(inside(body))
+            captured = set(re.findall(r'\bq\d+\b', bindings))
         end = {'for': f'\n{pad}    print(x{n})\n{pad}    if x{n} == 0 {{ break }}\n{pad}}}', 'closure': f'\n{pad}}})', 'arm': f'\n{pad}}} }}',
                'view arm': f'\n{pad}}} Pay.E {{ print(0) }} }}', 'catch': f'\n{pad}    return\n{pad}}}'}.get(form, f'\n{pad}}}')
         head = {'for': lambda: f'for x{n} in {text(header)} {{', 'loop': lambda: f'for _i{n} in 0..2 {{', 'if': lambda: 'if m.id < 1000 {',
-                'closure': lambda: f'each(1, fn [{captures(inside(body))}](_i{n}) {{',
+                'closure': lambda: f'each(1, fn [{bindings}](_i{n}) {{',
                 'arm': lambda: f'match borrow en.e {{ En.A(x) {{ print(x) }} En.B(held{n}), En.C {{ x: _, b: held{n} }} {{\n{pad}    let v{n} = view(held{n})',
                 'view arm': lambda: f'match {text(header)} {{ Pay.T(v{n}), Pay.D {{ a: v{n}, b: _ }} {{',
                 'catch': lambda: f'let _c{n} = tried({text(header)}, 2000) catch |_e{n}| {{'}[form]()

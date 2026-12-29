@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the pull-request gates of CI on this machine, side by side.
 
+    python3 scripts/preflight.py --suggest       # list direct test classes without running anything
     python3 scripts/preflight.py --quick         # before a push: formatting and the unit tests worth running first
     python3 scripts/preflight.py                 # every gate that runs locally
     python3 scripts/preflight.py --jobs 8        # fewer busy processes
@@ -179,13 +180,25 @@ def main(argv=None):
                         help='Also run the Cachegrind instruction gate against the merge base (needs Valgrind)')
     parser.add_argument('--quick', action='store_true',
                         help='Only formatting and the unit test modules worth running before a push')
-    parser.add_argument('--base', default='origin/dev', help='With --quick: compare with the merge base of this commit')
+    parser.add_argument('--suggest', nargs='*', metavar='PATH',
+                        help='List direct test suggestions for repository paths or the current diff, without running tests')
+    parser.add_argument('--base', default='origin/dev', help='Base revision for --quick and --suggest')
     parser.add_argument('--budget', type=int, default=150, metavar='SECONDS', help='With --quick: time to aim for')
     parser.add_argument('--list', action='store_true', help='With --quick: print the chosen modules, run nothing')
     args = parser.parse_args(argv)
-    os.environ.setdefault('PYTHONDONTWRITEBYTECODE', '1')
-    # The setting above would make each of the many crank processes compile the compiler's modules again.
-    compile_bytecode(ROOT)
+    if args.suggest is not None:
+        paths = [Path(name).as_posix() for name in args.suggest] or test_selection.changed_files(ROOT, args.base)
+        found = list(test_selection.suggestions(test_selection.Files(ROOT), paths))
+        print(f'{len(found)} direct test suggestions. No tests run. CI still runs the full suite.')
+        for name, targets in found:
+            print(f'{name}  # {", ".join(targets)}')
+        return 0
+    if args.list and not args.quick:
+        parser.error('--list requires --quick')
+    if not args.list:
+        os.environ.setdefault('PYTHONDONTWRITEBYTECODE', '1')
+        # The setting above would make each of the many crank processes compile the compiler's modules again.
+        compile_bytecode(ROOT)
     if args.quick:
         return quick(args.base, args.budget, args.jobs or min(8, os.cpu_count() or 4), args.list)
     args.jobs = args.jobs or min(14, os.cpu_count() or 4)

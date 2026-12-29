@@ -133,6 +133,22 @@ python3 tests/fixtures/readability/evaluate.py pack ../session-b --slot 2 \
   --rename trial_cedar --paired ../session-a/human.csv
 ```
 
+Before handing over each reader folder, run `verify` from the checkout
+that prepared it. Use the same assignment options as `pack`, including
+`--paired` on the second packet.
+
+```sh
+python3 tests/fixtures/readability/evaluate.py verify ../session-b --slot 2 \
+  --rename trial_cedar --paired ../session-a/human.csv
+```
+
+The evaluator regenerates the expected packet in a temporary directory.
+It compares the blank sheet, revision, order, held-out names, paired ID
+when supplied and every file in the reader folder. Extra files such as
+grading notes also fail the check. Success is silent. The check never
+runs the starter or changes the session. Use it before recording any
+observations or allowing edits.
+
 Read this prompt consistently before each task.
 
 > You can stop or skip this task. Read the starter and prompt, then

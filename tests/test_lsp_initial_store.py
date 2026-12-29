@@ -59,6 +59,41 @@ class InitialStoreTests(unittest.TestCase):
         self.assertTrue(self.query(self.server, "references"))
         self.assertFalse(store.opening_parts)
 
+    def test_generic_opening_skips_plain_headers_until_last_template_is_removed(self):
+        generic = 'type Box(comptime T: Type) { x: T }\n' + self.worker.read_text()
+        self.worker.write_text(generic)
+        self.server = Server(io.BytesIO(), stores=2)
+        fresh = Server(io.BytesIO(), stores=0)
+        for server in (self.server, fresh):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        captures = [part for _, part in store.opening_parts.values()]
+        self.assertTrue(any(generic_check for _, _, generic_check, _ in captures))
+        for _, forms, generic_check, _ in captures:
+            self.assertEqual(len(forms), 2 if generic_check else 3)
+
+        def compare():
+            for method in ("references", "definition"):
+                expected = self.query(fresh, method)
+                self.assertTrue(expected)
+                self.assertEqual(self.query(self.server, method), expected)
+            self.assertFalse(self.server.analyses.unfinished(str(self.main)).whole)
+
+        compare()
+        for server in (self.server, fresh):
+            self.open(server, self.worker)
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.main.as_uri()},
+                "contentChanges": [{"text": self.main.read_text().replace('import "core:bytes"', '')}]}})
+        compare()
+        self.assertTrue(store.index.sound[str(self.worker)].generic)
+        for server in (self.server, fresh):
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.worker.as_uri()},
+                "contentChanges": [{"text": generic.split("\n", 1)[1]}]}})
+        compare()
+        self.assertTrue(all(len(part.own.nodes) == 3 for part in store.index.sound.values()))
+
     def test_one_lazy_entry_preserves_dependency_open_and_navigation(self):
         with patch.object(self.server, "_analyse", wraps=self.server._analyse) as ordinary:
             self.open(self.server, self.main)

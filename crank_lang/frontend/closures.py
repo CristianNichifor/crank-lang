@@ -10,8 +10,9 @@ indirect call, and every backend sees only plain functions.
 from copy import copy
 import re
 
-from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, forget_declaration, is_function_type,
-                      type_operand)
+from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _TYPE_TYPE,
+                                          _numeric_literal, _string_literal, clone_ast, forget_declaration,
+                                          is_function_type, type_operand)
 from crank_lang.frontend.instance_chains import asking
 
 _NO_SYNTAX = frozenset({Ty, str, bool, int, type(None)})  # exact types of attributes that hold no node
@@ -21,23 +22,15 @@ def is_ref_fn_param(param):
     return bool(param.attrs.get("readonly")) and is_function_type(param.attrs["type"])
 
 
-def _generic_candidate(fn):
-    """A function that only takes comptime Type parameters, and at least one."""
-    params = fn.attrs["params"]
-    return (any(p.attrs["comptime"] for p in params)
-            and all(p.attrs["type"] == Ty("Type") for p in params if p.attrs["comptime"]))
-
-
 def _body_summary(fn):
-    """Whether a body holds a literal, and the names it calls: one walk answers
-    every round of collect_templates."""
-    literal, called = False, set()
+    """A literal suffices. Otherwise return all possible template callees."""
+    called = set()
     for node in _nodes(fn.children):
         if node.kind == "closure":
-            literal = True
-        elif node.kind == "call" and node.children and node.children[0].kind == "name":
+            return True, called
+        if node.kind == "call" and node.children and node.children[0].kind == "name":
             called.add(node.children[0].value)
-    return literal, called
+    return False, called
 
 
 def collect_templates(checker):
@@ -45,28 +38,43 @@ def collect_templates(checker):
     generic functions that pass a closure literal on."""
     checker.closure_templates = {}
     checker.closure_count = 0
-    functions = [n for n in checker.program.children if n.kind == "fn" and not n.attrs.get("foreign")]
-    templates = {n.value for n in functions if any(is_ref_fn_param(p) for p in n.attrs["params"])}
-    # A generic function whose body passes a literal on or calls a template is
-    # copied per concrete type like a template, so the literal is lifted and
-    # the template specialised with real types.
-    summaries = {}  # id of a generic candidate -> (holds a literal, names it calls)
-    grown = True
-    while grown:
-        hosts = set()
-        for n in functions:
-            if n.value in templates or not _generic_candidate(n):
-                continue
-            summary = summaries.get(id(n))
-            if summary is None:
-                summary = summaries[id(n)] = _body_summary(n)
-            if summary[0] or not summary[1].isdisjoint(templates):
-                hosts.add(n.value)
-        grown = bool(hosts)
-        templates |= hosts
-    for n in functions:
-        if n.value in templates:
-            checker.closure_templates[n.value] = clone_ast(n)
+    templates, candidates, functions = set(), [], []
+    for fn in checker.program.children:
+        if fn.kind != "fn" or fn.attrs.get("foreign"): continue
+        functions.append(fn)
+        # Hosts need at least one comptime parameter, all of type Type.
+        # A ref fn parameter makes a template regardless of the others.
+        generic, types_only = False, True
+        for param in fn.attrs["params"]:
+            if is_ref_fn_param(param):
+                templates.add(fn.value)
+                break
+            if param.attrs["comptime"]:
+                generic = True
+                if param.attrs["type"] != _TYPE_TYPE: types_only = False
+        else:
+            if generic and types_only: candidates.append(fn)
+
+    # Propagate from known templates to their generic callers. Even a
+    # recursive group only enters the worklist once per name. The final
+    # copies stay in declaration order, independent of discovery order.
+    callers = {fn.value: [] for fn in candidates}
+    for fn in candidates:
+        literal, called = _body_summary(fn)
+        if literal or not called.isdisjoint(templates):
+            templates.add(fn.value)
+        else:
+            for name in called:
+                if name in callers: callers[name].append(fn.value)
+    pending = [name for name in templates if name in callers]
+    while pending:
+        for name in callers[pending.pop()]:
+            if name not in templates:
+                templates.add(name)
+                pending.append(name)
+    for fn in functions:
+        if fn.value in templates:
+            checker.closure_templates[fn.value] = clone_ast(fn)
 
 
 def must_check(checker, fn):
@@ -122,6 +130,7 @@ def _nodes(roots):
         yield node
         if node.children: stack.extend(node.children)
         attrs = node.attrs
+        if not attrs: continue
         if "fields" in attrs: stack.extend(attrs["fields"].values())
         for value in attrs.values():
             kind = type(value)

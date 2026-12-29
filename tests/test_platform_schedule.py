@@ -12,6 +12,24 @@ from scripts import ci_platform_corpus as corpus
 from scripts import ci_windows_focus as focus
 
 
+class NightlyConcurrencyTests(unittest.TestCase):
+    def test_only_schedules_throttle_the_long_matrices(self):
+        for workflow, job, limit, width in [('fuzz-nightly', 'safety', 4, 7),
+                                            ('platforms-windows', 'platform', 3, 5)]:
+            with self.subTest(workflow=workflow):
+                path = focus.ROOT / '.github/workflows' / f'{workflow}.yml'
+                text = path.read_text(encoding='utf-8')
+                strategy = text.split(f'\n  {job}:\n', 1)[1].split('      matrix:', 1)[0]
+                self.assertIn('      fail-fast: false\n', strategy)
+                self.assertIn("      max-parallel: ${{ github.event_name == 'schedule' && "
+                              + str(limit) + " || " + str(width) + " }}\n", strategy)
+                if job == 'safety':
+                    groups = re.search(r'(?m)^        group: \[(.+)\]$', text).group(1).split(', ')
+                    self.assertCountEqual(groups, ['views', 'records', 'ownership', 'features',
+                                                   'destruction', 'tasks', 'values'])
+                    self.assertEqual(len(groups), width)
+
+
 class WindowsScheduleTests(unittest.TestCase):
     def test_pull_requests_are_focused_and_full_runs_retain_all_reports(self):
         workflow = (focus.ROOT / '.github/workflows/platforms-windows.yml').read_text(encoding='utf-8')

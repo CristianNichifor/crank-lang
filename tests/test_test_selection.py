@@ -1,10 +1,12 @@
 """The choice of unit test modules for the quick local check."""
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
-from scripts import test_selection as selection
+from scripts import preflight, test_selection as selection
 
 
 class SelectionTests(unittest.TestCase):
@@ -41,6 +43,69 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(set(scores), {'tests/test_fixture.py', 'tests/test_program.py'})
         self.assertGreater(scores['tests/test_program.py'], scores['tests/test_fixture.py'])
         self.assertEqual(selection.relation(files, tests, ['crank_lang/c.py', 'deleted.py']), {})
+
+    def test_suggest_lists_direct_classes_by_source_without_import_or_build(self):
+        temps = 'backend/wasm_temps.py'
+        tidy = 'backend/tidy.py'
+        files = self.files(**{
+            temps: '', tidy: '',
+            'tests/test_wasm_join.py': """
+from backend.wasm_temps import join_temporaries, narrow_extended_locals as narrow
+from backend import tidy as cleanup
+raise AssertionError('discovery must never import tests')
+
+class JoinTests:
+    def test_join(self): join_temporaries()
+
+class HighHalfTests:
+    def test_high(self): narrow()
+
+class OtherTests:
+    def test_tidy(self): cleanup.run()
+"""})
+        with (mock.patch.object(preflight, 'ROOT', self.root),
+              mock.patch.object(selection, 'tracked_files', return_value=files.names),
+              mock.patch.object(selection, 'changed_files', return_value=[temps]) as diff,
+              mock.patch.object(preflight, 'compile_bytecode') as compile_files,
+              mock.patch.object(preflight, 'gates') as gates,
+              mock.patch('sys.stdout', io.StringIO()) as out):
+            self.assertEqual(preflight.main(['--suggest', temps, tidy]), 0)
+            diff.assert_not_called()
+            self.assertEqual(out.getvalue().splitlines()[1:], [
+                f'tests.test_wasm_join.JoinTests  # {temps}',
+                f'tests.test_wasm_join.HighHalfTests  # {temps}',
+                f'tests.test_wasm_join.OtherTests  # {tidy}'])
+            out.truncate(0)
+            out.seek(0)
+            self.assertEqual(preflight.main(['--base', 'topic', '--suggest']), 0)
+            diff.assert_called_once_with(self.root, 'topic')
+            self.assertIn('HighHalfTests', out.getvalue())
+            self.assertNotIn('OtherTests', out.getvalue())
+            compile_files.assert_not_called()
+            gates.assert_not_called()
+
+    def test_list_never_starts_a_build_or_falls_through_to_full_gates(self):
+        with (mock.patch.object(preflight, 'compile_bytecode') as compile_files,
+              mock.patch.object(preflight, 'quick', return_value=0) as quick,
+              mock.patch.object(preflight, 'gates') as gates,
+              mock.patch('sys.stderr', io.StringIO())):
+            self.assertEqual(preflight.main(['--quick', '--list', '--jobs', '2']), 0)
+            quick.assert_called_once_with('origin/dev', 150, 2, True)
+            with self.assertRaises(SystemExit):
+                preflight.main(['--list'])
+            compile_files.assert_not_called()
+            gates.assert_not_called()
+
+    def test_suggest_keeps_direct_module_hints_when_no_class_is_known(self):
+        files = self.files(**{
+            'tool.py': '', 'case.txt': '',
+            'tests/test_a.py': 'import tool as t\ndef helper(): t.check()',
+            'tests/test_b.py': 'import tool\ndef unfinished(',
+            'tests/test_c.py': 'fixture = "case.txt"',
+            'tests/test_d.py': '', 'tests/test_unrelated.py': ''})
+        self.assertEqual(list(selection.suggestions(files, ['tool.py', 'case.txt', 'tests/test_d.py'])), [
+            ('tests.test_a', ['tool.py']), ('tests.test_b', ['tool.py']),
+            ('tests.test_c', ['case.txt']), ('tests.test_d', ['tests/test_d.py'])])
 
     def test_plan_keeps_changed_and_fast_modules_and_fills_the_budget_with_related_slow_ones(self):
         tests = [f'tests/test_{name}.py' for name in ('changed', 'far', 'huge', 'near', 'new', 'unrelated')]

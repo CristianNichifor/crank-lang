@@ -38,6 +38,53 @@ class HumanEvaluationTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.packet()
 
+    def test_verify_pristine_pair_against_planned_assignment(self):
+        options = dict(suite="workflows", rename="trial_lime")
+        first = self.packet(slot=3, **options)
+        other = self.packet("other", slot=3, **options)
+        second = self.packet("second", slot=4, paired=first, **options)
+        before = second.read_bytes()
+        with patch.object(evaluate.subprocess, "check_output", return_value="a" * 40), \
+                patch.object(evaluate.subprocess, "run") as diff, redirect_stdout(io.StringIO()) as out:
+            diff.return_value.returncode = 0
+            evaluate.main(["verify", str(second.parent), "--slot", "4", "--suite", "workflows",
+                           "--rename", "trial_lime", "--paired", str(first)])
+            self.assertEqual(out.getvalue(), "")
+        for revision, slot, paired, name in (("b", 4, first, "trial_lime"), ("a", 4, other, "trial_lime"),
+                                             ("a", 2, None, "trial_lime"), ("a", 4, None, "trial_rose")):
+            with self.assertRaisesRegex(ValueError, "planned assignment"):
+                evaluate.verify(second.parent, revision * 40, slot, name, paired, "workflows")
+        self.assertEqual(second.read_bytes(), before)
+        rows = evaluate.read_sheet(second)
+        rows[0]["notes"] = "nonblank"
+        with second.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=evaluate.FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        with self.assertRaisesRegex(ValueError, "blank sheet"):
+            evaluate.verify(second.parent, "a" * 40, 4, paired=first, **options)
+
+    def test_verify_refuses_changed_or_extra_material_without_repairing_it(self):
+        sheet = self.packet()
+        reader = sheet.parent / "reader"
+        evaluate.verify(sheet.parent, "a" * 40, 1)
+        for name in ("quick-reference.md", "01/main.crk", "02/prompt.txt", "11/handles.crk"):
+            path = reader / name
+            original = path.read_bytes()
+            path.write_bytes(b"edited")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "reader file differs"):
+                evaluate.verify(sheet.parent, "a" * 40, 1)
+            self.assertEqual(path.read_bytes(), b"edited")
+            path.write_bytes(original)
+        (reader / "01/private-notes").touch()
+        with self.assertRaisesRegex(ValueError, "extra entries") as error:
+            evaluate.verify(sheet.parent, "a" * 40, 1)
+        self.assertNotIn("private-notes", str(error.exception))
+        (reader / "01/private-notes").unlink()
+        (reader / "02/main.crk").unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            evaluate.verify(sheet.parent, "a" * 40, 1)
+
     def test_workflows_have_their_own_numbers_and_score_denominators(self):
         original = self.packet()
         self.assertEqual([r["task"] for r in evaluate.read_sheet(original)],

@@ -35,6 +35,7 @@ def drops(arms):
 class IgnoredOwnerTests(unittest.TestCase):
     def test_the_owners_end_before_the_body(self):
         lines = interpret(checked(FIXTURE))['output'].decode().split('\n')
+        self.assertEqual(lines[:4], ['end 1', 'condition 0', 'end 2', 'following 0'])
         first = lines[lines.index('kind 2'):lines.index('kind 3')]
         self.assertEqual(first[1:7], ['end 4', 'end 3', 'copy 0', 'after', 'end 4', 'end 3'])
         self.assertEqual(lines[lines.index('kind 0') + 1:][:6], ['end 1', 'read 0', 'after', 'end 1', 'read, raw or idle 0', 'after'])

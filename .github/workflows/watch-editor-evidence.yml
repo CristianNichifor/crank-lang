@@ -148,6 +148,14 @@ jobs:
               cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
+          print("### References first on a fresh server in ms (base → candidate)")
+          print("The same literal edit runs before both queries. Each server runs once.")
+          print("| Project | Diagnostics | Open | References | Definition | Navigation | Open + edit + navigation |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+          for name, old, new in compare_first_edits(base, candidate, semantic=True, split=True, references_first=True):
+              cells = [f"{old[i]:.2f} → {new[i]:.2f}" for i in (1, 2, 4, 3, 5, 6)]
+              print(f"| {name} | " + " | ".join(cells) + " |")
+          print()
           print("### Cold formatter breakdown in ms")
           print("Separate in-process run. The edit precedes the first definition and references requests.")
           print("| Stage | Base | Candidate |")

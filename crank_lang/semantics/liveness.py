@@ -371,7 +371,10 @@ def _arms_that_ignore(scope, records):
         arm, chain = (chain[0].attrs["body"], chain[0].attrs["else"]) if tags else (chain, None)
         held = tags or variants
         left, variants, tested = owning & held, variants - tags, True
-        empty = not arm or arm[0].kind == "if" and not arm[0].attrs["body"] and not arm[0].attrs["else"]
+        # enum_lowering keeps an empty final arm as a single if(true) {}.
+        # An empty branch can still evaluate a call or precede more statements.
+        empty = not arm or (len(arm) == 1 and arm[0].kind == "if" and arm[0].children[0].kind == "literal"
+                            and not arm[0].attrs["body"] and not arm[0].attrs["else"])
         if whole or left and not empty and not (arm[0].children and reads(arm[0].children[0], {"enum_take", "enum_borrow"})):
             yield arm, tuple(sorted(left)), len(held) == 1 and not whole, whole or diverges(arm)
 

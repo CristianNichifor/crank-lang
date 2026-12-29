@@ -10,6 +10,7 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/private-edit-evidence.yml
+      - crank_lang/frontend/closures.py
       - crank_lang/frontend/frontend.py
       - crank_lang/incremental/module_c.py
       - crank_lang/incremental/module_unit.py

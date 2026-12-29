@@ -19,11 +19,11 @@ through diagnostics for that document, first the entry, then its import.
 open_ms covers both intervals. Navigation is timed separately.
 A second server per project gets one valid edit before any navigation.
 It reuses the same fresh answers and reports timings under before_navigation.
-With --semantic-edit a third server gets a single literal change before
-navigation. Its answers must match fresh analysis of the changed source
-and preserve the original definition and reference spans. Both edit-first
+With --semantic-edit two more fresh servers get the same literal change before
+navigation, one per query order. Its answers must match fresh analysis of the changed source
+and preserve the original definition and reference spans. All edit-first
 sessions record each JSON-RPC round trip and their combined duration.
-Definition runs first and may warm references. Each session runs once, so
+Either first query can warm the other. Each session runs once, so
 these observations cannot estimate run-to-run variability.
 Definition, references and all diagnostics must match fresh analysis at every
 step, including after closing an invalid buffer. The navigation requests and
@@ -349,7 +349,9 @@ def semantic_edit(name, initialize, entry, imported, navigation, original_answer
     expected = fresh_answers(initialize, (entry, open_document(document["uri"], changed)), navigation)
     if expected[0] or expected != original_answers:
         raise AssertionError(f"{name}: semantic edit changed diagnostics or navigation")
-    return edit_before_navigation(initialize, entry, imported, changed, navigation, expected, timeout)
+    args = initialize, entry, imported, changed, navigation, expected, timeout
+    return {"semantic_before_navigation": edit_before_navigation(*args),
+            "semantic_references_first": edit_before_navigation(*args, references_first=True)}
 
 
 def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False, semantic=False):
@@ -420,8 +422,8 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
     cold = edit_before_navigation(initialize, entry_document, imported, moved, navigation, expected["valid"], timeout)
     extra = {}
     if semantic:
-        extra["semantic_before_navigation"] = semantic_edit(
-            workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout)
+        extra.update(semantic_edit(
+            workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout))
     if profile_cold:
         from tools.bench.profile_lsp_cold import profile
         # Profile the literal when requested, keeping both traces out of timing samples.
@@ -495,7 +497,7 @@ def compare_startup(base, candidate):
         yield name, *totals
 
 
-def _cold_timings(name, cold, label, *, split=False):
+def _cold_timings(name, cold, label, *, split=False, order=NAVIGATION):
     if cold["parity"] != "passed" or cold["server_exit"] != 0:
         raise ValueError(f"{name}: incomplete {label} before navigation")
     opened, edit, queries = cold["open_ms"], cold["edit_ms"], cold["navigation_ms"]
@@ -503,14 +505,14 @@ def _cold_timings(name, cold, label, *, split=False):
     if split:
         parts = cold.get("definition_ms"), cold.get("references_ms")
         # Each part and the total were rounded separately to 0.001 ms.
-        if (cold.get("samples") != 1 or cold.get("navigation_order") != list(NAVIGATION)
+        if (cold.get("samples") != 1 or cold.get("navigation_order") != list(order)
                 or any(value is None or not isfinite(value) or value < 0 for value in parts)
                 or not isclose(sum(parts), queries, rel_tol=0, abs_tol=0.0010001)):
             raise ValueError(f"{name}: inconsistent {label} navigation timings")
     return edit, opened, *parts, queries, opened + edit + queries
 
 
-def compare_first_edits(base, candidate, *, semantic=False, split=False):
+def compare_first_edits(base, candidate, *, semantic=False, split=False, references_first=False):
     """Compare the comment after and before navigation, or two cold edits."""
     for name, kind, before, after in compare_projects(base, candidate):
         if kind != "valid":
@@ -520,7 +522,9 @@ def compare_first_edits(base, candidate, *, semantic=False, split=False):
             project = replay["projects"][name]
             comment = _cold_timings(name, project["before_navigation"], "edit", split=split and not semantic)
             if semantic:
-                literal = _cold_timings(name, project["semantic_before_navigation"], "semantic edit", split=split)
+                key = "semantic_references_first" if references_first else "semantic_before_navigation"
+                literal = _cold_timings(name, project[key], "semantic edit", split=split,
+                                        order=NAVIGATION[::-1] if references_first else NAVIGATION)
                 rows.append((comment[0], *literal))
             else:
                 rows.append((warm, *comment))

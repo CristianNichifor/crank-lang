@@ -137,6 +137,14 @@ class TaskSharingTests(unittest.TestCase):
         self.assertEqual([case.text for case in cases], [task_sharing.Case(seed, seed).text for seed in range(60)])
         self.assertTrue(any(case.race for case in cases) and any(not case.race for case in cases))
 
+    def test_repeated_atomic_loads_in_one_task_scope(self):
+        for seed, loads in ((19000192, 2), (19004523, 3)):
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
+                case = task_sharing.Case(seed, seed)
+                self.assertIsNone(case.race)
+                self.assertEqual(case.text.count(" = atomic.load("), loads)
+                self.assertIsNone(task_sharing.refusal(task_sharing.program([case]), folder))
+
     def test_the_prelude_is_checked_and_a_write_beside_a_reader_is_refused(self):
         for beside, code in (('print(b[1])', None), ('b[1] = 4', 'E172')):
             with self.subTest(beside=beside), tempfile.TemporaryDirectory() as folder:

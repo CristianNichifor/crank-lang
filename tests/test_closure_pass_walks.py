@@ -286,13 +286,45 @@ class Templates(unittest.TestCase):
         summary = closures._body_summary
         with Patched(closures, "_body_summary", lambda fn: walked.append(fn.value) or summary(fn)):
             closures.collect_templates(checker)
-        # third is found in the third round; sized takes a comptime usize, plain passes nothing on.
+        # third reaches the literal through two other generic hosts; sized takes a comptime usize, plain passes nothing on.
         self.assertEqual(list(checker.closure_templates), ["third", "second", "first", "each"])
         self.assertEqual(sorted(walked), ["first", "plain", "second", "third"])
         for name, template in checker.closure_templates.items():
             original = next(n for n in checker.program.children if n.value == name)
             self.assertIsNot(template, original)
             self.assertEqual(template, original)
+
+    def test_only_cycles_reaching_a_template_are_copied(self):
+        checker = self.checker()
+        functions = {n.value: n for n in checker.program.children}
+        token = functions["third"].token
+
+        def call(name):
+            return Node("call", token, children=[Node("name", token, name)])
+
+        # third and second form a cycle reaching first. The recursive
+        # plain function and the non-type generic sized are not hosts.
+        functions["second"].children.append(call("third"))
+        functions["plain"].children.extend([call("plain"), call("sized")])
+        closures.collect_templates(checker)
+        self.assertEqual(list(checker.closure_templates), ["third", "second", "first", "each"])
+        functions["first"].children = [call("third")]
+        closures.collect_templates(checker)
+        self.assertEqual(list(checker.closure_templates), ["each"])
+
+    def test_literal_finishes_the_host_walk(self):
+        fn = next(n for n in self.checker().program.children if n.value == "first")
+        visited = []
+        nodes = closures._nodes
+
+        def record(roots):
+            for node in nodes(roots):
+                visited.append(node.kind)
+                yield node
+
+        with Patched(closures, "_nodes", record):
+            self.assertTrue(closures._body_summary(fn)[0])
+        self.assertEqual(visited[-1], "closure")
 
     def test_must_check_names_bodies_that_make_or_call_a_specialisation(self):
         checker = self.checker(reuse=object())
