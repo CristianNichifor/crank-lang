@@ -59,12 +59,31 @@ fn lines() {
     assert_equal(n, 6)
 }
 
+// A hit at the end of one view is just outside its shorter prefix.
+// Vary both the starting address and length across native scan boundaries.
+fn boundary_hits() {
+    mut data = [80]u8 { repeat 128 }
+    let widths = [10]usize { 1, 15, 16, 17, 31, 32, 33, 63, 64, 65 }
+    for start in 0..8 {
+        for width in widths {
+            let at = start + width - 1
+            data[at] = 255
+            let part = data[start..at + 1]
+            assert(!option.is_some(bytes.split_once(part[0..width - 1], 255)))
+            expect_split(part, 255, part[0..width - 1], "")
+            data[at] = 128
+        }
+    }
+}
+
 fn main() {
     cases()
     borrowing()
     lines()
+    boundary_hits()
 }
 
 test "the first separator splits into two views" { cases() }
 test "a split pins its backing storage until the last use" { borrowing() }
 test "line boundaries keep missing and empty parts distinct" { lines() }
+test "final byte hits and adjacent misses on unaligned slices" { boundary_hits() }
