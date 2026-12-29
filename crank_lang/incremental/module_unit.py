@@ -70,7 +70,14 @@ def copy_form(value):
     kind = value.__class__
     if kind is Node:
         item = value.value if value.value.__class__ in _SHARED else copy_form(value.value)
-        children = [copy_form(child) for child in value.children] if value.children else []
+        # A generic body is copied again for every importer check. Copy bare
+        # names and literals here, still giving the checker fresh containers.
+        children = [
+            Node(child.kind, child.token, child.value, [], {})
+            if child.__class__ is Node and not child.children and not child.attrs and child.value.__class__ in _SHARED
+            else copy_form(child)
+            for child in value.children
+        ] if value.children else []
         attrs = {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()} if value.attrs else {}
         return Node(value.kind, value.token, item, children, attrs)
     if kind in _SHARED: return value
