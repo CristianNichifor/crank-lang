@@ -150,6 +150,11 @@ class ModuleStore:
         if permissions is not None and not self.keeps_calls: self.modules.clear()
         if permissions is None: self._library_uses = None, None
         self.permissions, self.keeps_calls = permissions, permissions is not None
+        # Permission parsing already resolved this request's collection roots,
+        # including project and command-line overrides. Use the same paths for
+        # import resolution and pin checks without reading the manifest again.
+        if permissions is not None:
+            loader._named_collections = {name: Path(root) for name, root in permissions.roots}
         self.named = loader.named_collections()
         pending, seen = [self.entry], set()
         while pending:

@@ -62,6 +62,28 @@ class SourceIdentityTests(TemporarySource):
                 self.store._text(self.entry)
         self.assertIs(self.store.held[self.entry], record)
 
+    def test_one_collection_resolution_per_request_including_manifest_remaps(self):
+        from crank_lang.frontend.lockfile import lock_command
+
+        manifest = self.root / "crank.toml"
+        self.entry.write_text('import "plan:work"\nfn main() { work.act() }\n')
+        for folder in ("plan", "replacement"):
+            directory = self.root / folder
+            directory.mkdir()
+            leaf = directory / "work.crk"
+            leaf.write_text("pub fn act() {}\n")
+            manifest.write_text(f'[collections]\nplan = "{folder}"\n[permissions]\nproject = []\nplan = []\n')
+            self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
+            for cold in (True, False):
+                with (mock.patch.object(modules, "_checked_collection_table", wraps=modules._checked_collection_table) as resolve,
+                      mock.patch.object(self.store, "read_file", wraps=self.store.read_file) as read):
+                    found = self.store.check_modules()
+                self.assertEqual(resolve.call_count, 1)
+                self.assertEqual(read.call_args_list, [mock.call(self.entry), mock.call(leaf)])
+                self.assertEqual(found.modules, [str(leaf), str(self.entry)] if cold else [])
+                self.assertEqual(self.store.named["plan"], directory)
+                self.assertIsNotNone(self.store.lock_sha256)
+
     def test_manifest_changes_the_entry_owner_without_rechecking_the_graph(self):
         from tests.test_module_store import shown, whole
 
