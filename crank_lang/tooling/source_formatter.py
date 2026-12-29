@@ -96,12 +96,14 @@ def _range_marks(tokens):
     return marks
 
 
-def _catch_bars(tokens):
+def _catch_bars(tokens, binary):
     """Return the start offsets of the opening and of the closing bars of catch |name|."""
     opening, closing = set(), set()
     code = [t for t in tokens if t.kind not in {"space", "nl", "comment"}]
     for word, left, name, right in zip(code, code[1:], code[2:], code[3:]):
         if word.text == "catch" and left.text == right.text == "|" and name.kind == "id":
+            # A field or a local named catch can precede two bitwise ORs.
+            if left.start in binary: continue
             opening.add(left.start); closing.add(right.start)
     return opening, closing
 
@@ -157,7 +159,7 @@ def format_source(source):
         binary, prefix, closures = parser.roles
     except RecursionError: return None
     if parser.diagnostics: return None
-    ranges, bars = _range_marks(tokens), _catch_bars(tokens)
+    ranges, bars = _range_marks(tokens), _catch_bars(tokens, binary)
     out, depth, blank = [], 0, False
     for line in _significant_lines(tokens):
         if not line:

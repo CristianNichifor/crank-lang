@@ -40,6 +40,11 @@ test "a minus is spaced by what it does" {
     assert(try becomes("fn f(a:i32)->i32{return -a-1}", "fn f(a: i32) -> i32 {return -a - 1}\n"))
 }
 
+test "bitwise bars after a field named catch" {
+    assert(try becomes("fn f(){return flags.catch|b|c}", "fn f() {return flags.catch | b | c}\n"))
+    assert(try becomes("fn f(){return g() catch | e | 1|2}", "fn f() {return g() catch |e| 1 | 2}\n"))
+}
+
 test "operators in constants and array lengths" {
     assert(try becomes("const A: u32 = 1+2\nfn f(a: [A*2]u8) {}", "const A: u32 = 1 + 2\nfn f(a: [A * 2]u8) {}\n"))
 }
