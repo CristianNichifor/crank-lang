@@ -80,18 +80,25 @@ def retained(emitter, node, raw, idx, checked, base=None, fields=None):
     _require(emitter, node, checked == expected, "retained index guard or trap differs from source")
 
 
-def cache(emitter, param, address):
+def cache(emitter, binding, address, code):
     """Check the descriptor loads while their exact setup bytes are available."""
-    fields = emitter.slice_fields[param.attrs["binding"]]
-    layout = emitter.layout(param.attrs["type"])
+    fields = emitter.slice_fields[binding.attrs["binding"]]
+    if binding.kind == "bind":
+        key = binding.attrs["binding"]
+        _require(emitter, binding, not binding.attrs.get("mutable") and not binding.attrs.get("borrow_alias")
+                 and key not in emitter.address_taken and address == emitter.env[binding.value],
+                 "slice cache needs an immutable local descriptor")
+        layout = emitter.layout(binding.attrs["resolved"])
+    else:
+        layout = emitter.layout(binding.attrs["type"])
     data, length = fields
     expected = (address + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
                 + address + memory_op("i64.load", offset=layout.offset("len")) + local_set(length))
-    _require(emitter, param, emitter.setup.endswith(expected)
+    _require(emitter, binding, code == expected
              and emitter.locals[-2:] == ["i32", "i64"]
              and data == emitter.param_count + len(emitter.locals) - 2 and length == data + 1,
              "slice cache does not load descriptor data and length")
-    emitter.checked_slice_fields[param.attrs["binding"]] = fields
+    emitter.checked_slice_fields[binding.attrs["binding"]] = fields
 
 
 def descriptor(emitter, node, fields):

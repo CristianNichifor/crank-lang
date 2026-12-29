@@ -43,10 +43,77 @@ export extern "C" fn probe()->i32 {
 '''
 
 
+LOCAL_LOOPS = """
+fn scan(input: []u8) -> i32 {
+    mut total = 0
+    mut start: usize = 0
+    while start < input.len {
+        let once = input[start..]
+        total += once[0] as i32
+        let part = input[start..]
+        mut pos: usize = 0
+        while pos < part.len {
+            total += part[pos] as i32
+            pos += 1
+        }
+        let suffix = input[start + 1..]
+        for byte in suffix { total += byte as i32 }
+        start += 1
+    }
+    mut changing = input[0..]
+    while changing.len > 0 {
+        changing = changing[1..]
+        total += 1
+    }
+    return total
+}
+export extern "C" fn probe() -> i32 {
+    return scan("AB") + scan("")
+}
+"""
+
+
 class SliceFieldTests(unittest.TestCase):
     compile=helpers.ArenaDomainTests.compile
     compare=helpers.ArenaDomainTests.compare
     execute=helpers.ArenaDomainTests.execute
+
+    def test_local_slice_cache_requires_a_deeper_loop_and_stable_storage(self):
+        from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
+        from crank_lang.semantics.place_addresses import stable_view_bindings
+        from crank_lang.ir.pass_verify import nodes
+        ir = self.compile(LOCAL_LOOPS)
+        fn = ir.functions["scan"]
+        bindings = {n.value: n.attrs["binding"] for n in nodes(fn.children) if n.kind == "bind"}
+        for no_trap in (False, True):
+            used = memory.loop_slice_bindings(fn, no_trap=no_trap)
+            self.assertNotIn(bindings["once"], used)
+            stable = stable_view_bindings(fn, set())
+            self.assertEqual({name for name, key in bindings.items() if key in stable and key in used},
+                             {"part", "suffix"})
+            self.assertNotIn(bindings["part"], stable_view_bindings(fn, {bindings["part"]}))
+        self.assertEqual(Interpreter(ir, limit=2000).run("probe"), 396)
+
+    def test_local_slice_cache_refreshes_at_each_binding(self):
+        from crank_lang.ir import pass_verify
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        seen = []
+        cache = MemoryEmitter.cache_slice
+        def record(emitter, declaration, ty, address):
+            if declaration.kind == "bind":
+                seen.append(declaration.value)
+            return cache(emitter, declaration, ty, address)
+        with patch.object(MemoryEmitter, "cache_slice", record), pass_verify.verification("direct-wasm"):
+            DirectWasmBackend(self.compile(LOCAL_LOOPS)).generate()
+        self.assertEqual(set(seen), {"part", "suffix"})
+        seen.clear()
+        ir = self.compile(LOCAL_LOOPS)
+        with patch.object(MemoryEmitter, "cache_slice", record), patch(
+                "crank_lang.backends.direct_wasm.direct_wasm_memory.address_taken_bindings",
+                return_value=set(ir.binding_info)):
+            DirectWasmBackend(ir).generate()
+        self.assertEqual(seen, [])
+        self.compare(LOCAL_LOOPS, 396)
 
     def test_returned_buffer_views_keep_backing_empty_views_and_cleanup(self):
         self.compare('''
