@@ -139,6 +139,39 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(expected[0]["range"]["start"]["line"], 1)
         self.assertEqual(server.definition(params), expected)
 
+    def test_cancelled_dependency_opening_never_publishes_unjoined_parts(self):
+        self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        for instance in (server, fresh):
+            self.open(instance, self.main)
+            self.open(instance, self.worker)
+        # Let main finish indexing while the new entry still waits.
+        server.analyses[str(self.main)]
+        later = server.analyses.unfinished(str(self.worker))
+        worker = later.store
+        self.assertIsNone(worker.index)
+        donor = server.stores.held[str(self.main)][0].index
+        original = dict(donor.sound)
+        borrowed = []
+        borrow = IndexStore.borrow_opening
+
+        def observe(index, *args):
+            borrowed.append(index)
+            return borrow(index, *args)
+
+        server.superseded = lambda: bool(borrowed and borrowed[0].sound)
+        with patch.object(IndexStore, "borrow_opening", observe), self.assertRaises(Superseded):
+            later.analysis()
+        self.assertTrue(borrowed[0].sound)
+        self.assertIsNone(worker.index)
+        self.assertIsNone(later.made)
+        self.assertFalse(worker.captured)
+        self.assertEqual(donor.sound, original)
+        server.superseded = None
+        self.assertEqual(self.query(server, "references"), self.query(fresh, "references"))
+        self.assertFalse(later.whole)
+        self.assertIsNot(worker.index, borrowed[0])
+
     def test_opening_an_import_with_failing_entry_tests_uses_ordinary_diagnostics(self):
         self.worker.write_text('import "core:bytes"\n' + self.worker.read_text() + 'test "entry" { missing() }\n')
         server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
