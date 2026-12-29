@@ -19,12 +19,13 @@ through diagnostics for that document, first the entry, then its import.
 open_ms covers both intervals. Navigation is timed separately.
 A second server per project gets one valid edit before any navigation.
 It reuses the same fresh answers and reports timings under before_navigation.
-With --semantic-edit two more fresh servers get the same literal change before
-navigation, one per query order. Its answers must match fresh analysis of the changed source
+With --semantic-edit fresh servers get the same literal change before
+navigation, once with definition first and once per round with references first.
+Answers must match fresh analysis of the changed source
 and preserve the original definition and reference spans. All edit-first
 sessions record each JSON-RPC round trip and their combined duration.
-Either first query can warm the other. Each session runs once, so
-these observations cannot estimate run-to-run variability.
+Either first query can warm the other. References-first repetitions start
+new processes, so the first query never reuses a previous round's index.
 Definition, references and all diagnostics must match fresh analysis at every
 step, including after closing an invalid buffer. The navigation requests and
 oracle checks are outside the diagnostic interval. A parity failure exits nonzero.
@@ -341,7 +342,7 @@ def semantic_source(name, text):
     return text.replace(old, new)
 
 
-def semantic_edit(name, initialize, entry, imported, navigation, original_answers, timeout):
+def semantic_edit(name, initialize, entry, imported, navigation, original_answers, timeout, *, rounds=1):
     document = imported["textDocument"]
     changed = semantic_source(name, document["text"])
     # Check the edited text independently of both the measured server and
@@ -350,8 +351,12 @@ def semantic_edit(name, initialize, entry, imported, navigation, original_answer
     if expected[0] or expected != original_answers:
         raise AssertionError(f"{name}: semantic edit changed diagnostics or navigation")
     args = initialize, entry, imported, changed, navigation, expected, timeout
-    return {"semantic_before_navigation": edit_before_navigation(*args),
-            "semantic_references_first": edit_before_navigation(*args, references_first=True)}
+    result = {"semantic_before_navigation": edit_before_navigation(*args),
+              "semantic_references_first": edit_before_navigation(*args, references_first=True)}
+    if rounds > 1:
+        result["references_first_repeats"] = [
+            edit_before_navigation(*args, references_first=True) for _ in range(rounds - 1)]
+    return result
 
 
 def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False, semantic=False):
@@ -423,7 +428,7 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
     extra = {}
     if semantic:
         extra.update(semantic_edit(
-            workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout))
+            workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout, rounds=samples))
     if profile_cold:
         from tools.bench.profile_lsp_cold import profile
         # Profile the literal when requested, keeping both traces out of timing samples.
@@ -510,6 +515,18 @@ def _cold_timings(name, cold, label, *, split=False, order=NAVIGATION):
                 or not isclose(sum(parts), queries, rel_tol=0, abs_tol=0.0010001)):
             raise ValueError(f"{name}: inconsistent {label} navigation timings")
     return edit, opened, *parts, queries, opened + edit + queries
+
+
+def references_first_medians(name, project, rounds):
+    """Combine timings within each fresh process before computing column medians."""
+    sessions = [project["semantic_references_first"], *project.get("references_first_repeats", [])]
+    if len(sessions) != rounds:
+        raise ValueError(f"{name}: expected {rounds} references-first sessions")
+    timings = [_cold_timings(name, session, "references first", split=True, order=NAVIGATION[::-1])
+               for session in sessions]
+    if any(not isfinite(value) or value < 0 for row in timings for value in row):
+        raise ValueError(f"{name}: invalid references-first timing")
+    return tuple(statistics.median(column) for column in zip(*timings))
 
 
 def compare_first_edits(base, candidate, *, semantic=False, split=False, references_first=False):
