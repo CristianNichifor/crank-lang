@@ -238,9 +238,7 @@ fn main() {}
         self.assertEqual(vm.run('probe'), 1)
         self.assertEqual(vm.live, 0)
 
-    def test_max_generation_retires_slot_without_aba(self):
-        from crank_lang.interpreter.runtime import Cell
-
+    def pool_runtime(self, constructor="make"):
         source = '''
 import "core:pool" as core_pool
 import "base:mem"
@@ -261,6 +259,17 @@ fn erase(pool: mut core_pool.Pool(i32), handle: core_pool.Handle) -> Error!i32 {
 fn has(pool: ref core_pool.Pool(i32), handle: core_pool.Handle) -> bool {
     return core_pool.contains(i32, pool, handle)
 }
+fn full() -> Error!core_pool.Handle { fail Error.PoolFull }
+fn make_owned() -> Error!core_pool.Pool(Buffer(u8)) {
+    mut heap = system_allocator()
+    return try core_pool.new(Buffer(u8), mut heap)
+}
+fn offer(pool: mut core_pool.Pool(Buffer(u8))) -> Error!core_pool.Handle {
+    mut heap = system_allocator()
+    let item = try buffer(u8, mut heap, 1)
+    return try core_pool.insert(Buffer(u8), mut pool, move item)
+}
+fn discard_owned(pool: core_pool.Pool(Buffer(u8))) {}
 fn discard(pool: core_pool.Pool(i32)) {}
 fn main() {}
 '''
@@ -269,28 +278,93 @@ fn main() {}
             path.write_text(source)
             ir = checked(path)
         vm = Interpreter(ir)
-        pool = vm.run('make').value
-        old = vm.invoke(ir.functions['add'], {'pool': Cell(pool), 'value': Cell(41)}).value
+        return ir, vm, vm.run(constructor).value
+
+    def test_pool_full_drops_offered_owner(self):
+        from crank_lang.interpreter.runtime import Cell
+
+        ir, vm, pool = self.pool_runtime('make_owned')
+        slots = pool['slots']
+        # A full table with no free slot must fail before touching its backing.
+        original = slots.initialized, slots.capacity
+        slots.initialized = slots.capacity = 1 << 32
+        before = vm.live
+        result = vm.invoke(ir.functions['offer'], {'pool': Cell(pool)})
+        self.assertEqual(result, vm.run('full'))
+        self.assertEqual(vm.live, before)
+        self.assertEqual(pool['count'], 0)
+        self.assertEqual(len(slots), 1 << 32)
+        slots.initialized, slots.capacity = original
+        vm.invoke(ir.functions['discard_owned'], {'pool': Cell(pool)})
+        self.assertEqual(vm.live, 0)
+
+    def test_last_slot_full_pool_and_reuse(self):
+        from crank_lang.interpreter.runtime import Cell
+
+        ir, vm, pool = self.pool_runtime()
+        maximum = (1 << 32) - 1
+        pool['pool_id'] = (1 << 40) + 1
+        # A sparse backing simulates the final slot without allocating 2^32 entries.
+        slots = pool['slots']
+        original = slots.data, slots.initialized, slots.capacity
+        slots.data = {}
+        slots.initialized = maximum
+        slots.capacity = maximum + 1
+
+        def add(value):
+            return vm.invoke(ir.functions['add'], {'pool': Cell(pool), 'value': Cell(value)})
+
+        first = add(41)
+        self.assertIsNone(first.error)
+        self.assertEqual(first.value['slot'], maximum)
+        self.assertEqual(first.value['pool_id'], pool['pool_id'])
+        self.assertEqual(add(42), vm.run('full'))
+        self.assertEqual(pool['count'], 1)
+        self.assertEqual(vm.invoke(ir.functions['erase'], {
+            'pool': Cell(pool), 'handle': Cell(first.value)}).value, 41)
+        second = add(43)
+        self.assertIsNone(second.error)
+        self.assertEqual(second.value['slot'], maximum)
+        self.assertFalse(vm.invoke(ir.functions['has'], {
+            'pool': Cell(pool), 'handle': Cell(first.value)}))
+        self.assertEqual(pool['count'], 1)
+        slots.data, slots.initialized, slots.capacity = original
+        vm.invoke(ir.functions['discard'], {'pool': Cell(pool)})
+        self.assertEqual(vm.live, 0)
+
+    def test_max_generation_retires_slot_without_aba(self):
+        from crank_lang.interpreter.runtime import Cell
+
+        ir, vm, pool = self.pool_runtime()
+        previous = vm.invoke(ir.functions['add'], {'pool': Cell(pool), 'value': Cell(41)}).value
 
         # Test-only runtime state injection: no production API exposes slot internals.
-        slot = pool['slots'][old['slot']]
-        slot['generation'] = (1 << 64) - 1
-        old['generation'] = (1 << 64) - 1
-        self.assertTrue(vm.invoke(ir.functions['has'], {
-            'pool': Cell(pool), 'handle': Cell(old)}))
+        slot = pool['slots'][previous['slot']]
+        maximum = (1 << 32) - 1
+        slot['generation'] = previous['generation'] = maximum - 1
         removed = vm.invoke(ir.functions['erase'], {
-            'pool': Cell(pool), 'handle': Cell(old)})
-        self.assertIsNone(removed.error, removed.error)
-        self.assertEqual(removed.value, 41)
-        self.assertTrue(pool['slots'][old['slot']]['retired'])
+            'pool': Cell(pool), 'handle': Cell(previous)})
+        self.assertEqual(removed, Result(41))
+        last = vm.invoke(ir.functions['add'], {'pool': Cell(pool), 'value': Cell(42)}).value
+        self.assertEqual(last['slot'], previous['slot'])
+        self.assertEqual(last['generation'], maximum)
         self.assertFalse(vm.invoke(ir.functions['has'], {
-            'pool': Cell(pool), 'handle': Cell(old)}))
+            'pool': Cell(pool), 'handle': Cell(previous)}))
+        self.assertTrue(vm.invoke(ir.functions['has'], {
+            'pool': Cell(pool), 'handle': Cell(last)}))
+        removed = vm.invoke(ir.functions['erase'], {
+            'pool': Cell(pool), 'handle': Cell(last)})
+        self.assertIsNone(removed.error, removed.error)
+        self.assertEqual(removed.value, 42)
+        self.assertTrue(pool['slots'][last['slot']]['retired'])
+        self.assertFalse(vm.invoke(ir.functions['has'], {
+            'pool': Cell(pool), 'handle': Cell(last)}))
 
         new_handle = vm.invoke(ir.functions['add'], {
             'pool': Cell(pool), 'value': Cell(52)}).value
-        self.assertNotEqual(new_handle['slot'], old['slot'])
+        self.assertNotEqual(new_handle['slot'], last['slot'])
         self.assertFalse(vm.invoke(ir.functions['has'], {
-            'pool': Cell(pool), 'handle': Cell(old)}))
+            'pool': Cell(pool), 'handle': Cell(last)}))
         self.assertTrue(vm.invoke(ir.functions['has'], {
             'pool': Cell(pool), 'handle': Cell(new_handle)}))
         vm.invoke(ir.functions['discard'], {'pool': Cell(pool)})
