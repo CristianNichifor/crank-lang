@@ -649,8 +649,7 @@ class CBackend(NativeBoundsFacts):
         else:
             self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir, self._contents)
         self.region_only = profile == "freestanding" and self.region_enabled
-        external = {fn.value for fn in self.ir.tests}
-        self.external_functions = external
+        self.external_functions = {fn.value for fn in self.ir.tests}
         # Internal functions a caller-supplied native entry references; they
         # keep hidden external linkage instead of unit-local static linkage.
         # Callback bodies are reached from their C symbol wrapper in the entry unit.
@@ -659,28 +658,7 @@ class CBackend(NativeBoundsFacts):
         self.concurrent = bool(self.c_exports)
         self.native_shared_functions = {name for name, fn in self.foreign_functions.items() if fn.attrs.get("callback")} | set(self.c_exports)
         self.names = StableNames(self.ir.module_names, self.ir.made_names)
-        # An internal name depends on its module and declaration, never on their
-        # position in the program, so adding an import or a function leaves the
-        # other units, their objects and their ThinLTO backend jobs as they are.
-        self.function_symbols = {
-            name: "uni_" + name if name in external
-            else self.names.symbol("u_function_", name, fn.attrs.get("specialization_identity"))
-            for name, fn in self.ir.functions.items()}
-        if len(set(self.function_symbols.values())) != len(self.function_symbols):
-            raise ValueError("Two functions map to one C symbol")
-        # Indirect targets must match the function pointer's typed return,
-        # even where direct calls use the packed Wasm result conventions.
-        # An E!void result is its code alone.
-        self.typed_void_results = {
-            name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
-            and fn.attrs["return"].name == "error" and fn.attrs["return"].elem == VOID}
-        # An E!T result with a value of at most 32 bits; a wider one stays a struct.
-        self.typed_word_results = {
-            name for name, fn in self.ir.functions.items()
-            if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
-            and fn.attrs["return"].name == "error"
-            and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
+        self._function_tables()
         self.layouts = BackendLayouts(self.ir.records, self.destruction)
         self.types = {}
         # Spellings this emitter has already resolved, and the assertion lines
@@ -698,6 +676,29 @@ class CBackend(NativeBoundsFacts):
         self.scopes = CleanupScheduler()
         self.failing = False  # in the cleanup of an exit that propagates an error
         self.loops = []
+
+    def _function_tables(self):
+        """Assign symbols and classify direct-call results in one pass."""
+        symbols, void_results, word_results = {}, set(), set()
+        for name, fn in self.ir.functions.items():
+            if name in self.external_functions:
+                symbols[name] = "uni_" + name
+                continue
+            # Stable names keep unrelated units unchanged when an import moves.
+            attrs = fn.attrs
+            symbols[name] = self.names.symbol("u_function_", name, attrs.get("specialization_identity"))
+            # C symbols and indirect targets must keep their typed return ABI.
+            if attrs.get("c_symbol") or attrs.get("indirect_target"): continue
+            result = attrs["return"]
+            if result.name != "error": continue
+            # E!void returns its code alone. A payload up to 32 bits can
+            # share a word with the code. Wider results stay structs.
+            if result.elem == VOID: void_results.add(name)
+            elif result.elem.name in _HALF_WORD_RESULTS: word_results.add(name)
+        if len(set(symbols.values())) != len(symbols):
+            raise ValueError("Two functions map to one C symbol")
+        self.function_symbols = symbols
+        self.typed_void_results, self.typed_word_results = void_results, word_results
 
     def host_uses(self):
         # Both arena and library pruning can inspect the same program. Keep
