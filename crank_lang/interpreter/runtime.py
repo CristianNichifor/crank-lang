@@ -346,6 +346,7 @@ class Interpreter:
         self.output = output
         self.input_reader = input_reader
         self.stream_reader = None
+        self.timed_input = None
         self.byte_writer = byte_writer
         self.network_grant = self.network_connection = None
         self.network_request = False
@@ -1533,7 +1534,7 @@ class Interpreter:
                 deadline = cancel // 2 - 2
                 return os_dirs.write(handle, data, expired=lambda: self.monotonic_ns() >= deadline)
             return os_dirs.write(handle, data)
-        if name in HOST_CANCELLABLE_IO and name != "host_file_read_cancel":
+        if name in HOST_CANCELLABLE_IO and name not in {"host_file_read_cancel", "host_stdin_read_cancel"}:
             name, args = HOST_CANCELLABLE_IO[name], args[:-1]
         if name == "system_allocator": return SystemAllocator()
         if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
@@ -1731,11 +1732,17 @@ class Interpreter:
                 for index, byte in enumerate(raw): into[index] = byte
                 return len(raw)
             except OSError: return -1
-        if name == "host_stdin_read":
+        if name in {"host_stdin_read", "host_stdin_read_cancel"}:
             into = self.expr(args[0].children[0])
             reader = self.stream_reader or self.input_reader
             if reader is None: return -1
-            try: raw = reader(min(len(into), 1 << 30)) if len(into) else b""
+            capacity = min(len(into), 1 << 30)
+            try:
+                if name == "host_stdin_read_cancel" and self.timed_input is not None and capacity:
+                    raw = self.timed_input(capacity, self.expr(args[1]), self.monotonic_ns)
+                    if raw is None: return -2
+                else:
+                    raw = reader(capacity) if capacity else b""
             except OSError: return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)

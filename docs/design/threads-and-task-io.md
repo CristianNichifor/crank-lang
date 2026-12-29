@@ -782,10 +782,14 @@ Regular files and terminals keep ordinary read behavior and may block
 past the deadline. A completed read still reports its byte count.
 
 The Linux interpreter also waits for exclusively read pipes and FIFOs
-through `fs.read_cancellable`. It rechecks the same deadline after reported
-interruptions and before consuming queued data. It cannot interrupt a
-blocking call or retries inside Python. Interpreter standard input and
-positioned reads keep the token check before dispatch.
+through `fs.read_cancellable`. For live `crank run` sessions it also waits
+on standard input through `io.read_cancellable`. The command uses the same
+descriptor for ordinary reads, whole-input reads and timed reads so Python
+cannot buffer a suffix beyond the next readiness check. The interpreter
+rechecks the same deadline after reported interruptions and before consuming
+queued data. It cannot interrupt a blocking call or retries inside Python.
+JSON mode, embedded input callbacks and positioned reads keep the token
+check before dispatch.
 
 On native Linux and in the interpreter, `fs.write_cancellable` also checks
 the same monotonic deadline before each write attempt, including retries

@@ -73,6 +73,35 @@ def modified_ns(handle):
     return 0, nanos
 
 
+def attach_stdin_pipe(vm, stream):
+    """Use only the CLI's fresh pipe. Embedded readers can have buffered input."""
+    import io
+    from functools import partial
+    try:
+        if not isinstance(stream, io.BufferedReader) or stream.fileno() != 0:
+            return
+        if not stat.S_ISFIFO(file_stat(0).st_mode):
+            return
+    except (OSError, ValueError):
+        return
+    # Keep all three reads on the same unbuffered descriptor. Poll cannot
+    # see bytes already consumed by a Python buffer.
+    vm.input_reader = read_pipe_input
+    vm.stream_reader = partial(os.read, 0)
+    vm.timed_input = partial(read_cancel, 0)
+
+
+def read_pipe_input(limit):
+    """Read through EOF without hiding a suffix from the next timed read."""
+    data = bytearray()
+    while len(data) < limit:
+        chunk = os.read(0, min(limit - len(data), 65536))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data
+
+
 def read_cancel(handle, capacity, token, clock):
     """Wait for an exclusively read Linux FIFO. None means the deadline won."""
     if sys.platform != "linux" or token < 5 or not (token & 1):

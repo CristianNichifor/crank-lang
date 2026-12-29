@@ -1,10 +1,12 @@
 """Interpreter FIFO deadlines with a scripted clock and no descriptors."""
+import io
 import select
 import stat
 import sys
 import unittest
 from unittest.mock import Mock, call, patch
 
+from crank_lang.interpreter import os_dirs
 from crank_lang.interpreter.runtime import Interpreter
 
 
@@ -88,3 +90,53 @@ class InterpreterFifoDeadlineTests(unittest.TestCase):
         self.assertEqual(self.dispatch([0]), 1)
         self.poller.poll.assert_not_called()
         self.read.assert_called_with(12, 3)
+
+    def stdin(self, timed=True):
+        args = [Mock(children=[self.into])]
+        name = "host_stdin_read"
+        if timed:
+            args.append(9)  # expires at 2 ns
+            name += "_cancel"
+        self.vm.checker.call_parts.return_value = (name, args)
+        return Interpreter.dispatch_call(self.vm, Mock(attrs={}))
+
+    def test_cli_stdin_timeout_and_retry_after_mixed_reads(self):
+        stream = Mock(spec=io.BufferedReader)
+        stream.fileno.return_value = 0
+        os_dirs.attach_stdin_pipe(self.vm, stream)
+        self.read.side_effect = [b"a", b"b", b"cd", b"e"]
+        self.assertEqual(self.stdin(timed=False), 1)
+        self.assertEqual(self.vm.input_reader(3), b"bcd")
+        self.poller.poll.return_value = [(0, select.POLLIN)]
+        self.vm.monotonic_ns.side_effect = [0, 0, 2, 0, 0, 1]
+        self.assertEqual(self.stdin(), -2)
+        self.assertEqual(self.into, b"ayz")
+        self.assertEqual(self.stdin(), 1)
+        self.assertEqual(self.into, b"eyz")
+        self.assertEqual(self.read.call_args_list, [call(0, 3), call(0, 3), call(0, 2), call(0, 3)])
+        self.blocking.assert_not_called()
+
+    def test_cli_stdin_reads_to_eof_and_skips_empty_wait(self):
+        stream = Mock(spec=io.BufferedReader)
+        stream.fileno.return_value = 0
+        os_dirs.attach_stdin_pipe(self.vm, stream)
+        self.read.side_effect = [b"hi", b""]
+        self.assertEqual(self.vm.input_reader(10), b"hi")
+        self.into.clear()
+        self.assertEqual(self.stdin(), 0)
+        self.poller.poll.assert_not_called()
+        self.vm.monotonic_ns.assert_not_called()
+
+    def test_other_inputs_keep_the_supplied_reader(self):
+        self.vm.timed_input = None
+        self.vm.stream_reader.return_value = b"q"
+        os_dirs.attach_stdin_pipe(self.vm, io.BytesIO(b"embedded"))
+        stream = Mock(spec=io.BufferedReader)
+        stream.fileno.return_value = 0
+        self.info.return_value.st_mode = stat.S_IFREG
+        os_dirs.attach_stdin_pipe(self.vm, stream)
+        self.assertEqual(self.stdin(), 1)
+        self.assertEqual(self.into, b"qyz")
+        self.vm.stream_reader.assert_called_once_with(3)
+        self.read.assert_not_called()
+        self.poller.poll.assert_not_called()

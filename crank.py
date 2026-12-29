@@ -148,9 +148,10 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 reject_foreign_features(typed, "interpreter", native_evidence)
             if action == "run":
                 if live_stdio:
-                    # read1 returns available bytes. read_all still needs
-                    # the ordinary buffered reader to consume through EOF.
                     vm.stream_reader = getattr(sys.stdin.buffer, "read1", input_reader)
+                    if sys.platform == "linux" and sys.stdin is sys.__stdin__ and input_reader == sys.stdin.buffer.read:
+                        from crank_lang.interpreter import os_dirs
+                        os_dirs.attach_stdin_pipe(vm, sys.stdin.buffer)
                 vm.program_args = [os.fsencode(argument) for argument in program_args]
                 value = vm.run()
                 if isinstance(value, Result):
