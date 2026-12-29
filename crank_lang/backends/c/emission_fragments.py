@@ -5,13 +5,20 @@ from hashlib import sha256
 import pickle
 
 
+@dataclass(slots=True, eq=False)
+class _MarkerFacts:
+    """Memoized substring probes of a single immutable body, shared across packing."""
+    known: int = 0
+    present: int = 0
+
+
 @dataclass(frozen=True, slots=True)
 class _Body:
     text: str
     helpers: frozenset
     uses_process: bool = False
     uses_network: bool = False
-    markers: tuple | None = None  # exact substring matches, when recorded by module_c
+    markers: _MarkerFacts | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.lockfile import lock_command
 from crank_lang.incremental.module_unit import WholeProgram
-from crank_lang.tooling.lsp_index import IndexStore
+from crank_lang.tooling.lsp_index import IndexStore, _Sink
 from crank_lang.tooling.lsp_server import Analysis, Server
 from crank_lang.tooling.lsp_store import BufferStore, Later, Superseded
 
@@ -33,6 +33,31 @@ class InitialStoreTests(unittest.TestCase):
     def query(self, server, method):
         return server.handle({"method": "textDocument/" + method, "params": {
             "textDocument": {"uri": self.main.as_uri()}, "position": {"line": 2, "character": 26}}})
+
+    def test_one_capture_source_map_covers_the_graph_and_expires(self):
+        maps, original = [], _Sink.__init__
+
+        def observe(sink, sources, file, texts):
+            maps.append(sources)
+            self.assertIn(file, sources)
+            original(sink, sources, file, texts)
+
+        with patch.object(_Sink, "__init__", observe):
+            self.open(self.server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertGreater(len(maps), 2)
+        self.assertTrue(all(sources is maps[0] for sources in maps))
+        self.assertEqual(maps[0], {str(path): text for path, text in store.sources.items()})
+        self.assertIsNone(store.capture_sources)
+        self.assertTrue(all(not capture[0].sources for _, capture in store.opening_parts.values()))
+        self.open(self.server, self.worker, "// moved\n" + self.worker.read_text())
+        current = self.server.analyses.unfinished(str(self.main))
+        self.assertIs(current.sources, current.texts)
+        self.assertNotEqual(current.sources[str(self.worker)], maps[0][str(self.worker)])
+        self.assertEqual(self.query(self.server, "definition")[0]["range"]["start"]["line"], 1)
+        self.assertIs(store.captured[self.main][0].sources, current.sources)
+        self.assertTrue(self.query(self.server, "references"))
+        self.assertFalse(store.opening_parts)
 
     def test_one_lazy_entry_preserves_dependency_open_and_navigation(self):
         with patch.object(self.server, "_analyse", wraps=self.server._analyse) as ordinary:
@@ -69,6 +94,48 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(definition, self.query(self.control, "definition"))
         self.assertEqual(definition[0]["range"]["start"]["line"], 1)
         self.assertEqual(self.query(self.server, "references"), self.query(self.control, "references"))
+
+    def test_transitive_overlay_before_references_drops_only_affected_parts(self):
+        helper = self.main.with_name("helper.crk")
+        helper.write_text("pub fn amount() -> i32 { return 7 }\n")
+        self.worker.write_text('import "project:helper"\npub fn value() -> i32 { return helper.amount() }\n')
+        for server in (self.server, self.control):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertTrue({helper, self.worker, self.main} <= store.opening_parts.keys())
+        # Moving the helper leaves the worker's text and interface intact.
+        # Its checked spans still refer to the old declaration.
+        for server in (self.server, self.control):
+            self.open(server, helper, "// moved\n" + helper.read_text())
+        self.assertTrue(store.opening_parts)
+        self.assertTrue({helper, self.worker, self.main}.isdisjoint(store.opening_parts))
+        params = {"textDocument": {"uri": helper.as_uri()}, "position": {"line": 1, "character": 9}}
+        expected = self.control.references(params)
+        self.assertIn(self.worker.as_uri(), {location["uri"] for location in expected})
+        self.assertEqual(self.server.references(params), expected)
+        self.assertFalse(store.opening_parts)
+
+    def test_skip_redundant_dependency_capture_then_recheck_changed_helpers(self):
+        self.worker.write_text(self.worker.read_text() + 'pub error Failure { Missing = "missing" }\n')
+        base = self.main.read_text() + 'error Error { Empty = "empty" }\n'
+        source = base + "fn show() { print(error_message(Error.Empty)) }\n"
+        self.open(self.server, self.main, source)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertIn(self.main, store.opening_parts)
+        self.assertNotIn(self.worker, store.opening_parts)
+        for helper in ("error_message", "error_name", None):
+            text = source.replace("error_message", helper) if helper else base
+            if text != source:
+                self.server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.main.as_uri()}, "contentChanges": [{"text": text}]}})
+            fresh = Server(io.BytesIO(), stores=0)
+            self.open(fresh, self.main, text)
+            self.assertEqual(self.server.published, fresh.published)
+            for method in ("definition", "references"):
+                expected = self.query(fresh, method)
+                self.assertTrue(expected)
+                self.assertEqual(self.query(self.server, method), expected)
+            self.assertEqual(store.index.texts, {helper} if helper else set())
 
     def test_opening_missing_a_program_wide_error_helper_rechecks_entry(self):
         self.main.write_text(self.main.read_text() + 'error Error { Empty = "empty" }\n')
@@ -112,6 +179,7 @@ class InitialStoreTests(unittest.TestCase):
                 server.handle({"method": "workspace/didChangeWatchedFiles", "params": {
                     "changes": [{"uri": lock.as_uri(), "type": 2}]}})
             self.assertIsNone(store.opening)
+            self.assertFalse(store.opening_parts)
             self.assertEqual(self.server.published, self.control.published)
             for method in ("definition", "references"):
                 expected = self.query(self.control, method)

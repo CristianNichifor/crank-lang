@@ -5466,7 +5466,7 @@ static __attribute__((unused)) int uni_net_serve_write(const uni_u64 *table, uni
 class _BodySearch:
     """Substring queries over the current bodies, including wrappers appended after the functions.
 
-    A module fragment records only the matches, usually an empty tuple. Its
+    A module fragment remembers which markers it checked and which matched. Its
     facts apply to the exact body before atomic lowering. Other emitters and
     queries outside this list always have the ordinary text search available.
     """
@@ -5474,15 +5474,14 @@ class _BodySearch:
                "uni_stdin_read_cancel(", "uni_random_fill(", "uni_enlarge(",
                "uni_float(", *_SMALL_INTEGERS.values())
 
-    @classmethod
-    def matches(cls, text):
-        return tuple(marker for marker in cls.markers if marker in text)
+    bits = {marker: 1 << index for index, marker in enumerate(markers)}
 
     def __init__(self, bodies):
         self.bodies = bodies
-        self.present = set()
+        self.present = 0
+        self.known = -1  # intersection of answers available on all indexed bodies
+        self.indexed = []
         # Ordinary, legacy and parallel emission have no marker index.
-        # Share their body list until the first indexed function arrives.
         self.unchecked = bodies
         self.functions = 0
 
@@ -5490,16 +5489,32 @@ class _BodySearch:
         if cached is not None and text is cached.text and getattr(cached, "markers", None) is not None:
             if self.unchecked is self.bodies:
                 self.unchecked = self.bodies.copy()
-            self.present.update(cached.markers)
+            self.indexed.append(cached)
+            self.present |= cached.markers.present
+            self.known &= cached.markers.known
         elif self.unchecked is not self.bodies:
             self.unchecked.append(text)
         self.bodies.append(text)
         self.functions += 1
 
     def has(self, marker):
-        if self.unchecked is self.bodies or marker not in self.markers:
+        if not self.indexed or marker not in self.bits:
             return any(marker in text for text in self.bodies)
-        return (marker in self.present or any(marker in text for text in self.unchecked)
+        bit = self.bits[marker]
+        if self.present & bit: return True
+        if not self.known & bit:
+            # Stop at the first witness. If a later edit removes that body,
+            # the unexamined suffix still has no answer for this marker.
+            for body in self.indexed:
+                facts = body.markers
+                if not facts.known & bit:
+                    if marker in body.text: facts.present |= bit
+                    facts.known |= bit
+                if facts.present & bit:
+                    self.present |= bit
+                    return True
+            self.known |= bit
+        return (any(marker in text for text in self.unchecked)
                 or any(marker in text for text in self.bodies[self.functions:]))
 
     def os_host(self):

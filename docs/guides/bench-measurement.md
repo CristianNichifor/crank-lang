@@ -178,7 +178,23 @@ python3 tools/bench/benchmark_private_edits.py --json outputs/private-edits.json
 python3 tools/bench/benchmark_private_edits.py --base /tmp/base-tree --projects kv
 ```
 
-For each edit it prints instructions, ms and the modules that were checked again; for each project also
-the cold check, a request without a change and the memory held. Every answer is compared with the ordinary
-check, outside the timed part, and a difference ends it with status 1. No C is emitted, and nothing is
-gated. Where `perf_event_open` is refused only times are left.
+For each edit the report shows elapsed milliseconds, instructions when
+the counter is available, and the modules checked again. It also covers
+the cold check, an unchanged request and retained memory. An untimed
+comparison with a fresh check exits with status 1 on a mismatch. The
+default request ends after module checking. CI uses `--emit-c` to include
+lowering and in-memory C emission, and checks the result against fresh
+output.
+
+Each request in `paired.json` has parallel arrays of elapsed time (`ms`)
+and worker process CPU time (`cpu_ms`). The process clock counts user and
+system CPU across all worker threads, including the two instruction
+counter snapshots. Both clocks exclude explicit collection between requests.
+The `paired-kv.md` table shows the medians in each round for unchanged
+requests and for `store.crk` edits and reversals. The second round reverses
+the launch order. Earlier reports without CPU samples still show elapsed time.
+
+When elapsed time rises while CPU time holds steady, check for scheduling
+delays or I/O waits. The gap alone cannot identify the cause. Concurrent
+threads can also consume more CPU time than elapsed time. The 200 ms
+store-edit target still uses elapsed time.

@@ -64,7 +64,7 @@ class ByteSearchTests(unittest.TestCase):
 const assert = require("node:assert/strict");
 const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
 const view = new DataView(e.memory.buffer);
-for (let n = 0; n <= 33; ++n) {
+for (let n = 0; n <= 65; ++n) {
     const data = new Uint8Array(view.buffer, view.byteLength - n);
     view.setUint32(0, data.byteOffset, true);
     view.setBigUint64(8, BigInt(n), true);

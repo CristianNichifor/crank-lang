@@ -231,9 +231,9 @@ class Later:
         self.path, self.analyse, self.made = path, analyse, None
         self.store, self.turn, self.whole = store, store.turn, False  # whole: made by the ordinary analysis
         # As in the Analysis: after a fault of the source nothing more is read.
-        read = found.read if isinstance(found, Refused) else store.sources
-        self.sources = {str(file): store.sources[file] for file in read}
         self.texts, self.digests = {str(file): text for file, text in store.sources.items()}, store.digests
+        self.sources = ({str(file): store.sources[file] for file in found.read}
+                        if isinstance(found, Refused) else self.texts)
         self.grouped = {path: []}  # as in the Analysis
         for diagnostic in found.diagnostics: self.grouped.setdefault(diagnostic.token.file or path, []).append(diagnostic)
         self.loaded = not isinstance(found, Refused) or found.loaded  # whether the Analysis has a program
@@ -254,7 +254,7 @@ class Later:
             if store.index.sound: return None
             self.checks()
             offset = LineIndex(self.sources[self.path]).offset(position, encoding)
-            return store.index.entry_definition(store, self.path, offset, self.stop)
+            return store.index.entry_definition(store, self.path, offset, self.stop, self.texts)
         except Exception:
             store.clear_capture()
             return None  # The ordinary index or whole analysis must answer.

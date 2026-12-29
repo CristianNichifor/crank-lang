@@ -392,12 +392,42 @@ fn order(rows: mut []Row, names: [8]u8) {
             if nodes is not None:
                 reused.append(spec.value)
                 self.assertEqual(list(map(id, nodes)), list(map(id, closures._nodes(spec.children))))
-            return nodes
+                # The rewrite consumes the instantiated body just once,
+                # even when quick_sort forwards the captured comparator.
+                return iter(nodes)
 
         with Patched(closures, "_instantiate", compare):
             _, diagnostics = checked(source)
         self.assertEqual(diagnostics, [])
         self.assertTrue(any("quick_sort" in name for name in reused))
+
+    def test_imported_sort_rechecks_changed_capture_and_recovers(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from crank_lang.frontend.modules import ModuleLoader
+        from crank_lang.incremental.module_store import ModuleStore
+
+        source = """import "core:sort_by"
+type Row { start: usize }
+fn order(rows: mut []Row, names: [8]u8) {
+    sort_by.unstable(Row, mut rows, fn [ref names](a, b) { return names[a.start] < names[b.start] })
+}
+fn main() {}
+"""
+        with TemporaryDirectory() as folder:
+            entry = Path(folder).resolve() / "main.crk"
+            store = ModuleStore(entry)
+            reverse = source.replace(" < ", " > ")
+            invalid = reverse.replace("ref names", "ref missing")
+            for text in (source, reverse, invalid, source):
+                entry.write_text(text)
+                result = store.check()
+                loader = ModuleLoader()
+                _, fresh = loader.check(loader.discover(entry))
+                self.assertEqual(result.diagnostics, fresh)
+                self.assertEqual([d.code for d in fresh], ["E235"] if text == invalid else [])
+                if text == reverse:
+                    self.assertEqual(result.modules, [str(entry)])
 
     def test_generic_field_calls_preserve_capture_names_and_overlap_diagnostics(self):
         source = """type Pair(comptime T: Type) { left: T, right: T }

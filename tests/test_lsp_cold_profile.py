@@ -103,15 +103,17 @@ class StdioTrace(unittest.TestCase):
               patch.object(IndexStore, "_recheck", return_value=None),
               patch.object(lsp_server, "_idle", lambda *_: lsp_server.gc.collect()),
               patch.object(lsp_server.gc, "collect", return_value=0)):
-            with cold.trace_stdio(root) as events:
-                for method in ("textDocument/didOpen", "textDocument/didChange", *cold.NAVIGATION):
-                    self.assertEqual(lsp_server.Server.handle(None, {"method": method}), "answer")
-                    lsp_server._idle(None, None)
-            self.assertIs(lsp_server.Server.handle, handle)
-        self.assertEqual([row[:3] for row in events], [
-            ("edit", "_recheck", "main.crk"), ("edit", "handle", None),
-            ("idle", "collect", None), ("idle", "_idle", None),
-            ("definition", "_recheck", "main.crk"), ("definition", "handle", None)])
+            for order in (cold.NAVIGATION, cold.NAVIGATION[::-1]):
+                with cold.trace_stdio(root) as events:
+                    for method in ("textDocument/didOpen", "textDocument/didChange", *order):
+                        self.assertEqual(lsp_server.Server.handle(None, {"method": method}), "answer")
+                        lsp_server._idle(None, None)
+                self.assertIs(lsp_server.Server.handle, handle)
+                first = order[0].split("/")[-1]
+                self.assertEqual([row[:3] for row in events], [
+                    ("edit", "_recheck", "main.crk"), ("edit", "handle", None),
+                    ("idle", "collect", None), ("idle", "_idle", None),
+                    (first, "_recheck", "main.crk"), (first, "handle", None)])
 
     def test_only_definition_opens_the_client_window(self):
         import json
@@ -122,7 +124,8 @@ class StdioTrace(unittest.TestCase):
             Path(command[-1]).write_text(json.dumps([
                 ["edit", "handle", None, 0, 10], ["definition", "handle", None, 22, 38]]))
 
-        def replay(*args, client_factory):
+        def replay(*args, client_factory, references_first):
+            self.assertFalse(references_first)
             client = client_factory(timeout=30)
             for method in ("initialize", *cold.NAVIGATION, "shutdown"):
                 self.assertEqual(client.request(method, {}), "reply")
@@ -133,3 +136,55 @@ class StdioTrace(unittest.TestCase):
               patch.object(cold, "perf_counter_ns", side_effect=[20, 40])):
             report = cold.profile_stdio(Path("formatter"), {}, {}, {}, "edit", {}, (), 30)
         self.assertEqual(report["definition_ms"], 20 / 1e6)
+
+    def test_references_first_replay_checks_both_answers_and_charges_only_the_first(self):
+        import json
+        from tools.bench import benchmark_lsp
+
+        definition, references = cold.NAVIGATION
+        answers = {definition: ["target"], references: ["target", "call"]}
+        events = [
+            ("edit", "handle", None, 0, 10),
+            ("edit", "_check", "options.crk", 2, 8),
+            ("idle", "_idle", None, 10, 25),
+            ("idle", "_recheck", "options.crk", 16, 23),
+            ("references", "_workspace_analyses", None, 27, 38),
+            ("references", "_importer_references", "main.crk", 28, 37),
+            ("references", "_recheck", "main.crk", 29, 34),
+            ("references", "handle", None, 26, 39),
+        ]
+
+        def start(client, *, command, timeout):
+            Path(command[-1]).write_text(json.dumps(events))
+            client.published = {}
+
+        for mismatch in (None, definition, references):
+            calls = []
+
+            def request(client, method, params):
+                calls.append(method)
+                return {"result": [] if method == mismatch else answers[method]}
+
+            with (patch.object(benchmark_lsp.Client, "__init__", start),
+                  patch.object(benchmark_lsp.Client, "request", request),
+                  patch.object(benchmark_lsp.Client, "close", return_value=0),
+                  patch.object(benchmark_lsp.Client, "stop"),
+                  patch.object(benchmark_lsp, "start_project", return_value={}),
+                  patch.object(benchmark_lsp, "time_change", return_value=0.1),
+                  patch.object(cold, "perf_counter_ns", side_effect=[20, 40])):
+                args = (Path("formatter"), {}, {}, benchmark_lsp.open_document("import", "base"),
+                        "changed", {}, ({}, answers), 30)
+                if mismatch:
+                    with self.assertRaisesRegex(AssertionError, mismatch + " differs"):
+                        cold.profile_stdio(*args, references_first=True)
+                    continue
+                report = cold.profile_stdio(*args, references_first=True)
+            self.assertEqual(calls, [references, definition])
+            self.assertEqual(report["references_ms"], 20 / 1e6)
+            self.assertEqual(report["inclusive"]["idle"]["_idle"]["during_request_ms"], 5 / 1e6)
+            self.assertEqual(report["module_passes"], 3)
+            self.assertEqual(report["repeat_passes"], 1)
+            self.assertEqual(report["repeated_modules"], {"options.crk": 2})
+            self.assertNotIn("definition", report["inclusive"])
+        with self.assertRaisesRegex(AssertionError, "expected definition first"):
+            cold.stdio_report(events, 20, 40)

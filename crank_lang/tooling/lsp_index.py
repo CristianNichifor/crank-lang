@@ -172,14 +172,17 @@ class _Sink(SymbolIndex):
 class _ReferenceUnit(ModuleUnit):
     """Observe the module check before lowering consumes declaration bodies."""
 
+    always_capture_entry = False
+
     def check(self, program, **options):
         # Skip enum modules without local text calls when another module
         # might need the generated helpers. A spelling is only a reason
         # to try capture. IndexStore checks the actual declarations below.
-        if (self.store.may_name_errors and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
+        if (self.store.may_name_errors and not (self.always_capture_entry and self.path == self.store.entry)
+                and self.store.held[self.path][3].isdisjoint(TEXT_INTRINSICS)
                 and any(node.attrs.get("error_enum") for node in self.units)):
             return super().check(program, **options)
-        sink = _Sink({str(path): text for path, text in self.store.sources.items()}, str(self.path), frozenset())
+        sink = _Sink(self.store.capture_sources, str(self.path), frozenset())
         sink.stop = self.store.stop
         checker, found = super().check(program, index_sink=sink, **options)
         if not found and sink.reached_bodies:
@@ -199,55 +202,84 @@ class _CaptureStore(BufferStore):
 
     def _start(self):
         super()._start()
-        if self.unit_type is not _ReferenceUnit:
+        if self.unit_type is ModuleUnit:
             return
         # A caller anywhere in this graph can need the text functions. A
         # spelling in a comment merely sends an enum to the separate pass.
         self.may_name_errors = any(not self.held[path][3].isdisjoint(TEXT_INTRINSICS) for path in self.sources)
 
+    def _text(self, path):
+        # Record each read once, including implicit modules discovered
+        # during checking after the initial import traversal.
+        result = super()._text(path)
+        if self.capture_sources is not None:
+            self.capture_sources[str(path)] = result[0]
+        return result
+
     def check_resident(self):
         self.captured = {}
+        self.capture_sources = {} if self.unit_type is not ModuleUnit else None
         answer = None
         try:
             answer = super().check_resident()
             return answer
         finally:
+            self.capture_sources = None
             if answer is None or self.found is not None:
                 self.captured.clear()
 
 
 class _OpeningUnit(_ReferenceUnit):
+    # The first definition can use the entry before the full graph is indexed.
+    # Its actual missing helpers are checked in IndexStore.entry_definition.
+    always_capture_entry = True
+
     def check(self, program, **options):
-        if self.path != self.store.entry:
-            return ModuleUnit.check(self, program, **options)
-        return super().check(program, **options)
+        answer = super().check(program, **options)
+        if self.path in self.store.captured:
+            # Keep resolved occurrences and closures. Release the old overlay
+            # and lookup tables used only while recording or by whole analyses.
+            sink = self.store.captured[self.path][0]
+            sink.sources = None
+            sink._after_colon.clear()
+            sink._resolved.clear()
+            sink.shorthand.clear()
+            sink.removable_mut.clear()
+            sink.incomplete_matches.clear()
+        return answer
 
 
 class OpeningStore(_CaptureStore):
-    """Keep only the first entry's resolved spans until its first navigation."""
+    """Reuse the first project's checked spans until navigation needs them."""
 
     unit_type = _OpeningUnit
-    may_name_errors = False  # Check the graph's actual text helpers before using the capture.
-    opening = None
+    opening_parts = None
+
+    @property
+    def opening(self):
+        return self.opening_parts.get(self.entry) if self.opening_parts else None
 
     def check_resident(self):
-        previous, self.opening = self.opening, None
+        previous, self.opening_parts = self.opening_parts, {}
         if self.turn: self.unit_type = ModuleUnit
         answer = super().check_resident()
         if self.modules_checked and not self.ownership and self.found is None:
-            version = self.modules[self.entry].graph_version
-            if self.captured:
-                self.opening, self.captured = (version, self.captured), {}
-            elif previous and previous[0] is version:
-                # Opening an identical dependency overlay leaves every checked
-                # module intact. Even a private dependency edit changes version.
-                self.opening = previous
+            # graph_version changes even for a private edit anywhere below
+            # the module. Pin failures, saves and faults drop all captures.
+            if previous:
+                self.opening_parts = {path: held for path, held in previous.items()
+                                      if path in self.modules and self.modules[path].graph_version is held[0]}
+            for path, capture in self.captured.items():
+                self.opening_parts[path] = self.modules[path].graph_version, capture
+        self.captured.clear()
         return answer
 
-    def take_opening(self):
-        if self.opening is not None:
-            self.captured = self.opening[1]
-            self.opening = None
+    def take_opening(self, sources, *, entry_only=False):
+        if not self.opening_parts: return
+        for path in (self.entry,) if entry_only else tuple(self.opening_parts):
+            _, capture = self.opening_parts.pop(path)
+            capture[0].sources = sources
+            self.captured[path] = capture
 
 
 class ReferenceStore(_CaptureStore):
@@ -382,9 +414,9 @@ class IndexStore:
         _, held, below = self.faulty
         return held if all(store.modules.get(other) is module for other, module in zip(held.reach, below)) else None
 
-    def _recheck(self, store, path, expected, stop):
+    def _recheck(self, store, path, expected, stop, sources):
         """Build a missing part separately, as for an open document with a lazy index."""
-        sink = _Sink({str(held): text for held, text in store.sources.items()}, str(path), self.texts)
+        sink = _Sink(sources, str(path), self.texts)
         sink.stop = stop
         unit = ModuleUnit(store, path, ModuleStore._parse(store, path))
         try:
@@ -395,7 +427,7 @@ class IndexStore:
         if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
         return sink, sink.forms(program), checker.program is not program, tuple(unit.adopted)
 
-    def entry_definition(self, store, file, offset, stop):
+    def entry_definition(self, store, file, offset, stop, sources):
         """One external function call resolved by the entry's own body check.
 
         No dependency can import the entry, so none can contribute another
@@ -406,13 +438,13 @@ class IndexStore:
         if stop is not None and stop(): raise Superseded
         if isinstance(store, OpeningStore) and store.opening is not None:
             self.texts = self._texts(store)
-            store.take_opening()
+            store.take_opening(sources, entry_only=True)
             if not self.texts.isdisjoint(store.captured[store.entry][0].missing_texts):
                 return None  # The full join rechecks the affected declaration.
         captured = store.captured.get(store.entry) if store.captured else None
         if captured is None:
             self.texts = self._texts(store)
-            captured = self._recheck(store, store.entry, [], stop)
+            captured = self._recheck(store, store.entry, [], stop, sources)
             sink = captured[0]
             del sink.nodes, sink.early
             sink.stop = None
@@ -437,15 +469,15 @@ class IndexStore:
                 return target
         return None
 
-    def _check(self, store, path, module, declarations, expected, stop, below):
+    def _check(self, later, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
-        file = str(path)
+        file, store = str(path), later.store
         captured = store.captured.pop(path, None) if store.captured else None
         # A capture is equivalent to the index pass only if that pass
         # would add no helper to any local enum. The program-wide set
         # is known now, including calls in the last importer discovered.
         if captured is None or store.found is not None or not self.texts.isdisjoint(captured[0].missing_texts):
-            captured = self._recheck(store, path, expected, stop)
+            captured = self._recheck(store, path, expected, stop, later.texts)
         sink, forms, generic, reach = captured
         below(reach)
         own = Declarations(file, sink.sources[file], forms)
@@ -470,7 +502,7 @@ class IndexStore:
             faulty = found.path
         declarations, checked = {}, []
         forms = (GENERIC, PLAIN) if found is None else (FAULTY,)
-        if isinstance(store, OpeningStore): store.take_opening()
+        if isinstance(store, OpeningStore): store.take_opening(later.texts)
         texts = self._texts(store)
         if texts != self.texts:
             # Only _Sink.declared consults the graph-wide helper set during
@@ -500,12 +532,12 @@ class IndexStore:
             if held is None:
                 if path == faulty:
                     expected = [d.code for d in found.diagnostics] if found.stage == "found" else []
-                    held = self._check(store, path, None, declarations, expected, stop, below)
+                    held = self._check(later, path, None, declarations, expected, stop, below)
                     self.faulty = (path, store.texts[path], store.targets[path][1]), held, [store.modules[other] for other in held.reach]
                 else:
                     # For its importers a faulty module stands there as it was, with the places that it had.
                     if faulty is not None and faulty in module.reach: raise NeedsWhole
-                    held = self.sound[file] = self._check(store, path, module, declarations, [], stop, below)
+                    held = self.sound[file] = self._check(later, path, module, declarations, [], stop, below)
             declarations[file] = held.own
             checked.append(held)
         # The imports of a faulty entry may not be those that it had.

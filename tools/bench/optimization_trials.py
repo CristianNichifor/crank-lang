@@ -165,6 +165,12 @@ def focused_cases(workload, repeats=8192):
         body = b'x' * 31 + b'\xff'
         for name, line in [('first-byte', b'=' + body), ('last-byte', body + b'=')]:
             yield programs.split_once_case(name, b'\n'.join([line] * (4 * repeats)))
+        # No '=' means neither checksum runs. Move only the first LF in
+        # each pair across the eight-byte search boundary. The two scans
+        # (LF and '=') share the same total byte count and record count.
+        for name, widths in [('miss-8', (8, 8)), ('miss-7-9', (7, 9))]:
+            block = b'\n'.join(b'x' * width for width in widths)
+            yield programs.split_once_case(name, b'\n'.join([block] * repeats))
         return
     if workload not in ('word-count', 'group-by', 'kv', 'log-summary'):
         return
@@ -360,6 +366,8 @@ def summary(report):
              'Timing alone does not determine success.', '',
              'Named inputs isolate repeated CRLF blocks, alternating last bytes, same-line diagnostics and '
              'repeated key lookups. Split-once moves the separator between the first and last byte at fixed length. '
+             'Without a separator, eight-byte lines and alternating seven- and nine-byte lines scan equal '
+             'input sizes without checksumming either side. '
              'Sort compares the same values with one, four to seven and ten digits. '
              'Group-by changes the width of the values while keeping the keys and totals fixed. Expressions '
              'compare digits to blanks and exact i32 limits to interior values at the same input length. '

@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.emission_fragments import _Body, _Fragment, _ObservedSpellings
+from crank_lang.backends.c.backend import _BodySearch
+from crank_lang.backends.c.emission_fragments import _Body, _Fragment, _MarkerFacts, _ObservedSpellings
 from crank_lang.incremental import module_c
 
 
@@ -46,7 +47,7 @@ class FragmentIndexTests(unittest.TestCase):
 
         transaction = module_c._EmissionTransaction()
         transaction.fragments = self.recorder
-        for marker in module_c._BodySearch.markers:
+        for marker in _BodySearch.markers:
             with self.subTest(marker=marker):
                 text = CountedText("prefix" + marker + "suffix")
                 self.assertIsNone(self.recorder.lookup(self.fn, marker))
@@ -54,21 +55,36 @@ class FragmentIndexTests(unittest.TestCase):
                 self.fragments["caller", marker, 1] = self.recorder.staged["caller", marker, 1]
                 hit = self.recorder.lookup(self.fn, marker)
                 self.assertIs(hit, recorded)
-                before = text.probes
+                self.assertEqual(text.probes, 0)
                 for body in (recorded, hit):
-                    search = module_c._BodySearch([])
+                    search = _BodySearch([])
                     search.append(text, body)
                     for query in search.markers:
                         self.assertEqual(search.has(query), query in str(text))
-                    self.assertEqual(text.probes, before)
-                    self.assertTrue(search.has("prefix"))  # new queries always fall back
-                    before = text.probes
+                    self.assertEqual(text.probes, len(search.markers))
+                self.assertTrue(search.has("prefix"))  # new queries always fall back
+                self.assertEqual(text.probes, len(search.markers) + 1)
+
+    def test_early_match_leaves_the_suffix_unknown_until_the_witness_disappears(self):
+        marker = "uni_os_env("
+        first, second = [_Body(marker + suffix, frozenset(), markers=_MarkerFacts()) for suffix in ("x", "y")]
+        cold = _BodySearch([])
+        for body in (first, second): cold.append(body.text, body)
+        self.assertTrue(cold.has(marker))
+        self.assertEqual(second.markers.known, 0)
+        edited = _BodySearch([])
+        edited.append(second.text, second)
+        self.assertTrue(edited.has(marker))
+        self.assertEqual(second.markers.present, edited.bits[marker])
+        self.assertFalse(edited.has("uni_float("))
+        self.assertEqual(second.markers.known, edited.bits[marker] | edited.bits["uni_float("])
 
     def test_runtime_search_handles_rewrites_misses_and_late_wrappers(self):
         bodies = []
-        search = module_c._BodySearch(bodies)
-        original = _Body("uni_os_env(", frozenset(), markers=("uni_os_env(",))
-        changed = _Body("uni_float(", frozenset(), markers=("uni_float(",))
+        search = _BodySearch(bodies)
+        bit = _BodySearch.bits["uni_os_env("]
+        original = _Body("uni_os_env(", frozenset(), markers=_MarkerFacts(bit, bit))
+        changed = _Body("uni_float(", frozenset(), markers=_MarkerFacts())
         search.append(changed.text, changed)
         search.append("uni_random_fill(", original)  # replaced after capture
         search.append("uni_file_read_cancel(", None)
@@ -83,13 +99,13 @@ class FragmentIndexTests(unittest.TestCase):
         from crank_lang.backends.c.parallel_emit import _Body as ParallelBody
 
         bodies = []
-        search = module_c._BodySearch(bodies)
+        search = _BodySearch(bodies)
         for text, body in (("uni_float(", None), ("uni_enlarge(", _Body("uni_enlarge(", frozenset())),
                            ("uni_os_env(", ParallelBody("uni_os_env("))):
             search.append(text, body)
         self.assertIs(search.unchecked, bodies)
         self.assertEqual(len(bodies), 3)
-        indexed = _Body("uni_random_fill(", frozenset(), markers=("uni_random_fill(",))
+        indexed = _Body("uni_random_fill(", frozenset(), markers=_MarkerFacts())
         search.append(indexed.text, indexed)
         search.append("uni_stdin_read_cancel(", None)
         bodies.append("uni_os_args(")
@@ -104,7 +120,7 @@ class FragmentIndexTests(unittest.TestCase):
         store = SimpleNamespace(sources={}, keep_lowered=SimpleNamespace())
         emission = module_c.Emission(store, SimpleNamespace(functions={}))
         emission.transaction.staged_references = (None, {})
-        for markers in (None, ("uni_float(",)):
+        for markers in (None, _MarkerFacts()):
             text = "uni_float("
             body = _Body(text, frozenset(), uses_network=True, markers=markers)
             key = ("caller", "sig", 1)
@@ -123,7 +139,8 @@ class FragmentIndexTests(unittest.TestCase):
     def test_packed_hit_keeps_the_matches(self):
         self.enterContext(patch.object(module_c, "PACK", True))
         text = "uni_net_serve_write("
-        body = _Body(module_c.packed(text), frozenset(), markers=("uni_net_serve",))
+        bit = _BodySearch.bits["uni_net_serve"]
+        body = _Body(module_c.packed(text), frozenset(), markers=_MarkerFacts(bit, bit))
         self.fragments["caller", "sig", 1] = _Fragment(body, (), (), ())
         hit = self.recorder.lookup(self.fn, "sig")
         self.assertEqual(hit.text, text)

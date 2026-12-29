@@ -306,3 +306,40 @@ on **within the candidate revision**. For the formatter, definition took
 850 → 62 ms and references took 103 → 914 ms. This in-process profile
 excludes transport. Use its combined time to see when work moves between
 requests.
+
+## First request after a literal edit in #456
+
+The [#456 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52464278231)
+measured one definition followed by one references request over stdio.
+Definition got faster and references took longer on all three projects.
+Combined navigation time fell by less than the definition time alone suggests.
+Each cell shows base → candidate milliseconds, rounded independently.
+
+| Project | Definition | References | Combined navigation |
+| --- | ---: | ---: | ---: |
+| Formatter | 663 → 129 | 209 → 671 | 871 → 800 |
+| Build tool | 611 → 150 | 338 → 552 | 948 → 702 |
+| KV | 343 → 68 | 227 → 402 | 569 → 470 |
+
+Two separate formatter profiles in `projects.formatter.cold_profile` help
+interpret the client timings in `semantic_before_navigation`.
+
+- The in-process profile called the handlers directly, skipping transport
+  and the server's idle loop. Definition took 45 → 44 ms with one index
+  recheck on each revision. References triggered 49 rechecks on each.
+- The instrumented `stdio` replay measured a 685 → 104 ms client wait for
+  definition. Index rechecks inside that handler fell from 43 to one.
+  On the candidate, garbage collection during idle time overlapped 71 ms
+  of the wait and the handler took 32 ms. These are single observations.
+
+## References-first profiling in #457
+
+With `--projects --semantic-edit --profile-formatter`, the
+[driver](../../tools/bench/benchmark_lsp.py) adds a fresh formatter process
+for `cold_profile.stdio_references_first`. It requests references before
+definition and checks both answers and diagnostics against fresh analysis.
+The paired latency samples still run definition first. The profiles trace
+only the first query. Use `during_request_ms` for overlap with the client
+wait. Nested timers are inclusive. `repeat_passes` counts module checks
+and index rechecks beyond the first per file across edit, idle and query.
+Different importers can legitimately check the same file.
