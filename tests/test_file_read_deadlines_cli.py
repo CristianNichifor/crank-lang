@@ -53,6 +53,18 @@ class FileReadDeadlineTests(unittest.TestCase):
                             finally:
                                 if child.poll() is None: child.kill()
 
+            # A closed writer can produce POLLHUP with or without POLLIN.
+            # Queue the bytes before launching so this path is deterministic.
+            for payload, expected in ((b'', b'0 17\n'), (b'xy', b'1 120\n')):
+                with self.subTest(closed_writer=payload):
+                    reader, writer = os.pipe()
+                    with os.fdopen(reader, 'rb', buffering=0) as seen:
+                        with os.fdopen(writer, 'wb', buffering=0) as send:
+                            send.write(payload)
+                        run = subprocess.run([out / 'program'], stdin=seen, capture_output=True, timeout=10)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
+                        self.assertEqual(seen.read(), payload[1:])
+
             (root / 'data').write_bytes(b'xy')
             with (root / 'data').open('rb', buffering=0) as regular:
                 run = subprocess.run([out / 'program'], stdin=regular, capture_output=True, timeout=10)
