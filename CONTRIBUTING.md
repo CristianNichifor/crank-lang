@@ -34,6 +34,21 @@ owners or defers; do not write tests that assume recovery after a trap.
 
 See [correctness CI](docs/guides/ci.md) for phase commands, evidence and rerun rules.
 
+To find focused checks, list likely test classes without importing tests,
+building the compiler or running a gate. With no paths the command uses
+changes since the merge base with `origin/dev`, including local edits.
+
+```sh
+python3 -B scripts/preflight.py --suggest
+python3 -B scripts/preflight.py --suggest crank_lang/backends/direct_wasm/wasm_temps.py
+```
+
+The second command includes `tests.test_wasm_join.HighHalfTests` because
+it calls a function imported from `wasm_temps.py`. The scan looks for direct
+uses and can miss indirect calls. When it cannot identify a class, it
+lists the module. Inspect suggestions before running them since a test
+can itself invoke builds or external tools. CI still runs the full suite.
+
 Before pushing, run the pull-request gates of CI locally, all at once:
 
 ```sh

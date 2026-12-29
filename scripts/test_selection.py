@@ -20,6 +20,7 @@ unit receipts of several CI runs, which record each test's time; the median of t
     python3 scripts/test_selection.py --refresh DIR
 """
 import argparse
+import ast
 from collections import defaultdict
 import json
 import math
@@ -137,6 +138,57 @@ class Files:
             seen |= dict.fromkeys(layer, max(seen.values(), default=-2) + 1)
             layer = set().union(*map(self.direct, layer)) - seen.keys()
         return seen
+
+
+def direct_classes(files, path, changed):
+    """Match uses of imported names without importing a test or evaluating its decorators."""
+    text = (files.root / path).read_text(encoding='utf-8', errors='replace')
+    try:
+        tree = ast.parse(text, filename=path)
+    except SyntaxError:
+        # A worktree or a newer Python grammar can leave a test unreadable here.
+        return []
+    bindings = defaultdict(set)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                source = files.module(alias.name)
+                if source in changed:
+                    bindings[alias.asname or alias.name.split('.')[0]].add(source)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                source = files.module(f'{node.module}.{alias.name}') or files.module(node.module)
+                if source in changed:
+                    bindings[alias.asname or alias.name].add(source)
+    result = []
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        if not any(isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith('test')
+                   for m in cls.body):
+            continue
+        used = {n.id for n in ast.walk(cls) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        targets = {source for name in used & bindings.keys() for source in bindings[name]}
+        if targets:
+            result.append((cls.name, sorted(targets)))
+    return result
+
+
+def suggestions(files, changed):
+    """Suggest direct test classes, falling back to modules for fixtures and indirect uses."""
+    changed = set(changed)
+    for path in sorted(files.names):
+        if not re.fullmatch(r'tests/test_\w+\.py', path):
+            continue
+        targets = files.direct(path) & changed
+        module = f'tests.{Path(path).stem}'
+        if not targets and path not in changed:
+            continue
+        classes = direct_classes(files, path, targets) if targets else []
+        if not classes:
+            yield module, sorted(targets or {path})
+        for name, sources in classes:
+            yield f'{module}.{name}', sources
 
 
 def relation(files, tests, changed):
