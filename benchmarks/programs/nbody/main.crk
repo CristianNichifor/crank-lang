@@ -56,11 +56,6 @@ fn system() -> [5]Body {
 fn advance(bodies: mut [5]Body, dt: f64) {
     mut i: usize = 0
     while i < 5 {
-        // Every partner follows i, so only these accumulators need to
-        // see the intermediate velocities of body i.
-        mut vx = bodies[i].vx
-        mut vy = bodies[i].vy
-        mut vz = bodies[i].vz
         for j in i + 1..5 {
             let dx = bodies[i].x - bodies[j].x
             let dy = bodies[i].y - bodies[j].y
@@ -69,16 +64,13 @@ fn advance(bodies: mut [5]Body, dt: f64) {
             let magnitude = dt / (distance2 * float.sqrt(distance2))
             let mi = bodies[i].mass * magnitude
             let mj = bodies[j].mass * magnitude
-            vx -= dx * mj
-            vy -= dy * mj
-            vz -= dz * mj
+            bodies[i].vx -= dx * mj
+            bodies[i].vy -= dy * mj
+            bodies[i].vz -= dz * mj
             bodies[j].vx += dx * mi
             bodies[j].vy += dy * mi
             bodies[j].vz += dz * mi
         }
-        bodies[i].vx = vx
-        bodies[i].vy = vy
-        bodies[i].vz = vz
         i += 1
     }
     i = 0
