@@ -55,7 +55,7 @@ class StdinReadinessTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node'), 'needs Node')
 class WasmWorkerCancellationTests(unittest.TestCase):
-    def test_final_write_keeps_success_but_short_write_rechecks_deadline(self):
+    def test_final_transfer_keeps_its_result_but_short_write_rechecks_deadline(self):
         module = (ROOT / 'runtime/js/wasm-task-files.mjs').as_uri()
         run = subprocess.run(
             ['node', '--input-type=module', '-'],
@@ -69,10 +69,10 @@ import {fileImports} from MODULE;
 const shared = n => new Int32Array(new SharedArrayBuffer(n * 4));
 const entries = shared(4);
 const fd = 123;
-entries.set([0, 1024, 2, fd]); // First directory-created writable handle.
+entries.set([0, 1024, 3, fd]); // Directory-created handle with read and write rights.
 const writes = shared(1);
 const host = fileImports(new WebAssembly.Memory({initial: 1}), {
-    entries, writes, streams: [-1, fd], streamLocks: shared(2), pollable: [false, true]
+    entries, writes, reads: shared(1), streams: [fd, fd], streamLocks: shared(2), pollable: [true, true]
 });
 let now, accepted, calls;
 const deadline = (100n + 2n) * 2n + 1n;
@@ -81,7 +81,19 @@ const original = fs.writeSync;
 fs.writeSync = (handle, ...args) => {
     if (handle !== fd) return original(handle, ...args);
     ++calls;
+    if (accepted === 'prefix') {
+        accepted = 'error';
+        return 2;
+    }
     now = 101n;
+    if (accepted === 'error') throw Object.assign(new Error('disk full'), {code: 'EIO'});
+    return accepted;
+};
+const read = fs.readSync;
+fs.readSync = (handle, ...args) => {
+    if (handle !== fd) return read(handle, ...args);
+    now = 101n;
+    if (accepted === 'error') throw Object.assign(new Error('read failed'), {code: 'EIO'});
     return accepted;
 };
 syncBuiltinESMExports();
@@ -101,8 +113,32 @@ for (const write of [
     assert.equal(calls, 2);
     assert.equal(write(), -2);
     assert.equal(calls, 2);
+    now = 99n;
+    accepted = 'prefix';
+    assert.equal(write(), -1);
+    assert.equal(calls, 4);
 }
 assert.equal(writes[0], 1);
+
+for (const receive of [
+    () => host.file_read_cancel(1024, 0, 4, deadline),
+    () => host.file_read_at_cancel(1024, 0, 4, 0n, deadline),
+    () => host.read_cancel(0, 4, deadline),
+]) {
+    for (const result of [0, 2, 'error']) {
+        now = 99n;
+        accepted = result;
+        assert.equal(receive(), result === 'error' ? -1 : result);
+        assert.equal(receive(), -2);
+    }
+}
+
+// The deadline can also expire waiting for a peer to release this handle.
+entries[0] = 1;
+now = 99n;
+hrtime.bigint = () => now++;
+assert.equal(host.file_read_cancel(1024, 0, 0, deadline), -2);
+assert.equal(entries[0], 1);
 '''.replace('MODULE', json.dumps(module)),
             capture_output=True, text=True, timeout=15,
         )

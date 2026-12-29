@@ -152,10 +152,11 @@ export function preopen(args, workers) {
 
 function lock(words, offset, cancellation) {
     while (Atomics.compareExchange(words, offset, 0, 1) !== 0) {
-        if (cancellation?.status()) return false;
+        const stopped = cancellation?.status();
+        if (stopped) return stopped;
         Atomics.wait(words, offset, 1, 10);
     }
-    return true;
+    return 0;
 }
 
 function unlock(words, offset) {
@@ -173,7 +174,9 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         if (handle <= files.length) {
             const index = handle - 1;
             const {fd, rights} = files[index];
-            if ((rights & needed) !== needed || !lock(states, index, cancellation)) return failed;
+            if ((rights & needed) !== needed) return failed;
+            const interrupted = lock(states, index, cancellation);
+            if (interrupted) return interrupted;
             try {
                 // The lock uses state zero when idle, so the open state is
                 // kept separately from it in the reserved registry slots.
@@ -184,7 +187,8 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         }
         if (!entries || handle < slotCount) return failed;
         const offset = (handle % slotCount) * stride;
-        if (!lock(entries, offset, cancellation)) return failed;
+        const interrupted = lock(entries, offset, cancellation);
+        if (interrupted) return interrupted;
         try {
             const rights = entries[offset + 2];
             return entries[offset + 1] === handle && rights && (rights & needed) === needed
@@ -221,6 +225,8 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
             if (stopped) return stopped;
             const buffer = bytes(pointer, count);
             const result = position === undefined ? nodeFiles.read(fd, buffer) : nodeFiles.readAt(fd, buffer, position);
+            // The file adapter's negative codes are not cancellation tokens.
+            if (cancellation && result < 0) return invalid;
             if (result >= 0 && buffer.length) Atomics.add(reads, lane, 1);
             return result;
         }, cancellation);
@@ -288,7 +294,8 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         if (stopped) return stopped;
         const fd = streams?.[index] ?? -1;
         if (fd < 0 || (token && !pollable[index])) return invalid;
-        if (!lock(streamLocks, index, cancellation)) return cancellation.status() || invalid;
+        const interrupted = lock(streamLocks, index, cancellation);
+        if (interrupted) return interrupted;
         try {
             if (index === 0 && stdinReady) return readReady(fd, buffer, cancellation);
             const nowait = process.platform === 'win32' && windowsNowait?.includes(index);
@@ -299,13 +306,14 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
     }
 
     function writeFile(handle, pointer, count, cancellation) {
-        return use(handle, write, denied, (fd, rights) => {
+        return use(handle, write, cancellation ? invalid : denied, (fd, rights) => {
             if (rights & directory) return invalid;
             const buffer = bytes(pointer, count);
             const stopped = cancellation?.status();
             if (stopped) return stopped;
-            const result = cancellation && !nodeFiles.isNativeGrant?.(fd)
-                ? transfer(fd, buffer, true, cancellation) : nodeFiles.write(fd, buffer);
+            const poll = cancellation && !nodeFiles.isNativeGrant?.(fd);
+            const result = poll ? transfer(fd, buffer, true, cancellation) : nodeFiles.write(fd, buffer);
+            if (cancellation && !poll && result < 0) return invalid;
             if (!result && count) Atomics.add(writes, lane, 1);
             return result;
         }, cancellation);
@@ -315,8 +323,9 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         const cancellation = operationCancellation(token, laneCancelled);
         const stopped = cancellation.status();
         if (stopped) return stopped;
-        const result = operate(cancellation);
-        return result < 0 ? cancellation.status() || invalid : result;
+        // Preserve the result of a completed call. Polling again here can turn
+        // a real I/O failure into a timeout after the last transfer attempt.
+        return operate(cancellation);
     }
 
     return {
