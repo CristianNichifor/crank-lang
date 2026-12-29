@@ -1,5 +1,6 @@
 """Small report fixtures for the CI evidence runner, without compiler workers."""
 from copy import deepcopy
+from pathlib import Path
 import struct
 import unittest
 from unittest.mock import patch
@@ -152,6 +153,30 @@ class EmissionEvidenceTests(unittest.TestCase):
         kv["passes"]["store.crk"].pop()
         with self.assertRaisesRegex(ValueError, "missing edit or undo"):
             evidence.describe_profiles(report)
+
+
+class ControlWorkflowTests(unittest.TestCase):
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/private-edit-evidence.yml").read_text(
+        encoding="utf-8")
+
+    def test_control_uses_both_hosts_on_compiler_changes_and_manual_replays(self):
+        for path in ("crank_lang/frontend/**", "crank_lang/incremental/**", "crank_lang/backends/c/backend.py"):
+            self.assertIn(f"      - {path}", self.workflow.split("permissions:", 1)[0].splitlines())
+        self.assertIn("""'pull_request' && '["sustained","paired","control"]'""", self.workflow)
+        self.assertIn("""inputs.kv_control && '["control"]'""", self.workflow)
+        self.assertIn("arch: [x64, arm64]", self.workflow)
+        self.assertNotIn("task: control, arch:", self.workflow)
+        self.assertIn("matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04'", self.workflow)
+        self.assertIn("private-edits-${{ matrix.task }}-${{ matrix.arch }}-", self.workflow)
+
+    def test_same_host_control_keeps_both_trials_in_one_loop(self):
+        step = self.workflow.split("if: matrix.task == 'control'", 1)[1].split("      - name:", 1)[0]
+        self.assertIn('git worktree add --detach "$RUNNER_TEMP/base" HEAD^', step)
+        self.assertIn("for arm in comparison control; do", step)
+        self.assertIn('if [[ "$arm" == control ]]; then base="$GITHUB_WORKSPACE"; fi', step)
+        self.assertIn('--base "$base"', step)
+        self.assertIn("--projects kv --collection off --emit-c --samples 3 --rounds 6", step)
+        self.assertIn('--kv-control "$out/comparison.json" "$out/control.json"', step)
 
 
 class PairedKVEvidenceTests(unittest.TestCase):
