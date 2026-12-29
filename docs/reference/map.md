@@ -44,7 +44,9 @@ When a loop needs both fields, bind the result of `map.pairs` first.
 The loop gets the stored key bytes and a shared reference to the value
 from the same entry. It visits entries in the same order as `for entry in m`.
 No key or stored value is cloned. The map stays borrowed while the iterator
-or any loan from it is live.
+or any loan from it is live. A helper taking a map by `ref` may return
+a pair or key from a loop over `let rows = map.pairs(counts)`. The result
+borrows the caller’s map and can outlive the local iterator.
 
 ```crk test
 import "core:map"
