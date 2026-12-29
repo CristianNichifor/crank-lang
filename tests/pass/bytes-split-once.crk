@@ -39,10 +39,32 @@ fn borrowing() {
     assert_equal(live_allocations(), 0)
 }
 
+// A separator just outside the current line must not turn a miss into a hit.
+fn lines() {
+    let capture: []u8 = "a=\nnone\n=two\n\nb=c=d\n"
+    let records = bytes.split(capture, '\n')
+    mut n: usize = 0
+    for line in records {
+        match bytes.split_once(line, '=') {
+            option.Option.Some(parts) {
+                assert(n == 0 or n == 2 or n == 4)
+                assert_equal(parts.left.len + 1 + parts.right.len, line.len)
+                assert_equal(line[parts.left.len], '=')
+                if n == 4 { assert(parts.right == "c=d") }
+            }
+            option.Option.None { assert(n == 1 or n == 3 or n == 5) }
+        }
+        n += 1
+    }
+    assert_equal(n, 6)
+}
+
 fn main() {
     cases()
     borrowing()
+    lines()
 }
 
 test "the first separator splits into two views" { cases() }
 test "a split pins its backing storage until the last use" { borrowing() }
+test "line boundaries keep missing and empty parts distinct" { lines() }

@@ -66,6 +66,7 @@ class ModuleStore:
         self._request_loader = None
         self.modules_checked = False  # whether the current request finished without a fault
         self.tasks = set()  # files parsed here that use a form of task.* or time.*
+        self._library_uses = None, None  # (graph version, file owners), uses by library
         self.keeps_calls = False  # whether the modules were checked under a table of permissions
         self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
         self._named_from = None, None  # the files and imports of the last start, and the names made from them
@@ -147,6 +148,7 @@ class ModuleStore:
         permissions = loader.load_permissions(None)
         # Only a check under a table keeps who calls what.
         if permissions is not None and not self.keeps_calls: self.modules.clear()
+        if permissions is None: self._library_uses = None, None
         self.permissions, self.keeps_calls = permissions, permissions is not None
         self.named = loader.named_collections()
         pending, seen = [self.entry], set()
@@ -365,12 +367,20 @@ class ModuleStore:
             arms = [_names_word("cancel_after", self.sources[module.path]) for module in modules]
             if any(arms) and any(not armed and re.search(r"\btask\s*\.\s*check\b", self.sources[module.path]) for armed, module in zip(arms, modules)):
                 raise WholeProgram("deadline under permissions")
-            self._enforce({module.path: module.calls for module in modules})
+            self._enforce(modules)
 
-    def _enforce(self, calls):
+    def _enforce(self, modules):
         """The rules of [permissions]: what the reachable code of each library answers for must be on its line."""
         owners, unclear = module_owners(self.entry, self.imports, self.named)
         if unclear: raise WholeProgram("permissions")
+        # A manifest edit may reassign files without changing any source.
+        # Cache only the joined uses, never whether the current limits allow them.
+        key = self.modules[self.entry].graph_version, owners
+        previous, joined = self._library_uses
+        if key != previous:
+            calls = {module.path: module.calls for module in modules}
+            joined = join_library_uses(calls, self.entry, Libraries(owners, _BUNDLED_FOLDERS))
+            self._library_uses = key, joined
         limits = dict(self.permissions.limits)
-        for library, uses in join_library_uses(calls, self.entry, Libraries(owners, _BUNDLED_FOLDERS)).items():
+        for library, uses in joined.items():
             if not uses <= set(limits.get(library, ())): raise WholeProgram("permissions")

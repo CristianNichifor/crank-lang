@@ -278,6 +278,7 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
                 self.assertEqual(run.returncode, 0, (args, run.stderr))
                 return json.loads(run.stdout)
 
+            # Override the member's ../left/src collection relative to the invocation directory.
             data = inspect('env', '--target', 'native', '--collection', 'shared=../../left')
             # The installer archives HEAD. Uncommitted core edits may change the checkout digest.
             version = data.pop('toolchain')
@@ -313,13 +314,18 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
         for index, name in enumerate(('left', 'right'), 1):
             project = root / name
             (project / 'src').mkdir(parents=True)
+            # An unchanged consumer must also see edits across the collection boundary.
+            collection = '[collections]\nshared = "../left/src"\n' if name == 'right' else ''
+            shared = 'import "shared:leaf" as provider\n' if name == 'right' else ''
+            values = 'value(), provider.value()' if name == 'right' else 'value()'
             (project / 'crank.toml').write_text(
                 '[build]\nentry = "src/app.crk"\nprofile = "bounded"\n'
-                f'[target.native]\nmemory-limit = "{index}MiB"\n')
+                f'[target.native]\nmemory-limit = "{index}MiB"\n{collection}')
             (project / 'main.crk').write_text('fn main() -> i32 { return 7 }\n')
             (project / 'src/leaf.crk').write_text(f'pub fn value() -> i32 {{ return {index} }}\n')
             (project / 'src/app.crk').write_text(
-                'import leaf.{value}\n\nfn main() { print(value()) }\n'
+                'import leaf.{value}\n'
+                f'{shared}\nfn main() {{ print({values}) }}\n'
                 'test "member" { assert(value() > 0) }\n')
 
         def workspace(*args):
@@ -328,15 +334,22 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
             self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
             return result.stdout
 
+        def lock_consumer():
+            result = subprocess.run([*cli, 'lock'], cwd=root / 'right', env=env,
+                                    text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            return (root / 'right/crank.lock').read_bytes()
+
         self.check_member_environment(root, moved, env)
+        initial_pin = lock_consumer()
         workspace('check')
-        self.assertEqual(workspace('run').splitlines(), ['1', '2'])
+        self.assertEqual(workspace('run').splitlines(), ['1', '2 1'])
         workspace('test')
         executable = 'program.exe' if os.name == 'nt' else 'program'
 
         def check_build(left):
             workspace('build', '--target', 'native', '-o', 'out')
-            for name, expected in (('left', left), ('right', '2')):
+            for name, expected in (('left', left), ('right', f'2 {left}')):
                 path = root / 'out' / name / executable
                 result = subprocess.run([path], cwd=root, env=env, text=True,
                                         capture_output=True, timeout=120, check=True)
@@ -346,8 +359,10 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
         leaf = root / 'left/src/leaf.crk'
         original = leaf.read_bytes()
         leaf.write_bytes(original.replace(b'return 1', b'return 3'))
+        self.assertNotEqual(lock_consumer(), initial_pin)
         check_build('3')
         leaf.write_bytes(original)
+        self.assertEqual(lock_consumer(), initial_pin)
         check_build('1')
         docs = json.loads(workspace('doc', '--json'))
         self.assertEqual([m['member'] for m in docs['members']], ['left', 'right'])

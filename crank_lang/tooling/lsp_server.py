@@ -863,6 +863,7 @@ class Server:
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
         self.stores = Stores(stores, parse_cache=self.parse_cache)
+        self.initial_store = True    # allow one project entry to use a store before the first edit
         # One repeatedly affected unopened importer, separate from edited entries.
         from crank_lang.tooling.lsp_index import ReferenceStore
         self.reference_stores = Stores(min(1, stores), ReferenceStore, parse_cache=self.parse_cache)
@@ -1135,8 +1136,20 @@ class Server:
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
-            make = can_start_store is not None and path not in self.stores.held and can_start_store()
+            # Offer only the first disk-backed project entry with core imports.
+            # The store performs discovery and parsing itself. No preflight or
+            # second copy of the parsed tree is needed on this cold path.
+            initial = (opening and self.initial_store and self.stores.limit and self.stores.refresh == 1
+                       and len(self.documents) == 1 and Path(path).name == "main.crk"
+                       and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
+                       and Path(path).with_name("crank.toml").is_file())
+            make = initial or (can_start_store is not None and path not in self.stores.held and can_start_store())
             checked = self.stores.check(path, self.documents, make, saved, first_factory=first_factory)
+            if initial and (checked is None or checked[0].diagnostics):
+                # Answer faults from the ordinary analysis and avoid retrying
+                # a refused graph when the next dependency opens.
+                self.stores.held.pop(path, None)
+                checked = None
         if checked is not None:
             self.count_garbage()
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
@@ -1188,8 +1201,8 @@ class Server:
                 "range": {"start": lines.position(start, self.encoding),
                           "end": lines.position(end, self.encoding)}}
 
-    def _occurrence(self, params):
-        path = path_from_uri(params["textDocument"]["uri"])
+    def _occurrence(self, params, path=None):
+        if path is None: path = path_from_uri(params["textDocument"]["uri"])
         analysis = self.analysis(path)
         offset = self.lines_of(analysis, path).offset(params["position"], self.encoding)
         return path, analysis, offset, analysis.index.at(path, offset)
@@ -1205,7 +1218,13 @@ class Server:
         return good, found, unchanged
 
     def definition(self, params):
-        path, analysis, offset, found = self._occurrence(params)
+        path = path_from_uri(params["textDocument"]["uri"])
+        pending = self.analyses.unfinished(path)
+        if isinstance(pending, Later):
+            target = pending.entry_definition(params["position"], self.encoding)
+            if target is not None:
+                return [self._location(Analysis(pending.sources, None, None, pending.grouped), *target)]
+        path, analysis, offset, found = self._occurrence(params, path)
         if not analysis.loaded:
             if (before := self._before_the_fault(path, offset)) is None or before[1][3] is None: return None
             good, (*_, (file, start, end)), unchanged = before
@@ -1353,6 +1372,11 @@ class Server:
         """
         if not name:
             return []
+        # References need a possible identifier occurrence. A query for
+        # "parse" otherwise discovers every graph that merely mentions
+        # "parser". Keep rename's broader audit of affected importers.
+        identifier = (re.compile(rf"\b{name}\b", re.ASCII)
+                      if references_from is not None and _IDENTIFIER.fullmatch(name) else None)
         root = self._workspace_root(declaring_file)
         text = analysis.sources.get(declaring_file)
         # Share dependency reads across candidates for this scan. Some clients
@@ -1441,7 +1465,7 @@ class Server:
             candidates.add(path)
             observed = path in texts
             source = current(path)
-            if source is None or name not in source:
+            if source is None or name not in source or (identifier and not identifier.search(source)):
                 # Keep reads already shared by candidates, and discard this
                 # text if it was read only for the spelling check.
                 if not observed:

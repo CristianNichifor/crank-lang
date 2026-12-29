@@ -194,9 +194,18 @@ def measure(root, manifest, size, samples, *, trace_kv=False, resources=False, r
     return rows
 
 
-def misses(samples, *events):
-    # Combine read/write misses within each sample before taking their median.
-    return statistics.median(sum(sample[event] for event in events) for sample in samples)
+# Sum related counters within each run before taking the median.
+CACHE_COLUMNS = {
+    'Ir': ('Ir',),
+    'D1 misses': ('D1mr', 'D1mw'),
+    'Last-level misses': ('ILmr', 'DLmr', 'DLmw'),
+    'Branch misses': ('Bcm', 'Bim'),
+    'I1 misses': ('I1mr',),
+    'Data reads': ('Dr',),
+    'Data writes': ('Dw',),
+    'Conditional branches': ('Bc',),
+    'Indirect branches': ('Bi',),
+}
 
 
 def summary(report):
@@ -212,19 +221,19 @@ def summary(report):
              f'{profiled}/{len(rows)} program and release combinations measured. '
              'Ir counts user-space instructions including startup and exit. It excludes kernel work and '
              'does not measure elapsed time. Cache and branch events are simulated.', '',
-             '| Program | Release | Ir | D1 misses | Last-level misses | Branch misses |',
-             '|---|---|---:|---:|---:|---:|']
+             '| Program | Release | ' + ' | '.join(CACHE_COLUMNS) + ' |',
+             '|---|---|' + '---:|' * len(CACHE_COLUMNS)]
     unavailable = []
     for name, entries in report['workloads'].items():
         for key, row in entries.items():
             prefix = f'| {name} | {key} |'
             if 'unavailable' in row:
                 unavailable.append(f"{name}/{key} Cachegrind — {row['unavailable']}")
-                lines.append(prefix + ' unavailable | — | — | — |')
+                lines.append(prefix + ' unavailable |' + ' — |' * (len(CACHE_COLUMNS) - 1))
             else:
-                events = row['events']
-                lines.append(prefix + f" {row['median']:,} | {misses(events, 'D1mr', 'D1mw'):,} | "
-                             f"{misses(events, 'ILmr', 'DLmr', 'DLmw'):,} | {misses(events, 'Bcm', 'Bim'):,} |")
+                values = [statistics.median(sum(sample[key] for key in keys) for sample in row['events'])
+                          for keys in CACHE_COLUMNS.values()]
+                lines.append(prefix + ''.join(f' {value:,} |' for value in values))
     if report['resource_samples']:
         lines.extend(['', f"### Native resources · {report['resource_samples']} sample(s) per size", '',
                       'Runs without Valgrind. I/O blocks include captured output and depend on kernel caching.', '',

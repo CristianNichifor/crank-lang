@@ -24,7 +24,7 @@ CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_HOS
 DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk',
             'applications/kv/log/record.crk', 'applications/kv/log/checksum.crk')
-SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
+SCAN_PATHS = ('runtime/c/c_runtime.h', 'core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
               'applications/log_summary/main.crk', 'benchmarks/programs/split-once/main.crk')
 PACKET_PATH = 'examples/packet-report.crk'
 NATIVE_REFERENCES = ('nbody', 'split-once')
@@ -371,6 +371,20 @@ def summary(report):
                 lines.append(f"| {name} | {size} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
                              f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
                              f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+    artifacts = []
+    for name, result in report['workloads'].items():
+        for key, engine in result['engines'].items():
+            builds = engine.get('builds', {})
+            if not all(builds.get(arm, {}).get('sha256') for arm in ARMS):
+                continue
+            before, after = (builds[arm] for arm in ARMS)
+            status = 'identical' if before['sha256'] == after['sha256'] else 'different'
+            artifacts.append(f"| {name} | {key} | {before['bytes']} | {after['bytes']} | {status} |")
+    if artifacts:
+        lines.extend(['', '### Executables and modules', '',
+                      'Identical artifacts act as timing controls. A different digest alone does not establish a speed change.',
+                      '', '| Program | Engine | Base bytes | Candidate bytes | Contents |',
+                      '|---|---|---:|---:|---|', *artifacts])
     fold = report['workloads'].get('word-count', {}).get('lt_one')
     if fold:
         off, on = (fold['builds'][arm] for arm in ARMS)
@@ -433,7 +447,7 @@ def save_native_evidence(directory, engine, output, tools):
 
 
 def save_scan_modules(name, engine, dirs, output):
-    if name in ('log-summary', 'split-once', *CROSS_HOST) and engine in programs.WASM:
+    if name in ('log-summary', 'split-once', 'sort', 'packets', *CROSS_HOST) and engine in programs.WASM:
         for arm, directory in dirs.items():
             dest = output / name / arm
             dest.mkdir(parents=True, exist_ok=True)

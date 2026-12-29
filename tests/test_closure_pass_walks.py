@@ -347,6 +347,110 @@ class Specialisations(unittest.TestCase):
         self.assertEqual(sorted(n.value for n in checker.program.children if "closure" in str(n.value)),
                          ["closure1__main", "inner__closure2", "outer__closure1"])
 
+    def test_generic_clone_reuses_its_body_walk_for_simple_type_operands(self):
+        source = """fn apply(comptime T: Type, x: T, f: ref fn(T) -> T) -> T {
+    let value: T = x
+    return f(value)
+}
+fn main() { print(apply(i32, 3, fn (x) { return x + 1 })) }
+"""
+        checker, diagnostics, counts = self.walks(source)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(counts, [1])
+        fn = checker.functions["apply__closure1"]
+        self.assertEqual(fn.attrs["return"], Ty("i32"))
+        self.assertEqual(fn.children[0].attrs["type"], Ty("i32"))
+        forwarded = """fn pass(comptime T: Type, x: T) -> T { return x }
+""" + source.replace("f(value)", "f(pass(T, value))")
+        checker, diagnostics, counts = self.walks(forwarded)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(counts, [1])
+        fn = checker.functions["apply__closure1"]
+        self.assertNotIn("T", [node.value for node in closures._nodes(fn.children) if node.kind == "name"])
+
+    def test_compound_and_shared_type_operands_require_a_new_walk(self):
+        checker = SimpleNamespace(substitute=lambda ty, mapping: ty)
+        for shared in (False, True):
+            spec = parsed("fn example() { do_it(T, T) }").children[0]
+            args = spec.children[0].children[0].children
+            if shared: args[2] = args[1]
+            concrete = Ty("i32") if shared else Ty("buffer", Ty("u8"))
+            self.assertIsNone(closures._instantiate(checker, spec, {"T": concrete}))
+            self.assertEqual(args[1].kind, "name" if shared else "call")
+
+    def test_sort_by_clones_match_fresh_body_walks(self):
+        source = """import "core:sort_by"
+type Row { start: usize }
+fn order(rows: mut []Row, names: [8]u8) {
+    sort_by.unstable(Row, mut rows, fn [ref names](a, b) { return names[a.start] < names[b.start] })
+}
+"""
+        instantiate, reused = closures._instantiate, []
+
+        def compare(checker, spec, mapping):
+            nodes = instantiate(checker, spec, mapping)
+            if nodes is not None:
+                reused.append(spec.value)
+                self.assertEqual(list(map(id, nodes)), list(map(id, closures._nodes(spec.children))))
+            return nodes
+
+        with Patched(closures, "_instantiate", compare):
+            _, diagnostics = checked(source)
+        self.assertEqual(diagnostics, [])
+        self.assertTrue(any("quick_sort" in name for name in reused))
+
+    def test_generic_field_calls_preserve_capture_names_and_overlap_diagnostics(self):
+        source = """type Pair(comptime T: Type) { left: T, right: T }
+fn identity(comptime T: Type, x: T) -> T { return x }
+fn relay(comptime T: Type, x: T, f: ref fn(T) -> T) -> T { return f(x) }
+fn apply(comptime T: Type, pair: Pair(T), f: ref fn(T) -> T) -> Pair(T) {
+    let f__bias = pair.left
+    return Pair(T) { left: relay(T, f__bias, f), right: f(identity(T, pair.right)) }
+}
+fn main() {
+    let bias: i32 = 3
+    mut count: i32 = 0
+    let offsets = [2]i32 { 4, 5 }
+    let input = Pair(i32) { left: 1, right: 2 }
+    let result = apply(i32, input, fn [copy bias, mut count, ref offsets](x) {
+        count += 1
+        return x + bias + offsets[0]
+    })
+    print(result.left, result.right, count)
+}
+"""
+        instantiate = closures._instantiate
+
+        def fresh(checker, spec, mapping):
+            # Before traversal reuse the return type was substituted again,
+            # then the rewrite always started a new walk of the body.
+            result = spec.attrs["return"]
+            instantiate(checker, spec, mapping)
+            spec.attrs["return"] = checker.substitute(result, mapping)
+            return None
+
+        def compare(checker, spec, mapping):
+            nodes = instantiate(checker, spec, mapping)
+            self.assertIsNotNone(nodes)
+            self.assertEqual(list(map(id, nodes)), list(map(id, closures._nodes(spec.children))))
+            seen.append(spec.value)
+            return nodes
+
+        for nested, codes in (("identity(T, pair.right)", []), ("f(pair.right)", ["E112"])):
+            with self.subTest(nested=nested):
+                text = source.replace("identity(T, pair.right)", nested)
+                with Patched(closures, "_instantiate", fresh):
+                    baseline, expected = checked(text)
+                seen = []
+                with Patched(closures, "_instantiate", compare):
+                    actual, diagnostics = checked(text)
+                self.assertEqual([code for code, *_ in diagnostics], codes)
+                self.assertEqual(diagnostics, expected)
+                self.assertEqual(actual.program.children, baseline.program.children)
+                self.assertEqual(seen, ["apply__closure1", "relay__closure2"])
+                params = actual.functions[seen[0]].attrs["params"]
+                self.assertEqual([p.value for p in params], ["pair", "f__bias_", "f__count", "f__offsets"])
+
     def test_the_second_walk_changes_nothing_for_a_valid_clone(self):
         expected, _, _ = self.walks(FORWARDED)
         with Patched(closures, "_fresh_names", lambda targets: set(targets)):

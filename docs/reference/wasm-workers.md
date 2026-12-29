@@ -368,7 +368,10 @@ launcher restores their modes.
 The wait returns `DeadlineExceeded` to the guest and the invocation can
 continue. For regular files, the host checks the token before
 starting a transfer and between write attempts. A synchronous host call that
-is already in progress may finish. An accepted write prefix remains written.
+is already in progress may finish. If the deadline passes during that call,
+a completed read keeps its byte count (including zero at EOF), a completed
+write succeeds and an I/O error keeps its cause. An accepted write prefix
+remains written if the deadline prevents another attempt.
 
 A token captured before scope cancellation keeps its captured state. A live
 monotonic deadline advances independently. Outside the Node worker command,

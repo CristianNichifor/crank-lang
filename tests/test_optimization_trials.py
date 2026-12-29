@@ -193,6 +193,12 @@ class TrialTests(unittest.TestCase):
         self.assertIn('aarch64 on Neoverse', summary)
         self.assertIn('| binary-trees | base | 4.000 | 4.000 | 1.000 |', summary)
         self.assertIn('| binary-trees | candidate | 3.000 | 4.000 | 0.750 |', summary)
+        for engine, cell in cells.items():
+            cell['builds'] = {'base': {'bytes': 100, 'sha256': 'a'},
+                              'candidate': {'bytes': 100, 'sha256': 'a' if engine == 'clang-wasm' else 'b'}}
+        summary = trials.summary(report)
+        self.assertIn('| binary-trees | clang-wasm | 100 | 100 | identical |', summary)
+        self.assertIn('| binary-trees | direct-wasm | 100 | 100 | different |', summary)
         del cells['direct-wasm']
         self.assertNotIn('Direct/Clang', trials.summary(report))
 
@@ -305,14 +311,14 @@ class TrialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / 'out'
             dirs = {arm: Path(work) / arm for arm in trials.ARMS}
-            for name in ('log-summary', 'split-once', *trials.CROSS_HOST):
+            for name in ('log-summary', 'split-once', 'sort', 'packets', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm, directory in dirs.items():
                         path = programs.artifact(directory, engine)
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_bytes(f'{name}-{arm}-{engine}'.encode())
                     trials.save_scan_modules(name, engine, dirs, output)
-            for name in ('log-summary', 'split-once', *trials.CROSS_HOST):
+            for name in ('log-summary', 'split-once', 'sort', 'packets', *trials.CROSS_HOST):
                 for engine in programs.WASM:
                     for arm in trials.ARMS:
                         path = output / name / arm / f'{engine}.wasm'

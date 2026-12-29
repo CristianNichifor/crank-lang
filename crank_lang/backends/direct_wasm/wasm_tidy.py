@@ -11,7 +11,7 @@ can run is removed or moved:
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
-- widening byte and halfword loads and temporary locals in widened sums;
+- widening byte, halfword and word loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
@@ -42,8 +42,8 @@ _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
 _I64_ADD, _I64_LT_U = 0x7c, 0x54
-# i32.load8_u and i32.load16_u to their zero-extending i64 forms.
-_WIDE_LOAD = {0x2d: 0x31, 0x2f: 0x33}
+# i32.load, i32.load8_u and i32.load16_u to their zero-extending i64 forms.
+_WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
 _I32_SUB, _I32_OR = 0x6b, 0x72
 _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4

@@ -99,6 +99,14 @@ class CompetitorCounts(unittest.TestCase):
                 self.assertEqual(row['sha256'], counts.bp.digest(f'{name}/{key}'.encode()))
                 self.assertEqual(row['events'], [RAW])
 
+        report = dict(system={}, workloads=rows, size='medium', samples=1, resource_samples=0)
+        table = counts.summary(report)
+        self.assertIn('| I1 misses | Data reads | Data writes | Conditional branches | Indirect branches |', table)
+        self.assertCountEqual([event for keys in counts.CACHE_COLUMNS.values() for event in keys], EVENTS)
+        for name in WORKLOADS:
+            for release in RELEASES:
+                self.assertIn(f'| {name} | {release} | 1,000 | 30 | 9 | 7 | 10 | 400 | 200 | 50 | 10 |', table)
+
     def test_samples_preserve_outliers(self):
         samples = iter([2, 90, 1] * len(RELEASES))
 
@@ -337,5 +345,5 @@ class CompetitorCounts(unittest.TestCase):
         self.assertIsNone(report['workloads']['packets']['goose']['median'])
         summary = (destination / 'summary.md').read_text(encoding='utf-8')
         self.assertIn('| packets | blood | 1,000 | 101 | 9 | 7 |', summary)
-        self.assertIn('| packets | goose | unavailable |', summary)
+        self.assertIn('| packets | goose | unavailable |' + ' — |' * 8, summary)
         self.assertIn('missing profiler', summary)
