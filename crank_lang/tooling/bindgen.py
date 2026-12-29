@@ -139,9 +139,9 @@ class Header:
         function = re.fullmatch(r"(.*?)\(\*(?:const)?\)\((.*)\)", text)
         if function:
             if "(" in function[2]: raise Unmapped(f"function pointer '{text}' takes a function pointer")
-            result = self.result(function[1])
+            result = self.result(function[1], "callback")
             if function[2].endswith("..."): raise Unmapped(f"function pointer '{text}' has variable arguments")
-            arguments = [] if function[2].strip() in ("", "void") else [self.type(a, "parameter") for a in function[2].split(",")]
+            arguments = [] if function[2].strip() in ("", "void") else [self.type(a, "callback") for a in function[2].split(",")]
             return f"CFn(fn({', '.join(arguments)}) -> {result})"
         array = re.fullmatch(r"(.*?)\[(\d*)\]((?:\[\d+\])*)", text)
         if array:
@@ -168,7 +168,12 @@ class Header:
             if normal == "long": raise Unmapped("macOS long is distinct from int64_t")
             if normal == "unsigned long": return "usize"
         if normal in SCALARS: return SCALARS[normal]
-        if normal in LONG_LONG: return LONG_LONG[normal][0 if position in ("parameter", "result") and not by_pointer else 1]
+        if normal in LONG_LONG:
+            # Only direct imports can spell c.LongLong. The target probe
+            # verifies long long as int64_t on Darwin and Windows only.
+            if position == "callback" and not (self.macos or self.windows):
+                raise Unmapped(f"Linux {normal} has no exact Crank callback spelling")
+            return LONG_LONG[normal][0 if position in ("parameter", "result") and not by_pointer else 1]
         if words[0] in ("struct", "union"):
             if words[0] == "union": raise Unmapped(f"'{text}' is a union")
             return self.record(words[1], by_pointer)
@@ -211,8 +216,8 @@ class Header:
         if words and words[0] == "unsigned" and len(words) > 1: return "unsigned " + " ".join(sorted(words[1:], key=("long".__ne__)))
         return " ".join(words) if words != ["int"] and words else ("int" if words else text)
 
-    def result(self, text):
-        return "void" if text.strip() == "void" else self.type(text, "result")
+    def result(self, text, position="result"):
+        return "void" if text.strip() == "void" else self.type(text, position)
 
     def record(self, name, by_pointer, decl=None):
         decl = decl or self.records.get(name)
