@@ -1156,10 +1156,16 @@ def needs_arena_provenance(ir):
         return True
     # A module can pass an allocator effect through a plain scalar call.
     # Only the provider sees the intrinsic or foreign declaration itself.
+    allocating = False if hasattr(ir, '_summary_default_allocation') else None
     for imported in ir.imported.values():
         memory = imported.memory
-        if memory.constructs or memory.allocates_from or memory.unknown_foreign:
+        if memory.constructs or memory.unknown_foreign:
             return True
+        if memory.allocates_from:
+            # Like a direct default allocation, a system-only effect belongs in
+            # summaries but does not enable arena marks in the whole program.
+            if any(atom.kind != 'system' for atom in memory.allocates_from): return True
+            if allocating is not None: allocating = True
 
     def authority(ty):
         if ty.elem is None and not ty.args:
@@ -1169,7 +1175,6 @@ def needs_arena_provenance(ir):
     if any(authority(f.attrs['type']) for record in ir.records.values() for f in record.children):
         return True
     intrinsics = ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
-    allocating = False if hasattr(ir, '_summary_default_allocation') else None
     for name, fn in ir.functions.items():
         if authority(fn.attrs['return']) or any(authority(p.attrs['type']) for p in fn.attrs['params']):
             return True
@@ -1224,8 +1229,9 @@ def summaries_without_allocators(ir, names):
     if not names: return {}
     allocating = getattr(ir, '_summary_default_allocation', None)
     if allocating is None:
-        allocating = any(node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS
-                         for name, fn in ir.functions.items() if name not in ir.imported for node in walk(fn))
+        allocating = any(imported.memory.allocates_from for imported in ir.imported.values()) or any(
+            node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS
+            for name, fn in ir.functions.items() if name not in ir.imported for node in walk(fn))
     def plain(function):
         return function.attrs['return'].name in PLAIN_TYPES and all(
             p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])

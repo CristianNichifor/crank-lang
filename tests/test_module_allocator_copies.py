@@ -1,4 +1,4 @@
-"""Allocator effects through a closure template depend on a helper in the provider."""
+"""Allocator effects through scalar calls and closure templates across modules."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -77,6 +77,41 @@ class ModuleAllocatorCopies(TestCase):
         with patch.object(arena, "walk", wraps=arena.walk) as walked:
             self.assertEqual(arena.summaries_without_allocators(ir, ["adjust"]), observed[0])
             self.assertTrue(walked.called)
+
+    def test_private_default_allocation_added_and_removed_across_scalar_imports(self):
+        with TemporaryDirectory() as folder:
+            main, caller, provider = (Path(folder).resolve() / f"{name}.crk" for name in ("main", "caller", "provider"))
+            main.write_text("import caller.{invoke}\nfn main() { print(invoke()) }\n")
+            caller.write_text("import provider.{adjust}\npub fn invoke() -> i32 { return adjust(4) }\n")
+            # Keep the same dependencies even before the buffer operation is added.
+            plain = """import "base:mem"
+pub fn adjust(x: i32) -> i32 { return helper(x) }
+fn helper(x: i32) -> i32 {
+    return x
+}
+"""
+            allocating = plain.replace("    return x", """    mut heap = system_allocator()
+    let bytes = buffer(u8, mut heap, 4) catch return 0
+    return x""")
+            for keeping in (False, True):
+                store = ModuleStore(main)
+                if keeping:
+                    program_join.keep(store)
+                for source in (plain, allocating, plain):
+                    with self.subTest(keeping=keeping, allocating=source == allocating):
+                        provider.write_text(source)
+                        result = program_join.check_program(store) if keeping else store.check_modules()
+                        self.assertEqual(result.diagnostics, [])
+                        self.assertEqual(result.modules[-3:], list(map(str, (provider, caller, main))))
+                        if keeping:
+                            program_join.verify(store)
+                            self.assertFalse(store.keep_lowered.provenance)
+                        expected = [{"kind": "system", "index": 0, "path": []}] if source == allocating else []
+                        for path, function in ((provider, "adjust"), (caller, "invoke")):
+                            module = store.modules[path]
+                            effects = next(module.facts_of(name)["allocator"] for name in module.forms
+                                           if module.stable(name) == function)
+                            self.assertEqual(effects["allocates_from"], expected, function)
 
     def test_check_only_keeps_effects_through_plain_scalar_calls(self):
         with TemporaryDirectory() as folder:
