@@ -437,17 +437,22 @@ def _rejects_byte(instructions, at, read):
     """Does a true range test exit before the only read of the difference?"""
     if instructions[at][0] == BR_IF:
         return True
-    # Short-circuit OR: if (result i32) 1 else other_test end; if ... br N end.
-    # A rejected byte skips other_test. The handler must leave the enclosing
-    # region, including when a nested branch could skip its final br.
-    if (at + 2 >= read or instructions[at][1] != 0x7f
-            or instructions[at + 1][2] != _ONE[0] or instructions[at + 2][0] != ELSE):
-        return False
-    end = _matching_end(instructions, at)
-    if end is None or end + 1 >= read or instructions[end + 1][2] != b"\x04\x40":
+    if instructions[at][1] == 0x7f:
+        # A short-circuit OR first turns a rejected byte into true,
+        # skipping the other test before entering the handler.
+        if (at + 2 >= read or instructions[at + 1][2] != _ONE[0]
+                or instructions[at + 2][0] != ELSE):
+            return False
+        end = _matching_end(instructions, at)
+        if end is None or end + 1 >= read:
+            return False
+        at = end + 1
+    # In both forms, the rejecting arm of a void if must leave the
+    # enclosing region. No nested branch may bypass its final exit.
+    if instructions[at][2] != b"\x04\x40":
         return False
     depth = 0
-    for pos in range(end + 2, read):
+    for pos in range(at + 1, read):
         op, label, _ = instructions[pos]
         if op in _OPENERS:
             depth += 1
