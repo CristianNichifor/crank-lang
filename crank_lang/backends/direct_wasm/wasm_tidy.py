@@ -45,7 +45,7 @@ _I64_ADD, _I64_LT_U = 0x7c, 0x54
 # i32.load, i32.load8_u and i32.load16_u to their zero-extending i64 forms.
 _WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
-_I32_SUB, _I32_OR = 0x6b, 0x72
+_I32_ADD, _I32_SUB, _I32_OR = 0x6a, 0x6b, 0x72
 _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
 _I32_MIN_AS_I64 = const(-(1 << 31), 'i64')
 _I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
@@ -53,7 +53,7 @@ _I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
 _INDEX_TESTS = {0x52: 0x47, _I64_LT_U: _I32_LT_U, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
 # add, sub, or and xor of i32 and i64: a zero on the right changes nothing.
-_ZERO_IDENTITY = frozenset((0x6a, _I32_SUB, _I32_OR, 0x73, 0x7c, 0x7d, 0x84, 0x85))
+_ZERO_IDENTITY = frozenset((_I32_ADD, _I32_SUB, _I32_OR, 0x73, 0x7c, 0x7d, 0x84, 0x85))
 _EFFECTS = {_DROP: (1, 0), 0x1b: (3, 1), GLOBAL_SET: (1, 0), 0x01: (0, 0), 0x3f: (0, 1), 0x40: (1, 1),
             MEMORY_COPY: (3, 0), MEMORY_FILL: (3, 0), BR_IF: (1, 0)}
 
@@ -296,6 +296,11 @@ def _fold(instructions):
                 tee = [LOCAL_TEE, write[1], bytes((LOCAL_TEE,)) + write[2][1:]]
                 out[-4:] = [tee, out[-1], total]
         if op == _DROP:
+            # Inlined aggregate writes can leave a discarded field address.
+            # Only a plain local read and constant offset are free of effects.
+            if before == _I32_ADD and len(out) >= 3 and out[-2][0] == _I32_CONST and out[-3][0] == LOCAL_GET:
+                del out[-3:]
+                continue
             if before == LOCAL_GET or 0x41 <= before <= 0x44:
                 out.pop()
                 continue
