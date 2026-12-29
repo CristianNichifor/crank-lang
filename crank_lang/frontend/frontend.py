@@ -5701,7 +5701,8 @@ class Checker(ViewTypes):
                     if self.index_sink is not None:
                         self.index_sink.reference(n.token, n.value, f, f.attrs["type"])
                     return f.attrs["type"]
-            self.fail("E107", f"Type {base} has no field {n.value}", n)
+            from crank_lang.frontend.repair_hints import missing_field
+            self.fail("E107", f"Type {base} has no field {n.value}", n, missing_field(self, declaration, n))
         if k == "slice":
             base = self.read_through(n.children[0], self.expr(n.children[0], readonly_slice=True), owning=True)
             if self.distinct: self.reject_distinct_operand(base, n, "a range")
