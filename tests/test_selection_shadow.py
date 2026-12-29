@@ -108,7 +108,10 @@ class ShadowSelectionTests(unittest.TestCase):
             self.measure()
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.root.iterdir()), [self.path])
-        for content in ("{}", "data", before.decode().replace("cold", "tampered")):
-            self.path.write_text(content)
+        # Round-trip exact bytes, including CRLF on Windows.
+        changed = before.replace(b"cold", b"tampered")
+        self.assertNotEqual(changed, before)
+        for content in (b"{}", b"data", changed, changed.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")):
+            self.path.write_bytes(content)
             with self.assertRaises(ValueError): self.measure()
-            self.assertEqual(self.path.read_text(), content)
+            self.assertEqual(self.path.read_bytes(), content)
