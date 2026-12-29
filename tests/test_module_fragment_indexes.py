@@ -36,6 +36,58 @@ class FragmentIndexTests(unittest.TestCase):
         self.recorder._spellings = _ObservedSpellings({})
         self.fn = SimpleNamespace(value="caller", token=SimpleNamespace(file="test"))
 
+    def test_runtime_search_reuses_exact_matches_on_capture_and_hit(self):
+        class CountedText(str):
+            probes = 0
+
+            def __contains__(self, value):
+                self.probes += 1
+                return super().__contains__(value)
+
+        transaction = module_c._EmissionTransaction()
+        transaction.fragments = self.recorder
+        for marker in module_c._BodySearch.markers:
+            with self.subTest(marker=marker):
+                text = CountedText("prefix" + marker + "suffix")
+                self.assertIsNone(self.recorder.lookup(self.fn, marker))
+                recorded = transaction.capture(self.fn, marker, text, ())
+                self.fragments["caller", marker, 1] = self.recorder.staged["caller", marker, 1]
+                hit = self.recorder.lookup(self.fn, marker)
+                self.assertIs(hit, recorded)
+                before = text.probes
+                for body in (recorded, hit):
+                    search = module_c._BodySearch([])
+                    search.append(text, body)
+                    for query in search.markers:
+                        self.assertEqual(search.has(query), query in str(text))
+                    self.assertEqual(text.probes, before)
+                    self.assertTrue(search.has("prefix"))  # new queries always fall back
+                    before = text.probes
+
+    def test_runtime_search_handles_rewrites_misses_and_late_wrappers(self):
+        bodies = []
+        search = module_c._BodySearch(bodies)
+        original = _Body("uni_os_env(", frozenset(), markers=("uni_os_env(",))
+        changed = _Body("uni_float(", frozenset(), markers=("uni_float(",))
+        search.append(changed.text, changed)
+        search.append("uni_random_fill(", original)  # replaced after capture
+        search.append("uni_file_read_cancel(", None)
+        search.append("uni_enlarge(", _Body("uni_enlarge(", frozenset()))
+        self.assertFalse(search.os_host())
+        bodies.append("uni_os_args(")
+        self.assertTrue(search.os_host())
+        for marker in search.markers:
+            self.assertEqual(search.has(marker), any(marker in text for text in bodies))
+
+    def test_packed_hit_keeps_the_matches(self):
+        self.enterContext(patch.object(module_c, "PACK", True))
+        text = "uni_net_serve_write("
+        body = _Body(module_c.packed(text), frozenset(), markers=("uni_net_serve",))
+        self.fragments["caller", "sig", 1] = _Fragment(body, (), (), ())
+        hit = self.recorder.lookup(self.fn, "sig")
+        self.assertEqual(hit.text, text)
+        self.assertEqual(hit.markers, body.markers)
+
     def test_a_hit_checks_dependencies_without_building_either_index(self):
         with patch.object(self.recorder, "_digest", wraps=self.recorder._digest) as digest:
             self.assertIs(self.recorder.lookup(self.fn, "sig"), self.body)
