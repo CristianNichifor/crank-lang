@@ -327,6 +327,81 @@ class PromoteMixedFields(unittest.TestCase):
             self.assertEqual(promote_frame_cells(code, 5), (code, ()))
 
 
+class PromoteComputedDescriptors(unittest.TestCase):
+    # slot() places a slice after another value. Its two field accesses
+    # carry their own displacement on top of the slot's address.
+    slot = local_get(1) + const(8, "i32") + OP["i32.add"]
+
+    def test_loop_uses_locals_for_both_descriptor_fields(self):
+        init = (self.slot + local_get(2) + memory_op("i32.store")
+                + self.slot + local_get(3) + memory_op("i64.store", offset=8))
+        begin = OP["loop"] + VOID
+        end = local_get(4) + OP["br_if"] + uleb(0) + OP["end"]
+        reads = self.slot + memory_op("i32.load") + SINK + self.slot + memory_op("i64.load", offset=8) + SINK
+        code = TAKE + init + begin + reads + end + LEAVE
+        kept = (TAKE + local_get(2) + local_set(5) + local_get(3) + local_set(6)
+                + begin + local_get(5) + SINK + local_get(6) + SINK + end + LEAVE)
+        self.assertEqual(promote_frame_cells(code, 5), (kept, ("i32", "i64")))
+        self.assertEqual(promote_frame_cells(code, 5, debug_frames=(1,)), (code, ()))
+
+    def test_expanded_copy_keeps_source_loads_and_reads_low_pointer_word(self):
+        from crank_lang.backends.direct_wasm.wasm_bulk import expand_small_bulk
+
+        tag = local_get(1) + const(1, "i32") + memory_op("i32.store8")
+        copy = self.slot + local_get(2) + const(16, "i32") + OP["memory.copy"] + b"\x00\x00"
+        reads = load(8) + SINK + load(16, kind="i64") + SINK
+        code, added = expand_small_bulk(TAKE + tag + copy + reads + LEAVE, 3)
+        self.assertEqual(added, ())
+        # Both potentially trapping source loads precede either assignment.
+        kept = (TAKE + tag + load(0, base=2, kind="i64") + load(8, base=2, kind="i64")
+                + local_set(3) + local_set(4) + local_get(4) + WRAP + SINK + local_get(3) + SINK + LEAVE)
+        self.assertEqual(promote_frame_cells(code, 3), (kept, ("i64", "i64")))
+
+    def test_low_word_requires_dominance_and_no_partial_writes(self):
+        frame = take(0, 1, 320)
+        read = load(8) + SINK
+        write = store(8, 3, kind="i64")
+        for body in (read + write, write + store(8, 4) + read, write + store(12, 4) + read,
+                     local_get(2) + OP["if"] + VOID + write + OP["end"] + read):
+            code = frame + body + LEAVE
+            self.assertEqual(promote_frame_cells(code, 3), (code, ()))
+        code = frame + write + read + LEAVE
+        kept = frame + const(3, "i64") + local_set(3) + local_get(3) + WRAP + SINK + LEAVE
+        self.assertEqual(promote_frame_cells(code, 3), (kept, ("i64",)))
+
+    def test_nested_load_and_trapping_value_stay_in_order(self):
+        value = self.slot + memory_op("i32.load") + local_get(2) + b"\x6e"  # i32.div_u
+        code = TAKE + store(8, 3) + self.slot + value + memory_op("i32.store") + load(8) + SINK + LEAVE
+        kept = (TAKE + const(3, "i32") + local_set(3) + local_get(3) + local_get(2) + b"\x6e"
+                + local_set(3) + local_get(3) + SINK + LEAVE)
+        self.assertEqual(promote_frame_cells(code, 3), (kept, ("i32",)))
+
+    def test_overlapping_alias_keeps_only_the_affected_field_in_memory(self):
+        alias = self.slot + local_set(3)
+        touch = local_get(3) + const(1, "i32") + memory_op("i32.store8", offset=2)
+        prefix = TAKE + alias + store(8, 2) + touch + self.slot + memory_op("i32.load") + SINK
+        code = prefix + store(16, 5, kind="i64") + self.slot + memory_op("i64.load", offset=8) + SINK + LEAVE
+        kept = prefix + const(5, "i64") + local_set(4) + local_get(4) + SINK + LEAVE
+        self.assertEqual(promote_frame_cells(code, 4), (kept, ("i64",)))
+
+    def test_escape_dynamic_offset_or_out_of_frame_access_blocks_promotion(self):
+        for use in (self.slot + OP["call"] + uleb(0),
+                    self.slot + local_get(2) + OP["i32.add"] + memory_op("i32.load") + SINK,
+                    self.slot + memory_op("i64.load", offset=20) + SINK,
+                    self.slot + const(1, "i32") + memory_op("i32.store", offset=24),
+                    local_get(2) + self.slot + memory_op("i32.store")):
+            with self.subTest(use=use):
+                code = TAKE + store(8, 3) + use + self.slot + memory_op("i32.load") + SINK + LEAVE
+                self.assertEqual(promote_frame_cells(code, 3, lambda _: (1, 0)), (code, ()))
+
+    def test_call_arity_distinguishes_value_producer_from_escape(self):
+        call = OP["call"] + uleb(5)
+        code = TAKE + self.slot + call + memory_op("i32.store") + load(8) + SINK + LEAVE
+        kept = TAKE + call + local_set(2) + local_get(2) + SINK + LEAVE
+        self.assertEqual(promote_frame_cells(code, 2), (code, ()))
+        self.assertEqual(promote_frame_cells(code, 2, lambda _: (0, 1)), (kept, ("i32",)))
+
+
 class MergeFrames(unittest.TestCase):
     def test_frame_taken_right_after_another_is_part_of_it(self):
         body = store(4, 7, base=3) + local_get(3) + OP["call"] + uleb(0)

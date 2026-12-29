@@ -594,7 +594,8 @@ def _promote(instructions, first_local, arity, retained):
             continue
         if size > _MAX_PROMOTED:
             # Large frames can only profit from matching stores and loads.
-            if not reads.get(root) or not ((0x36 in ops and 0x28 in ops) or (0x37 in ops and 0x29 in ops)):
+            if not reads.get(root) or not ((0x36 in ops and 0x28 in ops) or
+                                           (0x37 in ops and (0x29 in ops or 0x28 in ops))):
                 continue
         plan = _promotion(instructions, ops, reads, writes, stores, start, frame, first_local, arity)
         if plan is None:
@@ -634,17 +635,19 @@ def _promotion(instructions, ops, reads, writes, stores, start, frame, first_loc
         for at in reads.get(local, ()):
             if not defined <= at < end or at + 1 >= count:
                 return None
-            following = ops[at + 1]
+            # slot() materializes a nonzero offset with i32.add. The
+            # memory instruction can carry a second offset for the field.
+            first, next_op = base, at + 1
+            if at + 3 < count and ops[next_op] == _I32_CONST and ops[at + 2] == _I32_ADD:
+                displacement = _signed_leb(instructions[next_op][2])
+                if displacement < 0:
+                    return None
+                first += displacement
+                next_op += 2
+            following = ops[next_op]
             if following in _LOAD_WIDTH:
-                site = at + 1
+                site = next_op
             else:
-                first, next_op = base, at + 1
-                if at + 3 < count and following == _I32_CONST and ops[at + 2] == _I32_ADD:
-                    displacement = _signed_leb(instructions[at + 1][2])
-                    if displacement < 0:
-                        return None
-                    first += displacement
-                    next_op += 2
                 if ops[next_op] == LOCAL_SET:
                     target = instructions[next_op][1]
                     # Each address local has exactly one definition. Thus
@@ -663,10 +666,10 @@ def _promotion(instructions, ops, reads, writes, stores, start, frame, first_loc
                     fills.append((at, next_op + 2, first, length))
                     continue
                 # A computed address consumed by anything else escapes.
-                if next_op != at + 1 or following in (RETURN, LOCAL_TEE, GLOBAL_SET):
+                if following in (RETURN, LOCAL_TEE, GLOBAL_SET):
                     return None
                 if following == _CALL:
-                    effect = arity(instructions[at + 1][1]) if arity is not None else None
+                    effect = arity(instructions[next_op][1]) if arity is not None else None
                     if effect is None or effect[0]:
                         return None
                 if not stores:
@@ -674,19 +677,21 @@ def _promotion(instructions, ops, reads, writes, stores, start, frame, first_loc
                     for index, op in enumerate(ops):
                         if op in _STORE_WIDTH:
                             stores[_store_address(instructions, index, arity)] = index
-                site = stores.get(at)
+                site = stores.get(next_op - 1)
                 if site is None:
                     return None
-            offset = base + _memarg(instructions[site][2])
+            offset = first + _memarg(instructions[site][2])
             width = _LOAD_WIDTH.get(ops[site]) or _STORE_WIDTH[ops[site]]
             if offset < 0 or offset + width > size:
                 return None
-            accesses.append((site, at, offset, width))
+            accesses.append((site, at, next_op, offset, width))
 
-    if size > _MAX_PROMOTED or any(offset % 8 or ops[site] not in (0x28, 0x29, 0x36, 0x37)
-                                   for site, _, offset, _ in accesses):
+    # Use field promotion for computed addresses. It retains the frame
+    # guard and requires an initializing store for every promoted field.
+    if size > _MAX_PROMOTED or any(stop != at + 1 or offset % 8 or ops[site] not in (0x28, 0x29, 0x36, 0x37)
+                                   for site, at, stop, offset, _ in accesses):
         return _promote_fields(instructions, accesses, fills, first_local)
-    for site, at, offset, _ in accesses:
+    for site, at, _, offset, _ in accesses:
         held = first_local + offset // 8
         edits[at] = ()
         if ops[site] in _LOAD_WIDTH:
@@ -708,19 +713,23 @@ def _promotion(instructions, ops, reads, writes, stores, start, frame, first_loc
 
 
 def _promote_fields(instructions, accesses, fills, first_local):
-    """Keep a field in a local only if every access agrees on its exact
-    bytes and type. A dominating store makes the initial contents irrelevant.
-    Other fields, including packed tags and cleared ranges, stay in memory."""
+    """Require uniform stores and a dominating initialization for each field.
+    Reads may also take the low i32 of an i64. Other overlapping accesses,
+    including packed tags and cleared ranges, stay in memory."""
+    # A bulk copy of a wasm32 slice writes data and padding in one i64.
+    # The pointer read at the same address sees its low word (little endian).
+    # An i32 *store* still conflicts with that i64 and disqualifies both.
+    wide = {offset for site, _, _, offset, _ in accesses if instructions[site][0] == 0x37}
     owners, fields = {}, {}
-    for site, at, offset, width in sorted(accesses):
+    for site, at, stop, offset, width in sorted(accesses):
         op = instructions[site][0]
-        load = _FULL_STORES.get(op, op)
+        load = 0x29 if op == 0x28 and offset in wide else _FULL_STORES.get(op, op)
         key = (offset, load) if load in (0x28, 0x29) else None
         for byte in range(offset, offset + width):
             if owners.setdefault(byte, key) != key:
                 owners[byte] = None
         if key is not None:
-            fields.setdefault(key, []).append((site, at))
+            fields.setdefault(key, []).append((site, range(at, stop)))
     edits, types = {}, []
     for (offset, load), uses in fields.items():
         width = _LOAD_WIDTH[load]
@@ -728,7 +737,7 @@ def _promote_fields(instructions, accesses, fills, first_local):
             continue
         if any(first < offset + width and offset < first + length for _, _, first, length in fills):
             continue
-        reads = [site for site, _ in uses if instructions[site][0] == load]
+        reads = [site for site, _ in uses if instructions[site][0] in _LOAD_WIDTH]
         first = uses[0][0]
         # No branch can enter the middle of this block or arm. Thus all
         # these reads run after the first store, including on loop reentry.
@@ -736,10 +745,14 @@ def _promote_fields(instructions, accesses, fills, first_local):
             continue
         held = first_local + len(types)
         types.append('i32' if load == 0x28 else 'i64')
-        for site, at in uses:
-            edits[at] = ()
-            replacement = _get_code if instructions[site][0] == load else _set_code
-            edits[site] = decode(replacement(held))
+        for site, address in uses:
+            for index in address:
+                edits[index] = ()
+            op = instructions[site][0]
+            if op in _LOAD_WIDTH:
+                edits[site] = decode(_get_code(held) + (b'\xa7' if op != load else b''))
+            else:
+                edits[site] = decode(_set_code(held))
         if len(types) == _MAX_PROMOTED // 8:
             break
     return (edits, types) if edits else None

@@ -194,21 +194,48 @@ def rule_prerequisites(rule, inputs):
     turns a backslash of a name into a slash, so an input takes its own spelling back.
     """
     given = {path.replace("\\", "/"): path for path in inputs}
-    words = re.findall(r"(?:\\[ #]|\$\$|\\(?!\n)|[^\s\\])+", rule.split(":", 1)[1])
+    body = rule.split(":", 1)[1]
+    # Most driver rules use backslashes only to continue a line. Avoid
+    # matching and unquoting each byte of every system header in that case.
+    simple = body.replace("\\\n", " ")
+    if "\\" not in simple and "$$" not in simple:
+        return sorted({given.get(name, name) for name in simple.split()})
+    words = re.findall(r"(?:\\[ #]|\$\$|\\(?!\n)|[^\s\\])+", body)
     def plain(word):
         word = re.sub(r"(\\*)\\ ", lambda m: m[1][:len(m[1]) // 2] + " ", word)
         return word.replace("\\#", "#").replace("$$", "$")
     return sorted({given.get(name, name) for name in map(plain, words)})
 
 
-def dependency_identity(command, header):
+def _dependency_scan(command, header):
     # Resolve includes on every build, including newly shadowed system headers.
     # The generated bodies contain no includes; this is the complete dependency
     # closure for every unit. -M includes system headers, unlike -MM/-MMD.
     # The scan runs where the units compile, so both resolve a relative folder alike.
     result = run([*command, "-x", "c", "-M", "-MT", "native", header.name],
                  check=True, capture_output=True, text=True, timeout=60, cwd=header.parent)
-    return [(path, digest_file(header.parent / path)) for path in rule_prerequisites(result.stdout, [header.name])]
+    return result.stdout
+
+
+def _header_digests(folder, paths):
+    # Re-read even same-stamp headers. A single scratch buffer serves all
+    # the small files and bounds memory for arbitrarily large ones.
+    buffer = memoryview(bytearray(64 * 1024))
+    dependencies = []
+    for path in paths:
+        digest = sha256()
+        location = path if os.name == "posix" and path.startswith("/") else folder / path
+        with open(location, "rb", buffering=0) as stream:
+            while (count := stream.readinto(buffer)) != 0:
+                if count is None: raise BlockingIOError(f"Could not read header: {path}")
+                digest.update(buffer[:count])
+        dependencies.append((path, digest.hexdigest()))
+    return dependencies
+
+
+def dependency_identity(command, header):
+    rule = _dependency_scan(command, header)
+    return _header_digests(header.parent, rule_prerequisites(rule, [header.name]))
 
 
 def is_script(program):

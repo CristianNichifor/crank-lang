@@ -48,6 +48,12 @@ member is format-checked, including members the linker may not select. The
 archive is trusted native input; constructors in selected members execute as
 part of the process.
 
+The [Zstandard example](../../examples/native-c-zstd/README.md) combines
+a C adapter object with the system library `zstd`. It passes two borrowed
+slices, releases each codec context on success or error and writes only
+the returned byte count. The Linux native test needs the development
+header and library.
+
 ## Source contract
 
 ```uni

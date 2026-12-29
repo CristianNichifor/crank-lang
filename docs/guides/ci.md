@@ -535,8 +535,8 @@ measures the echo fixture, which does not exercise the HTTP application.
 #### Longer HTTP turnover on hosted Linux
 
 Dispatch this mode alone against a branch or tag containing the workflow.
-It runs on a separate GitHub-hosted Ubuntu job. Leave `sustained`, `scale`
-and `capacity` off.
+It runs on a separate GitHub-hosted Ubuntu job. Leave `sustained`, `scale`,
+`http_occupancy` and `capacity` off.
 
 ```sh
 gh workflow run server-contract.yml --ref BRANCH -f long_turnover=true
@@ -554,6 +554,34 @@ in every second, 10,000 replies at both edges of every window, all 9,988
 rotating slots replaced, 9,999 idle sockets closed and 13 values read
 after restart. Compare reader gaps and replacement progress separately.
 The 18-minute HTTP timeout allows for checks and shutdown between stages.
+
+#### Staged HTTP occupancy on hosted Linux
+
+Dispatch `http_occupancy` alone to exercise one persistent HTTP service at
+25,000, 50,000 and 100,000 simultaneous loopback connections. These are
+trial targets. Use the artifact to determine which stages actually passed.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_occupancy=true
+```
+
+After the ordinary service checks, the sweep preflights each target in order
+and runs the eligible prefix. It uses the Linux scale checks for descriptors,
+epoll watches, memory, connection tracking and ports, then rechecks live
+headroom before each group of 25,000 new connections. The listener binds to
+`127.0.0.1` and clients spread across `127.1.0.0/16` without host configuration
+changes. Only the trial's soft descriptor limit can rise within the hard limit.
+
+Inspect `report.json` in the `http-occupancy-linux` artifact. Each stage keeps
+all earlier peers open. Require `verified_before` and `verified_after` equal
+to `size`, with a complete GET response on every socket and a different key
+on the second pass. During the four seconds between passes, twelve readers
+must each complete a verified batch every second. The other peers stay
+idle during that window. Use the separate turnover trials to measure churn.
+At the highest admitted stage, check for `target - 1` idle closures, one
+in-flight PUT completed during shutdown and 13 items recovered on restart.
+A resource shortage records `unavailable` and fails the run. A failed
+verification also fails the run. Earlier completed stages remain in the report.
 
 ## macOS and Windows
 

@@ -1,0 +1,59 @@
+# Measure test selection across edits
+
+`crank test` can predict which interpreter tests an edit affects. Every
+test still runs. This experiment measures missed failures and the number
+of tests that could potentially be omitted. It adds analysis work to the
+ordinary test run.
+
+Choose a new report filename and reuse it for the same entry on each run.
+
+```sh
+./crank test tests/pass/shift-width.crk --selection-shadow shift-report.json
+./crank test tests/pass/shift-width.crk --selection-shadow shift-report.json
+```
+
+On an unchanged checkout the first run predicts the one test, the second
+predicts none, and both print its passing result. Editing a number in an
+assertion changes the prediction again. Reverting an edit compares against
+the immediately preceding report.
+
+The option requires an unfiltered interpreter run on a source file. Leave
+out `--docs`, `--filter` and coverage options. You can use `--json` for the
+usual test results. The separate report is written after execution, including
+when a test fails. A compilation failure produces no new prediction.
+
+## Reading the JSON report
+
+| Field | Meaning |
+| --- | --- |
+| `format`, `backend`, `entry` | `crank.test-selection-shadow.v1`, `interpreter` and the resolved source path |
+| `mode`, `reason` | `all` for a conservative full selection, or `affected` with `compare` for a comparison against the preceding run |
+| `selected`, `executed` | Predicted names and actual names in declaration order. An empty prediction still executes every test. |
+| `failed`, `missed_failures` | Actual interpreter failure lines and those the prediction missed. Investigate every miss, even if the previous run passed. |
+| `context` | Fingerprint of the Python compiler, driver, runtime, platform, execution limits, lock, module names and record and context definitions |
+| `tests` | One row per test with its zero-based `index`, `name`, lowered function `dependencies`, transitive `digest`, `always` reasons and selection `reason` |
+| `report_digest` | Checksum of the other report fields |
+
+A cold run, a previous failure, a changed context or a changed test inventory
+selects everything. The corresponding reasons are `cold`, `previous-failure`,
+`context` and `inventory`. Foreign providers give `foreign`. Imported summaries,
+closure environments, pooled tasks and unrepresentable IR give `unsupported`.
+If the interpreter rejects a program before execution there is no report.
+When analysis is unavailable the context and row digests are null.
+
+For comparable runs the analysis follows calls, function references and
+implicit cleanup through the lowered program. It fingerprints each test and
+every function it reaches. A changed body or dependency gives `changed`.
+Source locations count, so moving a declaration can also select a test.
+A test with host effects, unknown operations, indirect calls or static tables
+in either snapshot gets `external` and stays selected. Only `unchanged`
+predicts omission. A clean comparison is evidence about that particular run.
+It cannot prove that skipping tests would be safe.
+
+## Keeping evidence
+
+Use an existing directory with hard-link support and one writer per report.
+The command refuses symbolic links, unrelated files, damaged reports and
+reports for another entry. It stages the new JSON before replacing a valid
+report. Keep copies outside the active path to compare a series of edits.
+The report includes local paths, test names and failure messages.

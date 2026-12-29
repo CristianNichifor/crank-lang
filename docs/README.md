@@ -266,6 +266,9 @@ How to use, build, test and measure Crank.
 ### Build, targets and releases
 
 - [Compiler guide](guides/compiler-guide.md)
+- [Predict affected tests while running every test](guides/test-selection.md)
+- [Measure native thread scaling](guides/task-scaling.md)
+- [Review inferred effects against a policy](guides/effect-policy.md)
 - [Offline syntax guide and agent skill](guides/offline-guide.md)
 - [Suggested edits in JSON diagnostics](guides/diagnostic-fixes.md)
 - [Project limits in crank.toml](guides/project-budgets.md)

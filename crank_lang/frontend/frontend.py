@@ -12,7 +12,7 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.semantics import affine
 from array import array
 from copy import deepcopy, _keep_alive
-from crank_lang.frontend.compiler_data import Interner, NO_ID
+from crank_lang.frontend.interner import Interner, NO_ID
 from crank_lang.integer_types import (FIXED_WIDTH_INTEGERS, INTEGER_RANGES, INTEGER_TYPES,
                                       LANGUAGE_INTEGERS)
 

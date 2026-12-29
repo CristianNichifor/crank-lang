@@ -384,7 +384,7 @@ class _Reachability:
     traverses the graph again, even if every function was unchanged.
     """
     def __init__(self, graph, contents, question):
-        self.graph, self.ir = graph, graph.ir
+        self.graph, self.ir, self.drops = graph, graph.ir, graph.drops
         self.contents, self.question = contents, question
         self.rows = {}
 
@@ -762,11 +762,15 @@ class CBackend(NativeBoundsFacts):
         if self._host_uses is None or self._host_uses.ir is not self.ir:
             from crank_lang.semantics.host_uses import HostUses
             graph = HostUses(self.ir)
-            # Imports and custom cleanup edges also depend on other declarations.
-            # Before and after pruning, key by each graph's own function names.
-            if self._contents is not None and graph.drops.plans is None and not self.ir.imported:
+            # Imported summaries are outside the function digests. Cleanup
+            # edges additionally depend on the complete record declarations.
+            if self._contents is not None and not self.ir.imported:
                 question = "program edges" if setup else "emitted edges"
-                graph = _Reachability(graph, self._contents, question)
+                if graph.drops.plans is not None:
+                    key = self._cleanup_key()
+                    question = (question, key) if key is not None else None
+                if question is not None:
+                    graph = _Reachability(graph, self._contents, question)
             self._host_uses = graph
         return self._host_uses
 
@@ -1487,6 +1491,31 @@ class CBackend(NativeBoundsFacts):
                                        frozenset(references), loops)
             if contents is not None: contents.keep("linkage", fn, entry[1:], functions)
         return entry
+    def _cleanup_key(self):
+        # Only the joined module store tracks immutable record declarations.
+        key = getattr(self._contents, "cleanup_key", None)
+        return key(self.ir.records) if key is not None else None
+
+    def _linkage_cleanups(self):
+        """The cleanup names needed for single-call linkage, never the source nodes."""
+        from crank_lang.semantics.drop_calls import DropCalls
+        graph = self._host_uses
+        drops = graph.drops if graph is not None and graph.ir is self.ir else DropCalls(self.ir)
+        if drops.plans is None or self.ir.imported: return drops.of_function
+        key = self._cleanup_key()
+        if key is None: return drops.of_function
+        question, contents, functions = ("linkage cleanups", key), self._contents, self.ir.functions
+
+        def names(fn):
+            # A call to an intrinsic may destroy its argument. Its classification
+            # depends on whether this program declares a function of that name.
+            found = contents.kept(question, fn, functions)
+            if found is None:
+                found = tuple(drops.of_function(fn))
+                contents.keep(question, fn, found, functions)
+            return found
+        return names
+
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
         # themselves and not kept out of line as growth paths. One unit
@@ -1497,14 +1526,13 @@ class CBackend(NativeBoundsFacts):
         # unit, so its call does not cost the callee the single-use bonus there,
         # and must not cost it the UNI_SINGLE_CALL mark here.
         if "_single_call" not in self.__dict__:
-            from crank_lang.semantics.drop_calls import DropCalls
-            functions, drops = self.ir.functions, DropCalls(self.ir)
+            functions, cleanups = self.ir.functions, self._linkage_cleanups()
             calls, referenced_values, destroying = {}, set(), set()
             shapes = self.__dict__.setdefault("_function_shape", {})
             for caller in functions.values():
                 # Destroying a value runs its Cleanup body, so what that body calls is reachable.
                 # One function may destroy at many places, so a Cleanup body never counts as called once.
-                bodies = drops.of_function(caller)
+                bodies = cleanups(caller)
                 destroying.update(bodies)
                 facts = self.linkage_facts(caller)
                 calls.setdefault(caller.value, []).extend(bodies)
