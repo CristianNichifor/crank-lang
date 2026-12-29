@@ -1,21 +1,9 @@
 """Stable registry versions. Parse constraints once before scanning releases."""
 import re
 
+from crank_lang.frontend.package_origins import MAX_COMPONENT as _MAX, parse_version
 
-_NUMBER = r"(0|[1-9][0-9]{0,19})"
-_VERSION = re.compile(r"\.".join([_NUMBER] * 3))
 _TERM = re.compile(r"(>=|<=|>|<|=|\^|~)?[ \t]*([0-9.]+)")
-_MAX = (1 << 64) - 1
-
-
-def parse_version(text):
-    """Return a numeric triple for a canonical stable release."""
-    match = _VERSION.fullmatch(text) if isinstance(text, str) else None
-    if match:
-        version = tuple(map(int, match.groups()))
-        if max(version) <= _MAX:
-            return version
-    raise ValueError(f"invalid registry version {text!r}, expected X.Y.Z with canonical u64 components")
 
 
 def _after(version, index):

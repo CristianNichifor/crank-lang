@@ -80,7 +80,8 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.scope_for([path]), 'nbody' + suffix)
             self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody+cross')
             self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS]), 'config+direct+nbody+kv+cross')
-            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS, *trials.SCAN_PATHS, *trials.SORT_PATHS]), 'all')
+            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS, *trials.SCAN_PATHS,
+                                               *trials.SORT_PATHS, trials.PACKET_PATH]), 'all')
             self.assertEqual(trials.scope_for([path, config]), 'config+nbody' + suffix)
             self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody+cross')
         for path in trials.DIGIT_PATHS:
@@ -124,7 +125,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [*trials.HARNESS, 'applications/config_check/*.crk',
                           'crank_lang/backends/direct_wasm/**', *trials.SORT_PATHS, *dict.fromkeys((*trials.DIGIT_PATHS, *trials.CROSS_PATHS)),
-                          *trials.NBODY_PATHS, *trials.KV_PATHS, *trials.SCAN_PATHS])
+                          *trials.NBODY_PATHS, *trials.KV_PATHS, *trials.SCAN_PATHS, trials.PACKET_PATH])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertIn('ubuntu-24.04-arm', workflow)
         self.assertIn('scope=cross', workflow)
@@ -241,6 +242,31 @@ class TrialTests(unittest.TestCase):
                 result = trials.trial(name, engines[0], cases, dirs, {})
                 self.assertCountEqual([call.args[2].name for call in timed.call_args_list], programs.SIZES)
                 self.assertTrue(set(programs.SIZES) <= result['checks'].keys())
+
+    def test_packet_edits_pair_standard_sizes_and_check_bad_frames_on_both_revisions(self):
+        path = programs.source_path('packets').relative_to(programs.ROOT).as_posix()
+        self.assertEqual(trials.scope_for([path]), 'packets')
+        self.assertEqual(trials.engines('packets'), {'packets': ('unified-release', *programs.WASM)})
+        self.assertNotIn('packets', trials.engines('cross'))
+        errors = {'short-header': b'truncated frame', 'unknown-tag': b'invalid tag',
+                  'partial-payload': b'truncated frame', 'missing-checksum': b'truncated frame',
+                  'bad-checksum': b'checksum mismatch'}
+        # Keep the real malformed suffixes and maximum-length case, but
+        # shrink random payloads so no timing-sized input is generated.
+        with patch.object(programs.random.Random, 'randbytes', lambda self, n: b'x'):
+            cases = trials.trial_cases('packets')
+        self.assertEqual(set(cases), {*programs.SIZES, 'empty', 'zero-length', 'max-length', *errors})
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        for engine in trials.engines('packets')['packets']:
+            with patch.object(programs, 'execute', return_value=({}, {})) as execute, \
+                    patch.object(trials, 'timings', return_value={}) as timed:
+                trials.trial('packets', engine, cases, dirs, {})
+                self.assertCountEqual([c.args[2].name for c in timed.call_args_list], programs.SIZES)
+                for name, message in errors.items():
+                    case = cases[name]
+                    self.assertEqual((case.status, case.stdout, case.stderr), (1, message + b'\n', b''))
+                    for directory in dirs.values():
+                        execute.assert_any_call(directory, engine, case, {})
 
     def test_scan_trial_boundaries_and_standard_sizes(self):
         for name, extra in [('log-summary', 'service-lanes'), ('word-count', 'invalid-tail-15'),

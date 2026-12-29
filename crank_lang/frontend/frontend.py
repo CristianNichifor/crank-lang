@@ -2433,10 +2433,36 @@ class Parser:
                 del self.caught[outer_caught:]
                 self.diagnostics.append(e.diagnostic)
                 stmts.append(Node("error", e.diagnostic.token))
-                if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text != "}" and self.t.line <= e.diagnostic.token.line: self.take()
+                self.recover_statement(start, e.diagnostic.token.line)
+                if self.recovery_declaration(self.pos): break
         self.expect("}")
         return stmts
+    def recovery_declaration(self, at):
+        # A named function starts a declaration, unlike an anonymous fn expression.
+        text = self.tokens[at].text
+        if text in {"test", "extern"}: return self.tokens[at + 1].kind == "string"
+        if text == "pub" and self.tokens[at + 1].text == "(": return True
+        return (text in {"fn", "type", "enum", "trait", "impl", "error", "context", "const", "pub", "export", "keypolicy"}
+                and self.tokens[at + 1].kind == "id")
+    def recover_statement(self, start, line):
+        # An unfinished argument can have consumed the block's closing brace.
+        # Conversely a bad field can leave a record's closing brace unread.
+        # Count from the statement start so only an unmatched brace ends the block.
+        resume = max(start + 1, self.pos)
+        at, depth = start, 0
+        while True:
+            token = self.tokens[at]
+            if token.kind == "eof": break
+            # A field on the next line still belongs to the broken record.
+            # If braces are missing, leave the next declaration to program().
+            if at > start and self.recovery_declaration(at): break
+            if at >= resume and token.line > line and depth == 0: break
+            if token.text == "}":
+                if depth == 0 or self.recovery_declaration(at + 1): break
+                depth -= 1
+            elif token.text == "{": depth += 1
+            at += 1
+        self.pos = at
     def named_variant(self, enum_token, enum, variant, attrs):
         """Variant { field: T, ... }: a variant whose payload is a record only the compiler can name."""
         self.expect("{"); fields = []
@@ -5118,6 +5144,14 @@ class Checker(ViewTypes):
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
             moves = want.name == "slice" and n.attrs["mutable"]
             if n.attrs["mutable"] and (borrowed_type(want) or self.view_result(want)):
+                if borrowed_type(ty) and self.mut_result_call(init):
+                    if ty.name == "error":
+                        self.fail("E170", f"This call lends mut {self.type_display(ty.elem.elem)} on success", n,
+                                  f"Write let {n.value} = mut before the call and handle the error with a catch block "
+                                  "that exits, or use mut try if the error can propagate.")
+                    prefix = "mut try" if init.kind == "prefix" else "mut"
+                    self.fail("E170", f"This call lends mut {self.type_display(ty.elem)}. Bind the result with let", n,
+                              f"Write let {n.value} = {prefix} before the call, then use {n.value} directly to update the value.")
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
@@ -5701,7 +5735,8 @@ class Checker(ViewTypes):
                     if self.index_sink is not None:
                         self.index_sink.reference(n.token, n.value, f, f.attrs["type"])
                     return f.attrs["type"]
-            self.fail("E107", f"Type {base} has no field {n.value}", n)
+            from crank_lang.frontend.repair_hints import missing_field
+            self.fail("E107", f"Type {base} has no field {n.value}", n, missing_field(self, declaration, n))
         if k == "slice":
             base = self.read_through(n.children[0], self.expr(n.children[0], readonly_slice=True), owning=True)
             if self.distinct: self.reject_distinct_operand(base, n, "a range")

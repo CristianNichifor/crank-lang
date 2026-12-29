@@ -320,6 +320,35 @@ test "arena buffer" {
 
 A test fails when it ends with more live allocations than it began with.
 
+## Split bytes and update a map entry
+
+`bytes.split_once` returns `Some(SplitPair)` at the first separator. Both
+`left` and `right` borrow the input. A trailing separator gives an empty
+`right`. Only a missing separator gives `None`.
+
+For a [map](map.md) of `u32`, `get_or_add` lends one mutable `u32`.
+Bind it with `let ... = mut try` and write through the name directly.
+Insertion can allocate. Finish using the entry before accessing the map again.
+
+```crk test
+import "core:bytes"
+import "core:map"
+import "core:option"
+
+test "count bytes by label" {
+    mut heap = system_allocator()
+    mut sizes = try map.new(u32, mut heap, 1)
+    match bytes.split_once("note:a:b", ':') {
+        option.Option.Some(parts) {
+            let size = mut try map.get_or_add(mut sizes, parts.left, 0)
+            size += parts.right.len as u32
+        }
+        option.Option.None { assert(false) }
+    }
+    assert_equal(try map.get(sizes, "note"), 3)
+}
+```
+
 ## Cleanup: `defer`, `Cleanup`, `MustConsume`
 
 - `defer call(...)` runs at block exit, error exits included. `defer end(move x)`

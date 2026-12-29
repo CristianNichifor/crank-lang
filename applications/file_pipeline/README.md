@@ -109,10 +109,12 @@ read. The command exits with status 2, leaves stdout empty and writes
 `deadline exceeded, verified bytes 0` to stderr.
 
 One sequential task uses a single deadline from after both opens through
-the last block. It fills the left block first, then compares each right
-fragment as it arrives. A different byte decides the result even if the
-right writer stays open. After left EOF, the task reads at most one byte
-beyond the matching prefix. It still needs right EOF to confirm equality.
+the last block. Each left read requests at most the remaining space in
+an 8 KiB block. The task compares that fragment against one or more
+right reads before requesting more left data. A different byte decides
+the result even if either writer stays open. After left EOF, the task
+reads at most one byte beyond the matching prefix. It still needs right
+EOF to confirm equality.
 It checks the token before each read and before comparing each fragment. On native Linux, `fs.read_cancellable` also limits the
 wait for input on an open FIFO with an exclusive reader. An idle writer
 can stay connected while the comparison times out. This wait leaves the

@@ -192,6 +192,35 @@ class DocSiteIndexTests(unittest.TestCase):
         self.refresh()
         self.assertEqual(self.run_index("check", self.source, self.db).stdout, "")
 
+    def test_refresh_repairs_unreadable_metadata_without_rewriting_healthy_pages(self):
+        pages = {"a.md": b"", "b.md": b"# B", "c.md": b"# C"}
+        for path, source in pages.items():
+            self.write(path, source)
+        self.refresh()
+        healthy = self.contents()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE pages SET metadata = ? WHERE path = ?", (b"", b"a.md"))
+            db.execute("UPDATE pages SET metadata = CAST(metadata AS TEXT) WHERE path = ?", (b"b.md",))
+            db.execute("""
+                CREATE TRIGGER preserve_healthy BEFORE UPDATE ON pages WHEN OLD.path = CAST('c.md' AS BLOB)
+                BEGIN SELECT RAISE(ABORT, 'rewrote a healthy page'); END
+            """)
+            db.commit()
+        damaged = self.contents()
+        listed = self.run_index("list", self.db, code=2)
+        self.assertEqual(listed.stdout, "")
+        self.assertIn("run refresh", listed.stderr)
+        result = self.run_index("check", self.source, self.db, code=1)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+            {"path": "a.md", "status": "changed"},
+            {"path": "b.md", "status": "changed"},
+        ])
+        self.assertEqual(self.contents(), damaged)
+        self.refresh()
+        self.assertEqual(self.contents(), healthy)
+        self.assert_matches(pages)
+        self.assertEqual(self.run_index("check", self.source, self.db).stdout, "")
+
     def test_check_does_not_create_a_missing_index(self):
         result = self.run_index("check", self.source, self.db, code=2)
         self.assertEqual(result.stdout, "")

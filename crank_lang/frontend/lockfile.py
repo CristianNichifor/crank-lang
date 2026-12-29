@@ -370,15 +370,20 @@ def _restore_hint(lock, error):
 
 def snapshot_revision(name, pin):
     """Recognize the two origin and cache path pairs written by crank add."""
+    from crank_lang.frontend.package_origins import HTTPS_REPOSITORY, registry_revision
+
+    if not pin["tree"] or not pin["files"] or pin["inputs"]: return None
     origin = pin["origin"] or ""
-    if pin["path"] == f".crank-git/{name}":
-        commit = re.fullmatch(r"git\+(?:local|https://[^#]+)#([0-9a-f]{40})", origin)
-        if commit:
-            return "git", commit[1]
+    if pin["path"] == f".crank-git/{name}" and origin.startswith("git+"):
+        repository, _, commit = origin.removeprefix("git+").partition("#")
+        if (repository == "local" or HTTPS_REPOSITORY.fullmatch(repository)) and re.fullmatch("[0-9a-f]{40}", commit):
+            return "git", commit
     elif pin["path"] == f".crank-registry/{name}":
-        release = re.fullmatch(r"registry\+([0-9]+\.[0-9]+\.[0-9]+)#[a-zA-Z0-9.+-]+", origin)
-        if release:
-            return "registry", release[1]
+        try:
+            version, _ = registry_revision(origin)
+        except ValueError:
+            return None
+        return "registry", version
     return None
 
 

@@ -4,7 +4,7 @@ import "core:format_digits"
 import "core:fs"
 import "core:host"
 import "core:io"
-import blocks.{BLOCK, close_pair, common_prefix, fill_cancellable}
+import blocks.{BLOCK, close_pair, common_prefix}
 import timed_paths.{options}
 
 error Failure {
@@ -20,24 +20,34 @@ error Output { include io.Error, include format_digits.Error }
 fn compare(left: mut host.FileAccess, right: mut host.FileAccess, confirmed: mut u64, cancel: task.Cancel) -> fs.TransferError!bool {
     mut first = [BLOCK]u8 { repeat 0 }
     mut second = [BLOCK]u8 { repeat 0 }
+    mut matched: usize = 0
     while true {
-        let n = try fill_cancellable(mut left, mut first, cancel)
-        // Stop at a mismatch even if the right writer stays open. After
-        // left EOF just one extra byte is enough to prove a longer file.
+        // Compare each fragment before asking its writer for more. A
+        // short left read can already prove a mismatch or a shorter right.
+        let n = try fs.read_cancellable(mut left, mut first[0..BLOCK - matched], cancel)
+        if n == 0 {
+            // One extra byte proves the right side is longer.
+            let extra = try fs.read_cancellable(mut right, mut second[0..1], cancel)
+            try task.check(cancel)
+            confirmed += matched as u64
+            return extra == 0
+        }
         mut held: usize = 0
-        while held < BLOCK {
-            mut limit = BLOCK - held
-            if n < BLOCK { limit = n - held + 1 }
-            let m = try fs.read_cancellable(mut right, mut second[0..limit], cancel)
+        while held < n {
+            let m = try fs.read_cancellable(mut right, mut second[0..n - held], cancel)
             try task.check(cancel)
             let same = common_prefix(first[held..n], second[0..m])
             held += same
             if same != m or m == 0 {
-                confirmed += held as u64
-                return m == 0 and held == n
+                confirmed += (matched + held) as u64
+                return false
             }
         }
-        confirmed += held as u64
+        matched += n
+        if matched == BLOCK {
+            confirmed += matched as u64
+            matched = 0
+        }
     }
 }
 

@@ -2,11 +2,11 @@
 import json
 import os
 from pathlib import Path
-import re
 import stat
 from tempfile import TemporaryDirectory
 
 from crank_lang.frontend import lockfile, modules, permissions
+from crank_lang.frontend.package_origins import license_id as _license, registry_revision
 from crank_lang.tooling.add_collection import install_snapshot, preview_snapshot
 from crank_lang.tooling.versions import parse_version, satisfies, select_version
 
@@ -16,12 +16,6 @@ def _plain(path, directory):
     correct = stat.S_ISDIR if directory else stat.S_ISREG
     if not correct(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise ValueError(f"expected a plain {'directory' if directory else 'file'} at {path}")
-
-
-def _license(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+-]{0,99}", value):
-        raise ValueError("supply a single license identifier")
-    return value
 
 
 def _copy_sources(root, stage, *, publishing):
@@ -115,12 +109,8 @@ def add_registry(name, registry, constraint, *, update=False, preview=False, dif
     origin = (pin or {}).get("origin") or ""
     locked = None
     if pin:
-        if not origin.startswith("registry+"):
-            raise ValueError("existing pin is not from a registry")
         # Validate before cache reuse, even if --update could select a new version.
-        locked, _, license_id = origin.removeprefix("registry+").partition("#")
-        parse_version(locked)
-        _license(license_id)
+        locked, license_id = registry_revision(origin)
     folder = Path(registry).resolve() / name
     if pin and not update:
         if not satisfies(locked, constraint):

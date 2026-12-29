@@ -11,11 +11,12 @@ standing rules. What was done and decided before is in the
   [general-purpose plan](docs/design/general-purpose.md) for Linux, macOS and Windows
   across four backends, with recorded exclusions for that tree.
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
-  [readiness checks](docs/status/production-readiness.md) link the qualification matrix
-  and the [#388 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-388).
+  [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
+  [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
+  and the [#450 and #451 results and limits](docs/status/production-readiness.md#ci-coverage-for-450-and-451).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through [#448](https://github.com/CristianNichifor/crank-lang/pull/448) (`e836c3570`).
+Selected changes since #290, through [#451](https://github.com/CristianNichifor/crank-lang/pull/451) (`d4b243e68`).
 
 | Area | Change |
 | --- | --- |
@@ -31,7 +32,11 @@ Selected changes since #290, through [#448](https://github.com/CristianNichifor/
 now support custom CSV delimiters, JSON Lines pagination and quiet search.
 The SQLite documentation index can check its snapshot and list a subtree.
 On Linux, reads from an exclusively read stdin pipe honor live token deadlines.
-Regular files still have no guarantee of interruption during a blocking read.
+[#449](https://github.com/CristianNichifor/crank-lang/pull/449) added bounded
+[search counts](applications/search/README.md) and Linux write deadline checks
+between attempts. A blocked regular file operation can still outlast its deadline.
+[Restoring missing Git and registry caches](docs/guides/local-dependencies.md#restore-a-checkout-with-several-missing-caches)
+now works one cache at a time without rewriting the lock (#451).
 
 ## Next work
 
@@ -83,7 +88,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
    (134–156 ms), within the 200 ms target. Peak retained Python allocations
    were 17.20 MB. The paired cold overhead of 1.38% exceeded the 1% review
    target. Unchanged build tool inputs also took 11% longer across two rounds.
-   Repeat those comparisons and profile C generation and checking separately.
+   In the [#451 follow-up](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727289),
+   KV edits took 164.9 ms at the median and paired cold time fell 0.76%.
+   Repeat the unchanged build tool comparison and profile C generation and
+   checking separately.
    Preserve the [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
    for imported facts and local captures when extending reuse.
 3. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
@@ -91,7 +99,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
    matched fresh diagnostics and navigation in all three projects. Prepending
    comments before navigation took 376 ms for the formatter, 493 ms for the
    build tool and 241 ms for KV. The next formatter navigation took another
-   3,017 ms. Track edits that change an expression separately.
+   3,017 ms. The [#451 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727316)
+   measured 174 ms for the formatter comment edit and 1,806 ms for the first
+   semantic edit. Prioritize reuse across the 43 modules rechecked for the
+   main entry, with fresh diagnostics and navigation as the reference.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
@@ -158,6 +169,10 @@ to guide the next checks.
   Neoverse-V3. The [second comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346003)
   measured 1.221 on EPYC 9V45 and 1.373 on Neoverse-N2. Each used ten pairs
   on the large input. The x64 result changed direction between hosts.
+- In the [#450 paired trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52440520321),
+  large Direct Wasm binary-trees took 10.4% less guest time on Xeon 6975P-C
+  and 8.4% less on Neoverse-N2 than the previous revision. On N2 its median
+  was still 1.266× Clang Wasm. Repeat on other hosts before generalizing.
 - The [isolated word-count comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52421337806)
   saved 16 bytes with the unsigned comparison rewrite. All five timing intervals
   included parity. The two slower large-input medians in #444 did not recur.

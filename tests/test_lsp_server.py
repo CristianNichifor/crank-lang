@@ -1076,6 +1076,96 @@ class InProcessTests(unittest.TestCase):
             reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 14}})
             self.assertIn("inner", {item["label"] for item in reply["items"]})
 
+    def test_completion_reuses_checked_field_sites(self):
+        cases = [
+            ('type Pick { value: i32, other: i32 }\n'
+             'fn main() { let row = Pick { value: 4, other: 2 } print(row.value) }',
+             ["other: i32", "value: i32"]),
+            ('type Pick(comptime T: Type) { value: ref T, other: i32 }\n'
+             'fn main() { let n = 4 let row = Pick(i32) { value: ref n, other: 2 } print(row.value) }',
+             ["other: i32", "value: ref i32"]),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                server, uri, _ = self.serve_text(directory, text)
+                start = text.splitlines()[1].index(".value") + 1
+                with patch("crank_lang.tooling.lsp_server.OverlayLoader.check") as check:
+                    for offset, wanted in [(0, expected), (1, expected[1:]), (5, expected[1:])]:
+                        position = {"line": 1, "character": start + offset}
+                        reply = server.completion({"textDocument": {"uri": uri}, "position": position})
+                        self.assertEqual([item["detail"] for item in reply["items"]], wanted)
+                    check.assert_not_called()
+
+    def test_completion_uses_imported_field_site_and_hides_private_fields(self):
+        text = ('import "project:worker"\ntype Row { value: i32, local: bool }\n'
+                'fn main() { let row = worker.make() print(row.value) }')
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "worker.crk").write_text(
+                "module worker\npub type Row { value: i32, private hidden: bool }\n"
+                "pub fn make() -> Row { return Row { value: 1, hidden: true } }\n")
+            server, uri, _ = self.serve_text(directory, text)
+            position = {"line": 2, "character": text.splitlines()[2].index(".value") + 1}
+            with patch("crank_lang.tooling.lsp_server.OverlayLoader.check") as check:
+                reply = server.completion({"textDocument": {"uri": uri}, "position": position})
+                check.assert_not_called()
+            self.assertEqual([item["detail"] for item in reply["items"]], ["value: i32"])
+
+    def test_completion_disambiguates_shared_generic_field_site(self):
+        text = ('type Box(comptime T: Type) { value: T }\n'
+                'fn main() { let a = Box(i32) { value: 1 } let b = Box(bool) { value: true } '
+                'print(a.value, b.value) }')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+            for name, ty in [("a", "i32"), ("b", "bool")]:
+                position = {"line": 1, "character": text.splitlines()[1].index(name + ".value") + 2}
+                reply = server.completion({"textDocument": {"uri": uri}, "position": position})
+                self.assertEqual([item["detail"] for item in reply["items"]], ["value: " + ty])
+
+    def test_completion_resolves_incomplete_record_fields(self):
+        cases = [
+            ('import "core:bytes"\nimport "core:option"\n'
+             "fn main() { match bytes.split_once(\"a=b\", '=') { "
+             "option.Option.Some(parts) { print(parts.|) } option.Option.None {} } }",
+             ["left: []u8", "right: []u8"]),
+            ("type Pick(comptime T: Type) { value: ref T, other: i32 }\n"
+             "fn main() { let n = 4 let row = Pick(i32) { value: ref n, other: 2 } print(row.v|) }",
+             ["value: ref i32"]),
+            ('import "core:map"\nfn main() -> map.Error!void { mut heap = system_allocator() '
+             'mut totals = try map.new(u32, mut heap, 1) print(totals.|) }', []),
+            ('import "core:map"\ntype Count { number: u32 }\n'
+             'fn main() -> map.Error!void { mut heap = system_allocator() '
+             'mut totals = try map.new(Count, mut heap, 1) '
+             'let entry = mut try map.get_or_add(mut totals, "blue", Count { number: 0 }) '
+             'entry.n| += 4 }', ["number: u32"]),
+        ]
+        for marked, expected in cases:
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as directory:
+                prefix, suffix = marked.split("|")
+                server, uri, out = self.serve_text(directory, prefix + suffix)
+                before = out.getvalue()
+                position = {"line": prefix.count("\n"), "character": len(prefix.split("\n")[-1])}
+                reply = server.completion({"textDocument": {"uri": uri}, "position": position})
+                self.assertEqual([item["detail"] for item in reply["items"]], expected)
+                self.assertEqual(out.getvalue(), before)
+                self.assertEqual(list(server.documents.values()), [prefix + suffix])
+
+    def test_hover_mutable_map_entry(self):
+        text = ('import "core:map"\nfn main() -> map.Error!void { mut heap = system_allocator() '
+                'mut totals = try map.new(u32, mut heap, 1)\n'
+                'let total = mut try map.get_or_add(mut totals, "blue", 0)\ntotal += 4\n}')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+
+            def hover(line, name):
+                position = {"line": line, "character": text.splitlines()[line].index(name)}
+                return server.hover({"textDocument": {"uri": uri}, "position": position})["contents"]["value"]
+
+            signature = hover(2, "get_or_add")
+            self.assertIn("map: mut Map(V)", signature)
+            self.assertIn("-> Error!mut V", signature)
+            self.assertIn("total: mut u32", hover(2, "total"))
+            self.assertIn("total: mut u32", hover(3, "total"))
+
     def test_completion_offers_members_of_a_qualified_import(self):
         text = 'import "core:views" as v\nfn main() -> void {\n    v.\n}\n'
         with tempfile.TemporaryDirectory() as directory:

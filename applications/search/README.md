@@ -40,7 +40,15 @@ search [--count | --files-with-matches | --quiet] [--max-count N] [--name PATTER
 Each line with the text is printed once, as `file:line:column: line`, where the column
 is the character at which the first place starts. The order is fixed: names by their
 bytes, the files of a folder before the folders in it. Hidden names, symbolic links
-and files with a NUL byte are passed over.
+and files with a NUL byte are passed over. With a file argument,
+`--name` matches its last path component just as it does during a
+folder walk. A different name gives status 1. An error opening the
+explicit path still gives status 2.
+
+Line display reads one file at a time into memory to check it for
+NUL bytes before printing anything from it. Lines of at least 64 KiB
+are written directly from that file buffer after flushing earlier
+output. If the destination blocks, the search waits before continuing.
 
 From the sample folder, `search -l -n "*.txt" pump` prints
 `log/monday.txt` once even though two lines match. This mode reuses
@@ -65,7 +73,8 @@ if any byte is NUL, even after the last requested match.
 
 Use decimal digits from 0 through 18446744073709551615. The last limit
 wins. With `-m 0` the search reports no matches and returns 1 unless
-there is an error.
+there is an error. It checks files for read errors with a reusable
+64 KiB buffer even in line display mode.
 
 The status is 0 when the text was found, 1 when it was not, and 2 when the program
 stopped or a file or folder could not be read. That is named on standard error, as

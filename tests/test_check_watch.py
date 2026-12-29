@@ -186,10 +186,10 @@ class WatchTests(unittest.TestCase):
                             new = str(asked) not in files.held
                             note(files, asked)
                             if new and ready[0] and Path(asked) == path: next(turns, lambda: None)()
-                        def back(files, read=False):
+                        def back(files, read=False, **options):
                             # The second turn follows the check that saw the first one.
                             if ready[0] and path.read_text() != held: next(turns, lambda: None)()
-                            return changed(files, read)
+                            return changed(files, read, **options)
                         def edit():
                             path.write_text(held)
                             ready[0] = True

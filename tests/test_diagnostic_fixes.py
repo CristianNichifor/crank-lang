@@ -23,6 +23,62 @@ class DiagnosticFixes(unittest.TestCase):
         self.assertIn(words, found[0].message + ' ' + found[0].hint)
         self.assertEqual(self.check(accepted), [])
 
+    def test_mutable_result_binding_names_the_lent_type_and_keeps_try(self):
+        source = """import "core:map"
+fn add(counts: mut map.Map(u32), name: []u8, amount: u32) -> map.Error!void {
+    mut entry = try map.get_or_add(mut counts, name, 0)
+    entry[0] += amount
+}
+fn main() {}
+"""
+        issue = self.check(source)[0]
+        self.assertEqual((issue.code, issue.token.line, issue.token.col), ("E170", 3, 9))
+        self.assertIn("mut u32", issue.message)
+        self.assertIn("let entry = mut try", issue.hint)
+        self.assertIn("entry directly", issue.hint)
+        fixed = source.replace("mut entry = try", "let entry = mut try").replace("entry[0]", "entry")
+        self.assertEqual(self.check(fixed), [])
+
+    def test_unhandled_mutable_result_can_use_a_leaving_catch(self):
+        source = """error Error { Missing }
+fn first(items: mut Buffer(u8)) -> Error!mut u8 {
+    if items.len == 0 { fail Error.Missing }
+    return mut items[0]
+}
+fn bump(items: mut Buffer(u8)) {
+    mut byte = first(mut items)
+    byte += 1
+}
+fn main() {}
+"""
+        issue = self.check(source)[0]
+        self.assertEqual(issue.code, "E170")
+        self.assertIn("mut u8", issue.message)
+        self.assertIn("catch", issue.hint)
+        fixed = source.replace("mut byte = first(mut items)", "let byte = mut first(mut items) catch { return }")
+        self.assertEqual(self.check(fixed), [])
+
+    def test_only_mutable_results_suggest_a_writable_binding(self):
+        direct = """type Store { count: i64 }
+fn tally(store: mut Store) -> mut i64 { return mut store.count }
+fn bump(store: mut Store) {
+    mut count = tally(mut store)
+    count += 1
+}
+fn main() {}
+"""
+        issue = self.check(direct)[0]
+        self.assertEqual(issue.code, "E170")
+        self.assertIn("mut i64", issue.message)
+        self.assertIn("let count = mut", issue.hint)
+        self.assertNotIn("try", issue.hint)
+        self.assertEqual(self.check(direct.replace("mut count =", "let count = mut")), [])
+        shared = direct.replace("mut Store", "ref Store").replace("mut i64", "ref i64").replace(
+            "return mut store.count", "return ref store.count").replace("tally(mut store)", "tally(store)")
+        issue = self.check(shared)[0]
+        self.assertEqual(issue.code, "E170")
+        self.assertNotIn("= mut", issue.hint)
+
     def test_a_bare_variant_with_a_payload_names_its_constructor(self):
         for bare, told, right in (
                 ('Next.Word', 'Write Next.Word(value).', 'Next.Word(1)'),

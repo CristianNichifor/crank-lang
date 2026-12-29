@@ -52,13 +52,20 @@ fn add(output: mut Output, text: []u8) -> mem.Error!void {
 }
 
 // "file:line:column: " and the line.
-fn say_line(output: mut Output, folder: []u8, file: []u8, number: u64, column: u64, line: []u8) -> Failure!void {
+fn say_line(host: ref core_host.Host, output: mut Output, folder: []u8, file: []u8, number: u64, column: u64, line: []u8) -> Failure!void {
     try say_file(mut output, folder, file)
     try add(mut output, ":")
     try format.append_u64(mut output.held, number)
     try add(mut output, ":")
     try format.append_u64(mut output.held, column)
     try add(mut output, ": ")
+    if line.len >= HELD_BYTES {
+        // Keep earlier rows and this prefix in order. A long line already
+        // lives in the input buffer, so write it without a second copy.
+        try flush(host, mut output)
+        try io.write_stream(host.stdout, line)
+        return try io.write_stream(host.stdout, "\n")
+    }
     try add(mut output, line)
     return try add(mut output, "\n")
 }
@@ -95,7 +102,7 @@ fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Opt
                 let end = option.unwrap_or(bytes.index_of_from(text, '\n', at), text.len)
                 let start = line_start(text, from, at)
                 number += find.count_newlines(text[from..start])
-                try say_line(mut output, folder, file, number, find.count_characters(text[start..at]) + 1, text[start..end])
+                try say_line(host, mut output, folder, file, number, find.count_characters(text[start..at]) + 1, text[start..end])
                 if output.held.len >= HELD_BYTES { try flush(host, mut output) }
                 number += 1
                 if end == text.len { break }
@@ -114,14 +121,19 @@ fn open_file(root: ref core_host.DirectoryAccess, file: []u8) -> fs.Error!core_h
 
 type Totals { lines: u64, unread: u64 }
 
+// A zero limit still checks readability, but never needs text for display.
+fn stream_only(wanted: options.Options) -> bool {
+    return wanted.count or wanted.files_only or wanted.quiet or wanted.max_count == 0
+}
+
 // Reuse the same storage for every file. For a long query, keep at least
 // half the window available for new bytes after saving the overlap.
 fn window(wanted: options.Options) -> mem.Error!Buffer(u8) {
     mut space = system_allocator()
     mut size: usize = 0
-    if wanted.count or wanted.files_only or wanted.quiet {
+    if stream_only(wanted) {
         size = HELD_BYTES
-        if wanted.text.len > size / 2 { size = 2 * wanted.text.len }
+        if wanted.max_count > 0 and wanted.text.len > size / 2 { size = 2 * wanted.text.len }
     }
     return buffer.fill(mut space, size, 0 as u8)
 }
@@ -177,7 +189,7 @@ fn unread(host: ref core_host.Host, output: mut Output, folder: []u8, file: []u8
 
 fn search_open(host: ref core_host.Host, output: mut Output, wanted: options.Options, folder: []u8, file: []u8,
     input: mut core_host.FileAccess, block: mut []u8) -> Failure!Totals {
-    if wanted.count or wanted.files_only or wanted.quiet {
+    if stream_only(wanted) {
         let lines = count_matches(mut input, wanted, mut block) catch |why| {
             return unread(host, mut output, folder, file, error_message(why))
         }
@@ -200,6 +212,10 @@ fn search_open(host: ref core_host.Host, output: mut Output, wanted: options.Opt
     return Totals { lines, unread: 0 }
 }
 
+fn selected(wanted: options.Options, file: []u8) -> bool {
+    return wanted.name.len == 0 or wildcard.matches(path.last(file), wanted.name)
+}
+
 fn search_folder(host: ref core_host.Host, root: ref core_host.DirectoryAccess, place: []u8, wanted: options.Options) -> Failure!Totals {
     mut space = system_allocator()
     mut output = Output { held: try buffer.reserve(u8, mut space, HELD_BYTES) }
@@ -209,7 +225,7 @@ fn search_folder(host: ref core_host.Host, root: ref core_host.DirectoryAccess, 
     while true {
         match try dir.next_file(root, mut space, mut walk) {
             dir.Found.File { file } {
-                if wanted.name.len > 0 and !wildcard.matches(path.last(file), wanted.name) { continue }
+                if !selected(wanted, file) { continue }
                 mut input = open_file(root, file) catch |why| {
                     totals.unread += 1
                     try say_unread(host, mut output, place, file, error_message(why))
@@ -244,6 +260,7 @@ fn search_file(host: ref core_host.Host, wanted: options.Options) -> Failure!Tot
     mut space = system_allocator()
     mut input = fs.open_path(host.anywhere, wanted.place) catch |why| { return unopened(host, wanted, error_message(why)) }
     defer fs.discard(move input)
+    if !selected(wanted, wanted.place) { return Totals { lines: 0, unread: 0 } }
     mut output = Output { held: try buffer.reserve(u8, mut space, HELD_BYTES) }
     mut block = try window(wanted)
     let result = try search_open(host, mut output, wanted, "", wanted.place, mut input, mut block)

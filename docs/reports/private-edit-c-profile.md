@@ -194,13 +194,17 @@ A mismatch or missing required coverage fails the job. Inspect
 or `results/kv.json` for its underlying measurements. A run interrupted
 before the report is written can still have partial artifacts.
 
-For pull requests that trigger the workflow, a second measurement checks
-the base and candidate on the same host. It alternates their order across
-two rounds for KV, the edit-reuse workload and the generated project.
+On pull requests, a second job runs in parallel. Each job records its own
+revision and host in `host.txt`. The sustained job saves the replay and
+single-revision emission profiles in the `private-edits-sustained-` artifact.
+The `private-edits-paired-` artifact contains the comparison. Compare timings
+only within that job. It runs both revisions on the same host and alternates
+their order across two rounds for KV, the edit-reuse workload, the generated
+project, the formatter and the build tool.
 `paired.json` contains both sets of samples and the comparison appears in
 `paired.md`. The timing ratios pair medians within each round. The report
 shows unavailable instruction counts as `n/a`. A separate KV replay with
-pass timings and body counts writes `profiles.json`. Exclude its instrumented
+pass timings and body counts writes `paired-profiles.json`. Exclude its instrumented
 measurements from the timing comparison.
 
 ## Paired check in #389

@@ -43,6 +43,16 @@ class ByteSearchTests(unittest.TestCase):
             self.assertEqual(ops(zero).count(OP["i64.le_u"]), 1)  # word-loop back edge
             self.assertEqual(ops(dynamic).count(OP["i64.le_u"]), 2)
 
+    def test_short_search_guards_entry_and_branches_on_the_incremented_cursor(self):
+        for zero in (False, True):
+            for code, _ in bodies(zero_start=zero):
+                ops = bytes(op for op, _, _ in decode(code)).split(OP["else"], 1)[1]
+                guard, loop = ops.split(OP["loop"])
+                self.assertIn(OP["i64.eqz"] if zero else OP["i64.ge_u"], guard)
+                self.assertIn(OP["i32.load8_u"] + OP["local.get"] + OP["i32.eq"] + OP["br_if"], loop)
+                self.assertIn(OP["i64.add"] + OP["local.tee"] + OP["local.get"] + OP["i64.ne"] + OP["br_if"], loop)
+                self.assertNotIn(OP["br"], loop)
+
     @unittest.skipUnless(NODE, "Node.js is required")
     def test_first_hit_or_end_across_word_and_scalar_paths(self):
         module = Module()
@@ -63,6 +73,9 @@ for (let n = 0; n <= 33; ++n) {
         if (hit < n) data[hit] = 255;
         for (const find of [e.zero, e.zeroTidied]) {
             assert.equal(find(0, 255, 0xffffffffffffffffn), BigInt(hit));
+        }
+        for (const find of [e.original, e.tidied]) {
+            assert.equal(find(0, 255, 0xffffffffffffffffn), BigInt(n));
         }
         for (let start = 0; start <= n + 1; ++start) {
             const expected = BigInt(start <= hit ? hit : n);

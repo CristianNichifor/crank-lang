@@ -575,7 +575,8 @@ fn main() {}
 
     def test_graph_model_refused_push_keeps_index_and_arrays_equal(self):
         # The probe sits beside a link to applications/, which its import is relative to.
-        self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer.push'}, 18)
+        # Two edge buckets, three pushes per node and three per directed edge.
+        self.refusing(ROOT / 'tests/fixtures/graph-model-refused/probe.crk', 43, {'buffer.push'}, 2 + 4 * 3 + 3 * 3)
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
     def test_native_refused_inserts_leave_every_table_unchanged(self):

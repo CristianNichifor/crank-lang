@@ -906,8 +906,14 @@ token is cancelled or its deadline passes, and fail at their own `try` with
   in the error payload (question 5), so no caller loses data silently.
 
 The private [read probe](../../runtime/c/c_cancel_file_read.h) uses Linux
-`eventfd` and experiments with a nonblocking pipe on macOS. Linux tests
-exercise both paths. Actual macOS behavior remains unverified. During pipe
+`eventfd` and experiments with a nonblocking pipe on macOS. The wake lifetime
+and guarded read pair tests passed on
+[Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727342/job/162232834737)
+and [macOS 26.7.3 on ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727342/job/162232841175).
+The [Windows check](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727363/job/162232834785)
+verified borrowed and overlapped pipe cancellation, interruption of a generated
+read and the deadline-only path. These tests cover the named operations only.
+During pipe
 setup the host must exclude concurrent fork/exec until both descriptors are
 close-on-exec. Keep both ends open until every reader and signaller has
 joined. A regular-file syscall already in flight can still block.

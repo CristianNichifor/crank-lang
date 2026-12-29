@@ -72,6 +72,8 @@ ssize_t read(int fd, void *data, size_t size) {
     }
     if (matches(fd, "left") && size > 257) size = 257;
     if (matches(fd, "right") && size > 509) size = 509;
+    // In the timed comparison, split each 257-byte left fragment again.
+    if (getenv("PIPELINE_BYTE_CLOCK") && matches(fd, "right") && size > 127) size = 127;
     ssize_t n = real_read(fd, data, size);
     if (n > 0 && getenv("PIPELINE_BYTE_CLOCK") && (matches(fd, "left") || matches(fd, "right"))) {
         delivered += n;
@@ -84,7 +86,7 @@ int close(int fd) {
     int left = matches(fd, "left"), right = matches(fd, "right");
     int fail = matches(fd, getenv("FAIL_CLOSE"));
     const char *fault = getenv("FAIL_READ");
-    if ((left || right) && fault && *fault) {
+    if ((left || right) && fault && *fault && !getenv("PIPELINE_BYTE_CLOCK")) {
         // A failed fill keeps its partial cursor. Its join_all sibling
         // finishes the whole second block even when the left join fails.
         off_t expected = matches(fd, fault) ? 8192 + (left ? 257 : 509) : 16384;
@@ -155,6 +157,18 @@ class FilePipelineTests(unittest.TestCase):
                                          (2, b'', b'deadline exceeded, verified bytes 0\n'))
                         with self.assertRaises(BlockingIOError):
                             os.read(peer, 1)
+                # A short left fragment can also be decisive. Keep its
+                # writer open after a mismatch or a longer left prefix.
+                for right_data, sent, offset in ((b'xyz', b'x!', 1), (b'x', b'xy', 1), (b'', b'x', 0)):
+                    with self.subTest(right=right_data, sent=sent):
+                        (folder / 'plain').write_bytes(right_data)
+                        self.assertEqual(os.write(peer, sent), len(sent))
+                        run = subprocess.run([program, '2000', 'pipe', 'plain'], cwd=folder,
+                                             capture_output=True, timeout=10)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (1, f'different {offset}\n'.encode(), b''))
+                        with self.assertRaises(BlockingIOError):
+                            os.read(peer, 1)
                 # A decisive fragment must not wait for EOF. The next
                 # byte after a longer right prefix stays in the pipe.
                 for left_data, sent, offset, unread in (
@@ -186,9 +200,10 @@ class FilePipelineTests(unittest.TestCase):
             for millis, left, right, fault, close, diagnostic in (
                     (0, 0, 0, '', '', b'deadline exceeded, verified bytes 0'),
                     (16385, 8192 + 257, 8192, '', '', expired),
-                    (24577, 16384, 8192 + 509, '', 'left', expired),
+                    (16384 + 258, 8192 + 257, 8192 + 127, '', 'left', expired),
                     (32768, 16384, 16384, '', '', expired),
-                    (60000, 16384, 8192 + 509, 'right', 'right', b'input read failed'),
+                    (60000, 8192 + 257, 8192 + 127, 'right', 'right', b'input read failed'),
+                    (60000, 8192 + 257, 8192 + 257, 'left', 'right', b'input read failed'),
                     (60000, len(data), len(data), '', 'right', b'file close failed'),
                     (60000, len(data), len(data), '', '', None)):
                 with self.subTest(millis=millis, fault=fault, close=close):
@@ -201,6 +216,16 @@ class FilePipelineTests(unittest.TestCase):
                     self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
                     self.assertEqual(run.stderr.splitlines(), [b'closed left', b'closed right'] +
                                      ([diagnostic] if diagnostic else []))
+            # Match one block, one left fragment and one right fragment,
+            # then differ within the next right read.
+            offset = BLOCK + 257 + 127 + 5
+            (folder / 'right').write_bytes(data[:offset] + b'!' + data[offset + 1:])
+            env = {**os.environ, 'LD_PRELOAD': str(probe), 'PIPELINE_BYTE_CLOCK': '1',
+                   'LEFT_CURSOR': str(BLOCK + 2 * 257), 'RIGHT_CURSOR': str(BLOCK + 257 + 2 * 127)}
+            run = subprocess.run([program, '60000', 'left', 'right'], cwd=folder, env=env,
+                                 capture_output=True, timeout=30)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (1, f'different {offset}\n'.encode(), b'closed left\nclosed right\n'))
             for args in ([], ['1'], ['1', 'left'], ['0', 'left', 'right', 'extra'], ['1', '', 'right'],
                          ['-1', 'left', 'right'], ['4294967296', 'left', 'right'], ['bad', 'left', 'right']):
                 run = subprocess.run([program, *args], cwd=folder, capture_output=True, timeout=30)

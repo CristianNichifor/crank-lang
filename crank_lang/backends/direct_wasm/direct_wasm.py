@@ -1737,7 +1737,7 @@ class FunctionEmitter:
         length, last, pattern, word = (self.local(Ty("u64")) for _ in range(4))
         data = self.local(Ty("u32"))
         address = local_get(data) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
-        def step(count): return local_get(at) + const(count, "i64") + OP["i64.add"] + local_set(at)
+        def step(count): return local_get(at) + const(count, "i64") + OP["i64.add"] + local_tee(at)
         code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
         code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
         code += OP["block"] + BLOCK_VOID
@@ -1745,7 +1745,8 @@ class FunctionEmitter:
         # Other starts still need the unsigned bound, even past the slice end.
         last_word = local_get(length) + const(8, "i64") + OP["i64.sub"]
         code += local_get(length) + const(8, "i64") + OP["i64.ge_u"]
-        if args[2].kind == "literal" and args[2].value == 0:
+        zero_start = args[2].kind == "literal" and args[2].value == 0
+        if zero_start:
             code += OP["if"] + BLOCK_VOID + last_word + local_set(last)
         else:
             code += local_get(at) + last_word + local_tee(last)
@@ -1760,7 +1761,7 @@ class FunctionEmitter:
         # Only a miss can advance the cursor. A hit falls out of the
         # loop with its mask intact, so the back edge needs no negation.
         code += OP["i64.eqz"] + OP["if"] + BLOCK_VOID
-        code += step(8) + local_get(at) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(1)
+        code += step(8) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(1)
         code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(3)
         # One to seven bytes remain. The final word overlaps only bytes we
         # already searched without a hit. It ends exactly at the slice end,
@@ -1768,11 +1769,17 @@ class FunctionEmitter:
         code += local_get(last) + local_set(at) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
         code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
         code += OP["else"]
+        # Guard the first scalar load once. Thereafter at < length, so a
+        # miss increments at without wrapping and stops exactly at length.
+        if zero_start:
+            code += local_get(length) + OP["i64.eqz"] + OP["br_if"] + uleb(1)
+        else:
+            code += local_get(at) + local_get(length) + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+            code += local_get(length) + local_set(at) + OP["br"] + uleb(2) + OP["end"]
         code += OP["loop"] + BLOCK_VOID
-        code += local_get(at) + local_get(length) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
-        code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(3)
-        code += step(1) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
-        code += local_get(length) + local_set(at) + OP["end"] + OP["end"]
+        code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(2)
+        code += step(1) + local_get(length) + OP["i64.ne"] + OP["br_if"] + uleb(0)
+        code += OP["end"] + OP["end"] + OP["end"]
         return code + local_get(at)
 
     def loop_condition(self, node):

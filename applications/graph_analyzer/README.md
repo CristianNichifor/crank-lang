@@ -8,7 +8,20 @@ nodes 3 edges 2 cycle false
 
 Each nonblank line has the form `[horizontal space]identifier[horizontal space]->[horizontal space]identifier[horizontal space]`. Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*`. Blank lines and LF or CRLF endings are accepted. Duplicate nodes and edges are collapsed. Malformed input reports the first offending byte offset; a missing token at end of input reports the input length.
 
-The program reads the complete stdin buffer before checking its accepted-input limit of 1 MiB; the limit does not bound transient memory while reading. Oversized input has its own diagnostic. Graph storage grows geometrically and has no fixed node or edge count; allocation failures use the operation-failed diagnostic and are not reported as syntax errors. The model owns node names in a string-keyed map and stores outgoing adjacency in forward-star arrays. Cycle detection uses an explicit DFS frame stack, does not recurse, and runs in O(V+E). Construction deduplicates edges by scanning the source node's outgoing list, so constructing many distinct edges from one source can take O(E²). Map lookup performance depends on its hash distribution; no adversarial constant-time guarantee is made. As with other collections, allocation may fail before exhausting the 1 MiB input budget.
+The input buffer starts at 4 KiB and doubles as it fills up to 1 MiB. At that limit the program reads
+one extra byte separately. EOF accepts an exact fit. An extra byte reports `error: input exceeds 1048576 bytes`
+before syntax checking and leaves the rest of the stream unread. A short read can be followed by more data.
+Read and allocation failures report `error: operation failed`. The input limit excludes graph storage and
+the temporary overlap of old and new buffers during growth.
+
+The model interns names in a string-keyed map. A `core:key_set` of ordered node ID pairs detects duplicates
+without scanning the source node's outgoing list. For example, `a->b` and `b->a` form two distinct edges
+and a cycle. The adjacency arrays only store the first occurrence of each edge. If an array cannot grow,
+the insertion rolls back so that a retry can still add the edge.
+
+With well-distributed hashes, construction takes expected linear time in the input size, including for a
+single source with many targets. Collisions can make lookups slower. The edge index uses O(E) extra space.
+The iterative depth-first search follows the adjacency arrays in O(V+E) time without recursion.
 
 `oracle.py` is the Python reference model. Run focused checks from the repository root:
 

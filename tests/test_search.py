@@ -34,6 +34,16 @@ def crank(*arguments, cwd=ROOT):
 
 
 class StreamingCountTests(unittest.TestCase):
+    def test_zero_limit_checks_files_without_retaining_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "long").write_bytes(b"hit" * 100000)
+            (root / "another").write_bytes(b"hit")
+            run = crank("run", "--steps", "2000000", "--memory-limit", "256KiB",
+                        APPLICATION / "main.crk", "--", "-m", "0", "hit", cwd=root)
+            self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+            self.assertNotIn("search: ", run.stderr)
+
     def test_count_uses_bounded_storage_even_for_a_long_matching_line(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -113,6 +123,11 @@ class SearchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "log.txt").write_bytes(b"hit\nhit")
+            for mode in ([], ["-c"], ["-q"], ["-l"]):
+                self.assert_answer(root, [*mode, "-n", "*.csv", "hit", "log.txt"], 1, "", "")
+            (root / "sub").mkdir()
+            (root / "sub/a.txt").write_bytes(b"hit")
+            self.assert_answer(root, ["-c", "-n", "?.txt", "hit", "sub/a.txt"], 0, "sub/a.txt:1\n", "")
             (root / "binary").write_bytes(b"hit\n\0")
             self.assert_answer(root, ["--quiet", "hit"], 0, "", "")
             self.assert_answer(root, ["hit", "-q", "log.txt"], 0, "", "")
@@ -230,10 +245,10 @@ class SearchTests(unittest.TestCase):
     def test_output_larger_than_one_piece(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "a").write_bytes(b"-" * 200000 + b"text\n")
+            (root / "a").write_bytes(b"text\n" + b"-" * 200000 + b"text\n")
             (root / "b").write_bytes(b"text\n" * 20000)
             (root / "c").write_text("last text")
-            lines = [f"a:1:200001: {'-' * 200000}text\n", *(f"b:{n}:1: text\n" for n in range(1, 20001)), "c:1:6: last text\n"]
+            lines = ["a:1:1: text\n", f"a:2:200001: {'-' * 200000}text\n", *(f"b:{n}:1: text\n" for n in range(1, 20001)), "c:1:6: last text\n"]
             self.assert_answer(root, ["text"], 0, "".join(lines), "", interpreted=False)
 
     def test_without_the_folder_it_says_so(self):

@@ -8,10 +8,28 @@ import "core:io"
 
 error Error { include AnalysisError, include ParserError, include io.Error }
 
-fn run() -> Error!i32 using IO {
+const INPUT_LIMIT: usize = 1048576
+
+fn run(source: ref core_host.Stream) -> Error!i32 {
     mut heap = system_allocator()
-    let input = try io.read_all(mut heap)
-    if input.len > 1048576 { print("error: input exceeds 1048576 bytes"); return 1 }
+    mut input = try buffer.fill(mut heap, 4096, 0 as u8)
+    mut used: usize = 0
+    while used < INPUT_LIMIT {
+        // Double only after filling the previous region, even on short reads.
+        if used == input.len { try buffer.extend(mut input, used, 0) }
+        let count = try io.read(source, mut input[used..])
+        if count == 0 { break }
+        used += count
+    }
+    if used == INPUT_LIMIT {
+        // Keep the overflow probe separate so the buffer never doubles again.
+        mut extra = [1]u8 { 0 }
+        if try io.read(source, mut extra) != 0 {
+            print("error: input exceeds 1048576 bytes")
+            return 1
+        }
+    }
+    buffer.truncate(mut input, used)
     let syntax = check(input)
     if !syntax.valid { print("error: invalid syntax at byte", syntax.offset); return 1 }
     let graph = try parse(input)
@@ -23,8 +41,7 @@ fn run() -> Error!i32 using IO {
 fn operation_failed() -> i32 { print("error: operation failed"); return 1 }
 
 fn main(host: core_host.Host) -> Error!i32 {
-    mut status: i32 = 0
-    with IO = core_host.stdio(host) { status = run() catch operation_failed() }
+    let status = run(host.stdin) catch operation_failed()
     assert(live_allocations() == 0)
     return status
 }
@@ -43,6 +60,13 @@ fn acyclic_case() -> Error!void {
 }
 test "deduplicates edges and detects a disconnected self cycle" { duplicate_cycle_case() catch assert(false) }
 test "acyclic graph accepts blank lines" { acyclic_case() catch assert(false) }
+
+test "growing the edge set preserves direction and collapses earlier duplicates" {
+    let graph = try parse("r->a\nr->b\nr->c\nr->d\nr->e\nr->a\nx->a\na->r\na->r")
+    assert_equal(node_count(graph), 7)
+    assert_equal(edge_count(graph), 7)
+    assert(try has_cycle(graph))
+}
 
 fn syntax_cases() {
     let bad_arrow = check([6]u8 {97, 32, 45, 32, 98, 10})

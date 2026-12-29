@@ -87,6 +87,7 @@ TESTS = (
     'test_doc_site_index.DocSiteIndexTests.test_list_folder_returns_only_descendants_in_path_order_from_the_snapshot',
     'test_doc_site_index.DocSiteIndexTests.test_list_rejects_malformed_folders_and_extra_arguments',
     'test_doc_site_index.DocSiteIndexTests.test_check_reports_byte_changes_in_path_order_without_refreshing',
+    'test_doc_site_index.DocSiteIndexTests.test_refresh_repairs_unreadable_metadata_without_rewriting_healthy_pages',
     'test_doc_site_index.DocSiteIndexTests.test_check_does_not_create_a_missing_index',
     'test_doc_site_index.DocSiteIndexTests.test_failed_refresh_leaves_the_previous_index_readable',
     'test_doc_site_index.DocSiteIndexTests.test_busy_commit_rolls_back_refresh_and_allows_retry',

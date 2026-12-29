@@ -1,5 +1,22 @@
 """Hints that name the exact form that works. Only a refused program loads this module."""
+import difflib
+
 from crank_lang.frontend.error_handlers import included_runs
+
+
+def missing_field(checker, declaration, member):
+    """Suggest a likely spelling or show a short list of visible fields (E107)."""
+    if declaration is None: return ""
+    local = checker.same_module(declaration)
+    names = [field.value for field in declaration.children
+             if field.kind == "field" and (local or not field.attrs.get("private"))
+             and (member.attrs.get("dyn_argument") or not field.attrs.get("dyn_trait"))]
+    if not names: return ""
+    matches = difflib.get_close_matches(member.value, names, n=2, cutoff=0.7)
+    if len(matches) == 1: return f"Did you mean {matches[0]!r}?"
+    if len(names) == 1: return f"The available field is {names[0]}."
+    if len(names) > 6: return f"Available fields include {', '.join(names[:6])}."
+    return f"Available fields are {', '.join(names[:-1])} and {names[-1]}."
 
 
 def spelled(node):

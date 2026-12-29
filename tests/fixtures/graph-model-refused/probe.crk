@@ -13,7 +13,8 @@ fn joined(graph: mut Graph, from: usize, to: usize) -> bool {
 }
 
 fn work() -> ModelError!i32 {
-    mut graph = try empty()
+    // Refusing either initial edge bucket is recoverable as well.
+    mut graph = empty() catch try empty()
     mut i: u8 = 0
     while i < 4 {
         let name = [2]u8 { 110, 48 + i }

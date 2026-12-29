@@ -117,6 +117,20 @@ class LockReportTests(unittest.TestCase):
                 self.assertFalse(cache.parent.exists())
                 self.assertEqual(len(self.report("error", [f"rates={self.base / 'missing'}"])["diagnostics"]), 1)
 
+    def test_missing_cache_needs_a_replayable_origin_and_complete_tree_for_advice(self):
+        rev = "a" * 40
+        cache = self.app / ".crank-git/rates"
+        self.config.write_text('[collections]\nrates = ".crank-git/rates"\n')
+        text = lockfile.lock_text(self.app, {"rates": cache}, {"rates": f"git+local#{rev}"},
+                                  staged={"rates": self.lib})
+        for candidate in (text.replace("git+local", "git+https://example.invalid"),
+                          text.replace("git+local", "git+https://example.invalid/bad path"),
+                          "".join(line for line in text.splitlines(True) if not line.startswith("tree ="))):
+            with self.subTest(candidate=candidate):
+                self.lock.write_text(candidate)
+                message, = self.report("error")["diagnostics"]
+                self.assertIn("rates root is not a directory", message)
+
     def test_missing_local_root_never_suggests_a_cache_restore(self):
         self.pin()
         self.lib.rename(self.base / "moved")

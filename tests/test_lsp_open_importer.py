@@ -51,6 +51,43 @@ class OpenImporterTests(unittest.TestCase):
         self.assertEqual(checked, [self.amount])
         self.assertEqual(self.codes(), [])
 
+    def test_matching_open_rediscovery_does_not_copy_cached_importer_bodies(self):
+        self.prime()
+        previous = self.server.analyses[str(self.main)]
+        cache = self.server.parse_cache
+        with patch.object(cache, "_restore", wraps=cache._restore) as restore:
+            self.open(self.amount)
+        self.assertIs(self.server.analyses[str(self.main)], previous)
+        self.assertEqual([call.args[0][0] for call in restore.call_args_list], [str(self.amount)])
+        self.assertFalse(self.server.stores.held)
+        # A later full analysis must still see both bodies and the permission check.
+        self.config.write_text(self.config.read_text().replace('["output"]', '[]'))
+        self.server.analyse(str(self.main), check_ownership=True)
+        self.assertEqual(self.codes(), ["E410"])
+
+    def test_same_bytes_with_different_buffer_line_endings_need_a_new_index(self):
+        raw = self.amount.read_bytes().replace(b"\n", b"\r\n")
+        self.amount.write_bytes(raw)
+        self.prime()
+        previous = self.server.analyses[str(self.main)]
+        self.server.handle({"method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": self.amount.as_uri(), "text": raw.decode()}}})
+        current = self.server.analyses[str(self.main)]
+        self.assertIsNot(current, previous)
+        self.assertEqual(current.sources[str(self.amount)], raw.decode())
+        self.assertEqual(self.codes(), [])
+
+    def test_discovery_copy_failure_rechecks_complete_program(self):
+        self.prime()
+        previous = self.server.analyses[str(self.main)]
+        with patch("crank_lang.tooling.lsp_store.DiscoveryCache.parse", side_effect=RecursionError):
+            self.open(self.amount)
+        self.assertIsNot(self.server.analyses[str(self.main)], previous)
+        self.assertEqual(self.codes(), [])
+        definition, = self.server.definition({"textDocument": {"uri": self.main.as_uri()},
+                                              "position": {"line": 1, "character": 26}})
+        self.assertEqual(definition["uri"], self.amount.as_uri())
+
     def test_open_reloads_changed_manifest_without_a_watcher_notification(self):
         self.prime()
         self.config.write_text(self.config.read_text().replace('["output"]', '[]'))

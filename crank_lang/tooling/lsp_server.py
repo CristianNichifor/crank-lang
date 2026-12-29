@@ -222,8 +222,8 @@ def spell(ty):
     The record behind a variant's named fields (Shape@Rect) shows as Shape.Rect.
     """
     text = str(ty)
-    if "__" in text:
-        text = re.sub(r"\bm\d+__", "", text)
+    if "__" in text or "@template_" in text:
+        text = re.sub(r"\bm\d+__|@template_\d+_", "", text)
     return re.sub(r"(?<=\w)@(?=\w)", ".", text) if "@" in text else text
 
 
@@ -239,7 +239,14 @@ def _parameter_label(param):
 def _parameters_and_result(declaration):
     params = ", ".join(_parameter_label(p) for p in declaration.attrs.get("params", ()))
     result = declaration.attrs.get("return")
-    return f"({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
+    if result is None or str(result) == "void":
+        return f"({params})"
+    label = spell(result)
+    if declaration.attrs.get("mut_result"):
+        label = label.replace("ref ", "mut ", 1)
+    elif declaration.attrs.get("mut_return"):
+        label = "mut " + label
+    return f"({params}) -> {label}"
 
 
 def signature(declaration):
@@ -510,7 +517,11 @@ class SymbolIndex:
 
     def definition(self, token, name, ty):
         where = self.site(token, name)
-        self.add(where, f"{short_name(name)}: {spell(ty)}", where)
+        label = spell(ty)
+        # The definition callback has only the token and the underlying ref type.
+        if where and ty.name == "ref" and re.compile(r"\s*=\s*mut\b").match(self.sources[where[0]], where[2]):
+            label = f"mut {spell(ty.elem)}"
+        self.add(where, f"{short_name(name)}: {label}", where)
 
     def reference(self, token, name, declaration, ty):
         where = self.site(token, name)
@@ -519,6 +530,8 @@ class SymbolIndex:
             hover = _outline(declaration)
         elif declaration is not None and ty is None:
             hover = signature(declaration)
+        elif declaration is not None and declaration.attrs.get("writable_result") and ty.name == "ref":
+            hover = f"{short_name(name)}: mut {spell(ty.elem)}"
         else:
             hover = f"{short_name(name)}: {spell(ty)}"
         self.add(where, hover, target)
@@ -914,10 +927,36 @@ class Server:
             grouped.setdefault(str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path, []).append(diagnostic)
         return grouped
 
+    def _same_open_importer(self, path, texts, digests, stop):
+        """Rediscover a checked graph without copying and rewriting every function body."""
+        previous = self.analyses.unfinished(path)
+        if not isinstance(previous, Analysis) or previous.open_inputs is None:
+            return None
+        # A normalized overlay can match the decoded disk text but not
+        # its bytes. Skip speculative discovery on either known mismatch.
+        for file, digest in previous.open_inputs[2]:
+            if file not in texts: continue
+            if texts[file] != previous.sources[file]: return None
+            current = digests[file] if digests is not None else bytes_digest(texts[file].encode("utf-8"))
+            if current != digest: return None
+        from crank_lang.tooling.lsp_store import DiscoveryCache
+        loader = OverlayLoader(texts, DiscoveryCache(self.parse_cache, previous.sources), digests=digests, stop=stop)
+        try:
+            loader.discover(path)
+        except (Fault, OSError, RecursionError, ValueError):
+            return None
+        # Compare decoded text as well as bytes: a disk read can normalize
+        # CRLF while a newly opened buffer preserves those same bytes.
+        return previous if previous.sources == loader.sources and previous.open_inputs == loader.open_inputs() else None
+
     def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
                  scan_workspace=False, opening=False, required_source=None):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
+        reuse = opening and remember and not check_ownership and self.stores.limit and not self.check_item_docs
+        if reuse:
+            previous = self._same_open_importer(path, texts, digests, stop)
+            if previous is not None: return previous
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
         sources = {}
         index = SymbolIndex(sources)
@@ -927,15 +966,7 @@ class Server:
         discovery_only = False
         try:
             program = loader.discover(path)
-            if opening and remember and not check_ownership and self.stores.limit:
-                # A buffer often opens immediately after its importer. Still
-                # rediscover the graph, including every manifest and pin.
-                # Only a successful ordinary check can supply the old index.
-                open_inputs = loader.open_inputs()
-                previous = self.analyses.unfinished(path)
-                if (open_inputs is not None and isinstance(previous, Analysis)
-                        and previous.open_inputs == open_inputs and previous.sources == loader.sources):
-                    return previous
+            if reuse: open_inputs = loader.open_inputs()
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
             # A spelling match alone does not make this file an importer.
             # Discovery has read the transitive sources. Keep the ordinary
@@ -1630,10 +1661,65 @@ class Server:
                          if node.kind == "fn" and node.value == name), None)
         return None
 
+    @staticmethod
+    def _record_items(record, path, display):
+        return {f.value: {"label": f.value, "kind": 5,
+                          "detail": f"{f.value}: {display(str(f.attrs['type']))}"}
+                for f in record.children if not f.attrs.get("private") or record.token.file == path}
+
+    def _indexed_fields(self, analysis, path, end):
+        """Use the field's declaration site, never the unqualified type name from hover."""
+        index = analysis.index
+        if not analysis.loaded or any(analysis.grouped.values()) or not isinstance(index, SymbolIndex):
+            return None
+        # The same expression in a generic body can resolve differently in each copy.
+        targets = {target for start, _, _, target in index.listed(path) if start == end and target is not None}
+        if len(targets) != 1:
+            return None
+        site = targets.pop()
+        checker = analysis._checker
+        records = checker.records.values() if checker is not None else analysis.declarations()
+        matches = [record for record in records if record.kind == "type" and record.token.file == site[0]
+                   and any(field.token.start == site[1] for field in record.children)]
+        # Multiple specializations share one source site. A declaration-only
+        # index can also contain a template instead of its concrete fields.
+        if len(matches) != 1 or matches[0].attrs.get("type_params"):
+            return None
+        if checker is None and any("@data_" in str(f.attrs["type"]) for f in matches[0].children):
+            return None
+        return self._record_items(matches[0], path, checker.data.readable if checker is not None else spell)
+
+    def _field_members(self, path, source, start, end):
+        """Resolve the exact receiver in a disposable overlay, including a bare trailing dot."""
+        types = set()
+
+        class Receiver(SymbolIndex):
+            def reference(self, token, name, declaration, ty):
+                if token and token.start == start and self._file(token) == path and ty is not None:
+                    types.add(ty.elem if ty.name == "ref" else ty)
+
+        # A missing name prevents even parsing. Preserve all receiver offsets.
+        if not re.match(r"[A-Za-z_]", source[end:end + 1]):
+            source = source[:end] + "crank_field_probe" + source[end:]
+        self.count_garbage()
+        loader = OverlayLoader({**self.documents, path: source}, self.parse_cache, stop=self.superseded)
+        try:
+            program = loader.discover(path)
+            sink = Receiver(loader.sources)
+            sink.stop = self.superseded
+            checker, _ = loader.check(program, index_sink=sink, reached_only=True)
+        except (Fault, RecursionError):
+            return None
+        # A generic body may have several incompatible instantiations.
+        if len(types) != 1 or checker is None:
+            return None
+        record = checker.records.get(types.pop().name)
+        if record is None or record.kind != "type":
+            return None
+        return self._record_items(record, path, checker.data.readable)
+
     def completion(self, params):
-        """Top-level declarations of this file, the bindings in scope at the cursor and, after
-        `alias.`, the exported declarations of the module a qualified import binds to alias.
-        """
+        """Offer in-scope bindings, qualified exports and accessible record fields."""
         path, analysis, offset, _ = self._occurrence(params)
         source = analysis.sources.get(path) or self.text_of(path)
         typed = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:offset])
@@ -1641,6 +1727,10 @@ class Server:
         qualifier = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\.$", source[:offset - len(typed)])
         if qualifier is not None:
             items = self._module_members(path, source, qualifier.group(1))
+            if items is None:
+                items = self._indexed_fields(analysis, path, qualifier.end())
+            if items is None:
+                items = self._field_members(path, source, qualifier.start(1), qualifier.end())
             if items is None:
                 return None
             return {"isIncomplete": False,

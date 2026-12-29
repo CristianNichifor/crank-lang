@@ -33,17 +33,15 @@ def syntax_error(data: bytes):
     return None
 
 def analyze(data: bytes):
+    if len(data) > 1_048_576: raise ValueError("input exceeds 1048576 bytes")
     bad = syntax_error(data)
     if bad is not None: raise ValueError(f"invalid syntax at byte {bad}")
-    if len(data) > 1_048_576: raise ValueError("input exceeds 1048576 bytes")
     nodes, edges = set(), set()
     for raw in data.splitlines():
         line = raw.strip(b" \t")
         if line:
             a, b = [part.strip(b" \t") for part in line.split(b"->")]
             nodes.update((a, b)); edges.add((a, b))
-    if len(nodes) > 256 or len(edges) > 1024:
-        raise ValueError("graph limit exceeded")
     adj = {n: [] for n in nodes}
     for a, b in edges: adj[a].append(b)
     state = {}
