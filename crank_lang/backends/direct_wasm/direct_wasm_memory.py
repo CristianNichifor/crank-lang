@@ -19,6 +19,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
                           length_fact, sum_fact, copy_facts, floor_fact, guarded_step_facts, transitive_facts, descriptor_untouched, loop_invariant_facts)
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
+from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.ir.pass_verify import nodes
@@ -406,24 +407,34 @@ def loop_slice_bindings(fn, *, no_trap=False):
     # A local needs a loop *inside* its lifetime. Reading a fresh view
     # once per iteration would pay for both loads on every trip.
     used, declared = {}, {}
-    pending = [(node, 0) for node in fn.children]
+    # One end marker per loop keeps the depth without pairing every
+    # operand with its depth or building generators for absent blocks.
+    pending = list(fn.children)
+    pop, extend = pending.pop, pending.extend
+    depth = 0
     while pending:
-        node, depth = pending.pop()
-        if node.kind == "bind" and node.attrs["resolved"].name == "slice":
-            declared[node.attrs.get("binding")] = depth
-        if node.kind in {"while", "for"}:
+        node = pop()
+        if node is None:
+            depth -= 1
+            continue
+        kind, attrs, children = node.kind, node.attrs, node.children
+        if kind == "bind" and attrs["resolved"].name == "slice":
+            declared[attrs.get("binding")] = depth
+        if kind in {"while", "for"}:
             depth += 1
-        source = None
-        if (depth or no_trap) and (node.kind == "index" or (node.kind == "member" and node.value == "len")):
-            source = node.children[0]
-        elif node.kind == "for" and not (node.attrs["mutable"] or node.attrs.get("borrow_alias")):
-            source = node.children[0]
-        if source is not None and source.kind == "name" and source.attrs["resolved"].name == "slice":
-            binding = source.attrs["binding"]
-            used[binding] = max(depth, used.get(binding, 0))
-        pending.extend((child, depth) for child in expression_children(node))
-        pending.extend((child, depth) for child in node.attrs.get("body", ()))
-        pending.extend((child, depth) for child in node.attrs.get("else", ()))
+            pending.append(None)
+        if ((depth or no_trap) and (kind == "index" or (kind == "member" and node.value == "len"))
+                or kind == "for" and not (attrs["mutable"] or attrs.get("borrow_alias"))):
+            source = children[0]
+            if source.kind == "name" and source.attrs["resolved"].name == "slice":
+                binding = source.attrs["binding"]
+                if depth > used.get(binding, -1):
+                    used[binding] = depth
+        if kind == "call" or "fields" in attrs:
+            children = expression_children(node)
+        if children: extend(children)
+        if "body" in attrs: extend(attrs["body"])
+        if "else" in attrs: extend(attrs["else"])
     return {binding for binding, depth in used.items() if depth > declared.get(binding, -1)}
 
 
@@ -546,7 +557,8 @@ class MemoryEmitter(FunctionEmitter):
         self.locals, self.labels, self.env = [], [], {}
         # env holds either a Wasm local index or bytecode for a memory address.
         # Both survive the shallow environment snapshot used by deferred calls.
-        self.address_taken = address_taken_bindings(fn, backend.ir)
+        index = FunctionIndex(fn)
+        self.address_taken = address_taken_bindings(fn, backend.ir, index=index)
         # Bindings no index fact may rest on (see address_taken_bindings).
         # The persistent query only leaves places out, so nothing taken means nothing blocks.
         self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True) if self.address_taken else set()
@@ -566,9 +578,13 @@ class MemoryEmitter(FunctionEmitter):
         self.masked_bindings = {}
         if backend.audit_ir:
             self.audited_bound_declarations = {}
-        loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
-        self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
+        self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken, index).items()
                              if not self.owns(ty)}
+        # Mutable slice parameters may also qualify after descriptor_untouched.
+        # Without a candidate, skip the loop walk entirely.
+        loop_slices = set()
+        if self.stable_views or any(p.attrs["type"].name == "slice" for p in self.params):
+            loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
         self.loop_views = loop_slices & self.stable_views
         # Immutable slice parameters: the caller's shared borrow lasts for the
         # whole call and the checker rejects any aliasing mutable access

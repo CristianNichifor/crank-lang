@@ -78,6 +78,24 @@ class SliceFieldTests(unittest.TestCase):
     compare=helpers.ArenaDomainTests.compare
     execute=helpers.ArenaDomainTests.execute
 
+    def test_loop_scan_tracks_operands_and_restores_depth_between_siblings(self):
+        from crank_lang.frontend.frontend import Node, Ty
+        from crank_lang.backends.direct_wasm.direct_wasm_memory import loop_slice_bindings
+
+        def length(binding):
+            view = Node("name", None, attrs={"binding": binding, "resolved": Ty("slice", Ty("u8"))})
+            return Node("member", None, "len", [view])
+
+        # The reverse traversal must leave both loops before looking at
+        # the first statement. Fields and call arguments are both operands.
+        record = Node("record", None, attrs={"fields": {"size": length(2)}})
+        call = Node("call", None, children=[Node("name", None, "observe"), length(3)])
+        inner = Node("while", None, attrs={"body": [call]})
+        outer = Node("while", None, attrs={"body": [record, inner]})
+        fn = Node("function", None, children=[length(1), outer])
+        self.assertEqual(loop_slice_bindings(fn), {2, 3})
+        self.assertEqual(loop_slice_bindings(fn, no_trap=True), {1, 2, 3})
+
     def test_local_slice_cache_requires_a_deeper_loop_and_stable_storage(self):
         from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
         from crank_lang.semantics.place_addresses import stable_view_bindings
