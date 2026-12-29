@@ -468,13 +468,12 @@ class SemanticSessionTests(unittest.TestCase):
         self.client('''
             import pickle
             from unittest.mock import patch
-            from crank_lang.incremental import semantic_session
             from crank_lang.frontend.frontend import Ty
             path = root / 'main.crk'
             path.write_text('fn main()->i32{let p = 7 return p}')
+            session = SemanticSession(max_entries=1)
             for unpicklable in (False, True):
-                semantic_session._CREATED = False
-                session = SemanticSession(max_entries=1)
+                hits, misses = session.hits, session.misses
                 if unpicklable:
                     with patch('pickle.Pickler', side_effect=pickle.PicklingError('no')):
                         first = session.compile(path)
@@ -495,8 +494,9 @@ class SemanticSessionTests(unittest.TestCase):
                 hit.functions.clear(); hit.binding_info.clear()
                 first.functions.clear()
                 assert session.compile(path).dump() == expected
-                assert (session.hits, session.misses, session.size) == (2, 1, 1)
-                session.close()
+                assert (session.hits - hits, session.misses - misses, session.size) == (2, 1, 1)
+                session.clear()
+            session.close()
         ''')
 
     def test_cached_native_source_restrictions_remain_enforced(self):

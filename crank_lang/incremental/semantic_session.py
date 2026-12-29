@@ -22,12 +22,9 @@ from dataclasses import dataclass, field, replace
 import io
 import os
 import pickle
-import threading
 from types import MappingProxyType
 
-from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
-
-_CREATED = False
+from crank_lang.incremental.compiler_bootstrap import CompilerDrift, _SessionGuard
 
 
 class _Snapshot:
@@ -253,7 +250,7 @@ class SessionRead:
     result: object
 
 
-class SemanticSession:
+class SemanticSession(_SessionGuard):
     """One single-threaded, bounded session per strict bootstrap interpreter.
 
     This API returns fully checked target-independent IR. Backend validation is
@@ -266,26 +263,17 @@ class SemanticSession:
     """
     def __init__(self, max_entries=8, *, verify_executable_hash=False,
                  reuse_verified_discovery=True):
-        global _CREATED
-        runtime = require_runtime()
-        if _CREATED:
-            raise RuntimeError('Only one semantic session is supported per interpreter')
         if type(max_entries) is not int or max_entries < 1:
             raise ValueError('max_entries must be a positive integer')
         if type(reuse_verified_discovery) is not bool:
             raise TypeError('reuse_verified_discovery must be a boolean')
-        self._runtime = runtime
+        super().__init__(verify_executable_hash=verify_executable_hash)
         # When set, a hit re-hashes every recorded source and re-runs every
         # recorded resolution probe instead of rediscovering, so each request
         # still gets exactly the result a fresh discovery would produce.
         self._reuse_verified_discovery = reuse_verified_discovery
-        # Strict sessions hash the Python executable in full on every check.
-        self._verify_executable_hash = bool(verify_executable_hash)
-        self._runtime.validate(verify_executable_hash=self._verify_executable_hash)
-        _CREATED = True
         self.max_entries = max_entries
         self._published = _Published()
-        self._thread = threading.get_ident()
 
     @property
     def generation(self):
@@ -350,18 +338,6 @@ class SemanticSession:
         following = staged.onto(state, self.max_entries)
         self._published = following
         return following.generation
-
-    def _validate(self, *, _check_compiler=True):
-        if self._published.closed:
-            raise CompilerDrift('Semantic session is closed or invalidated')
-        if threading.get_ident() != self._thread:
-            raise RuntimeError('Semantic session must remain on its creating thread')
-        try:
-            self._runtime.validate(_check_compiler=_check_compiler,
-                                   verify_executable_hash=self._verify_executable_hash)
-        except CompilerDrift:
-            self.close()
-            raise
 
     def compile(self, entry):
         """Successful complete IR only, exactly as fresh discovery would produce it."""
