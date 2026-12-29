@@ -49,6 +49,23 @@ def _outside(node):
     return header
 
 
+def _checked_header(node, early):
+    """Reuse a projection only within the same check of the same declaration."""
+    current = _outside(node)
+    # A constraint or type parameter can refer to an arbitrary compiler
+    # graph. Compare the projected headers only when those lists are the
+    # same objects, so equality never walks their contents.
+    if (early.attrs.get("constraints") is current.attrs.get("constraints")
+            and early.attrs.get("type_params") is current.attrs.get("type_params")
+            and current == early):
+        return early
+    return current
+
+
+def _same_headers(left, right):
+    return len(left) == len(right) and all(a is b for a, b in zip(left, right))
+
+
 # In which form the ordinary index finds the declarations: of a program with a fault, of a sound one with generic types, and of
 # one without. The check ends with a pass over declarations (distinct_types.erase), but not over the functions that generic data copied.
 FAULTY, GENERIC, PLAIN = range(3)
@@ -72,17 +89,22 @@ class Declarations:
 
     def index(self, form):
         """A SymbolIndex with the declarations alone."""
-        if form not in self.indexed:
-            made = self.indexed[form] = SymbolIndex({self.file: self.text})
-            Server._index_declarations(SimpleNamespace(children=self.nodes[form]), made)
-        return self.indexed[form]
+        nodes = self.nodes[form]
+        key = id(nodes)
+        if key not in self.indexed:
+            made = SymbolIndex({self.file: self.text})
+            Server._index_declarations(SimpleNamespace(children=nodes), made)
+            self.indexed[key] = made
+        return self.indexed[key]
 
     def show(self, number, form):
         """All that a hover over a declaration or a member of it shows."""
-        if form not in self.shown:
-            shown = self.shown[form] = [[] for _ in range(len(self.starts) + 1)]
+        key = id(self.nodes[form])
+        if key not in self.shown:
+            shown = [[] for _ in range(len(self.starts) + 1)]
             for start, _, hover, _ in self.index(form).occurrences.get(self.file, ()): shown[bisect_right(self.starts, start)].append(hover)
-        return self.shown[form][number + 1]
+            self.shown[key] = shown
+        return self.shown[key][number + 1]
 
 
 class Moves:
@@ -192,15 +214,21 @@ class _Sink(SymbolIndex):
 
     def forms(self, program, generic):
         """Only keep the declaration forms the joined index can select."""
-        checked = [early if node.kind == "fn" else _outside(node) for node, early in zip(self.nodes, self.early)]
-        # A generic check anywhere selects GENERIC for the whole graph.
+        checked = [early if node.kind == "fn" else _checked_header(node, early)
+                   for node, early in zip(self.nodes, self.early)]
+        if _same_headers(checked, self.early): checked = self.early
         # A plain module may still have a generic importer, so keep both.
         if generic: return self.early, checked
-        # Both views read the same post-check records here. Share those
-        # snapshots within this capture only. Functions in the generic
-        # view use early headers, and generated nodes can differ in order.
-        records = {id(node): header for node, header in zip(self.nodes, checked) if node.kind != "fn"}
-        plain = [records.get(id(node)) or _outside(node) for node in self.own(program)]
+        # A plain check may rewrite functions or generate new declarations
+        # in a different order. Only match the original nodes by identity.
+        headers = {id(node): header for node, header in zip(self.nodes, checked)}
+        plain = []
+        for node in self.own(program):
+            header = headers.get(id(node))
+            if header is None: header = _outside(node)
+            elif node.kind == "fn": header = _checked_header(node, header)
+            plain.append(header)
+        if _same_headers(plain, checked): plain = checked
         return self.early, checked, plain
 
     # Code actions require whole analysis. These callbacks contribute
@@ -619,11 +647,20 @@ class IndexStore:
                 reads.setdefault(target, set()).add(source)
         used = sink.occurrences.keys() | reads.keys()
         included = []
-        for nodes in own.nodes:
-            # A variant that an enum includes stands where the other enum declares it.
+        for form, nodes in enumerate(own.nodes):
+            # An included variant stands where the other enum declares it.
+            # Identical forms share the same ordered declaration list.
+            if form and nodes is own.nodes[form - 1]:
+                included.append(included[-1])
+                continue
+            external = [node for node in nodes if node.children
+                        and any(sink._file(member.token) != file for member in node.children)]
+            if not external:
+                included.append({})
+                continue
             made = SymbolIndex(sink.sources)
             made.stop = stop
-            Server._index_declarations(SimpleNamespace(children=[n for n in nodes if any(where != file for where in (sink._file(member.token) for member in n.children))]), made)
+            Server._index_declarations(SimpleNamespace(children=external), made)
             included.append({name: items for name, items in made.occurrences.items() if name != file})
         used.update(*included)
         if not used <= declarations.keys(): raise NeedsWhole
