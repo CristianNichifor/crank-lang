@@ -195,7 +195,9 @@ class Watch:
                 self.files.forget(changed)
                 with self.files: answer = self.check(self.stored)
                 if self.closed(): raise Closed
-                moved = self.changed_during_round()
+                # A repair can land while a diagnostic is being prepared.
+                # Check the bytes before reporting failure even on coarse clocks.
+                moved = self.changed_during_round(read=bool(answer[0]))
                 if not moved: break
                 # Files changed under the check, so it may have seen half of an edit.
                 # A save can switch targets or collections in several steps.
