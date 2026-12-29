@@ -31,7 +31,9 @@ _NUMBERED = re.compile(r"@\w+|m\d+__\w+")
 
 def names_in(value):
     """Every name of a declaration of some module in a tree."""
-    found, types, pending = set(), set(), [value]
+    # Hashing a Ty walks its nested types. Equal types can also mention
+    # different names in cancelled affine terms. Only skip the same object.
+    found, types, pending = set(), {}, [value]
     pop, push, extend = pending.pop, pending.append, pending.extend
     while pending:
         part = pop()
@@ -44,9 +46,15 @@ def names_in(value):
             for held in part.attrs.values():
                 # Most attributes are flags, or a type that is already known.
                 if held is None or held is True or held is False: continue
-                if held.__class__ is not Ty or held not in types: push(held)
+                if held.__class__ is not Ty or id(held) not in types: push(held)
         elif kind is Ty:
-            if part not in types: types.add(part); extend((part.name, part.elem, part.size, *part.args))
+            key = id(part)
+            if key in types: continue
+            types[key] = part
+            push(part.name)
+            if part.elem is not None: push(part.elem)
+            if part.size is not None: push(part.size)
+            if part.args: extend(part.args)
         elif kind is list or kind is tuple or kind is set or kind is frozenset: extend(part)
         elif kind is dict: extend(part); extend(part.values())
         elif kind is Affine: extend(part.symbols)

@@ -10,12 +10,13 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.frontend import Fault, Node, Ty  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
-from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit  # noqa: E402
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, names_in  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.semantics import host_uses  # noqa: E402
+from crank_lang.semantics.affine import Affine  # noqa: E402
 from crank_lang.semantics.drop_calls import _starts_program  # noqa: E402
 from crank_lang.semantics.module_interface import Interface, compiled_by_importers  # noqa: E402
 from tests import test_permissions  # noqa: E402
@@ -147,6 +148,32 @@ class ImplementationReachTests(unittest.TestCase):
         self.dep = CheckedModule("dep", "", (), {})
         self.unit.adopted["dep"] = self.dep
         self.unit.named.add("dep")
+
+    def test_shared_type_arguments_are_walked_once_without_recursive_hashing(self):
+        class Counted(tuple):
+            walks = 0
+
+            def __iter__(self):
+                self.walks += 1
+                return super().__iter__()
+
+        args = Counted((Ty("m1__Key"), Ty("slice", Ty("m1__Value"))))
+        shared = Ty("m1__Map", args=args)
+        nodes = [Node("param", None, attrs={"type": shared}) for _ in range(8)]
+        with patch.object(Ty, "__hash__", side_effect=AssertionError("structural hash")):
+            self.assertEqual(names_in([shared, nodes]), {"m1__Map", "m1__Key", "m1__Value"})
+        self.assertEqual(args.walks, 1)
+
+    def test_equal_array_lengths_can_still_require_different_imports(self):
+        def array(symbol):
+            term = Affine(0, ((symbol, 1),))
+            return Ty("array", Ty("u8"), Affine(8).combine(term).combine(term, -1))
+
+        left, right = array("m1__N"), array("m1__K")
+        self.assertEqual(left, right)
+        self.dep.forms = dict.fromkeys(("m1__N", "m1__K"))
+        for order in ((left, right), (right, left)):
+            self.assertEqual(self.unit._reached(order), {"m1__N", "m1__K"})
 
     def test_chain_resumes_each_holder_once_and_shares_trait_lookup(self):
         class Counted(list):
