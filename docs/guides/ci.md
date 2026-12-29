@@ -492,6 +492,19 @@ second. The replacement worker's `batch_us` includes closing through EOF,
 connecting and verifying the first GET. Compare it separately from the
 persistent readers' latencies in `by_depth`.
 
+For both pressure and turnover, inspect `fairness_by_depth` after each
+completed window. Readers are ordered by fewest batches completed inside
+the windows, breaking ties by peer number. A `ratio_to_median` of 0.5
+means that reader completed half the median total at its pipeline depth.
+The lone depth-32 reader has no comparison, so its ratio is null.
+`windows_below_median` counts windows where that reader fell below the
+median for that window. Counts exclude late completions and replacements.
+When readers hit every tick, compare `median_window_p99_us` for sustained
+latency differences. It gives each window's batch p99 equal weight and
+includes late completions. It is not a pooled p99.
+These measures include client scheduling and can miss a slowdown
+shared by every reader. They add no timing threshold to the progress check.
+
 Over eight windows the extended trial must record `distinct_replaced` of
 988, `idle_closed` of 999 and `reopened_items` of 13. Reusing the same
 place increases `verified_replacements` without increasing distinct coverage.

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -176,6 +177,49 @@ def extremes_by_depth(windows):
     return result
 
 
+def reader_fairness(windows):
+    """Compare equally paced readers that keep their sockets across completed windows."""
+    totals = {}
+    for window in windows:
+        groups = {}
+        for row in window["clients"]:
+            # Verified reply totals also include late batches and depend on pipeline depth.
+            groups.setdefault(str(row["depth"]), []).append(row)
+        for depth, rows in groups.items():
+            counts = {row["peer"]: sum(row["batches_per_second"]) for row in rows}
+            middle = median(counts.values())
+            peers = totals.setdefault(depth, {})
+            for row in rows:
+                peer = row["peer"]
+                batches = counts[peer]
+                reader = peers.setdefault(peer, {"peer": peer, "batches": 0, "windows_below_median": 0,
+                                                 "window_p99s": []})
+                reader["batches"] += batches
+                reader["window_p99s"].append(row["batch_us"]["p99"])
+                if batches < middle:
+                    reader["windows_below_median"] += 1
+
+    result = {}
+    for depth, peers in totals.items():
+        readers = sorted(peers.values(), key=lambda row: (row["batches"], row["peer"]))
+        middle = median(row["batches"] for row in readers)
+        for reader in readers:
+            # A paced reader may hit every tick while consistently finishing later.
+            reader["median_window_p99_us"] = round(median(reader.pop("window_p99s")), 4)
+            reader["ratio_to_median"] = (round(reader["batches"] / middle, 6)
+                                         if len(readers) > 1 and middle else None)
+        result[depth] = {"windows": len(windows), "median_batches": middle, "readers": readers}
+    return result
+
+
+def complete_window(scenario, window, checkpoint):
+    # A later failure retains its own evidence without changing the completed summaries.
+    window["status"] = "passed"
+    scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
+    scenario["fairness_by_depth"] = reader_fairness(scenario["windows"])
+    checkpoint()
+
+
 def sustained(peers, trial, replace=None):
     start = []
     workers = len(peers) + int(replace is not None)
@@ -343,11 +387,7 @@ def run_windows(program, folder, scenario, checkpoint):
             except Exception:
                 window["status"] = "failed"
                 raise
-            window["status"] = "passed"
-            # Checkpoint only completed windows here. A later failure retains
-            # its own client evidence without overwriting the completed summary.
-            scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
-            checkpoint()
+            complete_window(scenario, window, checkpoint)
             print(f"pressure window {number}: {window['verified_replies']} active replies, "
                   f"{window['drained_get_bytes']} bytes drained", flush=True)
         stop(child, connections, scenario)
@@ -406,9 +446,7 @@ def turnover(program, scenario, checkpoint):
                 # Revisiting a slot cannot stand in for one we never reached.
                 scenario["verified_replacements"] += fresh["verified_replies"]
                 scenario["distinct_replaced"] = len(replaced)
-                window["status"] = "passed"
-                scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
-                checkpoint()
+                complete_window(scenario, window, checkpoint)
                 print(f"turnover {len(peers)} slots window {number}: {fresh['verified_replies']} replacements, "
                       f"p99 {fresh['batch_us']['p99']} us", flush=True)
             stop(child, peers, scenario)

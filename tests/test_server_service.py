@@ -352,6 +352,7 @@ class SlowReader(unittest.TestCase):
         self.assertEqual(checkpoint.call_count, 3)
         self.assertEqual(scenario["worst_by_depth"]["32"]["max_peer_p99_us"], {"window": 1, "peer": 0, "us": 80})
         self.assertEqual(scenario["worst_by_depth"]["32"]["max_window_p99_us"], {"window": 1, "us": 80})
+        self.assertEqual(scenario["fairness_by_depth"]["32"]["windows"], 1)
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "failed"])
 
 
@@ -403,6 +404,26 @@ class Turnover(unittest.TestCase):
         sleep.assert_called_once_with(0.002)
         self.assertEqual(row["verified_replies"], 2)
 
+    def test_fairness_tracks_readers_across_windows_without_late_batches_or_replacements(self):
+        def client(peer, count):
+            depth = 1 if peer else 32
+            return {"peer": peer, "depth": depth, "batches_per_second": [1, count - 1],
+                    "batch_us": {"p99": peer * count},
+                    "verified_replies": (count + 1) * depth}
+
+        windows = [
+            {"clients": [client(0, 7), client(1, 4), client(2, 8), client(3, 10)], "turnover": client(4, 99)},
+            {"clients": [client(3, 10), client(1, 6), client(0, 7), client(2, 12)], "turnover": client(4, 99)},
+        ]
+        groups = service.reader_fairness(windows)
+        self.assertEqual(groups["1"], {"windows": 2, "median_batches": 20, "readers": [
+            {"peer": 1, "median_window_p99_us": 5, "batches": 10, "windows_below_median": 2, "ratio_to_median": 0.5},
+            {"peer": 2, "median_window_p99_us": 20, "batches": 20, "windows_below_median": 0, "ratio_to_median": 1.0},
+            {"peer": 3, "median_window_p99_us": 30, "batches": 20, "windows_below_median": 0, "ratio_to_median": 1.0},
+        ]})
+        self.assertEqual(groups["32"]["readers"], [
+            {"peer": 0, "median_window_p99_us": 0, "batches": 14, "windows_below_median": 0, "ratio_to_median": None}])
+
     def test_idle_ring_is_verified_on_both_sides_of_each_window(self):
         old = [Mock(), Mock()]
         fresh = [Mock(), Mock(), Mock()]
@@ -416,7 +437,8 @@ class Turnover(unittest.TestCase):
             self.assertEqual(active, peers[:service.CLIENTS])
             for _ in range(window["number"]):
                 replace()
-            window.update(clients=[], turnover={"verified_replies": window["number"], "batch_us": {"p99": 30}})
+            window.update(clients=[{"peer": 1, "depth": 1, "batches_per_second": [3], "batch_us": {"p99": 1}}],
+                          turnover={"verified_replies": window["number"], "batch_us": {"p99": 30}})
 
         with patch.object(service, "service", return_value=nullcontext((Mock(), peers))), \
                 patch.object(service, "exchange") as exchange, patch.object(service, "sustained", run), \
@@ -436,6 +458,7 @@ class Turnover(unittest.TestCase):
         self.assertEqual(exchange.call_args_list[service.CLIENTS:], probes)
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "passed"])
         self.assertEqual(checkpoint.call_count, 4)
+        self.assertEqual(scenario["fairness_by_depth"]["1"]["median_batches"], 6)
         self.assertEqual(scenario["verified_replacements"], 3)
         self.assertEqual(scenario["distinct_replaced"], 2)
         stop.assert_called_once()
