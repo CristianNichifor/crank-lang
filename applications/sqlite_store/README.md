@@ -62,6 +62,13 @@ contain up to 1 MiB of bytes other than newline. Use `batch` for a value contain
 byte. It treats all bytes after the third tab as the value. The SQLite database file and
 table_store file use different formats. Use `dump` and `batch` to move data between them.
 
+Before writing each `dump` row, the store checks the table, key and value
+against the batch limits. If another SQLite client wrote an invalid field,
+`dump` reports the field and exits with status 2. Earlier rows may already
+have reached standard output. Save the dump to a file and check the exit
+status before replaying it. On failure discard the partial output, correct
+the source data and run `dump` again.
+
 ## Importing and exporting CSV
 
 Use `sqlite_store FILE import-csv TABLE` for exactly two fields per record.
