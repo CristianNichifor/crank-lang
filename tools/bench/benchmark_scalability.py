@@ -56,9 +56,9 @@ def inventory(root):
             for p in sorted(root.rglob('*')) if p.is_file()}
 
 
-def write_json(path, value):
+def write_json(path, value, *, sort_keys=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2) + '\n')
+    path.write_text(json.dumps(value, indent=2, sort_keys=sort_keys) + '\n')
 
 
 def command(args, *, cwd=ROOT):
@@ -149,6 +149,19 @@ def pins():
                                        'COMPILER_PATH', 'GCC_EXEC_PREFIX', 'SDKROOT', 'LANG', 'LC_ALL',
                                        'SOURCE_DATE_EPOCH', 'MACOSX_DEPLOYMENT_TARGET', 'CPLUS_INCLUDE_PATH',
                                        'OBJC_INCLUDE_PATH', 'UNI_COMPILER_PROFILE', 'UNI_NATIVE_JOBS'}}}
+
+
+def driver_pins(driver):
+    """Retain the driver basename alongside the tracked source inventory."""
+    result = pins()
+    path = Path(driver)
+    result['sources'][path.name] = sha256(path.read_bytes())
+    return result
+
+
+def checkout_status():
+    return subprocess.run(['git', 'status', '--porcelain=v1'], cwd=ROOT,
+                          capture_output=True, text=True, check=True).stdout
 
 
 def run_artifact(engine, out):

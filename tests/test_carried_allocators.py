@@ -14,7 +14,7 @@ from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emitted_c import CEmissionSession
 from crank_lang.frontend import frontend
 from crank_lang.ir import ir as lowering
-from tools.bench.benchmark_semantic_session import compile_fresh_stable, canonical_ir_sha256
+from tools.bench.edit_support import compile_fresh_stable, canonical_ir_sha256
 path = Path(__file__).parent / 'main.crk'
 SOURCE = """import "base:mem"
 fn fill(heap: mut Allocator, n: i32) -> mem.Error!Buffer(i32) {

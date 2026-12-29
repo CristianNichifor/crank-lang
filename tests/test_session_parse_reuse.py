@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, ROOT)
 from crank_lang.backends.c.backend import CBackend
 from tools.bench.benchmark_edit_reuse import SCENARIOS, prepare, mutate
-from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
+from tools.bench.edit_support import _emitted_bundle_sha256, compile_fresh_stable
 from crank_lang.backends.c.emitted_c import CEmissionSession
 from crank_lang.frontend.frontend import Fault
 

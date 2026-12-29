@@ -74,7 +74,7 @@ class VersionedSessionTests(unittest.TestCase):
                 from unittest.mock import patch
                 from crank_lang.incremental import semantic_session
                 from crank_lang.incremental.semantic_session import SemanticSession, CompilerDrift, _Snapshot
-                from tools.bench.benchmark_semantic_session import canonical_ir_sha256 as sha, compile_fresh
+                from tools.bench.edit_support import canonical_ir_sha256 as sha, compile_fresh
                 root = Path(__file__).parent
                 def write(name, value):
                     path = root / name

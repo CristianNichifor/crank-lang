@@ -31,7 +31,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
 
     def test_many_successful_edits_supersede_prior_snapshot_for_same_invocation(self):
         self.client('''
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             path = root / 'main.crk'
             session = SemanticSession(max_entries=4)
             fingerprints = []
@@ -140,7 +140,7 @@ class SemanticSessionEvictionTests(unittest.TestCase):
 
     def test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate(self):
         self.client('''
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             first = root / 'first.crk'
             second = root / 'second.crk'
             invocation = root / 'entry.crk'

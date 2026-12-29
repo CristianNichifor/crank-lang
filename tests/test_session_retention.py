@@ -19,7 +19,7 @@ class SessionRetentionTests(unittest.TestCase):
             from weakref import ref
 
             from crank_lang.backends.c.backend import CBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+            from tools.bench.edit_support import canonical_ir_sha256, compile_fresh_stable
             from crank_lang.backends.c.emitted_c import CEmissionSession
             from crank_lang.frontend.frontend import Fault
             from crank_lang.ir.immutable_ir import freeze_function

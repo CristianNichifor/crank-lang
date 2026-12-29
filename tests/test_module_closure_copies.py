@@ -6,7 +6,7 @@ import unittest
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emission_fragments import CEmission
 from crank_lang.incremental import module_c
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+from tools.bench.edit_support import canonical_ir_sha256, compile_fresh_stable
 from tools.bench.module_edit import ModuleEditSession
 
 

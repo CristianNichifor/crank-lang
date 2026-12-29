@@ -14,7 +14,7 @@ import copy
 from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
+from tools.bench.edit_support import canonical_ir_sha256, compile_fresh_stable
 from crank_lang.frontend.frontend import Checker, Fault, Node, reject_foreign_features
 from crank_lang.incremental.incremental_functions import FunctionReuseSession
 from crank_lang.frontend import generic_data

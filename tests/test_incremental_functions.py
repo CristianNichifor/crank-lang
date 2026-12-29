@@ -145,7 +145,7 @@ class IncrementalFunctionTests(unittest.TestCase):
             from crank_lang.incremental.incremental_functions import FunctionReuseSession
             from crank_lang.backends.c.backend import CBackend
             from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             from crank_lang.frontend.modules import ModuleLoader
             from crank_lang.ir.ir import lower
             from crank_lang.ir import ir as lowering

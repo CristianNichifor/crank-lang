@@ -403,9 +403,7 @@ def run_worker(config):
     require_runtime("Worker requires the strict source bootstrap")
     from crank_lang.backends.c.backend import CBackend
     from crank_lang.frontend.frontend import Fault
-    from crank_lang.frontend.modules import ModuleLoader
-    from crank_lang.ir.ir import lower
-    from tools.bench.edit_support import _emitted_bundle_sha256, _worker_peak_rss
+    from tools.bench.edit_support import _emitted_bundle_sha256, _worker_peak_rss, compile_fresh_stable
 
     root, bundles = Path(config["tree"]), Path(config["bundles"])
     entry = root / "main.crk"
@@ -422,12 +420,7 @@ def run_worker(config):
         raise ValueError(f"Unknown edit-stress arm: {arm}")
 
     def fresh():
-        # The public loader keeps the notes of a diagnostic; so does this.
-        _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(entry)
-        if diagnostics:
-            first = diagnostics[0]
-            raise Fault(first.code, first.message, first.token, first.hint, notes=first.notes)
-        backend = CBackend(lower(checker, stable_bindings=True), profile="hosted")
+        backend = CBackend(compile_fresh_stable(entry), profile="hosted")
         source, manifest = backend.generate()
         return (source, manifest, backend.native_header, backend.native_modules,
                 backend.native_entry), False

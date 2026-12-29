@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLIENT = r'''
 from pathlib import Path
 from crank_lang.incremental.semantic_session import SemanticSession
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from tools.bench.edit_support import canonical_ir_sha256
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path

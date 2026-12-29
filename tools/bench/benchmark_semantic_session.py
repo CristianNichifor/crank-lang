@@ -112,9 +112,7 @@ def stats(values):
 
 
 def pins():
-    result = scaling.pins()
-    result['sources'][Path(__file__).name] = scaling.sha256(Path(__file__).read_bytes())
-    return result
+    return scaling.driver_pins(__file__)
 
 
 def _require_clean_checkout():

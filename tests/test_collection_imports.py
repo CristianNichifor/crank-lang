@@ -180,7 +180,7 @@ class CollectionImportTests(unittest.TestCase):
         client = self.write('client.py', textwrap.dedent('''
             from pathlib import Path
             from crank_lang.incremental.semantic_session import SemanticSession
-            from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+            from tools.bench.edit_support import canonical_ir_sha256
             from tools.checks.conformance import checked
             entry = Path(__file__).parent / 'main.crk'
             session = SemanticSession(max_entries=2)

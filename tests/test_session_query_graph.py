@@ -202,7 +202,7 @@ SESSION = '''
     from crank_lang.frontend.frontend import Fault
     from crank_lang.frontend.modules import ModuleLoader
     from crank_lang.ir.ir import lower
-    from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+    from tools.bench.edit_support import canonical_ir_sha256
     from unittest.mock import patch
 
     main = root / 'main.crk'

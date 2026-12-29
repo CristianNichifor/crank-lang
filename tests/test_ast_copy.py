@@ -114,7 +114,7 @@ class AstCopyTests(unittest.TestCase):
                         self.assertEqual(list(vars(candidate).items()), list(vars(reference).items()))
 
     def test_conservative_atomic_memo_mode_preserves_compiled_ir(self):
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
         from crank_lang.ir.ir import lower
         source = '''type Box(comptime T:Type){value:T}
             fn unbox(comptime T:Type,b:Box(T))->T {return b.value}
@@ -203,7 +203,7 @@ class AstCopyTests(unittest.TestCase):
 
     def test_real_generic_and_owner_ir_and_c_match_original_token_copy(self):
         from crank_lang.backends.c.backend import CBackend
-        from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+        from tools.bench.edit_support import canonical_ir_sha256
         from crank_lang.ir.ir import lower
         from crank_lang.frontend.modules import compile_path
         programs = (
