@@ -95,6 +95,22 @@ the library name, ordered bundle, IR, failed edit and recovery contracts in
 `tests/test_module_scalar_export_parity.py`. These checks cover source
 generation only. Native linking and artifact publication remain separate.
 
+## Checking scalar C imports during edits
+
+Use `ModuleEditSession(scalar_imports=True)` for entry declarations of
+external C functions with scalar arguments and a scalar or void result.
+Choose one interface mode per session. The comparison checks the order of
+foreign declarations, native target requirements and generated hosted C
+across edits. It does not resolve or link the external symbols.
+
+C declarations in dependencies, mixed imports and exports, permission
+tables, linked C inputs and non-hosted emission still need the whole program.
+The store also declines task and raw pointer uses when a foreign function
+is present, including uses in unchanged dependencies. A conservative
+source scan can decline a program because a pointer spelling occurs in a
+comment. See `tests/test_module_foreign_edits.py` and
+`tests/test_module_scalar_import_discovery.py`.
+
 ## C emission shared by both implementations
 
 `crank_lang/backends/c/emission_fragments.py` owns the C bundle type, content
@@ -160,6 +176,16 @@ tool that Clang invokes, or a library outside the observed directories can
 still require a new invocation. Building a shared library as the output
 remains outside build watch. Keep the legacy native API and its tool identity
 checks.
+
+The Linux shared library comparison in `tests/test_native_shared_parity.py`
+builds each revision into both an existing directory and a fresh one. C
+and Python clients call the exported function in separate processes after
+an imported body edit, an export rename and a reversal. The test compares
+interface files and symbols and checks each library against its own build
+receipt. It also checks that a staged foreign object link failure leaves
+the previous library usable and publishes no library to a fresh directory.
+Both sides use ordinary CLI builds. This covers publication independently
+of incremental executable watch.
 
 ## Contract mapping
 
