@@ -32,6 +32,17 @@ class DifferentialTests(unittest.TestCase):
                 self.assertEqual(result["exit_code"], status)
                 self.assertTrue(result["ok"] == (status == 0))
 
+    def test_fanout_and_shared_targets_after_index_growth(self):
+        edges = b"".join(f"root->n{i}\n".encode() for i in range(48))
+        graph = edges + b"other->n0\n" + edges
+        for data in (graph, graph + b"n0->root\nn0->root"):
+            with self.subTest(cyclic=data != graph):
+                nodes, count, cycle = analyze(data)
+                result = self.crank(data)
+                self.assertEqual(result["stdout"], f"nodes {nodes} edges {count} cycle {str(cycle).lower()}\n")
+                self.assertEqual(result["exit_code"], 0)
+                self.assertFalse(result["diagnostics"])
+
     def test_large_deep_graph_with_late_cycle_and_duplicate_edges(self):
         count = 1300
         data = b"".join(f"n{i} -> n{i + 1}\n".encode() for i in range(count))

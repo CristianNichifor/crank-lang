@@ -44,6 +44,13 @@ fn acyclic_case() -> Error!void {
 test "deduplicates edges and detects a disconnected self cycle" { duplicate_cycle_case() catch assert(false) }
 test "acyclic graph accepts blank lines" { acyclic_case() catch assert(false) }
 
+test "growing the edge set preserves direction and collapses earlier duplicates" {
+    let graph = try parse("r->a\nr->b\nr->c\nr->d\nr->e\nr->a\nx->a\na->r\na->r")
+    assert_equal(node_count(graph), 7)
+    assert_equal(edge_count(graph), 7)
+    assert(try has_cycle(graph))
+}
+
 fn syntax_cases() {
     let bad_arrow = check([6]u8 {97, 32, 45, 32, 98, 10})
     assert(!bad_arrow.valid)
