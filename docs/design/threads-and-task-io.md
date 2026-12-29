@@ -781,6 +781,12 @@ untouched. Retry with a fresh token. Queued bytes are delivered before EOF.
 Regular files and terminals keep ordinary read behavior and may block
 past the deadline. A completed read still reports its byte count.
 
+The Linux interpreter also waits for exclusively read pipes and FIFOs
+through `fs.read_cancellable`. It rechecks the same deadline after reported
+interruptions and before consuming queued data. It cannot interrupt a
+blocking call or retries inside Python. Interpreter standard input and
+positioned reads keep the token check before dispatch.
+
 On native Linux and in the interpreter, `fs.write_cancellable` also checks
 the same monotonic deadline before each write attempt, including retries
 after a reported interruption or a short write. Expiry stops the remaining
