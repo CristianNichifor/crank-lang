@@ -1741,11 +1741,15 @@ class FunctionEmitter:
         code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
         code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
         code += OP["block"] + BLOCK_VOID
-        # Both tests are required. The wrapping subtraction is harmless for
-        # shorter slices because the first test keeps them on the scalar path.
+        # split_once starts at zero, which always fits once a word fits.
+        # Other starts still need the unsigned bound, even past the slice end.
+        last_word = local_get(length) + const(8, "i64") + OP["i64.sub"]
         code += local_get(length) + const(8, "i64") + OP["i64.ge_u"]
-        code += local_get(at) + local_get(length) + const(8, "i64") + OP["i64.sub"] + local_tee(last)
-        code += OP["i64.le_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
+        if args[2].kind == "literal" and args[2].value == 0:
+            code += OP["if"] + BLOCK_VOID + last_word + local_set(last)
+        else:
+            code += local_get(at) + last_word + local_tee(last)
+            code += OP["i64.le_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
         code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"] + local_set(pattern)
         code += OP["loop"] + BLOCK_VOID
         code += address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)

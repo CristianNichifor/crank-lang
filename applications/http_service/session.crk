@@ -73,6 +73,12 @@ pub fn to_send(client: ref Session) -> []u8 { return client.out[client.sent..cli
 fn weight(client: ref Session) -> usize { return request.weight(client.reader) + buffer.capacity(client.unread) + buffer.capacity(client.out) }
 fn fits(client: ref Session, kept: ref budget.Budget) -> bool { return budget.fits(kept, client.held, weight(client)) }
 
+fn account(client: mut Session, kept: mut budget.Budget) {
+    let wanted = weight(client)
+    budget.count(mut kept, client.held, wanted)
+    client.held = wanted
+}
+
 // The session is over: what it held is free for others. Its place may stay empty for long.
 pub fn leave(space: mut Allocator, client: mut Session, kept: mut budget.Budget) -> mem.Error!void {
     budget.count(mut kept, client.held, 0)
@@ -150,9 +156,7 @@ fn work(space: mut Allocator, client: mut Session, all: mut items.Items, kept: m
         try too_busy(mut space, mut client, said)
         try tidy(mut space, mut client)
     }
-    let wanted = weight(client)
-    budget.count(mut kept, client.held, wanted)
-    client.held = wanted
+    account(mut client, mut kept)
     if wants_to_send(client) { client.until = now + time.from_millis(limits.TAKE) } else { rest_after(mut client, now) }
 }
 
@@ -208,12 +212,15 @@ pub fn stop(client: mut Session, now: time.Instant) {
 }
 
 // The deadline has passed.
-pub fn expired(client: mut Session, now: time.Instant) -> mem.Error!void {
+pub fn expired(space: mut Allocator, client: mut Session, kept: mut budget.Budget, now: time.Instant) -> mem.Error!void {
     if client.stage == Stage.Open and !wants_to_send(client) and request.begun(client.reader) {
         client.stage = Stage.Last
         client.refused = true
         client.until = now + time.from_millis(limits.TAKE)
+        // Give back the unfinished request before waiting for the client to take the 408.
+        try tidy(mut space, mut client)
         try service.too_slow(mut client.out)
+        account(mut client, mut kept)
         return
     }
     client.stage = Stage.Over

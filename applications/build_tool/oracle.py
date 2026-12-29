@@ -77,9 +77,12 @@ def mistakes(name, targets, present):
     done = set()
 
     def visit(number, way):
+        reported = set()
         for at, need in enumerate(targets[number].needs):
             if need not in first: continue
             if first[need] in way:
+                if need in reported: continue
+                reported.add(need)
                 cycle = [targets[step].name for step in way[way.index(first[need]):]] + [need]
                 say((number, "needs", at), "targets need each other: " + " -> ".join(cycle))
             elif first[need] not in done: visit(first[need], [*way, first[need]])

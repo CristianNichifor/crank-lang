@@ -116,7 +116,7 @@ test "a request that takes too long is refused and one that has not begun is not
     mut kept = budget.new()
     mut idle = try session.new(mut heap, start)
     assert(session.deadline(idle) == start + time.from_millis(limits.IDLE))
-    try session.expired(mut idle, start)
+    try session.expired(mut heap, mut idle, mut kept, start)
     assert(session.over(idle))
     mut slow = try session.new(mut heap, start)
     try session.arrived(mut heap, mut slow, mut all, mut kept, "GET", start)
@@ -125,7 +125,7 @@ test "a request that takes too long is refused and one that has not begun is not
     let later = start + time.from_millis(5)
     try session.arrived(mut heap, mut slow, mut all, mut kept, " /", later)
     assert(session.deadline(slow) == start + time.from_millis(limits.REQUEST))
-    try session.expired(mut slow, later)
+    try session.expired(mut heap, mut slow, mut kept, later)
     assert_equal(session.to_send(slow)[0..12], "HTTP/1.1 408")
     assert(!session.wants_to_read(slow))
 }
@@ -232,4 +232,29 @@ test "a full budget keeps earlier replies before refusing the next request" {
     try session.taken(mut heap, mut client, mut all, mut kept, first.len, now)
     assert_equal(session.to_send(client)[0..12], "HTTP/1.1 503")
     assert(!session.wants_to_read(client))
+}
+
+test "a timed out client frees room for another while its 408 waits" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    mut slow = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut slow, mut all, mut kept, "PUT /items/a HTTP/1.1\r\nHost: h\r\nContent-Length: 1024\r\n\r\n", now)
+    let part = [512]u8 { repeat '1' }
+    try session.arrived(mut heap, mut slow, mut all, mut kept, view(part), now)
+    let others = limits.WAITING - budget.used(kept)
+    budget.count(mut kept, 0, others)
+    let later = session.deadline(slow)
+    try session.expired(mut heap, mut slow, mut kept, later)
+    assert_equal(session.to_send(slow)[0..12], "HTTP/1.1 408")
+    assert(budget.used(kept) >= others + session.to_send(slow).len)
+    mut next = try session.new(mut heap, later)
+    try session.arrived(mut heap, mut next, mut all, mut kept, "GET /", later)
+    assert(session.wants_to_read(next))
+    assert(!session.wants_to_send(next))
+    try session.leave(mut heap, mut next, mut kept)
+    let count = session.to_send(slow).len
+    try session.taken(mut heap, mut slow, mut all, mut kept, count, later)
+    assert_equal(budget.used(kept), others)
 }

@@ -46,9 +46,22 @@ fn has_schema(db: ref sqlite.Database) -> sqlite.Error!bool {
     return try sqlite.step(mut rows)
 }
 
+// A rebuild by another SQLite client can preserve the header but change
+// the table. Check the named columns and key, independent of physical order.
+fn require_pages(db: ref sqlite.Database) -> Failure!void {
+    mut schema = try sqlite.prepare(ref db, "SELECT count(*) FROM pragma_table_xinfo('pages','main') HAVING count(*) = 3 AND sum(type = 'BLOB' COLLATE NOCASE AND [notnull] = 1 AND hidden = 0 AND (lower(name), pk) IN (('path',1),('source',0),('metadata',0))) = 3")
+    if !try sqlite.step(mut schema) { fail Failure.WrongIndex }
+}
+
+fn begin_snapshot(db: ref sqlite.Database) -> Failure!void {
+    try sqlite.execute(ref db, "BEGIN")
+    if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
+    try require_pages(ref db)
+}
+
 fn ensure_index(db: ref sqlite.Database) -> Failure!void {
     let header = try index_header(ref db)
-    if is_current(header) { return }
+    if is_current(header) { return try require_pages(ref db) }
     if header.application != 0 or header.version != 0 or try has_schema(ref db) { fail Failure.WrongIndex }
     try sqlite.execute(ref db, "CREATE TABLE pages (path BLOB PRIMARY KEY, source BLOB NOT NULL, metadata BLOB NOT NULL) WITHOUT ROWID")
     try sqlite.execute(ref db, "PRAGMA application_id = 1146045267")
@@ -67,7 +80,7 @@ fn mark_seen(seen: mut sqlite.Statement, name: []u8, raw: []u8) -> Failure!bool 
 
 fn save_page(db: ref sqlite.Database, name: []u8, raw: []u8) -> Failure!void {
     let details = try metadata.describe(name, raw)
-    mut save = try sqlite.prepare(ref db, "INSERT INTO pages VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET source = excluded.source, metadata = excluded.metadata")
+    mut save = try sqlite.prepare(ref db, "INSERT INTO pages (path, source, metadata) VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET source = excluded.source, metadata = excluded.metadata")
     try sqlite.bind_blob(mut save, 1, name)
     try sqlite.bind_blob(mut save, 2, raw)
     try sqlite.bind_blob(mut save, 3, details)
@@ -156,8 +169,7 @@ fn check_pages(host: ref core_host.Host, source: []u8, database: []u8) -> Failur
     let root = try dir.open_path(host.anywhere, source)
     defer dir.discard(move root)
     let db = try open_database(mut heap, database, false)
-    try sqlite.execute(ref db, "BEGIN")
-    if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
+    try begin_snapshot(ref db)
     try walk_pages(ref db, ref root, host.stderr, false)
     mut rows = try sqlite.prepare(ref db, "SELECT seen.path, CAST(CASE WHEN pages.path IS NULL THEN 'added' ELSE 'changed' END AS BLOB) FROM temp.seen LEFT JOIN pages USING(path) WHERE NOT unchanged UNION ALL SELECT path, CAST('removed' AS BLOB) FROM pages WHERE path NOT IN (SELECT path FROM temp.seen) ORDER BY 1")
     mut name = try buffer.reserve(u8, mut heap, 128)
@@ -198,7 +210,7 @@ fn listing(db: ref sqlite.Database, folder: []u8) -> Failure!sqlite.Statement {
 fn list(host: ref core_host.Host, database: []u8, folder: []u8) -> Failure!void {
     mut heap = system_allocator()
     let db = try open_database(mut heap, database, false)
-    if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
+    try begin_snapshot(ref db)
     mut rows = try listing(ref db, folder)
     mut line = try buffer.reserve(u8, mut heap, 256)
     while try sqlite.step(mut rows) {
@@ -207,6 +219,7 @@ fn list(host: ref core_host.Host, database: []u8, folder: []u8) -> Failure!void 
         try buffer.push(mut line, '\n')
         try io.write_stream(host.stdout, line)
     }
+    try sqlite.execute(ref db, "COMMIT")
 }
 
 fn run(host: ref core_host.Host, arguments: []u8) -> Failure!i32 {

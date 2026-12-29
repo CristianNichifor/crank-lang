@@ -342,6 +342,21 @@ fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!
         Failure.InvalidCount {
             try format.write(mut out, "record {} field 2: expected a positive u64 count", width.record)
         }
+        Failure.UnexpectedQuote, Failure.AfterQuote, Failure.MissingQuote, Failure.MissingLF,
+        Failure.FieldTooLong, Failure.InvalidUtf8 {
+            // The ordinary reader and the header count completed fields.
+            // A selector can encounter malformed syntax in a skipped field.
+            mut field: u64 = 0
+            if width.header.len != 0 and width.record == 1 { field = width.fields + 1 }
+            else if why == Failure.InvalidUtf8 {
+                field = 1
+                if width.column != 0 { field = width.column as u64 }
+            } else if width.column == 0 { field = width.fields + 1 }
+            else if why == Failure.FieldTooLong { field = width.column as u64 }
+            if field == 0 { try format.write(mut out, "record {}: ", width.record) }
+            else { try format.write(mut out, "record {} field {}: ", width.record, field) }
+            try format.text(mut out, error_message(why))
+        }
         _ { try format.text(mut out, error_message(why)) }
     }
     try format.byte(mut out, '\n')

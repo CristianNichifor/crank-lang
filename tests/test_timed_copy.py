@@ -159,8 +159,9 @@ class TimedCopyTests(unittest.TestCase):
         deadline = b'deadline exceeded'
         closed = b'file close failed'
         # STOP=full:2 accepts 4096 then 2048 bytes of the second block
-        # before ENOSPC. The app must report that fault even if the
-        # deadline passed inside the write and cleanup also fails.
+        # before ENOSPC. A live deadline can stop either retry. Only the
+        # first block counts as complete regardless of the staged prefix.
+        # With enough time, the write fault wins over a close fault.
         for budget, stop, fail, read, staged, diagnostic, phase, complete in (
                 (0, 'short:99', '', 0, 0, deadline, 'before dispatch', 0),
                 (1, 'short:99', '', 512, 0, deadline, 'read', 0),
@@ -168,7 +169,9 @@ class TimedCopyTests(unittest.TestCase):
                 (8193, 'short:99', '', 8192, 8192, deadline, 'deadline check', 8192),
                 (16385, 'short:99', '', 8704, 8192, deadline, 'read', 8192),
                 (2 * size, 'short:99', 'WRITER', size, size, deadline, 'deadline check', size),
-                (24577, 'full:2', 'SOURCE', 16384, 14336, b'file write failed', 'write', 8192),
+                (24577, 'full:2', 'SOURCE', 16384, 12288, deadline, 'write', 8192),
+                (28673, 'full:2', 'SOURCE', 16384, 14336, deadline, 'write', 8192),
+                (30721, 'full:2', 'SOURCE', 16384, 14336, b'file write failed', 'write', 8192),
                 (60000, 'error:4', 'WRITER', size, size, b'file sync failed', 'publication', size),
                 (60000, 'short:99', 'SOURCE', size, size, closed, 'source close', size),
                 (60000, 'short:99', 'WRITER', size, size, closed, 'publication', size),
@@ -195,10 +198,13 @@ class TimedCopyTests(unittest.TestCase):
         (self.folder / 'signal-source').write_bytes(b'cancel')
         marker = self.folder / 'stop'
         cancelled = b'task cancelled'
-        # First stop before the first write, then after a full block,
-        # after a final short block, and at two competing failure points.
+        # Stop between short reads, before the first write, after a full
+        # block and after a final short block. Also exercise competing faults.
         for operation, at, stop, budget, read, staged, why, phase, complete in (
+                ('READ', 512, 'short:99', 60000, 512, 0, cancelled, 'cancellation file', 0),
+                ('READ', 512, 'short:99', 512, 512, 0, deadline, 'deadline check', 0),
                 ('READ', 8192, 'short:99', 60000, 8192, 0, cancelled, 'cancellation file', 0),
+                ('READ', 8704, 'short:99', 60000, 8704, 8192, cancelled, 'cancellation file', 8192),
                 ('WRITE', 8192, 'short:99', 60000, 8192, 8192, cancelled, 'cancellation file', 8192),
                 ('WRITE', size, 'short:99', 60000, size, size, cancelled, 'cancellation file', size),
                 ('WRITE', 8192, 'short:99', 16384, 8192, 8192, deadline, 'deadline check', 8192),

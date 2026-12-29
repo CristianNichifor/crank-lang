@@ -5,10 +5,10 @@ compiler = "crank sha256:2abb96be9b3a31f065fdb8f20393a2e5533abf883fd7babdf681566
 [[root]]
 name = "plan"
 path = "plan"
-tree = "sha256:a7c6301824f59c7f591850d20ba3fc794322f39ed7a0328c1fec4d5d65b75822"
+tree = "sha256:e8e3cc255c1a19b0bbbe3575d72f59fe9357e9226c8be2563310d1c06799cdaa"
 files = [
   ["digest.crk", "sha256:ed197e7288400fef1c73c880730938c35ac9e8de582e76c9c40bded67957eec2"],
-  ["graph.crk", "sha256:c1ce479333881b8f94e5021761d39ba1fb3575767eb4f017552c67782cd283ce"],
+  ["graph.crk", "sha256:3df0e6c6863a638bdc846daecdac2a2f25d74d5393c80827c69da2363433bf0f"],
   ["model.crk", "sha256:d2281e182c7890428b2fb7eefffa87f7d400d6b0e70957b1fca3a4e4628a0954"],
   ["read.crk", "sha256:59c3697e1690e175d49595deff4ad5b0f0ca4582e47a2bbcf7fa01e8b478b63f"],
   ["schedule.crk", "sha256:c64cf602792a2f274478be14bb9c3d4615c2191bac98fc98ca8dd32673c2fe1d"],

@@ -257,6 +257,42 @@ class DocSiteIndexTests(unittest.TestCase):
                 self.assertEqual([json.loads(line) for line in self.listed(name).splitlines()],
                                  model({"a.md": b"# Persistent\n"}))
 
+    def test_refresh_uses_named_columns_after_an_external_table_rebuild(self):
+        self.write("old.md", b"# Old")
+        self.refresh()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                ALTER TABLE pages RENAME TO previous;
+                CREATE TABLE pages (metadata BLOB NOT NULL, path BLOB PRIMARY KEY, source BLOB NOT NULL) WITHOUT ROWID;
+                INSERT INTO pages SELECT metadata, path, source FROM previous;
+                DROP TABLE previous;
+            """)
+        pages = {"old.md": b"# Changed", "added.md": b"# Added"}
+        for path, source in pages.items():
+            self.write(path, source)
+        self.refresh()
+        self.assert_matches(pages)
+        self.assertEqual(self.run_index("check", self.source, self.db).stdout, "")
+
+    def test_matching_header_cannot_hide_an_incompatible_pages_table(self):
+        self.write("a.md", b"# Original")
+        self.refresh()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                ALTER TABLE pages RENAME TO previous;
+                CREATE TABLE pages (path BLOB PRIMARY KEY, body BLOB NOT NULL, metadata BLOB NOT NULL) WITHOUT ROWID;
+                INSERT INTO pages SELECT path, source, metadata FROM previous;
+                DROP TABLE previous;
+            """)
+        (self.source / "a.md").unlink()
+        before = self.db.read_bytes()
+        for args in (("list", self.db), ("check", self.source, self.db), ("refresh", self.source, self.db)):
+            with self.subTest(command=args[0]):
+                result = self.run_index(*args, code=2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("database is not a doc_site index", result.stderr)
+                self.assertEqual(self.db.read_bytes(), before)
+
     def test_refuses_a_foreign_database_and_leaves_it_intact(self):
         with closing(sqlite3.connect(self.db)) as connection:
             connection.execute("CREATE TABLE unrelated (value TEXT)")

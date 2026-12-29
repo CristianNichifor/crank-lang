@@ -14,6 +14,7 @@ on:
       - tools/bench/benchmark_build_watch.py
       - tools/bench/benchmark_lsp.py
       - tools/bench/profile_lsp_navigation.py
+      - tools/bench/profile_lsp_cold.py
       - tests/test_lsp_navigation_profile.py
       - tests/test_lsp_benchmark_samples.py
       - tools/bench/profile_lsp_reference_memory.py
@@ -59,7 +60,7 @@ jobs:
       - name: Compare editor responses to fresh analysis
         if: ${{ !cancelled() }}
         run: |
-          python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
+          python tools/bench/benchmark_lsp.py --projects --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
@@ -89,7 +90,7 @@ jobs:
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           # Use the same measurement code with each checkout's own server and projects.
-          cp tools/bench/{benchmark_lsp,benchmark_build_watch}.py "$RUNNER_TEMP/base/tools/bench/"
+          cp tools/bench/{benchmark_lsp,benchmark_build_watch,profile_lsp_navigation,profile_lsp_cold}.py "$RUNNER_TEMP/base/tools/bench/"
           cd "$RUNNER_TEMP/base"
           out="$RUNNER_TEMP/measurements"
           python tools/bench/benchmark_build_watch.py --samples 5 --lines 150 --modules 3 \
@@ -106,10 +107,11 @@ jobs:
           for arm, before, after in compare_saves(base, candidate):
               print(f"| {arm} | {before:.2f} | {after:.2f} |")
           PYTHON
-          python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$out/editor-base.json"
+          python tools/bench/benchmark_lsp.py --projects --profile-formatter --samples 5 --output "$out/editor-base.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
+          from tools.bench.profile_lsp_cold import comparison
           from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
@@ -131,6 +133,13 @@ jobs:
               cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
+          print("### Cold formatter breakdown in ms")
+          print("Separate in-process run. The edit precedes the first definition and references requests.")
+          print("| Stage | Base | Candidate |")
+          print("| --- | ---: | ---: |")
+          for label, old, new in comparison(base, candidate):
+              print(f"| {label} | {old:.2f} | {new:.2f} |")
+          print()
           print("### Editor replay in ms (base → candidate)")
           print("| Project | Edit | First diagnostics | First with navigation | Later median with navigation |")
           print("| --- | --- | ---: | ---: | ---: |")
@@ -148,7 +157,6 @@ jobs:
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
-          cp tools/bench/profile_lsp_navigation.py "$RUNNER_TEMP/base/tools/bench/profile_lsp_navigation.py"
           cd "$RUNNER_TEMP/base"
           out="$RUNNER_TEMP/measurements"
           echo '### Base navigation profile' >> "$GITHUB_STEP_SUMMARY"

@@ -5706,6 +5706,11 @@ descends from the `Host` token like `stdio`.
   Expiry before reading reports `DeadlineExceeded` without changing the
   destination. Readiness does not interrupt an ongoing system call.
   Regular files and terminals may still block past the deadline.
+- On native Linux, `fs.write_cancellable` checks a live monotonic token
+  before each write attempt. Expiry before a retry after an interrupted
+  or short write reports `DeadlineExceeded`. An accepted prefix remains
+  written. The check cannot interrupt a syscall or replace the result of
+  a completed write or a write failure.
 - With `crank build --target native --file-read-deadlines` on hosted
   Linux and macOS, a monotonic scope deadline can also end a wait for
   input on an exclusively read FIFO. The caller must exclude competing

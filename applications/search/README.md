@@ -58,7 +58,9 @@ errors still appear on standard error and give status 2.
 
 For example, `search -c -m 2 pump` prints a count of 1 or 2 for each file
 that contains `pump`. The limit resets at each file. A line with several
-matches counts once. The program still reads the whole file and skips it
+matches counts once, even when it spans several reads. Count mode reuses
+the same bounded input buffer as `-l`, so a long line need not fit in memory.
+The program still reads the whole file and skips it
 if any byte is NUL, even after the last requested match.
 
 Use decimal digits from 0 through 18446744073709551615. The last limit

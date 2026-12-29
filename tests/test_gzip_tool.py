@@ -239,6 +239,11 @@ class GzipToolTests(unittest.TestCase):
                                                         "gzip_tool: gone.gz: no such file or directory"])
         self.assertEqual(self.tool("test", "bad.gz", "a.gz")[0], 1)
 
+    def test_list_continues_after_input_errors_while_stdout_is_usable(self):
+        status, out, errors = self.tool("list", "gone.gz", "-", given=member(b"later"))
+        self.assertEqual((status, errors), (2, b"gzip_tool: gone.gz: no such file or directory\n"))
+        self.assertEqual(out.split()[1:], [b"5", f"{zlib.crc32(b'later'):08x}".encode(), b"-"])
+
     def test_a_failure_leaves_the_old_file(self):
         (self.root / "out").write_bytes(b"old")
         (self.root / "bad.gz").write_bytes(gzip.compress(words(random.Random(6), 300_000))[:-1])
@@ -302,11 +307,20 @@ class GzipToolTests(unittest.TestCase):
         content = bytes(range(256)) * 512
         packed = member(content) + b"bad member"
         self.assertEqual(self.tool("expand", given=packed)[0], 1)
-        for args, data in ((("compress",), content), (("expand",), packed), (("list", "-"), packed)):
+        for args, data in ((("compress",), content), (("expand",), packed), (("list", "-"), packed),
+                           (("list", "-", "gone.gz"), member(b"complete"))):
             with self.subTest(args=args), open("/dev/full", "wb") as full:
                 run = subprocess.run([self.folder / "native" / PROGRAM, *args], input=data, cwd=self.root,
                                      stdout=full, stderr=subprocess.PIPE, timeout=30)
                 self.assertEqual((run.returncode, run.stderr), (2, b"gzip_tool: -: output write failed\n"))
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "needs a failing output device")
+    def test_failed_error_stream_keeps_status_two_and_stdout_clean(self):
+        for args in (("bad-command",), ("list", "gone.gz", "-")):
+            with self.subTest(args=args), open("/dev/full", "wb") as full:
+                run = subprocess.run([self.folder / "native" / PROGRAM, *args], input=member(b"later"),
+                                     cwd=self.root, stdout=subprocess.PIPE, stderr=full, timeout=30)
+                self.assertEqual((run.returncode, run.stdout), (2, b""))
 
     @unittest.skipUnless(sys.platform == "linux", "needs LD_PRELOAD")
     def test_expand_retries_a_short_write_and_cleans_up_on_failure(self):

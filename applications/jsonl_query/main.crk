@@ -21,13 +21,14 @@ error Failure {
     include io_sink.Error,
     include system.Error,
     include utf8.Error,
-    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...\n       prefix any form with --skip N to discard N output rows (nonnegative decimal)\n       and/or --limit N to stop after writing N rows (positive decimal)",
+    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...\n       prefix any form with --skip N to discard N output rows (nonnegative decimal)\n       --limit N to stop after writing N rows (positive decimal)\n       --max-errors N to stop after reporting N bad records (positive decimal)",
     CountOverflow = "line count exceeds u64",
 }
 
 type Query {
     skip: u64,
     limit: u64,
+    max_errors: u64,
     pointers: bool,
     columns: usize,
     field: []u8,
@@ -41,7 +42,7 @@ type Selection { matched: bool, complete: bool, size: usize }
 type Counts { lines: u64, matched: u64, emitted: u64, errors: u64 }
 
 fn query(argv: []u8) -> Failure!Query {
-    mut ends = [MAX_COLUMNS + 8]usize { repeat 0 }
+    mut ends = [MAX_COLUMNS + 10]usize { repeat 0 }
     mut count: usize = 0
     for i in 0..argv.len {
         if argv[i] == 0 {
@@ -55,17 +56,21 @@ fn query(argv: []u8) -> Failure!Query {
     mut skip: u64 = 0
     mut has_skip = false
     mut limit: u64 = 0
+    mut max_errors: u64 = 0
     mut offset: usize = 0
     mut prefix: usize = 0
     while count >= 5 {
         let flag = argv[offset..ends[prefix]]
-        if flag != view("--limit") and flag != view("--skip") { break }
+        if flag != view("--limit") and flag != view("--skip") and flag != view("--max-errors") { break }
         let digits = argv[ends[prefix] + 1..ends[prefix + 1]]
         if digits.len == 0 or digits[0] < '0' or digits[0] > '9' { fail Failure.Usage }
         let n = parse.value(u64, digits) catch fail Failure.Usage
         if flag == view("--limit") {
             if limit != 0 or n == 0 { fail Failure.Usage }
             limit = n
+        } else if flag == view("--max-errors") {
+            if max_errors != 0 or n == 0 { fail Failure.Usage }
+            max_errors = n
         } else {
             if has_skip { fail Failure.Usage }
             skip = n
@@ -93,7 +98,7 @@ fn query(argv: []u8) -> Failure!Query {
             json.validate_pointer(arguments[ends[i - 1] + 1..ends[i]]) catch fail Failure.Usage
         }
         let project = arguments[ends[3] + 1..]
-        return Query { skip, limit, pointers: true, columns: count - 4, field, kind: json.Kind.String,
+        return Query { skip, limit, max_errors, pointers: true, columns: count - 4, field, kind: json.Kind.String,
             quoted: false, value, project, file }
     }
     if count > 5 { fail Failure.Usage }
@@ -128,10 +133,10 @@ fn query(argv: []u8) -> Failure!Query {
         let expected = json.parse(value) catch fail Failure.Usage
         if expected.kind == json.Kind.Object or expected.kind == json.Kind.Array { fail Failure.Usage }
         let raw: []u8 = expected.raw
-        return Query { skip, limit, pointers, columns: 0, field, kind: expected.kind,
+        return Query { skip, limit, max_errors, pointers, columns: 0, field, kind: expected.kind,
             quoted: expected.kind == json.Kind.String, value: raw, project, file }
     }
-    return Query { skip, limit, pointers, columns: 0, field, kind: json.Kind.String, quoted: false, value, project, file }
+    return Query { skip, limit, max_errors, pointers, columns: 0, field, kind: json.Kind.String, quoted: false, value, project, file }
 }
 
 fn find_value(data: []u8, key: []u8, pointers: bool) -> json.Error!option.Option(json.Value) {
@@ -249,6 +254,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
                 let selection = select(lines.line_bytes(ref reader, start, end), current, mut decoded) catch |why| {
                     counts.errors += 1
                     try report(mut errors, counts.lines, error_message(why))
+                    if counts.errors == q.max_errors { return counts }
                     continue
                 }
                 if selection.matched { counts.matched += 1 }
@@ -265,6 +271,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
             lines.Next.TooLong {
                 counts.errors += 1
                 try report(mut errors, counts.lines, "record exceeds 65535 bytes")
+                if counts.errors == q.max_errors { return counts }
             }
             lines.Next.End {}
         }
@@ -299,7 +306,7 @@ fn run(host: mut system.Host) -> Failure!i32 {
         let project: []u8 = q.project
         let file: []u8 = q.file
         let value = view(text)[0..size]
-        let normalized = Query { skip: q.skip, limit: q.limit, pointers: true, columns: 0, field, kind: json.Kind.String,
+        let normalized = Query { skip: q.skip, limit: q.limit, max_errors: q.max_errors, pointers: true, columns: 0, field, kind: json.Kind.String,
             quoted: false, value, project, file }
         return try execute(mut host, normalized, mut heap)
     }
@@ -591,4 +598,46 @@ test "skipped projections validate every path without staging the discarded outp
     let scalar = try query("--skip\x001\x00k\x00x\x00v\x00")
     let single = try select("{\"k\":\"x\",\"v\":123456789}", scalar, mut decoded)
     assert(single.complete and single.size == 0)
+}
+
+test "the error limit reports the last bad line and stops before another refill" {
+    let q = try query("--max-errors\x001\x00--limit\x002\x00k\x00x\x00v\x00")
+    mut input = Records { at: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 18)
+    mut decoded = [24]u8 { repeat 0 }
+    mut values = [2]u8 { repeat 0 }
+    mut messages = [128]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
+    try report_counts(mut errors, ref counts)
+    assert_equal(input.at, 18)
+    assert_equal(output.out[0..output.used], view("7\n"))
+    assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\nlines=2 matched=1 emitted=1 errors=1\n"))
+}
+
+test "an overlong line ends recovery at the error limit while skipping" {
+    let q = try query("--skip\x001\x00--limit\x001\x00--max-errors\x001\x00--project\x00/k\x00x\x00-\x00/v\x00")
+    mut input = Records { at: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 6)
+    mut decoded = [24]u8 { repeat 0 }
+    mut values = [1]u8 { repeat 0 }
+    mut messages = [160]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
+    assert_equal(input.at, 18)
+    assert_equal(counts.lines, 1)
+    assert_equal(counts.errors, 1)
+    assert_equal(output.used, 0)
+}
+
+test "the error limit requires a single positive decimal count" {
+    let q = try query("--max-errors\x00x\x00v\x00")
+    assert_equal(q.field, view("--max-errors"))
+    invalid("--max-errors\x000\x00k\x00x\x00v\x00")
+    invalid("--max-errors\x0018446744073709551616\x00k\x00x\x00v\x00")
+    invalid("--max-errors\x001\x00--max-errors\x002\x00k\x00x\x00v\x00")
 }

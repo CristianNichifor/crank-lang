@@ -3,6 +3,7 @@ import errno
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -87,6 +88,14 @@ class FileFailureTests(unittest.TestCase):
         probe = self.root / 'probe'
         subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                         '-I', ROOT / 'runtime/c', SUPPORT / 'fs-failures-probe.c', '-o', probe],
+                       check=True, timeout=30)
+        subprocess.run([probe], cwd=self.root, check=True, timeout=30)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'native Linux file write deadlines')
+    def test_native_token_write_rechecks_before_retry(self):
+        probe = self.root / 'token-write'
+        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-I', ROOT / 'runtime/c', SUPPORT / 'file-write-deadline.c', '-o', probe],
                        check=True, timeout=30)
         subprocess.run([probe], cwd=self.root, check=True, timeout=30)
 

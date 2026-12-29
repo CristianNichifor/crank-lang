@@ -68,6 +68,8 @@ Nothing is read from a client while it has not taken its answers. After any of 4
 ends, since where the next request would start is not certain. The service then ends its side, and still reads
 and drops for up to a second, so that no reset takes the answer away.
 
+When a request times out, the service releases its partial headers and body immediately.
+Only the pending 408 reply counts against the shared budget while the client reads it.
 The last quarter of the 32 MiB is only for clients that hold at most 16 KiB, so that large requests cannot shut small ones out.
 A change is never answered with 503 once it is made: its answer, of less than 1 KiB, may go beyond the budget, once for each
 client. When the memory of the program itself is not enough for a client, that client is closed and the others go on.

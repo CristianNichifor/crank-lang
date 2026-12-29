@@ -52,7 +52,8 @@ Without a `TARGET` all are meant. `--list` prints the names in the order of the 
 Every mistake in the file is said before anything runs, in the order of the lines, as
 `file:line:column: message`: an unknown key, a target that is missing or there twice, a cycle with
 its way (`a -> b -> a`), an input that no target makes and that is not there, an output of
-two targets, an input made by a target that is not needed.
+two targets, an input made by a target that is not needed. If a target repeats a
+`needs` entry that closes a cycle, the tool reports the cycle once at the first such entry.
 
 The status is 0, or 1 when a command failed, or 2 when the tool itself stopped, with the reason on standard error.
 

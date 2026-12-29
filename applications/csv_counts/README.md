@@ -180,9 +180,15 @@ Malformed CSV, width or count errors, non-UTF-8 keys, input failures and
 exceeded limits produce a diagnostic on stderr and exit status 1 before
 any rows are written. A write failure can leave a prefix on stdout.
 
+CSV syntax, field length and UTF-8 errors identify the logical record.
+Embedded line breaks inside quoted fields do not advance that number.
+The diagnostic includes the field number when known. With `--column`
+or `--header`, a syntax error in a data row can occur in a skipped
+field, so the diagnostic gives just the record number for that error.
+
 ```sh
 printf 'a,ok\nb,"unfinished' | outputs/csv_counts/program
-# stderr contains "unterminated quoted CSV field"
+# stderr reports "record 2 field 2: unterminated quoted CSV field"
 ./crank test applications/csv_counts/main.crk --backend all
 python3 -m unittest tests.test_csv_counts
 ```

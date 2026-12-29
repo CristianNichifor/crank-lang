@@ -92,6 +92,14 @@ class BuildToolTests(unittest.TestCase):
                 if not expected: self.assertEqual(said, "".join(t.name + "\n" for t in oracle.ordered(targets, [])))
         self.assertTrue(20 < clean < 200, clean)
 
+    def test_repeated_cycle_edges_keep_the_first_location_in_file_order(self):
+        targets = [oracle.Target("a", ["b"]), oracle.Target("b", ["a", "c", "b", "a", "b"]),
+                   oracle.Target("c", ["a", "a"])]
+        self.plan(targets)
+        expected = oracle.mistakes("build.targets", targets, set())
+        self.assertEqual(expected.count("targets need each other"), 3)
+        self.assertEqual(self.run_tool("--list"), (2, "", expected))
+
     def test_only_what_is_out_of_date_runs(self):
         for seed in range(25):
             rng = random.Random(seed)

@@ -126,6 +126,8 @@ pub fn order(space: mut Allocator, plan: ref read.Plan, roots: []usize, problems
                     try buffer.push(mut steps, Step { target: need, next: 0 })
                 }
                 Mark.Open {
+                    // A repeated edge closes the same cycle from this target. Keep its first location.
+                    if already_needed(needs[0..step.next], needs[step.next].text) { continue }
                     try model.report(mut problems, needs[step.next].place, model.What.Cycle(try cycle(mut space, plan, steps, need)))
                 }
                 Mark.Done {}
@@ -133,6 +135,13 @@ pub fn order(space: mut Allocator, plan: ref read.Plan, roots: []usize, problems
         }
     }
     return move done
+}
+
+fn already_needed(earlier: []model.Word, name: []u8) -> bool {
+    for word in earlier {
+        if view(word.text) == name { return true }
+    }
+    return false
 }
 
 // "a -> b -> a", from the open target that is needed again.

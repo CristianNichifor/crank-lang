@@ -51,6 +51,12 @@ test "every cycle is said once with its way" {
         "f:6:8: targets need each other: b -> c -> b\nf:8:8: targets need each other: a -> b -> d -> a\n")
 }
 
+test "repeated needs report each cycle at its first closing edge" {
+    try assert_mistakes("target a\n needs a a\n needs a\n", "f:2:8: targets need each other: a -> a\n")
+    try assert_mistakes("target a\n needs b\ntarget b\n needs a c b\n needs a b\ntarget c\n needs a a\n",
+        "f:4:8: targets need each other: a -> b -> a\nf:7:8: targets need each other: a -> b -> c -> a\nf:4:12: targets need each other: b -> b\n")
+}
+
 test "each target comes after what it needs" {
     mut heap = system_allocator()
     mut problems = try buffer.reserve(model.Problem, mut heap, 0)
