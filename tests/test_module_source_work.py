@@ -62,6 +62,62 @@ class SourceIdentityTests(TemporarySource):
                 self.store._text(self.entry)
         self.assertIs(self.store.held[self.entry], record)
 
+    def test_manifest_changes_the_entry_owner_without_rechecking_the_graph(self):
+        from tests.test_module_store import shown, whole
+
+        (self.root / "other").mkdir()
+        (self.root / "lib").mkdir()
+        entry = self.root / "lib/main.crk"
+        entry.write_text("fn main() { print(1) }\n")
+        store = ModuleStore(entry)
+        for step, (folder, codes) in enumerate((("other", []), ("lib", ["E410"]), ("other", []))):
+            (self.root / "crank.toml").write_text(
+                f'[collections]\nlib = "{folder}"\n[permissions]\nproject = ["output"]\nlib = []\n')
+            found = store.check()
+            self.assertEqual(found.modules, [str(entry)] if step == 0 else [])
+            self.assertEqual([d.code for d in found.diagnostics], codes)
+            self.assertEqual(shown(found.diagnostics), whole(entry))
+
+    def test_library_uses_reuse_the_graph_but_recheck_the_manifest_and_pins(self):
+        from crank_lang.frontend.lockfile import lock_command
+        from tests.test_module_store import shown, whole
+
+        manifest = self.root / "crank.toml"
+        settings = '[collections]\nplan = "plan"\n[permissions]\nproject = ["output"]\nplan = ["output"]\n'
+        manifest.write_text(settings)
+        plan = self.root / "plan"
+        plan.mkdir()
+        leaf = plan / "work.crk"
+        leaf.write_text("pub fn act() { print(1) }\n")
+        self.entry.write_text('import "plan:work"\nfn main() { work.act() }\n')
+
+        def lock():
+            self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
+
+        def check(codes, joins):
+            found = self.store.check()
+            self.assertEqual([d.code for d in found.diagnostics], codes)
+            self.assertEqual(shown(found.diagnostics), whole(self.entry))
+            self.assertEqual(join.call_count, joins)
+
+        lock()
+        with mock.patch.object(module_store, "join_library_uses", wraps=module_store.join_library_uses) as join:
+            check([], 1)
+            check([], 1)
+            manifest.write_text(settings.replace('["output"]', '[]'))
+            check(["E410"], 1)
+            manifest.write_text(settings)
+            check([], 1)
+            leaf.write_text("pub fn act() {}\n")
+            check(["E802"], 1)
+            lock()
+            check([], 2)
+            manifest.write_text(settings.replace('["output"]', '[]'))
+            check([], 2)
+            leaf.write_text("pub fn act() { print(2) }\n")
+            lock()
+            check(["E410"], 3)
+
     def test_unchanged_branches_skip_transitive_interface_lookups(self):
         reads = []
 
