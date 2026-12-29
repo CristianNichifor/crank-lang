@@ -421,6 +421,12 @@ class CsvCountsTests(unittest.TestCase):
                 elif diagnostic:
                     self.assertIn(diagnostic, proc.stderr)
 
+    def test_short_transfer_failures_on_each_backend(self):
+        result = subprocess.run([*CRANK, 'test', APP, '--filter', 'failed CSV', '--backend', 'all'],
+                                capture_output=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count(b'2/2 tests passed'), 4, result.stdout)
+
     def test_bad_input_never_emits_a_partial_report(self):
         cases = [(b'ok,1\nbad,"foo', b'unterminated'),
                  (b'ok,' + b'x' * 257, b'CSV field'),
