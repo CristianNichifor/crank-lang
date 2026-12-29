@@ -181,8 +181,9 @@ class Watch:
                 moved = self.changed_during_round()
                 if not moved: break
                 # Files changed under the check, so it may have seen half of an edit.
-                changed = changed | moved.keys()
-                self.settle()
+                # A save can switch targets or collections in several steps.
+                # Keep later edits even if the retry no longer asks for those paths.
+                changed = changed | moved.keys() | self.settle()
             self.publish(number, sorted({os.path.realpath(path) for path in changed}) if number > 1 else [], len(self.files.held), *answer)
         gc.collect()  # the answer is given, and what the check left in cycles is not to add up
 
