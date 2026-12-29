@@ -9,8 +9,8 @@ each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371),
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
-[#452–453](#ci-coverage-for-452-and-453) and [evidence through #458](#evidence-through-458)
-for later changes.
+[#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458)
+and [host coverage through #460](#host-coverage-through-460) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,41 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Host coverage through #460
+
+The latest complete three-host comparison through #460 used the same
+[merged #420 commit](https://github.com/CristianNichifor/crank-lang/commit/7ce8e8b4c881d0f684e87eb02435dd2fd8270738).
+The runners used Python 3.14.0 and Node 24.11.1. The
+[corpus driver](../../scripts/ci_platform_corpus.py) groups backends differently
+on macOS and Windows, so the run counts differ for the same files.
+
+| Host | Passing checks on #420 | Limits |
+| --- | --- | --- |
+| [Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/52291503802) | All 27 compiler jobs across x86-64 and AArch64 | Nightly differential tests run separately. |
+| [macOS arm64](https://github.com/CristianNichifor/crank-lang/actions/runs/52291494802) | Two unit shards and 636 corpus runs with Clang 23.1.7 | 627 unit skips |
+| [Windows x64](https://github.com/CristianNichifor/crank-lang/actions/runs/52291499428) | Four unit shards and 1,272 corpus runs with Clang 20.1.8 | 910 unit skips |
+
+The [29 December macOS schedule](https://github.com/CristianNichifor/crank-lang/actions/runs/52493510814)
+ran on #443 (`54d209a7b`). Shard 1 passed. Shard 0 never acquired a runner.
+On that same commit, five [nightly differential jobs](https://github.com/CristianNichifor/crank-lang/actions/runs/52491338261)
+failed. Tasks, views and records reported unexpected diagnostics, destruction
+reported Direct Wasm traps and ownership reported output ordering differences.
+The passing PR checks below do not establish that these cases have been fixed.
+
+The PR head and merged commit had identical Git trees for each of the
+following revisions. Both passed Linux compiler checks, focused Windows x64
+checks and a Windows ARM64 native teams probe.
+
+| Revision | PR checks | Host evidence |
+| --- | ---: | --- |
+| [#459](https://github.com/CristianNichifor/crank-lang/pull/459) (`5902e2044`) | 50/50 | [Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/52490620084), [Windows x64](https://github.com/CristianNichifor/crank-lang/actions/runs/52490620141), [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52490620085), [Linux and macOS server contract](https://github.com/CristianNichifor/crank-lang/actions/runs/52490620186) and [Windows x64 SQLite applications and SDK probe](https://github.com/CristianNichifor/crank-lang/actions/runs/52490620010) |
+| [#460](https://github.com/CristianNichifor/crank-lang/pull/460) (`b8a9425d9`) | 46/46 | [Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142245), [Windows x64](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142177) and [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142187). No macOS PR job ran. |
+
+The [scheduled Windows suite](https://github.com/CristianNichifor/crank-lang/actions/runs/52496673145)
+used #459. At 10:40 UTC on 29 December 2026 the corpus and three unit shards
+had passed, with unit shard 1 still running. Neither #459 nor #460 has a
+complete three-host comparison.
 
 ## Evidence through #458
 
