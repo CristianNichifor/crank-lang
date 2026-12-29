@@ -86,6 +86,22 @@ class ModuleCTests(unittest.TestCase):
         self.write("lib.crk", STATES["lib.crk"][1])
         self.assertIsNone(self.wrong(self.request(verified=True)))
 
+    def test_private_body_edit_reuses_runtime_scans_and_matches_fresh_output(self):
+        from crank_lang.backends.c import backend
+
+        self.request()
+        before = self.store.keep_lowered.c
+        self.assertTrue(before.support)
+        self.write("main.crk", STATES["main.crk"][1])
+        with patch.object(backend, "referenced_names", wraps=backend.referenced_names) as scan:
+            changed = self.request()
+        after = self.store.keep_lowered.c
+        self.assertEqual(before.named, after.named)
+        unchanged = before.support.keys() & after.support.keys()
+        self.assertTrue(unchanged)
+        self.assertTrue(unchanged.isdisjoint(call.args[0] for call in scan.call_args_list))
+        self.assertIsNone(self.wrong(changed))
+
     def test_passed_buffer_change_rechecks_callers_with_unchanged_sources(self):
         from crank_lang.backends.c import backend
 
