@@ -110,7 +110,7 @@ class MutationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked', side_effect=execute) as run:
             source = Path(temp) / 'seed.bin'
             source.write_bytes(b'abc')
-            report = fuzz.replay(STREAM_PROGRAM, source, True, mutations=20, mutation_seed=9)
+            report = fuzz.replay(STREAM_PROGRAM, source, True, mutations=20, mutation_seed=9, reduce_failure=False)
             self.assertEqual(report['outcome'], 'diverged')
             self.assertEqual((report['case'], report['agreed']), (3, 3))
             self.assertEqual([call.kwargs['reuse_build'] for call in run.call_args_list], [False, True, True, True])
@@ -137,6 +137,44 @@ class InputReductionTests(unittest.TestCase):
     def results(data, status='exit:0'):
         return {'interpreter': {'status': 'exit:0', 'output': data},
                 'native': {'status': status, 'output': data.replace(b'\x80', b'\xff')}}
+
+    def test_campaign_automatically_reduces_successful_output_difference_unless_disabled(self):
+        def execute(typed, folder, release, data, **options):
+            return self.results(data)
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'seed.bin'
+            path.write_bytes(b'abc')
+            args = ['--replay', str(STREAM_PROGRAM), '--input', str(path), '--mutations', '10', '--mutation-seed', '9']
+            for flags in ([], ['--no-minimize']):
+                stdout = io.StringIO()
+                with self.subTest(flags=flags), patch.object(fuzz.shutil, 'which', return_value='/tool'), \
+                        patch.object(fuzz, 'execute_checked', side_effect=execute) as run, redirect_stdout(stdout):
+                    self.assertEqual(fuzz.main(args + flags), 1)
+                    report = json.loads(stdout.getvalue())
+                    self.assertEqual(report['case'], 3)
+                    self.assertEqual(base64.b64decode(report['input_base64']), b'ab\x80c')
+                    self.assertEqual('--no-minimize' in shlex.split(report['replay']), bool(flags))
+                    if flags:
+                        self.assertEqual(run.call_count, 4)
+                        self.assertNotIn('trial_limit', report)
+                        self.assertNotIn('minimized_input_base64', report)
+                    else:
+                        self.assertEqual(base64.b64decode(report['minimized_input_base64']), b'\x80')
+                        self.assertEqual(report['trial_limit'], 32)
+                        self.assertLessEqual(report['reduction_trials'], 32)
+                        self.assertEqual(run.call_count, 4 + report['reduction_trials'] + 2)
+                        self.assertTrue(all(call.kwargs['reuse_build'] for call in run.call_args_list[1:]))
+
+    def test_single_replay_and_unsuccessful_exits_get_no_automatic_trials(self):
+        for mutations, status in ((0, 'exit:0'), (1, 'exit:1')):
+            with self.subTest(mutations=mutations), patch.object(
+                    fuzz, 'execute_checked', return_value=self.results(b'\x80', status=status)) as run:
+                report = fuzz.replay(STREAM_PROGRAM, None, False, mutations=mutations)
+                self.assertEqual(report['outcome'], 'diverged')
+                self.assertNotIn('minimized_input_base64', report)
+                self.assertNotIn('trial_limit', report)
+                run.assert_called_once()
 
     def test_cli_reduces_first_divergent_mutation_and_retains_original(self):
         def execute(typed, folder, release, data, **options):

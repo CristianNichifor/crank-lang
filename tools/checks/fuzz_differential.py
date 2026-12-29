@@ -1212,7 +1212,7 @@ def saved_case(path, reduced):
     return stdin, report['release'], steps, expected, None
 
 
-def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False,
+def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=None,
            case_path=None, reduced=False, steps=None, trials=None):
     """Compile in place to honor project permissions and imports. Run trusted code only."""
     from crank_lang.semantics.host_uses import HostUses
@@ -1266,7 +1266,6 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         def rerun(candidate):
             return execute_checked(typed, workdir, release, candidate, reuse_build=True, steps=steps)
 
-        reduce_with = rerun if reduce_failure else None
         for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
             try:
                 # The build belongs exclusively to this checked program and temporary directory.
@@ -1274,6 +1273,12 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
                 if mutations and divergence(results) is None:
                     report['agreed'] += 1
                     continue
+                # Only a campaign with differing stdout and successful exits
+                # gets automatic trials. Explicit --minimize has wider scope.
+                reduce_with = rerun if reduce_failure else None
+                if mutations and reduce_failure is None and all(r['status'] == 'exit:0' for r in results.values()):
+                    reduce_with = rerun
+                    report['trial_limit'] = MAX_TRIALS
                 report.update(replay_report(path, release, data, results, reduce_with,
                                             steps=steps, trials=trials or MAX_TRIALS))
                 if case_path is not None:
@@ -1336,7 +1341,13 @@ def add_replay_options(parser, mode):
     inputs.add_argument('--case', type=Path, help='restore stdin and settings from a divergence or step-limit report')
     inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
     parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
-    parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
+    parser.add_argument('--mutations', type=int,
+                        help='try up to 100 stdin edits and shrink output differences on successful exits')
+    reduction = parser.add_mutually_exclusive_group()
+    reduction.add_argument('--minimize', action='store_true', default=None,
+                           help='reduce a divergent program or stdin, including step-limited stdin')
+    reduction.add_argument('--no-minimize', action='store_false', dest='minimize', default=None,
+                           help='skip automatic reduction with --mutations')
     parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
     parser.add_argument('--steps', type=int,
                         help=f'interpreter steps per seed, input or trial (default {DEFAULT_STEPS})')
@@ -1357,6 +1368,8 @@ def validate_replay_options(parser, args):
         parser.error('--reduced requires --case')
     if args.mutation_seed is not None and not args.mutations:
         parser.error('--mutation-seed requires --mutations')
+    if args.minimize is False and not args.mutations:
+        parser.error('--no-minimize requires --mutations')
 
 
 def replay_arguments(args, entry):
@@ -1378,6 +1391,8 @@ def replay_arguments(args, entry):
         command.append('--reduced')
     if args.minimize:
         command.extend(('--minimize', '--trials', str(args.trials or MAX_TRIALS)))
+    elif args.minimize is False:
+        command.append('--no-minimize')
     return command
 
 
@@ -1405,7 +1420,6 @@ def main(argv=None):
     mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
     parser.add_argument('--jobs', type=int, default=1)
-    parser.add_argument('--minimize', action='store_true', help='reduce a divergence or a --replay step-limit finding')
     parser.add_argument('--report', type=Path, help='write a JSON report')
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
                         help='mixed programs, check-elision boundaries, reused locals, or integer SIMD operations')
