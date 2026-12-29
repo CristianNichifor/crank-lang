@@ -2200,7 +2200,7 @@ class Server:
         return True
 
     def _resident_importer(self, entry, edited):
-        """Find a same-folder importer for one cold store before navigation."""
+        """Find a same-folder importer for one cold store."""
         path = Path(entry)
         previous = self.analyses.unfinished(entry)
         if previous is None:
@@ -2273,7 +2273,10 @@ class Server:
                 others = changed - {entry}
                 if others and reads(entry, others): self.last_good.pop(entry, None)
                 donor = sibling if navigated and entry == navigation[1] else None
-                if (start_store and not navigated and len(edited) == 1 and self.stores.held
+                # A cross-document references query need not find a closed
+                # importer. The open importer may still have the dependencies
+                # and their checked index parts. SiblingStore validates both.
+                if (start_store and donor is None and len(edited) == 1 and self.stores.held
                         and entry not in self.stores.held):
                     donor = self._resident_importer(entry, Path(entry))
                 factory = partial(SiblingStore, sibling=donor) if donor else None

@@ -3,7 +3,9 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from crank_lang.tooling.lsp_index import IndexStore
 from crank_lang.tooling.lsp_server import Server
 
 
@@ -74,6 +76,31 @@ class ResidentSiblingTests(unittest.TestCase):
         self.compare_fresh(error=True)
         self.change(self.worker, changed)
         self.compare_fresh()
+
+    def test_after_references_without_a_closed_importer_reuse_the_open_index(self):
+        # Only the importing program needs error_message. This changes
+        # generated declarations for error enums, never the plain helper.
+        self.extra.write_text(self.extra.read_text() + 'pub error Failure { Missing = "missing" }\n')
+        self.open(self.server, self.helper, "import extra.{add}\npub fn amount() -> i32 { return add() }\n")
+        self.change(self.main, self.main.read_text() + 'type Pair(comptime T: Type) { value: T }\n'
+                    'error Error { Empty = "empty" }\nfn show() { print(error_message(Error.Empty)) }\n')
+        self.compare_fresh()
+        self.assertEqual(self.store(self.main).index.texts, {"error_message"})
+        self.assertEqual(self.server.navigated_import, (str(self.other), str(self.worker)))
+        self.assertFalse(self.server.reference_stores.held)
+        checked, original = [], IndexStore._recheck
+
+        def record(index, store, path, *args):
+            checked.append((store.entry, path))
+            return original(index, store, path, *args)
+
+        with patch.object(IndexStore, "_recheck", record):
+            self.change(self.worker, self.worker.read_text().replace("amount()", "amount() * 2"))
+            self.assertEqual(self.store(self.worker).rechecked, [str(self.worker)])
+            self.compare_fresh()
+        self.assertIn((self.worker, self.worker), checked)
+        self.assertIn((self.worker, self.extra), checked)
+        self.assertNotIn((self.worker, self.helper), checked)
 
     def test_unannounced_disk_changes_reach_both_importers(self):
         self.helper.write_text("pub fn amount() -> i32 { return 123 }\n")

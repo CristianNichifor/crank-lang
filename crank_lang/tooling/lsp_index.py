@@ -472,7 +472,13 @@ class IndexStore:
         forms = (GENERIC, PLAIN) if found is None else (FAULTY,)
         if isinstance(store, OpeningStore): store.take_opening()
         texts = self._texts(store)
-        if texts != self.texts: self.sound, self.faulty, self.texts = {}, None, texts
+        if texts != self.texts:
+            # Only _Sink.declared consults the graph-wide helper set during
+            # a module check, and only for that module's own error enums.
+            # Importers still validate every referenced declaration below.
+            self.sound = {file: held for file, held in self.sound.items()
+                          if not any(node.attrs.get("error_enum") for node in held.own.nodes[FAULTY])}
+            self.faulty, self.texts = None, texts
 
         def below(reach):
             for path in reach:
