@@ -76,11 +76,7 @@ that schedule needs no additional flag. A cold fallback fails this check.
 `ModuleEditSession(scalar_exports=True)` admits entry functions taking
 and returning C scalar values by value for lowering and hosted C emission.
 The checker can reuse unchanged modules. Emission regenerates C bodies
-for programs with exports. The opt-in incremental Linux executable watcher
-uses this scalar subset when the entry also has a main function. An
-export-only library still requires an ordinary build. The native watch
-test compares generated C, both headers and executable behavior after
-an edit, a rejected save and repair.
+for programs with exports.
 
 For a wider hosted comparison, select `ModuleEditSession(entry_exports=True)`
 instead. The entry may export functions returning void, typed errors or
@@ -89,6 +85,13 @@ nested records and arrays. The ordinary checker validates each signature.
 A layout without an export, opaque or pointer-bearing layouts, imported C
 declarations, permissions tables and linked C inputs retain the whole-program
 path. Default edit sessions remain unchanged.
+
+The opt-in incremental Linux executable watcher uses this wider entry
+mode when the entry also has a main function. An export-only library still
+requires an ordinary build. Native watch tests compare generated C, both
+headers and executable behavior after edits to scalar and record exports.
+They check that an invalid slice signature leaves the old publication
+usable and that repairing it restores the expected header and behavior.
 
 The aggregate fixture and a second entry with multiple exports exercise
 the library name, ordered bundle, IR, failed edit and recovery contracts in
