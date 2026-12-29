@@ -1156,8 +1156,8 @@ def needs_arena_provenance(ir):
         return True
     # A module can pass an allocator effect through a plain scalar call.
     # Only the provider sees the intrinsic or foreign declaration itself.
-    allocating = False if hasattr(ir, '_summary_default_allocation') else None
-    for imported in ir.imported.values():
+    allocating = set() if hasattr(ir, '_summary_default_allocation') else None
+    for name, imported in ir.imported.items():
         memory = imported.memory
         if memory.constructs or memory.unknown_foreign:
             return True
@@ -1165,7 +1165,7 @@ def needs_arena_provenance(ir):
             # Like a direct default allocation, a system-only effect belongs in
             # summaries but does not enable arena marks in the whole program.
             if any(atom.kind != 'system' for atom in memory.allocates_from): return True
-            if allocating is not None: allocating = True
+            if allocating is not None: allocating.add(name)
 
     def authority(ty):
         if ty.elem is None and not ty.args:
@@ -1193,9 +1193,9 @@ def needs_arena_provenance(ir):
                 callee = node.children[0].value
                 if callee in intrinsics:
                     return True
-                if (allocating is False and callee in _DEFAULT_ALLOCATION_CALLS
+                if (allocating is not None and callee in _DEFAULT_ALLOCATION_CALLS
                         and name not in ir.imported and 'indirect' not in attrs):
-                    allocating = True
+                    allocating.add(name)
                 extend(expression_children(node))
             else:
                 extend(node.children)
@@ -1229,9 +1229,9 @@ def summaries_without_allocators(ir, names):
     if not names: return {}
     allocating = getattr(ir, '_summary_default_allocation', None)
     if allocating is None:
-        allocating = any(imported.memory.allocates_from for imported in ir.imported.values()) or any(
-            node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS
-            for name, fn in ir.functions.items() if name not in ir.imported for node in walk(fn))
+        allocating = {name for name, imported in ir.imported.items() if imported.memory.allocates_from}
+        allocating.update(name for name, fn in ir.functions.items() if name not in ir.imported and any(
+            node.kind == 'call' and ir.call_parts(node)[0] in _DEFAULT_ALLOCATION_CALLS for node in walk(fn)))
     def plain(function):
         return function.attrs['return'].name in PLAIN_TYPES and all(
             p.attrs['type'].name in PLAIN_TYPES and not p.attrs['mutable'] for p in function.attrs['params'])
@@ -1253,6 +1253,21 @@ def summaries_without_allocators(ir, names):
         graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
         for callee in graph[name]: callers[callee].add(name)
         pending += graph[name]
+    if allocating:
+        # A scalar-only branch cannot affect memory unless it reaches an
+        # allocation. Keep all other signatures and their transitive callers.
+        needed = {name for name in graph if name in allocating or not plain(ir.functions[name])
+                  or any(p.attrs.get('readonly') for p in ir.functions[name].attrs['params'])}
+        pending = list(needed)
+        while pending:
+            for caller in callers.get(pending.pop(), ()):
+                if caller not in needed:
+                    needed.add(caller)
+                    pending.append(caller)
+        for name in graph.keys() - needed:
+            del graph[name]
+            for caller in callers.pop(name, ()):
+                if caller in needed: graph[caller].remove(name)
     functions = {name: function for name, function in ir.functions.items() if name in graph}
     analysis.index_functions(functions.values())
     # The program does not run the pass, so its tree gets no mark of it: a kept module is joined as it is.
