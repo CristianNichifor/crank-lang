@@ -242,6 +242,73 @@ def below(outer, distance, root):
     return local_get(outer) + const(distance, "i32") + OP["i32.sub"] + local_set(root)
 
 
+class PromoteMixedFields(unittest.TestCase):
+    # A packed tag prevents replacing the complete frame.
+    tag = local_get(1) + const(1, "i32") + memory_op("i32.store8")
+
+    def test_promote_descriptor_alongside_tag_without_removing_guard(self):
+        descriptor = (local_get(1) + local_get(2) + memory_op("i32.store", offset=4)
+                      + local_get(1) + local_get(3) + memory_op("i64.store", offset=8))
+        begin = OP["loop"] + VOID
+        end = local_get(4) + OP["br_if"] + uleb(0) + OP["end"]
+        reads = load(4) + SINK + load(8, kind="i64") + SINK
+        code = TAKE + self.tag + descriptor + begin + reads + end + LEAVE
+        kept = (TAKE + self.tag + local_get(2) + local_set(5) + local_get(3) + local_set(6)
+                + begin + local_get(5) + SINK + local_get(6) + SINK + end + LEAVE)
+        self.assertEqual(promote_frame_cells(code, 5), (kept, ("i32", "i64")))
+        self.assertEqual(promote_frame_cells(code, 5, debug_frames=(1,)), (code, ()))
+
+    def test_adjacent_words_updated_under_control_flow_use_distinct_locals(self):
+        # Both words occupy one eight-byte cell in the whole-frame pass.
+        choose = local_get(2) + OP["if"] + VOID
+        assign = local_get(1) + load(0) + memory_op("i32.store", offset=4)
+        code = (TAKE + store(0, 3) + store(4, 4) + choose + assign + OP["end"]
+                + load(4) + SINK + LEAVE)
+        kept = (TAKE + const(3, "i32") + local_set(3) + const(4, "i32") + local_set(4)
+                + choose + local_get(3) + local_set(4) + OP["end"] + local_get(4) + SINK + LEAVE)
+        self.assertEqual(promote_frame_cells(code, 3), (kept, ("i32", "i32")))
+
+    def test_promote_only_the_disjoint_field_through_an_alias(self):
+        derive = local_get(1) + const(8, "i32") + OP["i32.add"] + local_set(4)
+        touches = (local_get(4) + memory_op("i32.load8_u", offset=3) + SINK,
+                   local_get(4) + const(1, "i32") + memory_op("i32.store8", offset=3),
+                   local_get(4) + memory_op("f32.load") + SINK,
+                   load(7, kind="i64") + SINK,
+                   local_get(4) + const(0, "i32") + const(8, "i32") + OP["memory.fill"] + b"\x00")
+        for touch in touches:
+            with self.subTest(touch=touch):
+                prefix = TAKE + self.tag + derive + store(8, 3) + touch + load(8) + SINK
+                code = prefix + store(16, 5) + load(8, base=4) + SINK + LEAVE
+                kept = prefix + const(5, "i32") + local_set(5) + local_get(5) + SINK + LEAVE
+                self.assertEqual(promote_frame_cells(code, 5), (kept, ("i32",)))
+
+    def test_partial_promotion_requires_a_dominating_store(self):
+        read = load(4) + SINK
+        nested = local_get(1) + load(4) + memory_op("i32.store", offset=4)
+        for body in (read + store(4, 2), nested + read,
+                     local_get(2) + OP["if"] + VOID + store(4, 2) + OP["end"] + read,
+                     local_get(2) + OP["if"] + VOID + store(4, 2) + b"\x05" + read + OP["end"]):
+            code = TAKE + self.tag + body + LEAVE
+            self.assertEqual(promote_frame_cells(code, 5), (code, ()))
+
+    def test_large_frame_keeps_store_operand_traps_and_calls(self):
+        frame = take(0, 1, 320)
+        value = local_get(2) + local_get(3) + b"\x6e"  # i32.div_u can trap
+        call = OP["call"] + uleb(0)
+        code = frame + local_get(1) + value + memory_op("i32.store", offset=300) + call + load(300) + SINK + LEAVE
+        kept = frame + value + local_set(4) + call + local_get(4) + SINK + LEAVE
+        self.assertEqual(promote_frame_cells(code, 4), (kept, ("i32",)))
+
+    def test_untracked_access_or_escape_preserves_every_store(self):
+        derive = local_get(1) + const(8, "i32") + OP["i32.add"] + local_set(4)
+        for use in (local_get(4) + OP["call"] + uleb(0),
+                    local_get(3) + local_get(4) + memory_op("i32.store"),
+                    local_get(4) + local_get(2) + OP["i32.add"] + memory_op("i32.load") + SINK,
+                    load(30) + SINK, store(32, 0)):
+            code = TAKE + self.tag + derive + store(4, 7) + use + load(4) + SINK + LEAVE
+            self.assertEqual(promote_frame_cells(code, 5), (code, ()))
+
+
 class MergeFrames(unittest.TestCase):
     def test_frame_taken_right_after_another_is_part_of_it(self):
         body = store(4, 7, base=3) + local_get(3) + OP["call"] + uleb(0)
