@@ -169,6 +169,26 @@ class StatementTests(unittest.TestCase):
                           ("E002", "Expected '(', found '='", 5, 19)])
         self.assertEqual([n.kind for n in program.children[0].children], ["error", "expr", "error", "error"])
 
+    def test_partial_call_does_not_consume_the_block_or_next_declaration(self):
+        for call in ("print(", "print(1,", "print(nested(3,"):
+            with self.subTest(call=call):
+                parser = Parser("fn first() { " + call + " }\nfn later() { let = 3 }")
+                tree = parser.program()
+                self.assertEqual([n.value for n in tree.children], ["first", "later"])
+                self.assertEqual([(d.code, d.token.line, d.token.text) for d in parser.diagnostics],
+                                 [("E002", 1, "}"), ("E002", 2, "=")])
+
+    def test_record_recovery_keeps_the_following_statement_and_function(self):
+        for record in ("R { first: 1 second: 2 }", "R { first: 1 second: 2\n    }",
+                       "R { first: S { x: 1 y: 2 } }", "R { first: }", "R { first: f(1, }"):
+            with self.subTest(record=record):
+                parser = Parser("fn first() {\n    let item = " + record + "\n    good()\n}\nfn later() {}")
+                tree = parser.program()
+                self.assertEqual([n.value for n in tree.children], ["first", "later"])
+                self.assertEqual([n.kind for n in tree.children[0].children], ["error", "expr"])
+                issue, = parser.diagnostics
+                self.assertEqual((issue.code, issue.token.line), ("E002", 2))
+
     def test_an_unclosed_block_reports_the_end_of_the_file(self):
         self.assertEqual(diagnostics("fn main() { a()"), [("E002", "Expected '}', found '<eof>'", 1, 16)])
         self.assertEqual(fault(lambda p: p.block(), "x"), ("E002", "Expected '{', found 'x'", 1, 1, "x"))

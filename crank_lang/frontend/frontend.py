@@ -2433,10 +2433,25 @@ class Parser:
                 del self.caught[outer_caught:]
                 self.diagnostics.append(e.diagnostic)
                 stmts.append(Node("error", e.diagnostic.token))
-                if self.pos == start: self.take()
-                while self.t.kind != "eof" and self.t.text != "}" and self.t.line <= e.diagnostic.token.line: self.take()
+                self.recover_statement(start, e.diagnostic.token.line)
         self.expect("}")
         return stmts
+    def recover_statement(self, start, line):
+        # An unfinished argument can have consumed the block's closing brace.
+        # Conversely a bad field can leave a record's closing brace unread.
+        # Count from the statement start so only an unmatched brace ends the block.
+        resume = max(start + 1, self.pos)
+        at, depth = start, 0
+        while True:
+            token = self.tokens[at]
+            if token.kind == "eof": break
+            if at >= resume and token.line > line and token.text != "}": break
+            if token.text == "}":
+                if depth == 0: break
+                depth -= 1
+            elif token.text == "{": depth += 1
+            at += 1
+        self.pos = at
     def named_variant(self, enum_token, enum, variant, attrs):
         """Variant { field: T, ... }: a variant whose payload is a record only the compiler can name."""
         self.expect("{"); fields = []
