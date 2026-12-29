@@ -14,12 +14,13 @@ import threading
 import time
 
 from applications.http_service import oracle
-from tools.bench.server_capacity import host_info, publish, timeout
+from tools.bench.server_capacity import Unavailable, descriptors, host_info, publish, timeout
 from tools.connected_stream import _listen
 
 TRIALS = 3
 CLIENTS = 12
 TURNOVER_SLOTS = 128
+EXTENDED_SLOTS = 1000
 PIPELINE = 32
 WINDOW_SECONDS = 4
 SUSTAINED_WINDOWS = 8
@@ -357,6 +358,8 @@ def turnover(program, scenario, checkpoint):
             exchange(peer, put(str(i), value(i)), oracle.answer(201, CREATED))
         address = peers[0].getpeername()
         slot = CLIENTS
+        replaced = set()
+        scenario["verified_replacements"] = 0
 
         def replace():
             nonlocal slot
@@ -366,6 +369,7 @@ def turnover(program, scenario, checkpoint):
             old.close()
             peer = peers[slot] = socket.create_connection(address, timeout=8)
             peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            replaced.add(slot)
             slot = slot + 1 if slot + 1 < len(peers) else CLIENTS
             return peer
 
@@ -384,11 +388,15 @@ def turnover(program, scenario, checkpoint):
                 except Exception:
                     window["status"] = "failed"
                     raise
+                fresh = window["turnover"]
+                # Count a slot only after every first GET in its window passed.
+                # Revisiting a slot cannot stand in for one we never reached.
+                scenario["verified_replacements"] += fresh["verified_replies"]
+                scenario["distinct_replaced"] = len(replaced)
                 window["status"] = "passed"
                 scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
                 checkpoint()
-                fresh = window["turnover"]
-                print(f"turnover window {number}: {fresh['verified_replies']} replacements, "
+                print(f"turnover {len(peers)} slots window {number}: {fresh['verified_replies']} replacements, "
                       f"p99 {fresh['batch_us']['p99']} us", flush=True)
             stop(child, peers, scenario)
         finally:
@@ -396,6 +404,16 @@ def turnover(program, scenario, checkpoint):
             for peer in peers[CLIENTS:]:
                 peer.close()
         reopen(program, folder, scenario)
+
+
+def extended_turnover(program, scenario, checkpoint):
+    """Cover every rotating slot on a second server with a larger grant."""
+    with descriptors(scenario["connections"], scenario):
+        checkpoint()
+        turnover(program, scenario, checkpoint)
+    expected = scenario["connections"] - CLIENTS
+    if scenario["distinct_replaced"] != expected:
+        raise AssertionError(f"replaced only {scenario['distinct_replaced']} of {expected} rotating slots")
 
 
 def exercise(program, trial):
@@ -443,6 +461,11 @@ def main(argv=None):
               "clients": CLIENTS, "pipeline": PIPELINE}
     rotation = report["turnover"] = {"status": "pending", "connections": TURNOVER_SLOTS,
                                      "expected_windows": scenario["expected_windows"], "windows": []}
+    stages = [(backpressure, scenario), (turnover, rotation)]
+    if args.sustained:
+        report["extended_turnover"] = {"status": "pending", "connections": EXTENDED_SLOTS,
+                                       "expected_windows": SUSTAINED_WINDOWS, "windows": []}
+        stages.append((extended_turnover, report["extended_turnover"]))
     publish(args.output, report)
     try:
         from tests.test_http_service import compile_service
@@ -464,18 +487,22 @@ def main(argv=None):
                 trial["status"] = "passed"
                 publish(args.output, report)
                 print(f"trial {number}: {trial['verified_replies']} verified replies, stop {trial['stop_ms']} ms")
-            for run, stage in ((backpressure, scenario), (turnover, rotation)):
+            for run, stage in stages:
                 stage["status"] = "running"
                 publish(args.output, report)
                 try:
                     with timeout(45 + 10 * stage["expected_windows"]):
                         run(program, stage, lambda: publish(args.output, report))
+                except Unavailable:
+                    stage["status"] = "unavailable"
+                    raise
                 except Exception:
                     stage["status"] = "failed"
                     raise
                 stage["status"] = "passed"
     except Exception as exc:
-        report.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
+        report.update(status="unavailable" if isinstance(exc, Unavailable) else "failed",
+                      reason=f"{type(exc).__name__}: {exc}")
         print(report["reason"], file=sys.stderr)
     else:
         report["status"] = "passed"

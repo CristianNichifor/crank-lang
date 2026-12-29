@@ -47,7 +47,7 @@ type Row { start: usize, end: usize, count: u64 }
 type Width {
     checked: bool, merge: bool, column: u32, duplicate: u32, header: []u8,
     ranked: bool, limit: u32, delimiter: u8,
-    expected: u64, record: u64, fields: u64, failed_row: usize,
+    expected: u64, record: u64, fields: u64, failed_row: usize, confirmed: usize,
 }
 
 fn options(args: []u8) -> Failure!Width {
@@ -109,7 +109,7 @@ fn options(args: []u8) -> Failure!Width {
         expected = 2
     }
     if delimiter == 0 { delimiter = ',' }
-    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0, failed_row: 0 }
+    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0, failed_row: 0, confirmed: 0 }
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
@@ -330,7 +330,9 @@ where S: io_source.Source, T: io_sink.Sink {
         if partial { index = limit - 1 - i }
         let row = rows[index]
         let length = try encode(mut line[0..], names[row.start..row.end], row.count)
-        io_sink.write_all(mut output, line[0..length]) catch |why| {
+        mut accepted: usize = 0
+        io_sink.write_all_counted(mut output, line[0..length], mut accepted) catch |why| {
+            width.confirmed = accepted
             width.failed_row = i + 1
             fail why
         }
@@ -340,7 +342,11 @@ where S: io_source.Source, T: io_sink.Sink {
 fn explain(comptime T: Type, output: mut T, why: Failure, width: Width) -> Failure!void where T: io_sink.Sink {
     mut line = [128]u8 { repeat 0 }
     mut out = format.Writer { out: line[0..], used: 0 }
-    if width.failed_row != 0 { try format.write(mut out, "output row {}: ", width.failed_row) }
+    if width.failed_row != 0 {
+        try format.write(mut out, "output row {}", width.failed_row)
+        if width.confirmed != 0 { try format.write(mut out, " ({} B confirmed)", width.confirmed) }
+        try format.text(mut out, ": ")
+    }
     match why {
         Failure.InputFailed, Failure.NoInputRight, Failure.ReadFailed, Failure.NoReadRight {
             try format.write(mut out, "record {}: ", width.record)
@@ -616,7 +622,7 @@ test "failed CSV output stops inside the second ranked row after short writes" {
         try explain(mut errors, why, width)
         assert_equal(output.calls, 8)
         assert_equal(view(output.data), view("a,2\r\nb,"))
-        assert_equal(errors.out[0..errors.used], view("output row 2: output write failed\n"))
+        assert_equal(errors.out[0..errors.used], view("output row 2 (2 B confirmed): output write failed\n"))
         return
     }
     assert(false)

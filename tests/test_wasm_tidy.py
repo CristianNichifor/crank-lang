@@ -249,6 +249,19 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
             self.same(load + OP["i64.extend_i32_s"], results=1)
             self.same(load + local_tee(1) + extend + local_get(1) + extend + OP["i64.add"], results=1)
 
+    def test_wrapped_load_keeps_access_width_signedness_and_memarg(self):
+        wrap = OP["i32.wrap_i64"]
+        for width, align in ((8, 0), (16, 1), (32, 2)):
+            for sign in ("s", "u"):
+                wide = f"i64.load{width}_{sign}"
+                narrow = "i32.load" if width == 32 else f"i32.load{width}_{sign}"
+                for offset in (0, 500):
+                    source = local_get(0) + memory_op(wide, align, offset)
+                    expected = local_get(0) + memory_op(narrow, align, offset)
+                    self.assertEqual(clean(source + wrap, results=1)[0], expected)
+                    self.same(source + local_tee(1) + wrap + local_get(1) + wrap + OP["i32.add"], results=1)
+        self.same(local_get(0) + memory_op("i64.load") + wrap, results=1)
+
     def test_widened_sum_keeps_only_live_temporaries_and_preserves_memarg(self):
         for width, align in ((8, 0), (16, 1)):
             load = local_get(0) + memory_op(f"i32.load{width}_u", align, 500)
@@ -274,6 +287,10 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
                                     ("after", clean(original, results=1, locals_=("i32",)))):
             index = module.declare_function(("i32", "i64"), "i64", name)
             module.define_function(index, slots, code)
+        for sign in ("s", "u"):
+            byte = local_get(0) + memory_op(f"i64.load8_{sign}", offset=1) + OP["i32.wrap_i64"]
+            index = module.declare_function(("i32",), "i32", f"byte_{sign}")
+            module.define_function(index, (), clean(byte, params=1, results=1)[0])
         word = local_get(0) + memory_op("i32.load", 0, 16) + OP["i64.extend_i32_u"]
         for name, body in (("word", word), ("wide", clean(word, params=1, results=1)[0])):
             index = module.declare_function(("i32",), "i64", name)
@@ -282,6 +299,9 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
 const assert = require("node:assert/strict");
 const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
 new Uint8Array(e.memory.buffer).fill(255, 65532);
+assert.equal(e.byte_s(65534), -1);
+assert.equal(e.byte_u(65534), 255);
+assert.throws(() => e.byte_u(65535), WebAssembly.RuntimeError);
 for (const read of [e.word, e.wide]) {
     assert.equal(read(65516), 4294967295n);
     assert.equal(read(65515), 4294967040n);

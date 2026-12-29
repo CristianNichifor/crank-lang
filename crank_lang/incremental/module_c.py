@@ -24,7 +24,8 @@ answer that the emitter keeps from one body for the next (result_bounds) brings 
 
 A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
 types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
-generate() makes it for a clean build.
+generate() makes it for a clean build. Name scans of the resulting runtime and definitions can be reused
+when both their complete text and the table of names agree.
 """
 from collections import Counter
 from functools import cached_property
@@ -42,6 +43,7 @@ FORGET = set()       # for tests that must fail: "dependencies", "selections", "
 
 
 PACK = True
+SUPPORT_BYTES = 512 << 10  # runtime and definition strings and the sets of names they mention
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
 _SERIAL = count(1)   # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
@@ -49,13 +51,13 @@ _UNKNOWN = object()  # a content that was not walked yet
 
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "facts", "digests", "emitted")
+    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "emitted")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
         # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
         # beside the fragment, valid for the C names of `named`: the text itself is held once.
-        self.named, self.names = None, {}
+        self.named, self.names, self.support = None, {}, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
@@ -248,6 +250,12 @@ class _Recorder(_FragmentRecorder):
         self.emitted_functions, self.reason, self.tables = [], None, None
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
+        self.support = ()
+
+    def keep_support(self, runtime, definitions):
+        """Keep exact text keys only for the runtime and definitions, never unpacked bodies."""
+        if self.environment is None: return
+        self.support = (runtime, *definitions)
 
     # Hits validate their own dependencies directly. Only a miss needs
     # these indexes, and a changed environment discards previous first.
@@ -394,24 +402,24 @@ class Emission:
         self.transaction = _EmissionTransaction()
         self.transaction.contents = _Contents(self.held.facts, self.held, ir.functions)
 
+    def _references(self, named, scan):
+        transaction, held = self.transaction, self.held
+        recorder = transaction.fragments
+        recorder.restore()
+        # A caller's key can survive a dependency change that rewrites
+        # its C text. Only a fragment hit proves the text stayed equal.
+        if recorder.environment is not None and held.named == named:
+            known = held.support.copy()
+            known.update((recorder.texts[key], held.names[key]) for key in recorder.reused if key in held.names)
+            transaction.previous_references = named, known
+        return _EmissionTransaction.references(transaction, named, scan)
+
     def generate(self, backend, *, verified=False, profiler=None):
         store, ir, held, transaction = self.store, self.ir, self.held, self.transaction
         contents = transaction.contents
         digests = contents.digests
         recorder = transaction.fragments = _Recorder(backend, held, contents)
-
-        def references(named, scan):
-            # The first call after the bodies sees the names each used text referred to last time.
-            recorder.restore()
-            # A caller's key can survive a dependency change that rewrites
-            # its C text. Only a fragment hit proves the text stayed equal.
-            if held.named == named:
-                names = held.names
-                transaction.previous_references = named, {recorder.texts[key]: names[key]
-                                                          for key in recorder.reused if key in names}
-            return _EmissionTransaction.references(transaction, named, scan)
-
-        transaction.references = references
+        transaction.references = self._references
         try:
             if profiler is None:
                 source, manifest = backend.generate()
@@ -459,6 +467,16 @@ class Emission:
             kept.fragments[key] = fragment
             names = found.get(texts[key])
             if names is not None: kept.names[key] = names
+        # Give the runtime first choice. Skip an oversized text without
+        # displacing smaller definitions, and retain only this request.
+        remaining = SUPPORT_BYTES
+        for text in recorder.support:
+            if text not in found or text in kept.support: continue
+            names = found[text]
+            size = getsizeof(text) + getsizeof(names)
+            if size <= remaining:
+                remaining -= size
+                kept.support[text] = names
         kept.environment, kept.facts = recorder.environment, contents.staged
         # Only functions of this program stay after an edit.
         kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}

@@ -482,6 +482,24 @@ separated by drains. The HTTP step limit rises from four to six minutes.
 gh workflow run server-contract.yml --ref BRANCH -f sustained=true
 ```
 
+#### HTTP turnover at full occupancy
+
+Check the `turnover` section for 128 connections. A sustained run also
+requires `extended_turnover` with 1,000 connections. Both scenarios keep
+twelve persistent readers and replace the other connections in rotation.
+Each reader and the replacement worker must finish a verified batch every
+second. The replacement worker's `batch_us` includes closing through EOF,
+connecting and verifying the first GET. Compare it separately from the
+persistent readers' latencies in `by_depth`.
+
+Over eight windows the extended trial must record `distinct_replaced` of
+988, `idle_closed` of 999 and `reopened_items` of 13. Reusing the same
+place increases `verified_replacements` without increasing distinct coverage.
+The harness checks for 1,200 descriptors per process before this trial,
+temporarily raising its soft limit if needed within the host's hard limit.
+An insufficient limit marks the trial unavailable and fails the step.
+The earlier trials remain in the artifact.
+
 ## macOS and Windows
 
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build

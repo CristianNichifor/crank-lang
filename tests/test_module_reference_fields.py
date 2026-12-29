@@ -88,6 +88,27 @@ class ImportedReferenceFields(TestCase):
         self.consumer.write_text(CONSUMER)
         self.verify()
 
+    def test_nested_reference_argument_names_the_path_and_accepts_a_direct_parameter(self):
+        consumer = CONSUMER + """
+type Row { selected: Pick(i32) }
+type Box(comptime T: Type) { item: T }
+fn inspect(row: Box(Row)) -> i32 { return row.item.selected.value }
+"""
+        self.consumer.write_text(consumer)
+        self.rejected("E172")
+        diagnostic, = self.store.check().diagnostics
+        self.assertIn("cannot be a type argument", diagnostic.message)
+        self.assertIn("parameter", diagnostic.hint)
+        self.assertEqual((Path(diagnostic.token.file), diagnostic.token.text), (self.consumer, "row"))
+        self.assertEqual([(Path(t.file), t.text) for _, t in diagnostic.notes],
+                         [(self.consumer, "selected"), (self.provider, "value")])
+        self.assertIn("Reference field value", diagnostic.notes[-1][0])
+        self.provider.write_text("\n" + DECLARATION)
+        self.rejected("E172")
+        self.assertEqual(self.store.check().diagnostics[0].notes[-1][1].line, 2)
+        self.consumer.write_text(consumer.replace("Box(Row)", "Row").replace("row.item.", "row."))
+        self.verify()
+
     def test_shared_field_edit_invalidates_both_specializations(self):
         self.verify()
         self.provider.write_text(DECLARATION.replace('value: ref item', 'value: item'))

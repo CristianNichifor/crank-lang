@@ -231,11 +231,12 @@ fn stage(data: []u8, q: Query, scratch: mut Buffer(u8)) -> Staging!Selection {
     }
 }
 
-fn report(comptime T: Type, output: mut T, number: u64, message: str) -> Failure!void where T: io_sink.Sink {
+fn report(comptime T: Type, output: mut T, number: u64, message: str, accepted: usize) -> Failure!void where T: io_sink.Sink {
     mut row = [128]u8 { repeat 0 }
     mut out = format.Writer { out: row[0..], used: 0 }
     try format.text(mut out, "jsonl_query: line ")
     try format.decimal_u64(mut out, number)
+    if accepted != 0 { try format.write(mut out, " ({} B confirmed)", accepted) }
     try format.text(mut out, ": ")
     try format.text(mut out, message)
     try format.byte(mut out, '\n')
@@ -265,7 +266,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
         let next = lines.next_line(mut reader, mut input) catch |why| {
             // A partial record, including one being drained, has no LF or EOF yet.
             if counts.lines == int.max_value(u64) { fail Failure.CountOverflow }
-            try report(mut errors, counts.lines + 1, error_message(why))
+            try report(mut errors, counts.lines + 1, error_message(why), 0)
             fail Failure.StreamReported
         }
         match next { lines.Next.End { return counts } _ {} }
@@ -276,7 +277,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
                 let selection = stage(lines.line_bytes(ref reader, start, end), current, mut decoded) catch |why| {
                     if why == Staging.OutOfMemory { fail Failure.OutOfMemory }
                     counts.errors += 1
-                    try report(mut errors, counts.lines, error_message(why))
+                    try report(mut errors, counts.lines, error_message(why), 0)
                     if counts.errors == q.max_errors { return counts }
                     continue
                 }
@@ -286,8 +287,9 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
                         current.skip -= 1
                         continue
                     }
-                    io_sink.write_all(mut output, decoded[0..selection.size]) catch |why| {
-                        try report(mut errors, counts.lines, error_message(why))
+                    mut accepted: usize = 0
+                    io_sink.write_all_counted(mut output, decoded[0..selection.size], mut accepted) catch |why| {
+                        try report(mut errors, counts.lines, error_message(why), accepted)
                         fail Failure.StreamReported
                     }
                     counts.emitted += 1
@@ -296,7 +298,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
             }
             lines.Next.TooLong {
                 counts.errors += 1
-                try report(mut errors, counts.lines, "record exceeds 65535 bytes")
+                try report(mut errors, counts.lines, "record exceeds 65535 bytes", 0)
                 if counts.errors == q.max_errors { return counts }
             }
             lines.Next.End {}
@@ -778,6 +780,39 @@ test "projection growth failure stops before any row or record diagnostic" {
         assert_equal(input.at, 16)
         assert_equal(output.used, 0)
         assert_equal(errors.used, 0)
+        return
+    }
+    assert(false)
+}
+
+type PartialOutput { calls: usize }
+
+impl io_sink.Sink for PartialOutput {
+    fn write(self: mut PartialOutput, data: []u8) -> io_sink.Error!usize {
+        self.calls += 1
+        if self.calls == 1 {
+            assert_equal(data, view("7\n"))
+            return 1
+        }
+        assert_equal(data, view("\n"))
+        fail io_sink.Error.OutputFailed
+    }
+}
+
+test "a partial projection reports the confirmed prefix and stops before another refill" {
+    let q = try query("k\x00x\x00v\x00")
+    mut input = BrokenInput { at: 0, partial_only: false }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 16)
+    mut decoded = try buffer.fill(mut heap, 16, 0 as u8)
+    mut messages = [64]u8 { repeat 0 }
+    mut output = PartialOutput { calls: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
+        assert_equal(why, Failure.StreamReported)
+        assert_equal(output.calls, 2)
+        assert_equal(input.at, 16)
+        assert_equal(errors.out[0..errors.used], view("jsonl_query: line 1 (1 B confirmed): output write failed\n"))
         return
     }
     assert(false)

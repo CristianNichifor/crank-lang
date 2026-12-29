@@ -113,6 +113,55 @@ class FragmentIndexTests(unittest.TestCase):
         for marker in search.markers:
             self.assertEqual(search.has(marker), any(marker in text for text in bodies))
 
+    def test_runtime_and_definition_scans_require_exact_text_and_the_same_names(self):
+        store = SimpleNamespace(sources={}, keep_lowered=SimpleNamespace())
+        runtime, definition = "void run() { call(); }", "typedef int number;"
+        named = {"call": "first", "number": "int"}
+
+        def request(runtime, definitions, named):
+            emission = module_c.Emission(store, SimpleNamespace(functions={}))
+            emission.transaction.fragments = self.recorder
+            scanned = []
+
+            def scan(text):
+                scanned.append(text)
+                return {value for word, value in named.items() if word in text}
+
+            read = emission._references(named, scan)
+            self.recorder.keep_support(runtime, definitions)
+            answers = [read(text) for text in (runtime, *definitions, "body")]
+            emission._publish(self.recorder)
+            return scanned, answers
+
+        self.assertEqual(request(runtime, [definition], named)[0], [runtime, definition, "body"])
+        scanned, answers = request(runtime, [definition], dict(named))
+        self.assertEqual(scanned, ["body"])
+        self.assertEqual(answers, [{"first"}, {"int"}, set()])
+        self.assertEqual(request(runtime + " ", [definition], named)[0], [runtime + " ", "body"])
+        self.assertNotIn(runtime, store.keep_lowered.c.support)
+        changed = dict(named, call="second")
+        scanned, answers = request(runtime + " ", [definition], changed)
+        self.assertEqual(scanned, [runtime + " ", definition, "body"])
+        self.assertEqual(answers[0], {"second"})
+        self.recorder.environment = None
+        self.recorder.support = ()
+        self.assertEqual(request(runtime + " ", [definition], changed)[0], [runtime + " ", definition, "body"])
+        self.assertEqual(store.keep_lowered.c.support, {})
+
+    def test_support_budget_skips_large_text_and_charges_repeated_definitions_once(self):
+        import sys
+
+        store = SimpleNamespace(sources={}, keep_lowered=SimpleNamespace())
+        emission = module_c.Emission(store, SimpleNamespace(functions={}))
+        names = frozenset({"name"})
+        runtime = "large" * 1000
+        self.recorder.keep_support(runtime, ["a", "a", "b", "c"])
+        emission.transaction.staged_references = ({}, dict.fromkeys(self.recorder.support, names))
+        limit = 2 * (sys.getsizeof("a") + sys.getsizeof(names))
+        with patch.object(module_c, "SUPPORT_BYTES", limit):
+            emission._publish(self.recorder)
+        self.assertEqual(store.keep_lowered.c.support, {"a": names, "b": names})
+
     def test_pack_budget_preserves_indexed_and_unindexed_body_facts(self):
         import sys
 

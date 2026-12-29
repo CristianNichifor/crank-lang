@@ -36,7 +36,9 @@ fn writer(boundary: usize, ending: Ending) -> ShortWriter {
 fn interrupted(data: []u8, ending: Ending, expected: io_sink.Error) {
     for boundary in 0..data.len {
         mut target = writer(boundary, ending)
-        io_sink.write_all(mut target, data) catch |why| {
+        mut accepted: usize = 99
+        io_sink.write_all_counted(mut target, data, mut accepted) catch |why| {
+            assert_equal(accepted, boundary)
             assert_equal(why, expected)
             assert_equal(target.calls, boundary + 1)
             assert_equal(target.used, boundary)
@@ -59,8 +61,11 @@ test "short writes consume each byte once and never call a sink with empty input
     mut target = writer(8, Ending.Refused)
     try io_sink.write_all(mut target, "")
     assert_equal(target.calls, 0)
-    try io_sink.write_all(mut target, "abcdefgh")
-    try io_sink.write_all(mut target, "")
+    mut accepted: usize = 99
+    try io_sink.write_all_counted(mut target, "abcdefgh", mut accepted)
+    assert_equal(accepted, 8)
+    try io_sink.write_all_counted(mut target, "", mut accepted)
+    assert_equal(accepted, 0)
     assert_equal(target.calls, 8)
     assert_equal(target.bytes[0..8], view("abcdefgh"))
 }
