@@ -348,21 +348,18 @@ def _changed_snapshots(old, new):
             if (old[name]["origin"] or "").startswith(("git+", "registry+")) and old[name] != new[name]]
 
 
-def _restore_hint(lock, error):
-    """Offer the exact pin only when the missing directory is its recorded cache."""
-    name = error.name
-    cache = error.root.parent.name
-    if cache not in (".crank-git", ".crank-registry"): return None
-    relative = f"{cache}/{name}"
-    if error.root != lock.parent / relative or error.root.exists() or not lock.is_file(): return None
-    try:
-        pin = read_lock(lock).get(name)
-    except LockError:
-        return None  # Keep the original collection error.
-    if not pin or pin["path"] != relative: return None
+def missing_snapshot(project, name, directory, pins):
+    """Recognize the same absent cache during lock inspection and exact replay."""
+    pin = pins.get(name)
+    if not pin: return None
     revision = snapshot_revision(name, pin)
-    if revision:
-        return f"Restore the pinned cache with {restore_command(name, *revision)}"
+    if not revision or directory != project / pin["path"]: return None
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        return revision
+    except OSError:
+        return None
     return None
 
 
@@ -406,13 +403,35 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
             for message in diagnostics: out(plain(message))
         return status
 
+    pending = {}
+    pins = None
+
+    def pending_cache(name, directory):
+        # Read and validate the lock once, only when a directory is absent.
+        nonlocal pins
+        if directory.parent.name not in (".crank-git", ".crank-registry"): return False
+        if pins is None:
+            if not lock.is_file(): return False
+            try: pins = read_lock(lock)
+            except LockError: return False  # Keep the original collection error.
+        revision = missing_snapshot(project, name, directory, pins)
+        if not revision: return False
+        pending[name] = revision
+        return True
+
     if as_json and not check:
         return report(2, "error", ["crank lock: --json requires --check"])
     path = Path(path)
     entry = path / "main.crk" if path.is_dir() else path
     try:
         project, lock, config = lock_place(entry)
-        roots = named_collections(entry, flags=flags)
+        roots = named_collections(entry, flags=flags, pending_cache=pending_cache if check else None)
+        if pending:
+            first = next(iter(pending))
+            messages = [f"crank lock: {CollectionDirectoryError(first, roots[first])}"]
+            for name, revision in pending.items():
+                messages.append(f"Restore the pinned cache with {restore_command(name, *revision)}")
+            return report(2, "error", messages)
         package = read_package(config, roots) if config is not None else None
         old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
         old_compiler = old = None
@@ -438,11 +457,6 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
     except Fault as error:
         if not as_json: raise
         return report(2, "error", [f"error[{d.code}]: {d.message}" for d in error.diagnostics])
-    except CollectionDirectoryError as error:
-        messages = [f"crank lock: {error}"]
-        if check and (hint := _restore_hint(lock, error)):
-            messages.append(hint)
-        return report(2, "error", messages)
     except (OSError, ValueError) as error:
         return report(2, "error", [f"crank lock: {error}"])
     if pinned:
