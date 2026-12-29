@@ -5300,7 +5300,7 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
-            if timed_file or self.file_read_deadlines or (getattr(self, "reads_at", False)
+            if timed_file or self.task_file_cancel_experiment or self.file_read_deadlines or (getattr(self, "reads_at", False)
                                                          and search.has("uni_file_read_at_cancel(")):
                 header = ("#if defined(__linux__) && !defined(__wasm__) && !defined(_GNU_SOURCE)\n"
                           "#define _GNU_SOURCE 1\n#endif\n" + header)
