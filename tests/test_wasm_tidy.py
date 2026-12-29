@@ -139,6 +139,18 @@ class RewriteTests(unittest.TestCase):
         code = loop(handler)
         self.assertEqual(_guarded_bytes(decode(code)), decode(code.replace(mask, b"")))
         self.assertEqual(clean(code, params=3)[0], code.replace(mask, b""))
+        # A branch to a nested block still encounters the final exit. One
+        # label farther out it can skip the exit and observe the rejected byte.
+        for depth in (2, 128):
+            def nested(target):
+                return loop(BLOCK * depth + local_get(2) + br_if(target) + END * depth + br(2))
+            safe = nested(depth - 1)
+            self.assertEqual(_guarded_bytes(decode(safe)), decode(safe.replace(mask, b"")))
+            escapes = nested(depth)
+            self.assertEqual(_guarded_bytes(decode(escapes)), decode(escapes))
+        # The handler may exit the loop's outer block and reach a later read.
+        after = loop(handler, read=b"") + use
+        self.assertEqual(_guarded_bytes(decode(after)), decode(after))
         for unsafe in (loop(call(0)), loop(br(0)), loop(local_get(2) + br_if(0) + handler),
                        loop(local_get(2) + IF + br(1) + END + br(2)),
                        loop(local_get(2) + table(0, 2)), loop(handler + ELSE + call(0)),
