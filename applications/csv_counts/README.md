@@ -192,17 +192,20 @@ A new key beyond the group limit points to the selected field. Invalid UTF-8
 in that field still reports an encoding error even when the table is full.
 A merge overflow points to the count in field 2 that exceeded the limit.
 Embedded line breaks inside quoted fields do not advance that number.
+Syntax errors and oversized fields also give the one-based byte position
+within the record, including the header. Quotes, delimiters and embedded
+line breaks count toward this position. For a field that exceeds 256 decoded
+bytes, it points to the input byte that produced the first excess byte.
+A missing closing quote or LF at EOF points one byte past the last input byte.
+
 The diagnostic includes the field number when known. With `--column`
-or `--header`, a syntax error in a data row can occur in a skipped
-field. In that case the diagnostic gives the record number and the one-based
-byte position within the record. Quotes, delimiters and embedded line breaks
-count toward the position. A missing closing quote or LF at EOF points one
-byte past the last input byte. For example, `a,"bad"x` with `--column 1`
-reports `record 1 byte 8: unexpected byte after a closing CSV quote`.
+or `--header`, malformed data can occur in a skipped field, so syntax errors
+in data rows give only the record and byte position. For example, `a,"bad"x`
+with `--column 1` reports `record 1 byte 8: unexpected byte after a closing CSV quote`.
 
 ```sh
 printf 'a,ok\nb,"unfinished' | outputs/csv_counts/program
-# stderr reports "record 2 field 2: unterminated quoted CSV field"
+# stderr reports "record 2 field 2 byte 14: unterminated quoted CSV field"
 ./crank test applications/csv_counts/main.crk --backend all
 python3 -m unittest tests.test_csv_counts
 ```
