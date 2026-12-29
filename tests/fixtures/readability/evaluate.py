@@ -87,6 +87,37 @@ def pack(destination, revision, slot, rename=None, paired=None, suite="original"
         writer.writerows(rows)
 
 
+def _verify_reader(expected, reader):
+    """Compare only expected paths. Never display the contents or names of extra files."""
+    if reader.is_symlink() or not reader.is_dir():
+        raise ValueError(f"expected a reader directory at {expected.name}")
+    files = {path.name: path for path in expected.iterdir()}
+    if set(files) != {path.name for path in reader.iterdir()}:
+        raise ValueError(f"missing or extra entries in {expected.name}")
+    for name, original in files.items():
+        actual = reader / name
+        if original.is_dir():
+            _verify_reader(original, actual)
+        elif actual.is_symlink() or not actual.is_file() or actual.read_bytes() != original.read_bytes():
+            raise ValueError(f"reader file differs from the starter packet at {expected.name}/{name}")
+
+
+def verify(destination, revision, slot, rename=None, paired=None, suite="original"):
+    """Recreate a pristine packet and compare it before the reader sees any task."""
+    rows = read_sheet(destination / "human.csv")
+    with tempfile.TemporaryDirectory() as work:
+        expected = Path(work) / "expected"
+        pack(expected, revision, slot, rename, paired, suite)
+        plan = read_sheet(expected / "human.csv")
+        # A fresh packet has a fresh random ID unless paired with an earlier one.
+        if not paired:
+            for row in plan:
+                row["anonymous_id"] = rows[0]["anonymous_id"]
+        if plan != rows:
+            raise ValueError("expected a blank sheet matching the checkout and planned assignment")
+        _verify_reader(expected / "reader", destination / "reader")
+
+
 def count(row, key):
     value = row[key]
     if not value:
@@ -318,13 +349,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("pack", help="prepare a fresh folder and blank evaluator sheet")
-    make.add_argument("destination", type=Path)
-    make.add_argument("--slot", type=int, choices=range(1, 5), required=True,
-                      help="1 current forward, 2 library forward, 3 current reverse, 4 library reverse")
-    make.add_argument("--suite", choices=tuple(SUITES), default="original",
-                      help="prepare a separate task suite, retaining original task numbers by default")
-    make.add_argument("--rename", help="held-out trial_ name followed by lowercase letters")
-    make.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
+    inspect = commands.add_parser("verify", help="check the blank packet against the planned assignment")
+    for command in (make, inspect):
+        command.add_argument("destination", type=Path)
+        command.add_argument("--slot", type=int, choices=range(1, 5), required=True,
+                             help="1 current forward, 2 library forward, 3 current reverse, 4 library reverse")
+        command.add_argument("--suite", choices=tuple(SUITES), default="original",
+                             help="prepare a separate task suite, retaining original task numbers by default")
+        command.add_argument("--rename", help="held-out trial_ name followed by lowercase letters")
+        command.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
     entry = commands.add_parser("record", help="record one observed outcome on a private evaluator sheet")
     entry.add_argument("--consented", action="store_true", required=True,
                        help="confirm permission to record this task")
@@ -343,11 +376,12 @@ def main(argv=None):
         command.add_argument("sheets", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == "pack":
+        if args.command in ("pack", "verify"):
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
                 raise ValueError("use a clean corpus and quick reference to pin the trial revision")
-            pack(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
+            action = pack if args.command == "pack" else verify
+            action(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
         elif args.command == "record":
             record(args.sheet, args.task, args.outcome, args.elapsed_ms, args.check)
         else:
