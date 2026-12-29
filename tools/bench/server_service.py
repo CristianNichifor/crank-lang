@@ -14,6 +14,7 @@ import threading
 import time
 
 from applications.http_service import oracle
+from tools.bench import server_scale_limits
 from tools.bench.server_capacity import Unavailable, descriptors, host_info, publish, timeout
 from tools.connected_stream import _listen
 
@@ -21,6 +22,8 @@ TRIALS = 3
 CLIENTS = 12
 TURNOVER_SLOTS = 128
 EXTENDED_SLOTS = 1000
+LINUX_SLOTS = 10_000
+LINUX_REPLACE_NS = 2_500_000
 PIPELINE = 32
 WINDOW_SECONDS = 4
 SUSTAINED_WINDOWS = 8
@@ -62,7 +65,7 @@ def active_value(number):
     return b'{"active":%d}' % number
 
 
-def traffic(index, peer, start, ready, number=None, replace=None):
+def traffic(index, peer, start, ready, number=None, replace=None, tick_ns=TICK_NS):
     """A slow connection can miss its own ticks without stopping another client."""
     depth = PIPELINE if index == 0 else 1
     key = index if replace is None else 0
@@ -119,7 +122,7 @@ def traffic(index, peer, start, ready, number=None, replace=None):
                 gap_start, longest = previous, finished - previous
             previous = finished
         # Always skip missed ticks, even when the previous batch ran late.
-        due = origin + ((finished - origin) // TICK_NS + 1) * TICK_NS
+        due = origin + ((finished - origin) // tick_ns + 1) * tick_ns
     # Include both window edges. A pause can straddle two occupied
     # one-second bins, and the final reply can arrive after the window.
     if end - previous > longest:
@@ -182,7 +185,8 @@ def sustained(peers, trial, replace=None):
         futures = [pool.submit(traffic, i, peer, start, ready, pressure)
                    for i, peer in enumerate(peers)]
         if replace is not None:
-            fresh = pool.submit(traffic, len(peers), None, start, ready, None, replace)
+            fresh = pool.submit(traffic, len(peers), None, start, ready, None, replace,
+                                trial.get("replacement_tick_ns", TICK_NS))
         rows, pooled = [], {}
         for future in futures:
             row, samples = future.result()
@@ -349,6 +353,15 @@ def run_windows(program, folder, scenario, checkpoint):
         stop(child, connections, scenario)
 
 
+def confirm_occupancy(peers, window, field):
+    """Require a full HTTP response, even on slots that have just connected."""
+    window[field] = 0
+    for i, peer in enumerate(peers):
+        key = i if i < CLIENTS else 0
+        exchange(peer, GET % key, oracle.answer(200, value(key)))
+        window[field] += 1
+
+
 def turnover(program, scenario, checkpoint):
     """Replace one occupied slot at a time alongside the usual twelve readers."""
     from tests.test_http_service import put
@@ -379,12 +392,12 @@ def turnover(program, scenario, checkpoint):
                 scenario["windows"].append(window)
                 checkpoint()
                 try:
-                    # A queued TCP connection alone does not establish occupancy.
-                    for peer in peers[CLIENTS:]:
-                        exchange(peer, GET % 0, oracle.answer(200, value(0)))
+                    if len(peers) != scenario["connections"]:
+                        raise AssertionError(f"opened {len(peers)} of {scenario['connections']} connections")
+                    window["replacement_tick_ns"] = scenario.get("replacement_tick_ns", TICK_NS)
+                    confirm_occupancy(peers, window, "verified_before")
                     sustained(peers[:CLIENTS], window, replace)
-                    for peer in peers[CLIENTS:]:
-                        exchange(peer, GET % 0, oracle.answer(200, value(0)))
+                    confirm_occupancy(peers, window, "verified_after")
                 except Exception:
                     window["status"] = "failed"
                     raise
@@ -414,6 +427,24 @@ def extended_turnover(program, scenario, checkpoint):
     expected = scenario["connections"] - CLIENTS
     if scenario["distinct_replaced"] != expected:
         raise AssertionError(f"replaced only {scenario['distinct_replaced']} of {expected} rotating slots")
+
+
+def linux_turnover(program, scenario, checkpoint):
+    """Check resources before opening the larger Linux-only HTTP fixture."""
+    size = scenario["connections"]
+    server_scale_limits.preflight(size, scenario)
+    limits = scenario["limits"]
+    limits["http_sources"] = 1
+    # HTTP uses one loopback address. Reserve a port for every replacement
+    # through the last window, even if the kernel reuses none of them.
+    ticks = math.ceil(WINDOW_SECONDS * SECOND / scenario["replacement_tick_ns"])
+    required = limits["http_port_budget"] = size + ticks * scenario["expected_windows"]
+    server_scale_limits.require(limits, "single-address ports", limits["usable_ports"], required)
+    if limits["conntrack_available"] is not None:
+        server_scale_limits.require(limits, "connection tracking slots", limits["conntrack_available"], required)
+    if limits["blockers"]:
+        raise Unavailable("; ".join(limits["blockers"]))
+    extended_turnover(program, scenario, checkpoint)
 
 
 def exercise(program, trial):
@@ -466,6 +497,11 @@ def main(argv=None):
         report["extended_turnover"] = {"status": "pending", "connections": EXTENDED_SLOTS,
                                        "expected_windows": SUSTAINED_WINDOWS, "windows": []}
         stages.append((extended_turnover, report["extended_turnover"]))
+        if sys.platform == "linux":
+            report["linux_turnover"] = {"status": "pending", "connections": LINUX_SLOTS,
+                                        "replacement_tick_ns": LINUX_REPLACE_NS,
+                                        "expected_windows": SUSTAINED_WINDOWS, "windows": []}
+            stages.append((linux_turnover, report["linux_turnover"]))
     publish(args.output, report)
     try:
         from tests.test_http_service import compile_service
