@@ -223,9 +223,18 @@ class ModuleStoreTests(unittest.TestCase):
         self.write("main.crk", "// edit\n" + main)
         with patch.object(ModuleUnit, "_adopt", autospec=True, side_effect=ModuleUnit._adopt) as adopted:
             self.assertEqual(self.check(), ["main"])
-            self.assertEqual([call.args[1].path.stem for call in adopted.call_args_list], ["deep", "left", "right"])
-        entry = self.store.modules[self.store.entry]
-        self.assertEqual([path.stem for path in entry.direct], ["left", "right", "deep"])
+        # Cache verification checks a fresh graph too. Each entry unit
+        # must adopt the shared leaf once and retain the direct import.
+        entries = {}
+        for call in adopted.call_args_list:
+            unit, module = call.args
+            if unit.path == self.store.entry:
+                entries.setdefault(unit, []).append(module.path.stem)
+        self.assertTrue(entries)
+        for unit, names in entries.items():
+            self.assertEqual(names, ["deep", "left", "right"])
+            entry = unit.store.modules[unit.path]
+            self.assertEqual([path.stem for path in entry.direct], ["left", "right", "deep"])
         self.assertEqual(self.check(), [])
 
     def test_stable_reach_only_compares_replaced_modules(self):
