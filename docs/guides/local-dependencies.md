@@ -20,7 +20,11 @@ To review changes in CI or from an installed toolchain, run
 even on a nonzero exit. A stale report lists the changed files with their
 old and current digests. A missing lock has its own status. For a cached
 Git or registry collection, restore the pinned files before requesting an
-update with `crank add`. The check leaves the cache and lock untouched.
+update with `crank add`. If a cache directory is missing and matches a
+recorded pin, the error includes a restore command with the exact commit
+or release. Replace `REPOSITORY` with the original Git location or
+`DIRECTORY` with your local registry path. The check leaves the cache
+and lock untouched.
 
 The command adds one entry to `[collections]`, hashes the root's Crank
 sources and prints its tree digest. It preserves comments and line endings.

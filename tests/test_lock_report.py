@@ -95,6 +95,34 @@ class LockReportTests(unittest.TestCase):
         self.assertIn("sqlite3", data["diagnostics"][0])
         self.assertIn("allow-c", data["diagnostics"][1])
 
+    def test_missing_cache_reports_the_locked_version_or_commit_offline(self):
+        rev = "a" * 40
+        for kind, origin, option in (
+                ("registry", "registry+1.2.3#MIT", "--version 1.2.3"),
+                ("git", f"git+local#{rev}", f"--rev {rev}"),
+                ("git", f"git+https://example.invalid/rates#{rev}", f"--rev {rev}")):
+            with self.subTest(origin=origin):
+                cache = self.app / f".crank-{kind}" / "rates"
+                self.config.write_text(f'[collections]\nrates = ".crank-{kind}/rates"\n')
+                self.lock.write_text(lockfile.lock_text(self.app, {"rates": cache}, {"rates": origin},
+                                                       staged={"rates": self.lib}))
+                data = self.report("error")
+                self.assertIn("root is not a directory", data["diagnostics"][0])
+                self.assertIn("crank add rates", data["diagnostics"][1])
+                self.assertIn(option, data["diagnostics"][1])
+                self.assertNotIn("example.invalid", data["diagnostics"][1])
+                lines = []
+                self.assertEqual(lockfile.lock_command(self.app, check=True, out=lines.append), 2)
+                self.assertEqual(lines, data["diagnostics"])
+                self.assertFalse(cache.parent.exists())
+                self.assertEqual(len(self.report("error", [f"rates={self.base / 'missing'}"])["diagnostics"]), 1)
+
+    def test_missing_local_root_never_suggests_a_cache_restore(self):
+        self.pin()
+        self.lib.rename(self.base / "moved")
+        message, = self.report("error")["diagnostics"]
+        self.assertIn("root is not a directory", message)
+
     def test_bad_lock_manifest_and_flags(self):
         self.lock.write_bytes(b"lock = 0\n")
         self.assertIn("format", self.report("error")["diagnostics"][0])

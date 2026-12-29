@@ -348,9 +348,33 @@ def _changed_snapshots(old, new):
             if (old[name]["origin"] or "").startswith(("git+", "registry+")) and old[name] != new[name]]
 
 
+def _restore_hint(lock, error):
+    """Offer the exact pin only when the missing directory is its recorded cache."""
+    name = error.name
+    cache = error.root.parent.name
+    if cache not in (".crank-git", ".crank-registry"): return None
+    relative = f"{cache}/{name}"
+    if error.root != lock.parent / relative or error.root.exists() or not lock.is_file(): return None
+    try:
+        pin = read_lock(lock).get(name)
+    except LockError:
+        return None  # Keep the original collection error.
+    if not pin or pin["path"] != relative: return None
+    origin = pin["origin"] or ""
+    if cache == ".crank-git":
+        commit = re.fullmatch(r"git\+(?:local|https://[^#]+)#([0-9a-f]{40})", origin)
+        if commit:
+            return f"Restore the pinned cache with crank add {name} --git REPOSITORY --rev {commit[1]}"
+    else:
+        release = re.fullmatch(r"registry\+([0-9]+\.[0-9]+\.[0-9]+)#[a-zA-Z0-9.+-]+", origin)
+        if release:
+            return f"Restore the pinned cache with crank add {name} --registry DIRECTORY --version {release[1]}"
+    return None
+
+
 def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
     """Write crank.lock, or check it without writing. JSON is only for checks."""
-    from crank_lang.frontend.modules import named_collections
+    from crank_lang.frontend.modules import CollectionDirectoryError, named_collections
     lock = None
 
     def report(status, state, diagnostics=(), changes=()):
@@ -395,6 +419,11 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
     except Fault as error:
         if not as_json: raise
         return report(2, "error", [f"error[{d.code}]: {d.message}" for d in error.diagnostics])
+    except CollectionDirectoryError as error:
+        messages = [f"crank lock: {error}"]
+        if check and (hint := _restore_hint(lock, error)):
+            messages.append(hint)
+        return report(2, "error", messages)
     except (OSError, ValueError) as error:
         return report(2, "error", [f"crank lock: {error}"])
     if pinned:

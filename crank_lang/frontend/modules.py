@@ -307,6 +307,13 @@ def set_cli_collections(items):
     _cli_collections.update(table)
 
 
+class CollectionDirectoryError(ValueError):
+    def __init__(self, name, root):
+        super().__init__(f"Collection {name} root is not a directory: {root}")
+        self.name = name
+        self.root = root
+
+
 def _checked_collection_table(table):
     roots, owners = {}, {}
     for name in sorted(table):
@@ -319,7 +326,7 @@ def _checked_collection_table(table):
         except (OSError, RuntimeError) as error:
             raise ValueError(f"Cannot resolve collection {name} directory {table[name]}: {error}") from None
         if not root.is_dir():
-            raise ValueError(f"Collection {name} root is not a directory: {root}")
+            raise CollectionDirectoryError(name, root)
         if root in owners:
             raise ValueError(f"Collections {owners[root]} and {name} name the same directory {root}")
         owners[root] = name
