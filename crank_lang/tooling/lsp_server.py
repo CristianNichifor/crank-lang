@@ -863,6 +863,7 @@ class Server:
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
         self.stores = Stores(stores, parse_cache=self.parse_cache)
+        self.initial_store = True    # allow one project entry to use a store before the first edit
         # One repeatedly affected unopened importer, separate from edited entries.
         from crank_lang.tooling.lsp_index import ReferenceStore
         self.reference_stores = Stores(min(1, stores), ReferenceStore, parse_cache=self.parse_cache)
@@ -1135,8 +1136,20 @@ class Server:
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
-            make = can_start_store is not None and path not in self.stores.held and can_start_store()
+            # Offer only the first disk-backed project entry with core imports.
+            # The store performs discovery and parsing itself. No preflight or
+            # second copy of the parsed tree is needed on this cold path.
+            initial = (opening and self.initial_store and self.stores.limit and self.stores.refresh == 1
+                       and len(self.documents) == 1 and Path(path).name == "main.crk"
+                       and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
+                       and Path(path).with_name("crank.toml").is_file())
+            make = initial or (can_start_store is not None and path not in self.stores.held and can_start_store())
             checked = self.stores.check(path, self.documents, make, saved, first_factory=first_factory)
+            if initial and (checked is None or checked[0].diagnostics):
+                # Answer faults from the ordinary analysis and avoid retrying
+                # a refused graph when the next dependency opens.
+                self.stores.held.pop(path, None)
+                checked = None
         if checked is not None:
             self.count_garbage()
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
