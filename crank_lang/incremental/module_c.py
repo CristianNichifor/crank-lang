@@ -66,18 +66,21 @@ def unpacked(text): return zlib.decompress(text).decode("utf-8") if type(text) i
 
 class _Contents(_FunctionContents):
     """_FunctionContents in which a function of a kept module is known by itself, and any other by its content."""
-    __slots__ = ("own", "named")
+    __slots__ = ("joined", "prior", "named")
 
     def __init__(self, previous, held, functions):
         super().__init__(previous)
         self.digests = dict(held.digests)
-        self.own = {id(function) for function in functions.values()}
-        self.named = {known[0].value: known for known in held.digests.values() if len(known) == 3}
+        # program_join already indexes the original functions by name.
+        # An emitter copy can have the same name but never the same identity.
+        self.joined = functions
+        self.prior = held.digests
+        self.named = None
 
     def digest(self, function):
         known = self.digests.get(id(function))
         if known is None or known[0] is not function:
-            if id(function) in self.own: known = self._kept(function)
+            if self.joined.get(function.value) is function: known = self._kept(function)
             else:
                 # Made by the emitter for this request. A text that names a task is kept like any other: _Recorder.
                 walk = _content(_declaration_content(function))
@@ -88,6 +91,9 @@ class _Contents(_FunctionContents):
     def _kept(self, function):
         """The entry of a function that a module holds now. One of a module that was lowered again keeps the number of
         the function of that name before it when their contents are equal: then one module is walked, and what read it stays."""
+        # Only a new joined object needs to find its predecessor by name.
+        if self.named is None:
+            self.named = {entry[0].value: entry for entry in self.prior.values() if len(entry) == 3}
         before = self.named.get(function.value)
         if before is None: return function, (next(_SERIAL), False), _UNKNOWN
         # The previous generation may still be published if this request fails.
