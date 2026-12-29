@@ -257,15 +257,41 @@ def trial_cases(workload):
     return cases
 
 
-def build(tree, dest, workload, engine):
+# The control runs only in its own build process. The general index-test
+# table has already captured 0x54 by value. Only the special less-than-one
+# case in _fold consults the module constant at run time.
+WITHOUT_LT_ONE = """
+from crank_lang.backends.direct_wasm import wasm_tidy
+if wasm_tidy._INDEX_TESTS.get(wasm_tidy._I64_LT_U) != 0x49:
+    raise RuntimeError("review the word-count fold control")
+wasm_tidy._I64_LT_U = None
+import crank
+crank.run()
+"""
+
+
+def build(tree, dest, workload, engine, *, without_lt_one=False):
     source = programs.source_path(workload).relative_to(programs.ROOT)
     flags = ['--target', 'wasm' if engine in programs.WASM else 'native', '--release']
     if engine == 'direct-wasm':
         flags += ['--wasm-backend', 'direct']
-    args = [sys.executable, 'crank', 'build', str(source), *flags, '-o', str(dest / engine)]
+    driver = ['-c', WITHOUT_LT_ONE] if without_lt_one else ['crank']
+    args = [sys.executable, *driver, 'build', str(source), *flags, '-o', str(dest / engine)]
     (dest / engine).mkdir(parents=True, exist_ok=True)
     subprocess.run(args, cwd=tree, check=True, timeout=180)
     return {'command': args, **programs.artifact_inventory(dest, [engine])[engine]}
+
+
+def word_fold_trial(work, output, candidate, inventory, cases, tools, focused):
+    """Reuse the ordinary candidate. Build its control from the same checkout."""
+    engine = 'direct-wasm'
+    control = work / 'without-lt-one'
+    builds = {'base': build(programs.ROOT, control, 'word-count', engine, without_lt_one=True),
+              'candidate': inventory}
+    dirs = {'base': control, 'candidate': candidate}
+    for arm, directory in dirs.items():
+        shutil.copyfile(programs.artifact(directory, engine), output / f'word-count-fold-{arm}.wasm')
+    return {'builds': builds, **trial('word-count', engine, cases, dirs, tools, focused)}
 
 
 def trial(workload, engine, cases, dirs, tools, focused=()):
@@ -325,6 +351,21 @@ def summary(report):
                 lines.append(f"| {name} | {size} | {key} | {cell['metric']} | {before:.3f} | {after:.3f} | "
                              f"{cell['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
                              f"{cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+    fold = report['workloads'].get('word-count', {}).get('lt_one')
+    if fold:
+        off, on = (fold['builds'][arm] for arm in ARMS)
+        lines.extend(['', '### Word-count with and without the unsigned i64 less-than-one fold', '',
+                      f"Both Direct Wasm builds use `{host['git_head']}`. The only control change disables "
+                      f"the fold. Module sizes are {off['bytes']} bytes off and {on['bytes']} bytes on.", '',
+                      '| Input | Off ms | On ms | Median on/off | 95% interval | Faster pairs |',
+                      '|---|---:|---:|---:|---:|---:|'])
+        for size, cell in {**fold['other_sizes'], 'large': fold}.items():
+            before, after = (statistics.median(cell['samples_ms'][arm]) for arm in ARMS)
+            low, high = cell['interval95']
+            lines.append(f"| {size} | {before:.3f} | {after:.3f} | {cell['median_ratio']:.3f} | "
+                         f"{low:.3f}–{high:.3f} | {cell['candidate_faster_rounds']}/{len(cell['ratios'])} |")
+        if off['sha256'] == on['sha256']:
+            lines.extend(['', 'The modules are identical. Timing differences measure noise.'])
     comparisons = []
     for name in CROSS_HOST:
         cells = report['workloads'].get(name, {}).get('engines', {})
@@ -461,6 +502,9 @@ def run(base, scope, output):
                         record['inputs'].update({key: case.metadata() for key, case in compact.items()})
                     result = trial(name, engine, cases | compact, dirs, tools, [*focused, *compact])
                     record['engines'][engine] = {'builds': builds, **result}
+                    if name == 'word-count' and engine == 'direct-wasm':
+                        record['lt_one'] = word_fold_trial(Path(work), output, dirs['candidate'],
+                                                           builds['candidate'], cases, tools, focused)
                     if compact:
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
                         record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}

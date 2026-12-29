@@ -131,6 +131,47 @@ class TrialTests(unittest.TestCase):
         self.assertIn("matrix.arch == 'arm64' && '-arm64'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
 
+    def test_word_fold_compares_candidate_against_its_own_control(self):
+        names = (*trials.EDGES['word-count'], 'large')
+        cases = {name: programs.Case(name, b'word', b'1') for name in names}
+        focused = programs.Case('extra', b'word word', b'2', stderr=b'')
+        builds, calls = [], []
+
+        def build(args, *, cwd, check, timeout):
+            builds.append((args, cwd))
+            (Path(args[-1]) / 'module.wasm').write_bytes(bytes([len(builds)]))
+
+        def execute(directory, engine, case, tools):
+            calls.append((directory, case))
+            return {}, {'guest_ms': 4 if directory.name == 'without-lt-one' else 2}
+
+        with tempfile.TemporaryDirectory() as work, patch.object(trials.shutil, 'which', side_effect=str), \
+                patch.object(trials, 'revision', return_value='before'), \
+                patch.object(programs, 'system_info', return_value={'git_head': 'after', 'cpu': 'test'}), \
+                patch.object(trials, 'engines', return_value={'word-count': ('direct-wasm',)}), \
+                patch.object(trials, 'trial_cases', return_value=cases), \
+                patch.object(trials, 'focused_cases', return_value=[focused]), \
+                patch.object(trials.subprocess, 'run', side_effect=build), \
+                patch.object(programs, 'execute', side_effect=execute):
+            output = Path(work)
+            trials.run(output, 'direct', output)
+            self.assertEqual([tree for args, tree in builds], [output, programs.ROOT, programs.ROOT])
+            self.assertEqual(builds[1][0][2:-1], builds[2][0][3:-1])
+            self.assertEqual(builds[2][0][1:3], ['-c', trials.WITHOUT_LT_ONE])
+            compile(trials.WITHOUT_LT_ONE, '<control>', 'exec')
+            self.assertEqual((output / 'word-count-fold-base.wasm').read_bytes(), bytes([3]))
+            self.assertEqual((output / 'word-count-fold-candidate.wasm').read_bytes(), bytes([2]))
+            report = json.loads((output / 'paired.json').read_text())
+            record = report['workloads']['word-count']
+            self.assertEqual(record['engines']['direct-wasm']['median_ratio'], 1)
+            self.assertEqual(record['lt_one']['median_ratio'], 0.5)
+            self.assertEqual(set(record['lt_one']['checks']), {*names, 'extra'})
+            self.assertEqual(record['lt_one']['other_sizes']['extra']['ratios'], [0.5] * 10)
+            self.assertTrue(all(case is cases[case.name] for _, case in calls))
+            self.assertIn('Both Direct Wasm builds use `after`', trials.summary(report))
+            record['lt_one']['builds']['base'] = record['lt_one']['builds']['candidate']
+            self.assertIn('modules are identical', trials.summary(report))
+
     def test_tree_input_oracles_and_host_specific_comparison(self):
         cases = trials.trial_cases('binary-trees')
         self.assertEqual(set(cases), {case.name for case in programs.binary_trees()})
