@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from crank_lang.frontend import modules
 from crank_lang.frontend.modules import BUNDLED_CORE
 from crank_lang.incremental import module_store
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram
@@ -60,6 +61,34 @@ class SourceIdentityTests(TemporarySource):
             with self.assertRaisesRegex(WholeProgram, "source unreadable"):
                 self.store._text(self.entry)
         self.assertIs(self.store.held[self.entry], record)
+
+    def test_implicit_and_explicit_imports_share_resolution_only_within_a_check(self):
+        # The implicit Host module also imports base:mem.
+        self.entry.write_text('import "base:mem"\nfn main(host: Host) {}\n')
+        for _ in range(2):
+            with mock.patch.object(modules, "select_file", wraps=modules.select_file) as select:
+                self.store.check_modules()
+            self.assertEqual(sum(call.args[0] == BUNDLED_CORE / "mem.crk" for call in select.call_args_list), 1)
+            self.assertEqual(sum(name == "base:mem" for _, name, _, _ in self.store.imports), 2)
+
+    def test_repeated_selective_imports_keep_both_sites_and_reprobe_after_edits(self):
+        leaf = self.root / "leaf.crk"
+        leaf.write_text("pub fn a() {}\npub fn b() {}\n")
+        self.entry.write_text("import leaf.{a}\nimport leaf.{b}\nfn main() { a() b() }\n")
+
+        def check():
+            with mock.patch.object(self.store, "_file", wraps=self.store._file) as resolve:
+                self.store.check_modules()
+            self.assertEqual(resolve.call_args_list.count(mock.call(leaf)), 1)
+            self.assertEqual([token.line for _, name, _, token in self.store.imports if name == "leaf"], [1, 2])
+
+        check()
+        check()
+        variant = self.root / "leaf.native.crk"
+        variant.write_text(leaf.read_text())
+        self.assertEqual([d.code for d in self.store.check().diagnostics], ["E298"])
+        variant.unlink()
+        check()
 
     def test_implicit_import_diamond_uses_one_loader_per_walk(self):
         names = {name: BUNDLED_CORE / (name + ".crk") for name in ("host", "a", "b", "shared")}
