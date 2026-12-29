@@ -214,6 +214,18 @@ class NameScans(unittest.TestCase):
                 with self.subTest(prefix=prefix, text=text):
                     self.assertEqual(scan(text), [w for w in re.findall(r"[A-Za-z_]\w*", text) if w.startswith(prefix)])
 
+    def test_generated_references_skip_locals_but_keep_the_full_identifier_boundaries(self):
+        named = {"u_function_run": "run", "uni_table_keys": "keys"}
+        texts = ("u_v_1 = u_function_run(u_v_2, uni_table_keys);",
+                 "u_function_run_longer x_u_function_run uni_table_keys2",
+                 "3u_function_run x3uni_table_keys", "éu_function_run u_function_runé",
+                 "u_function_u_function_run; /* uni_table_keys */")
+        with mock.patch.object(backend, "_LOCAL_WORDS", side_effect=AssertionError("scanned locals")):
+            for text in texts:
+                words = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)
+                self.assertEqual(referenced_names(text, named), {named[w] for w in words if w in named})
+        self.assertEqual(referenced_names("u_other u_function_run", named | {"u_other": "other"}), {"other", "run"})
+
     def test_references_are_those_of_a_full_scan(self):
         words = {w for text in self.TEXTS for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)}
         generated = {w: w.upper() for w in words if w.startswith(("u_", "uni_"))}

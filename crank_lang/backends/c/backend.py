@@ -5546,7 +5546,10 @@ void crank_run_guarded(void (*test)(void)) {
         return self.with_debug_lines(source),manifest
 
 _DECLARED_TYPES = re.compile(r"\buni_(?:type|cfn)_\w+").findall
-_GENERATED_PREFIXES = operator.methodcaller("startswith", ("u_", "uni_"))
+# Only function symbols use u_ in a native unit's name table. Looking
+# for that whole prefix skips every temporary and local on the cold scan.
+_FUNCTION_WORDS = _NameScan("u_function_")
+_GENERATED_PREFIXES = operator.methodcaller("startswith", ("u_function_", "uni_"))
 
 def referenced_names(text, named, generated=None):
     """What `named` holds for each C name that occurs in `text`.
@@ -5555,7 +5558,7 @@ def referenced_names(text, named, generated=None):
     if generated is None: generated = all(map(_GENERATED_PREFIXES, named))
     # C_IDENTIFIER and IDENTIFIER split a text alike unless it holds a letter outside ASCII.
     if generated and text.isascii():
-        words = {*_LOCAL_WORDS(text), *_RUNTIME_WORDS(text)}
+        words = {*_FUNCTION_WORDS(text), *_RUNTIME_WORDS(text)}
     else:
         words = C_IDENTIFIER.findall(text)
     return {named[word] for word in words if word in named}
