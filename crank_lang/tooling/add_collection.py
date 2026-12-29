@@ -1,4 +1,5 @@
 """Add one local collection without refreshing unrelated pins."""
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -326,14 +327,32 @@ def preview_snapshot(name, kind, origin, update, snapshot, *, diff=False):
     return report
 
 
+@contextmanager
+def _snapshot_folder(cache):
+    """Roll back an empty cache created by a failed first install."""
+    try:
+        cache.mkdir()
+        created = True
+    except FileExistsError:
+        if not cache.is_dir():
+            raise
+        created = False
+    try:
+        with TemporaryDirectory(dir=cache) as tmp:
+            yield Path(tmp)
+    except BaseException:
+        if created:
+            # rmdir leaves any other entries alone. Keep the original error.
+            with suppress(OSError):
+                cache.rmdir()
+        raise
+
+
 def install_snapshot(name, kind, origin, update, snapshot):
     root, pin, action = _snapshot_target(name, kind, origin, update)
     if action == "reuse":
         return add_command(name, str(root), origin=origin)
-    cache = root.parent
-    cache.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=cache) as tmp:
-        folder = Path(tmp)
+    with _snapshot_folder(root.parent) as folder:
         stage, repo, previous = folder / "sources", folder / "git", folder / "previous"
         stage.mkdir()
         repo.mkdir()
