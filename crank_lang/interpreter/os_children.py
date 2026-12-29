@@ -20,18 +20,28 @@ class _Child:
     def __init__(self, argv, executable, folder, limit):
         self.captures, self.pipes = [], []
         try:
-            for _ in range(2): self.captures.append(tempfile.TemporaryFile(dir=folder))
+            try:
+                for _ in range(2): self.captures.append(tempfile.TemporaryFile(dir=folder))
+            except OSError as error:
+                # A missing or unwritable capture directory is a host failure.
+                raise OSError("cannot prepare child captures") from error
             piped = sys.platform == "linux" and limit != _EVERYTHING
             out, err = (subprocess.PIPE,) * 2 if piped else self.captures
             self.process = subprocess.Popen(argv, executable=executable, stdin=subprocess.DEVNULL, stdout=out, stderr=err, bufsize=0)
+            if piped:
+                # No slot owns this child yet. Both pipes belong to us even
+                # when the first attempt to set nonblocking mode fails.
+                try:
+                    self.pipes = [[pipe, capture, limit + 1] for pipe, capture in
+                                  zip((self.process.stdout, self.process.stderr), self.captures)]
+                    for pipe, _, _ in self.pipes: os.set_blocking(pipe.fileno(), False)
+                except BaseException as error:
+                    self.stop()
+                    if isinstance(error, OSError): raise OSError("cannot prepare child pipes") from error
+                    raise
         except BaseException:
             self.close()
             raise
-        if piped:
-            # [pipe, capture, bytes that the capture still takes]
-            self.pipes = [[pipe, capture, limit + 1] for pipe, capture in
-                          zip((self.process.stdout, self.process.stderr), self.captures)]
-            for pipe, _, _ in self.pipes: os.set_blocking(pipe.fileno(), False)
 
     def drain(self, stream, size=16384):
         """How many bytes the pipe of this stream gave, or None when there is nothing now."""
@@ -83,7 +93,7 @@ class _Child:
                 capture.seek(0)
                 found.append(_above(capture.fileno()))
         except OSError:
-            for handle in found: os.close(handle)
+            _discard(found)
             raise
         return found
 
@@ -93,7 +103,17 @@ class _Child:
         self.process.wait()
 
     def close(self):
-        for file in [*self.captures, *(pipe for pipe, _, _ in self.pipes)]: file.close()
+        ok = True
+        for file in [*self.captures, *(pipe for pipe, _, _ in self.pipes)]:
+            try: file.close()
+            except OSError: ok = False
+        return ok
+
+
+def _discard(handles):
+    for handle in handles:
+        try: os.close(handle)
+        except OSError: pass
 
 
 def _above(handle):
@@ -101,14 +121,15 @@ def _above(handle):
     if os.name == "posix":
         import fcntl
         return fcntl.fcntl(handle, fcntl.F_DUPFD_CLOEXEC, 3)
-    low = []
-    copy = os.dup(handle)
-    while copy <= 2:
-        low.append(copy)
-        copy = os.dup(handle)
-    for spare in low: os.close(spare)
-    os.set_inheritable(copy, False)
-    return copy
+    copies = []
+    try:
+        # Keep low numbers busy until a non-standard descriptor is ready.
+        while not copies or copies[-1] <= 2:
+            copies.append(os.dup(handle))
+        os.set_inheritable(copies[-1], False)
+        return copies.pop()
+    finally:
+        _discard(copies)
 
 
 class Children:
@@ -128,10 +149,7 @@ class Children:
                 if len(subprocess.list2cmdline(argv).encode("utf-16-le")) >= 2 * 32767: return FAILED
                 executable = _windows_executable(argv[0], os.environ.get("PATH", ""))
             child = _Child(argv, executable, os.environ.get("TMPDIR") or (None if _WINDOWS else "/tmp"), limit)
-        except (FileNotFoundError, NotADirectoryError):
-            # A capture folder that is missing is not a missing program.
-            folder = os.environ.get("TMPDIR")
-            return FAILED if folder and not os.path.isdir(folder) else NOT_FOUND
+        except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
         except PermissionError: return PERMISSION_DENIED
         except (OSError, ValueError): return FAILED
         self.started += 1
@@ -157,7 +175,9 @@ class Children:
                 if status >= 0:
                     try: handles = child.handles()
                     except OSError: status = FAILED
-                child.close()
+                if not child.close() and status >= 0:
+                    _discard(handles)
+                    handles, status = [-1, -1], FAILED
                 at = number * SLOT
                 del self.running[int.from_bytes(bytes(slots[at + i] for i in range(8)), "little")]
                 for place, value in ((0, handles[0]), (4, handles[1]), (40, status)): _write(slots, at + place, value, 4)
