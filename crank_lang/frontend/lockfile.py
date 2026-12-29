@@ -363,6 +363,12 @@ def missing_snapshot(project, name, directory, pins):
     return None
 
 
+def pending_caches(pending):
+    """The same ordered restore list for lock checks and add previews."""
+    return [dict(name=name, kind=kind, revision=value)
+            for name, (kind, value) in sorted(pending.items())]
+
+
 def restore_command(name, kind, revision):
     """The location is supplied by the user, the exact revision by the lock."""
     option = "--git REPOSITORY --rev" if kind == "git" else "--registry DIRECTORY --version"
@@ -393,11 +399,11 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
     from crank_lang.frontend.modules import CollectionDirectoryError, named_collections
     lock = None
 
-    def report(status, state, diagnostics=(), changes=()):
+    def report(status, state, diagnostics=(), changes=(), *, caches=()):
         if as_json:
             out(json.dumps(dict(schema="crank.lock.check", schema_version=1, ok=status == 0,
                                 status=state, lock=str(lock) if lock else None,
-                                changes=changes, diagnostics=diagnostics)))
+                                changes=changes, diagnostics=diagnostics, pending_caches=caches)))
         else:
             for change in changes: out(plain(change["message"]))
             for message in diagnostics: out(plain(message))
@@ -429,9 +435,10 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
         if pending:
             first = next(iter(pending))
             messages = [f"crank lock: {CollectionDirectoryError(first, roots[first])}"]
-            for name, revision in pending.items():
-                messages.append(f"Restore the pinned cache with {restore_command(name, *revision)}")
-            return report(2, "error", messages)
+            caches = pending_caches(pending)
+            for item in caches:
+                messages.append(f"Restore the pinned cache with {restore_command(**item)}")
+            return report(2, "error", messages, caches=caches)
         package = read_package(config, roots) if config is not None else None
         old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
         old_compiler = old = None

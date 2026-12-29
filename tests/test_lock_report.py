@@ -40,6 +40,8 @@ class LockReportTests(unittest.TestCase):
         self.assertEqual(data["status"], status)
         self.assertEqual(data["ok"], code == 0)
         self.assertEqual(data["lock"], str(self.lock))
+        if status != "error":
+            self.assertEqual(data["pending_caches"], [])
         return data
 
     def test_missing_current_and_layout(self):
@@ -111,6 +113,8 @@ class LockReportTests(unittest.TestCase):
                 self.assertIn("crank add rates", data["diagnostics"][1])
                 self.assertIn(option, data["diagnostics"][1])
                 self.assertNotIn("example.invalid", data["diagnostics"][1])
+                self.assertEqual(data["pending_caches"], [
+                    dict(name="rates", kind=kind, revision=rev if kind == "git" else "1.2.3")])
                 lines = []
                 self.assertEqual(lockfile.lock_command(self.app, check=True, out=lines.append), 2)
                 self.assertEqual(lines, data["diagnostics"])
@@ -124,7 +128,12 @@ class LockReportTests(unittest.TestCase):
         roots = {"taxes": self.app / ".crank-git/taxes", "rates": self.app / ".crank-registry/rates"}
         origins = {"taxes": f"git+local#{rev}", "rates": "registry+1.2.3#MIT"}
         self.lock.write_text(lockfile.lock_text(self.app, roots, origins, staged=dict.fromkeys(roots, self.lib)))
-        messages = self.report("error")["diagnostics"]
+        report = self.report("error")
+        self.assertEqual(report["pending_caches"], [
+            dict(name="rates", kind="registry", revision="1.2.3"),
+            dict(name="taxes", kind="git", revision=rev),
+        ])
+        messages = report["diagnostics"]
         self.assertIn("rates root is not a directory", messages[0])
         self.assertEqual(messages[1:], [
             "Restore the pinned cache with crank add rates --registry DIRECTORY --version 1.2.3",
@@ -141,11 +150,14 @@ class LockReportTests(unittest.TestCase):
         self.assertFalse(any(root.parent.exists() for root in roots.values()))
 
         # A local override needs no restore. A missing local dependency blocks every restore.
-        override = self.report("error", [f"rates={self.lib}"])["diagnostics"]
-        self.assertEqual(override[1:], messages[2:])
+        override = self.report("error", [f"rates={self.lib}"])
+        self.assertEqual(override["diagnostics"][1:], messages[2:])
+        self.assertEqual(override["pending_caches"], report["pending_caches"][1:])
         self.config.write_text(manifest + 'units = "../missing"\n')
-        message, = self.report("error")["diagnostics"]
+        blocked = self.report("error")
+        message, = blocked["diagnostics"]
         self.assertIn("units root is not a directory", message)
+        self.assertEqual(blocked["pending_caches"], [])
 
     def test_missing_cache_needs_a_replayable_origin_and_complete_tree_for_advice(self):
         rev = "a" * 40
