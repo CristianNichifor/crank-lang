@@ -1234,10 +1234,16 @@ class Server:
                 return folder
         return resolved.parent
 
-    def _importer_references(self, path):
+    def _importer_references(self, path, *, sibling=None):
         """Recheck a closed importer without publishing it as an open document."""
         stores = self.reference_stores
-        checked = stores.check(path, self.documents, make=True, ownership=False, stop=self.superseded)
+        factory = None
+        if sibling is not None:
+            from functools import partial
+            from crank_lang.tooling.lsp_index import SiblingReferenceStore
+            factory = partial(SiblingReferenceStore, sibling=sibling)
+        checked = stores.check(path, self.documents, make=True, ownership=False, stop=self.superseded,
+                               first_factory=factory)
         if checked is None or checked[0].diagnostics:
             stores.held.pop(path, None)
             return None
@@ -1398,7 +1404,14 @@ class Server:
             if reuse and (first or path in stores.held or cached is not None and cached.loaded
                           and declaring_file in cached.sources and cached.sources[declaring_file] != text):
                 self.scanned.pop(path, None)
-                current_analysis = self._importer_references(path)
+                # After an edit the requesting entry has already checked
+                # and indexed the graph. The closed importer still resolves
+                # every input and keeps its own module and index cursors.
+                source_store = self.stores.held.get(references_from) if first else None
+                if source_store and source_store[0].entry.parent == file.parent:
+                    current_analysis = self._importer_references(path, sibling=source_store[0])
+                else:
+                    current_analysis = self._importer_references(path)
                 if current_analysis is not None:
                     if current_analysis.loaded and current_analysis.sources.get(declaring_file) == text:
                         found.append((path, current_analysis))

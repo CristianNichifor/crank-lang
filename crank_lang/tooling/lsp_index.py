@@ -295,6 +295,10 @@ class SiblingStore(BufferStore):
             self.index.texts = sibling.index.texts
 
 
+class SiblingReferenceStore(SiblingStore, ReferenceStore):
+    """Reuse an open entry's dependencies for a closed importer's first index."""
+
+
 class FirstEditStore(SiblingStore, _CaptureStore):
     """Observe only a navigated importer's first check. Later edits stay lazy."""
 

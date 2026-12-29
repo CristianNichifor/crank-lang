@@ -72,7 +72,7 @@ class NavigationServer(Server):
                 calls, duration = self.workspace_entries.get(path, (0, 0))
                 self.workspace_entries[path] = calls + 1, duration + elapsed
 
-    def _importer_references(self, path):
+    def _importer_references(self, path, **options):
         # The base revision can predate this optional server path.
         whole = self.analysis_ns["workspace"]
         held = self.reference_stores.held
@@ -97,7 +97,7 @@ class NavigationServer(Server):
               timed(BufferStore, "check_resident", "check"),
               timed(IndexStore, "index", "index")):
             start = perf_counter_ns()
-            result = super()._importer_references(path)
+            result = super()._importer_references(path, **options)
             # Exclude an ordinary fallback already charged by _analyse.
             self.module_ns += perf_counter_ns() - start - (self.analysis_ns["workspace"] - whole)
         self.module_attempts += 1
