@@ -364,6 +364,7 @@ def _check_in_template(checker, template, n):
 
 
 _TYPE_KEYS = ("type", "resolved", "return", "enum_type", "instance_type", "key_policy_type")
+_TYPE_KEY_SET = frozenset(_TYPE_KEYS)
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -537,9 +538,14 @@ def _instantiate(checker, spec, mapping):
         # name node. Concrete constructors use the instance name directly.
         if node.kind == "name" and "applied_type" in node.attrs:
             node.value = checker.substitute(node.attrs.pop("applied_type"), mapping).name
-        for key in _TYPE_KEYS:
-            if isinstance(node.attrs.get(key), Ty):
-                node.attrs[key] = checker.substitute(node.attrs[key], mapping)
+        # Most nodes in a pristine template have no type operands. Preserve
+        # substitution order on the nodes that do (it can create instances).
+        if node.attrs and not _TYPE_KEY_SET.isdisjoint(node.attrs):
+            for key in _TYPE_KEYS:
+                ty = node.attrs.get(key)
+                if isinstance(ty, Ty):
+                    node.attrs[key] = checker.substitute(ty, mapping)
+        if not node.children: continue
         for index, child in enumerate(node.children):
             if isinstance(child, Node) and child.kind == "name" and child.value in mapping:
                 replacement = _type_node(child.token, mapping[child.value])
@@ -697,23 +703,21 @@ def specialise_call(checker, n, expected=None):
     if mapping:
         spec.attrs["instance"] = ", ".join(f"{name} = {ty}" for name, ty in mapping.items())
         nodes = _instantiate(checker, spec, mapping)
-    if nodes is None: nodes = list(_nodes(spec.children))
+    if nodes is None: nodes = _nodes(spec.children)
     callees, taken = set(), {q.value for q in template.attrs["params"]}
+    # Count references while gathering names. Rewriting must wait until all
+    # hidden names are settled, but only calls need to be revisited then.
+    calls, stray = [], 0
     for node in nodes:
         if type(node.value) is str: taken.add(node.value)
         _bind(node, taken)
+        if node.kind == "call": calls.append(node)
+        elif node.kind == "name" and node.value in targets: stray += 1
     _rename_hidden(renamed, set(taken))
     # Uses of a ref fn parameter that this walk neither calls nor passes on.
     # The second walk, which reports one, runs only if some are left or a name
     # this rewrite writes is itself the name of a ref fn parameter.
-    stray = 0
-    for node in nodes:
-        kind = node.kind
-        if kind == "name":
-            if node.value in targets: stray += 1
-            continue
-        if kind != "call":
-            continue
+    for node in calls:
         for index, argument in enumerate(node.children[1:], 1):
             if argument.kind == "name" and argument.value in targets:
                 node.children[index] = _forwarding_literal(argument.token, *targets[argument.value])
