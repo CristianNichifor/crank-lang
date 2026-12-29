@@ -15,7 +15,7 @@ standing rules. What was done and decided before is in the
   and the [#388 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-388).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through [#444](https://github.com/CristianNichifor/crank-lang/pull/444) (`14667f9e5`).
+Selected changes since #290, through [#446](https://github.com/CristianNichifor/crank-lang/pull/446) (`b66d0a243`).
 
 | Area | Change |
 | --- | --- |
@@ -26,6 +26,12 @@ Selected changes since #290, through [#444](https://github.com/CristianNichifor/
 | Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323). [Module comparisons](docs/design/session-parity.md) cover edits, lowering and C emission (#376–#378). The C emitter reuses fragments independently of legacy compiler sessions (#383) and shares call-cycle analysis across inlining and stack decisions (#444). |
 | Generated code | Size and work budgets for Wasm (#301); leaner Direct Wasm (#337) |
 | Correctness checks | Nightly safety tests (#360). Generated disjoint field loans checked against a model (#369). Generated programs combine language features with expected output and diagnostic checks (#372). The compiler refreshes transitive imports and distinguishes sibling mutable iterator specializations across edits (#388). |
+
+[Streaming applications](https://github.com/CristianNichifor/crank-lang/pull/445)
+now support custom CSV delimiters, JSON Lines pagination and quiet search.
+The SQLite documentation index can check its snapshot and list a subtree.
+On Linux, reads from an exclusively read stdin pipe honor live token deadlines.
+Regular files still have no guarantee of interruption during a blocking read.
 
 ## Next work
 
@@ -147,9 +153,13 @@ to guide the next checks.
 - Profile large Direct Wasm log-summary, group-by and split-once against Clang
   Wasm. Keep architectures separate. Large binary-trees took 165 ms with Direct
   Wasm and 232 ms with Clang Wasm on x64, but 222 and 162 ms on Neoverse-N2.
-- Isolate the unsigned comparison rewrite on word-count. Large Direct Wasm
-  inputs took 1.107× and 1.067× the previous time on x64. Both 95% intervals
-  included 1.0, so a slowdown remains uncertain.
+- The [isolated word-count comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52421337806)
+  saved 16 bytes with the unsigned comparison rewrite. All five timing intervals
+  included parity. The two slower large-input medians in #444 did not recur.
+- [Parsing delimiters directly](https://github.com/CristianNichifor/crank-lang/actions/runs/52421337877)
+  cut CSV instruction counts by 34–40% for comma input and 44–50% for tab and
+  semicolon input. Output, allocation counts and measured copy bytes matched.
+  The executable shrank from 122,192 to 106,968 bytes.
 
 ### Large builds before self-hosting
 
