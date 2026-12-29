@@ -78,6 +78,16 @@ class ScalarImportDiscoveryTests(unittest.TestCase):
                 worker.write_text(source + "\n")
                 self.refused()
 
+    def test_new_import_rechecks_pointer_boundary_of_unchanged_dependency(self):
+        worker = self.entry.with_name("worker.crk")
+        worker.write_text('import "base:ptr"\npub fn work() {}\n')
+        # The previous generation had no foreign declarations. In this
+        # generation the entry alone changes how pointers would be lowered.
+        self.store.modules[worker] = SimpleNamespace(
+            source=self.store.read_file(worker)[2], spellings=[("base:ptr", None)])
+        self.entry.write_text("import worker.{work}\n" + IMPORTS)
+        self.refused()
+
     def test_permissions_and_c_inputs_still_need_the_whole_program(self):
         manifest = self.entry.with_name("crank.toml")
         manifest.write_text('[permissions]\nproject = ["extern"]\n')
@@ -122,10 +132,11 @@ class ScalarImportDiscoveryTests(unittest.TestCase):
         self.assertEqual(joined.program.children, list(functions.values()))
         self.assertEqual(joined.source_native_only_token, token)
         self.assertEqual(program_join.difference(joined, deepcopy(joined)), [])
-        for change in ("signature", "order", "declarations", "token", "link"):
+        for change in ("signature", "symbol", "order", "declarations", "token", "link"):
             with self.subTest(change=change):
                 wrong = deepcopy(joined)
                 if change == "signature": wrong.foreign_functions["abs"].attrs["return"] = Ty("u32")
+                if change == "symbol": wrong.foreign_functions["abs"].attrs["c_symbol"] = "m0__abs"
                 if change == "order": wrong.foreign_functions = dict(reversed(list(functions.items())))
                 if change == "declarations": wrong.program.children.pop()
                 if change == "token": wrong.source_native_only_token = replace(token, start=token.start + 1)

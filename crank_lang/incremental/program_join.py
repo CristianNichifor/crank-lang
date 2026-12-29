@@ -451,6 +451,9 @@ class _Canonical:
                     "children": [self._raw(child, found) for child in value.children]}
             for key, part in value.attrs.items():
                 if key == "module_id": held["@module_id"] = self.names.modules[part] if part >= 0 else part  # -1: of no module
+                # C symbols are literal linker names, even when they start
+                # with a Crank module prefix such as m0__.
+                elif key == "c_symbol": held["@c_symbol"] = part
                 elif key == "binding" and type(part) is int:
                     found.add(part)
                     held["@binding"] = ("B", part)
