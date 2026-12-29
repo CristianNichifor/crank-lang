@@ -92,6 +92,10 @@ first input on which the backends disagree. The tool reruns the original
 case, tries up to 32 byte-range deletions and verifies any shorter result.
 Use `--trials N` with `--minimize` to choose a limit between 1 and 32.
 Generated programs use the same limit for line or block deletions.
+If no half-sized deletion of the original binary input works, the reducer
+also tries deleting the middle while keeping 1, 2, 4 or 8 bytes at each
+end. These attempts count toward the same limit. This helps isolate an
+output difference that needs both a header and a terminator.
 The original and final verification runs are separate from that limit.
 It reuses the same build. Each accepted deletion preserves the groups of
 agreeing backends and every backend's exit code or trap status. Output bytes

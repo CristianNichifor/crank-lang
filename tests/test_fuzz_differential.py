@@ -214,6 +214,38 @@ class InputReductionTests(unittest.TestCase):
                 self.assertIn('reduction_error', report)
                 self.assertNotIn('minimized_input_base64', report)
 
+    def test_framed_output_difference_keeps_both_ends_within_budget(self):
+        original = b'AB' + bytes(65532) + b'YZ'
+        seen = []
+
+        def run(data):
+            seen.append(data)
+            # Keeping just one byte at each end gives a different status.
+            if data == b'AZ':
+                return self.results(b'\x80', status='exit:1')
+            return self.results(b'\x80' if data.startswith(b'AB') and data.endswith(b'YZ') else b'')
+
+        expected = fuzz.signature(self.results(b'\x80'))
+        for _ in range(2):
+            seen.clear()
+            self.assertEqual(fuzz.minimize_input(original, expected, run, trials=5), (b'ABYZ', 5))
+            self.assertEqual(seen, [original, b'', original[32768:], original[:32768], b'AZ', b'ABYZ', b'ABYZ'])
+        seen.clear()
+        self.assertEqual(fuzz.minimize_input(original, expected, run, trials=4), (original, 4))
+        self.assertEqual(seen[-1], b'AZ')
+
+    def test_middle_deletion_must_survive_final_verification(self):
+        original = b'begin-end'
+        seen = []
+
+        def run(data):
+            seen.append(data)
+            return self.results(b'\x80' if data == original or data == b'bd' and seen.count(data) == 1 else b'')
+
+        with self.assertRaisesRegex(ValueError, 'divergence changed after reduction'):
+            fuzz.minimize_input(original, fuzz.signature(self.results(b'\x80')), run, trials=5)
+        self.assertEqual(seen[-2:], [b'bd', b'bd'])
+
     def test_empty_input_and_reduction_budget(self):
         original = b'\x80' * 65536
         expected = fuzz.signature(self.results(original))

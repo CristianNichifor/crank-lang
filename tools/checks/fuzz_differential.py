@@ -1100,7 +1100,7 @@ def mutate_inputs(original, count, seed):
 def minimize_input(data, expected, run, *, trials=MAX_TRIALS):
     """Delete byte ranges while preserving each backend's status and agreement group."""
     return reduce_bytes(data, lambda candidate: expected is not None and signature(run(candidate)) == expected,
-                        trials, 'divergence')
+                        trials, 'divergence', try_middle=True)
 
 
 def minimize_step_limit(typed, data, steps, site, trials):
@@ -1115,17 +1115,29 @@ def minimize_step_limit(typed, data, steps, site, trials):
     return reduce_bytes(data, matches, trials, 'step limit')
 
 
-def reduce_bytes(data, matches, trials, finding):
+def deletion_ranges(size, width, try_middle):
+    for start in range(0, size, width):
+        yield start, start + width
+    # If neither half can go, a short header and terminator may both
+    # matter. Try up to four larger cuts before searching smaller chunks.
+    if try_middle and width == size // 2:
+        for edge in (1, 2, 4, 8):
+            if size - 2 * edge <= width:
+                break
+            yield edge, size - edge
+
+
+def reduce_bytes(data, matches, trials, finding, *, try_middle=False):
     if not matches(data):
         raise ValueError(f'{finding} changed during replay')
     original = data
     width = len(data)
     attempts = 0
     while width and attempts < trials:
-        for start in range(0, len(data), width):
+        for start, end in deletion_ranges(len(data), width, try_middle and data is original):
             if attempts >= trials:
                 break
-            candidate = data[:start] + data[start + width:]
+            candidate = data[:start] + data[end:]
             attempts += 1
             if matches(candidate):
                 data = candidate
