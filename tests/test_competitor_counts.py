@@ -198,6 +198,41 @@ class CompetitorCounts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'expected final files'):
                 counts.measure(self.root, self.manifest, 'small', 1, trace_kv=True)
 
+    def test_missing_traces_keep_seven_rows_and_never_look_like_zero_calls(self):
+        rows = {key: dict(median=RAW['Ir'], events=[RAW], io_calls=dict.fromkeys(counts.KV_CALLS, 0))
+                for key in RELEASES}
+        for row in rows.values():
+            row['io_calls']['read'] = 1
+        rows['blood']['io_calls'] = {'unavailable': 'no strace'}
+        del rows['goose']['io_calls']
+        rows['zig']['unavailable'] = 'unsupported instruction'
+        report = dict(system={}, workloads={'kv': rows}, size='medium', samples=1, resource_samples=0)
+        text = counts.summary(report)
+        table = text.split('### KV batch')[1].split('### Unavailable')[0]
+        lines = [line for line in table.splitlines() if line.startswith('| ')][1:]
+        self.assertEqual([line.split('|')[1].strip() for line in lines], list(RELEASES))
+        self.assertTrue(all(line.count('|') == len(counts.KV_CALLS) + 2 for line in lines))
+        self.assertIn('| zig | 1 | 0 |', table)
+        for key in ('blood', 'goose'):
+            self.assertIn(f'| {key} | unavailable |' + ' — |' * (len(counts.KV_CALLS) - 1), table)
+        self.assertIn('kv/blood syscall counts — no strace', text)
+        self.assertIn('kv/goose syscall counts — missing syscall sample', text)
+        self.assertIn('6/7 program and release combinations measured', text)
+        self.assertIn('excludes kernel work', text)
+        self.assertIn('cannot identify the synced file', table)
+        self.assertNotIn('### Native resources', text)
+
+    def test_resource_table_keeps_missing_sizes_separate_from_cachegrind(self):
+        row = dict(median=RAW['Ir'], events=[RAW], resources={'medium': {'unavailable': 'no wait4'}})
+        report = dict(system={}, workloads={'kv': {'blood': row}}, size='medium', samples=1, resource_samples=3)
+        text = counts.summary(report)
+        self.assertIn('| kv | blood | 1,000 |', text)
+        for size in counts.bp.SIZES:
+            self.assertIn(f'| kv | blood | {size} | unavailable |', text)
+        self.assertIn('kv/blood/medium resources — no wait4', text)
+        self.assertIn('kv/blood/large resources — missing resource sample', text)
+        self.assertNotIn('### KV batch', text)
+
     def test_invalid_syscall_counts_do_not_pass_as_zero(self):
         for text in ('', '1 fsync', '2 fsync\n1 total', '1 fsync\n1 fsync\n1 total', 'bad write', '0 total'):
             with self.subTest(text=text), self.assertRaises(ValueError):

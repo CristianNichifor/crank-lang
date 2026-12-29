@@ -201,13 +201,17 @@ def misses(samples, *events):
 
 def summary(report):
     system = report['system']
+    rows = [row for entries in report['workloads'].values() for row in entries.values()]
+    profiled = sum('unavailable' not in row for row in rows)
     lines = ['## Native release metrics', '',
              f"Revision `{system.get('git_head', 'unknown')}` on {system.get('platform', 'unknown')} "
              f"({system.get('cpu', 'unknown CPU')}).",
              'Separate whole-process runs with regular-file input and GOMAXPROCS=1. '
-             'Values are medians. Raw samples are in metrics.json.', '',
+             'Cachegrind and resource values are medians. Raw samples are in metrics.json.', '',
              f"### Cachegrind · {report['size']} · {report['samples']} sample(s)", '',
-             'Cache and branch events are simulated. Guest instruction counts include startup and exit.', '',
+             f'{profiled}/{len(rows)} program and release combinations measured. '
+             'Ir counts user-space instructions including startup and exit. It excludes kernel work and '
+             'does not measure elapsed time. Cache and branch events are simulated.', '',
              '| Program | Release | Ir | D1 misses | Last-level misses | Branch misses |',
              '|---|---|---:|---:|---:|---:|']
     unavailable = []
@@ -231,7 +235,8 @@ def summary(report):
                   'voluntary_context_switches', 'involuntary_context_switches', 'input_blocks', 'output_blocks')
         for name, entries in report['workloads'].items():
             for key, row in entries.items():
-                for size, data in row['resources'].items():
+                for size in bp.SIZES:
+                    data = row.get('resources', {}).get(size, {'unavailable': 'missing resource sample'})
                     prefix = f'| {name} | {key} | {size} |'
                     if 'unavailable' in data:
                         unavailable.append(f"{name}/{key}/{size} resources — {data['unavailable']}")
@@ -241,13 +246,16 @@ def summary(report):
     kv = report['workloads'].get('kv', {})
     if any('io_calls' in row for row in kv.values()):
         lines.extend(['', f"### KV batch · {report['size']} · selected I/O calls", '',
-                      'One separate strace run per release, including startup, standard streams, all threads and '
-                      'failed calls. Counts do not establish crash durability or explain elapsed time on their own.', '',
+                      'Each release receives the same batch in one invocation. The oracle checks output and final '
+                      'store bytes. A separate strace run counts selected calls across startup, standard streams '
+                      'and all threads, including failed calls. These totals cannot identify the synced file, '
+                      'establish crash durability or explain elapsed time on their own.', '',
                       '| Release | ' + ' | '.join(KV_CALLS) + ' |', '|---|' + '---:|' * len(KV_CALLS)])
         for key, row in kv.items():
-            calls = row['io_calls']
+            calls = row.get('io_calls', {'unavailable': 'missing syscall sample'})
             if 'unavailable' in calls:
                 unavailable.append(f"kv/{key} syscall counts — {calls['unavailable']}")
+                lines.append(f'| {key} | unavailable |' + ' — |' * (len(KV_CALLS) - 1))
             else:
                 lines.append(f'| {key} | ' + ' | '.join(f'{calls[k]:,}' for k in KV_CALLS) + ' |')
     if unavailable:
