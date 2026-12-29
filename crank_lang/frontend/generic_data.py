@@ -171,6 +171,24 @@ class GenericData(ViewTypes):
                     self.invalid_reference_target(node, reference, field, "dyn")
                 if part != VOID: pending.append((part, field))
 
+    def reference_argument_notes(self, ty):
+        """Trace one reference through by-value fields only on the E172 path."""
+        # Breadth first for the shortest path, in declaration order on ties.
+        parents, pending = {ty: None}, [ty]
+        for held in pending:
+            for field, part in self.value_fields(held):
+                if not isinstance(part, Ty): continue
+                if part.name == "ref":
+                    notes = [(f"Reference field {field.value} declared here", field.token)]
+                    while held != ty:
+                        held, via = parents[held]
+                        notes.append((f"Field {via.value} contains the reference", via.token))
+                    return tuple(reversed(notes))
+                if part.elem is None and part not in parents and self.holds_view(part):
+                    parents[part] = held, field
+                    pending.append(part)
+        return ()
+
     def check_argument(self, ty, parameters, node):
         if ty.name in _MACHINE_WORD_TYPES: return
         if ty.name == "@simd.Vector": return
@@ -197,7 +215,8 @@ class GenericData(ViewTypes):
         if ty.elem is None and ty.name not in parameters and ty.name not in _DATA_SCALARS and self.holds_reference(ty):
             name = str(ty) if ty.args else self.display_type(ty, node)
             raise Fault("E172", f"{name} holds a reference and cannot be a type argument", node.token,
-                        "Keep the record in a local or a parameter, or pass the values it refers to.")
+                        "Keep the record in a local or a parameter, or pass the values it refers to.",
+                        notes=self.reference_argument_notes(ty))
 
     def check_field_type(self, ty, parameters, node, view_ok=False):
         if ty.name == "@simd.Vector": return
