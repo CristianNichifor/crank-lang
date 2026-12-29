@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.tooling.lsp_index import IndexStore
-from crank_lang.tooling.lsp_server import Inbox, Server, _idle
+from crank_lang.tooling.lsp_server import Inbox, Server, _COLLECT_AFTER, _idle
 from crank_lang.tooling.lsp_store import Superseded
 
 
@@ -111,6 +111,52 @@ class EntryDefinitionTests(unittest.TestCase):
             self.assertIn((self.main, self.worker), checked)
             self.query("references")
             self.assertEqual(checked.count((self.main, self.main)), 1)
+
+    def test_queued_definition_reuses_workspace_scan_before_one_bounded_collection(self):
+        # Like build_tool, several files spell the same name without
+        # importing its declaration. Each discovery counts towards GC.
+        for n in range(_COLLECT_AFTER - 1):
+            self.worker.with_name(f"other{n}.crk").write_text(self.worker.read_text())
+        self.change(self.worker.read_text().replace("7", "8"))
+        self.warm.uncollected = 0
+        self.query("references")
+        self.assertGreaterEqual(self.warm.uncollected, _COLLECT_AFTER)
+        request = {"id": 1, "method": "textDocument/definition", "params": {
+            "textDocument": {"uri": self.main.as_uri()}, "position": {"line": 2, "character": 24}}}
+        expected = self.fresh.handle(request)
+        self.assertTrue(expected)
+        inbox = Inbox()
+        inbox.put(request)
+        inbox.put(dict(request, id=2))
+        with patch("crank_lang.tooling.lsp_server.gc.collect") as collect:
+            _idle(self.warm, inbox)
+            self.assertEqual(self.warm.handle(inbox.take()), expected)
+            collect.assert_not_called()
+            # Even a continuous stream of cheap requests cannot starve GC.
+            _idle(self.warm, inbox)
+            collect.assert_called_once_with()
+            self.assertEqual(self.warm.uncollected, 0)
+            self.assertEqual(self.warm.handle(inbox.take()), expected)
+
+    def test_cold_lookup_collects_before_analysis_and_cancelled_lookup_never_defers(self):
+        request = {"id": 1, "method": "textDocument/definition", "params": {
+            "textDocument": {"uri": self.main.as_uri()}, "position": {"line": 2, "character": 24}}}
+        expected = self.fresh.handle(request)
+        self.warm.uncollected = _COLLECT_AFTER
+        inbox = Inbox()
+        inbox.put(request)
+        inbox.put(dict(request, id=2))
+        inbox.put({"method": "$/cancelRequest", "params": {"id": 2}})
+        with patch("crank_lang.tooling.lsp_server.gc.collect") as collect:
+            _idle(self.warm, inbox)
+            collect.assert_not_called()
+            self.assertEqual(self.warm.handle(inbox.take()), expected)
+            collect.assert_called_once_with()
+            self.assertEqual(self.warm.uncollected, 1)
+            self.warm.uncollected = _COLLECT_AFTER
+            _idle(self.warm, inbox)
+            self.assertEqual(collect.call_count, 2)
+            self.assertTrue(inbox.take()["cancelled"])
 
     def test_references_after_literal_edit_reuse_only_unchanged_dependencies(self):
         self.change(self.worker.read_text().replace("7", "8"))
