@@ -27,6 +27,7 @@ types, tables, helpers, linkage, units, manifest) is made again for every reques
 generate() makes it for a clean build.
 """
 from collections import Counter
+from functools import cached_property
 import zlib
 from sys import getsizeof
 from itertools import count
@@ -238,12 +239,20 @@ class _Recorder(_FragmentRecorder):
 
     def __init__(self, backend, held, contents):
         super().__init__(backend, held.fragments, held.environment, contents)
-        self.known = {key[0]: key for key in held.fragments}
         self.emitted_functions, self.reason, self.tables, self.positions = [], None, None, {}
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
+
+    # Hits validate their own dependencies directly. Only a miss needs
+    # these indexes, and a changed environment discards previous first.
+    @cached_property
+    def known(self):
+        return {key[0]: key for key in self.previous}
+
+    @cached_property
+    def shared(self):
         # One object for each (what was read, its answer): most functions read the same few.
-        self.shared = {pair: pair for fragment in held.fragments.values() for pair in fragment.dependencies}
+        return {pair: pair for fragment in self.previous.values() for pair in fragment.dependencies}
 
     def _program_facts(self):
         backend, ir = self.backend, self.backend.ir
@@ -321,10 +330,10 @@ class _Recorder(_FragmentRecorder):
         name = function.value
         if self.environment is None: reason = "a mode that keeps no text"
         else:
-            content, before = self._digest(name), self.known.get(name)
+            content = self._digest(name)
             if content is None: reason = "content without a canonical form"
             elif self.changed: reason = "a fact of the program changed"
-            elif before is None: reason = "new, or not kept by the last request"
+            elif (before := self.known.get(name)) is None: reason = "new, or not kept by the last request"
             elif before[1] != signature: reason = "its signature changed"
             elif before[2] != content[0]: reason = "its content changed"
             else:
