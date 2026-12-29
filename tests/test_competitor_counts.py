@@ -25,10 +25,47 @@ def profile(args, raw=RAW):
     path.write_text('events: ' + ' '.join(raw) + '\nsummary: ' + ' '.join(map(str, raw.values())) + '\n')
 
 
+@patch.object(counts.sys, 'platform', 'linux')
+class ElfLinkage(unittest.TestCase):
+    headers = 'Program Headers:\n  LOAD 0x0\n'
+    dynamic = ('  INTERP 0x100\n      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n'
+               'Dynamic section at offset 0x200 contains 3 entries:\n'
+               ' 0x1 (NEEDED)  Shared library: [libm.so.6]\n'
+               ' 0x1 (NEEDED)  Shared library: [libc.so.6]\n 0x0 (NULL) 0x0\n')
+
+    def test_reads_interpreter_and_ordered_direct_dependencies(self):
+        program = Path('/tmp/test release')
+        result = subprocess.CompletedProcess([], 0, self.headers + self.dynamic, '')
+        with patch.object(counts.subprocess, 'run', return_value=result) as inspect:
+            data = counts.elf_linkage(program, 3)
+        self.assertEqual(inspect.call_args.args[0], ['readelf', '-lW', '-dW', program])
+        self.assertEqual(inspect.call_args.kwargs['env']['LC_ALL'], 'C')
+        self.assertEqual(inspect.call_args.kwargs['timeout'], 3)
+        self.assertEqual(data, {'interpreter': '/lib64/ld-linux-x86-64.so.2',
+                                'needed': ['libm.so.6', 'libc.so.6']})
+
+    def test_no_interpreter_or_dependencies_with_and_without_dynamic_section(self):
+        for tail in ('There is no dynamic section in this file.',
+                     'Dynamic section at offset 0x200 contains 1 entry:\n 0x0 (NULL) 0x0'):
+            result = subprocess.CompletedProcess([], 0, self.headers + tail, '')
+            with self.subTest(tail=tail), patch.object(counts.subprocess, 'run', return_value=result):
+                self.assertEqual(counts.elf_linkage('program', 10), {'interpreter': None, 'needed': []})
+
+    def test_missing_tool_and_incomplete_output_never_imply_no_dependencies(self):
+        for reply in (FileNotFoundError('missing'), subprocess.TimeoutExpired('readelf', 1),
+                      subprocess.CompletedProcess([], 1, '', 'not ELF'),
+                      subprocess.CompletedProcess([], 0, self.headers, ''),
+                      subprocess.CompletedProcess([], 0, self.headers + self.dynamic.replace('Shared library', '?'), ''),
+                      subprocess.CompletedProcess([], 0, self.headers + self.dynamic.replace('Requesting', '?'), '')):
+            with self.subTest(reply=reply), patch.object(counts.subprocess, 'run', side_effect=[reply]):
+                self.assertIn('unavailable', counts.elf_linkage('program', 1))
+
+
 class CompetitorCounts(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(counts.bp.GENERATORS))
+        self.linkage = self.enterContext(patch.object(counts, 'elf_linkage', return_value={'unavailable': 'fixture'}))
         self.manifest = {
             'complete': True, 'system': {'zig_available': True, 'tools': {
                 key: key for key in ('clang', 'rustc', 'go', 'node', 'zig', 'blood', 'goose')}},
@@ -90,6 +127,8 @@ class CompetitorCounts(unittest.TestCase):
         with patch.object(counts.subprocess, 'run', side_effect=run):
             rows = counts.measure(self.root, self.manifest, 'medium', 1, require_seven=True, timeout=17)
         self.assertCountEqual(launches, [(name, key) for name in WORKLOADS for key in RELEASES])
+        self.assertCountEqual([call.args[0] for call in self.linkage.call_args_list],
+                              [counts.bp.artifact(self.root / name, key) for name in WORKLOADS for key in RELEASES])
         self.assertCountEqual(rows, WORKLOADS)
         for name, ports in rows.items():
             self.assertEqual(tuple(ports), RELEASES)
@@ -320,6 +359,9 @@ class CompetitorCounts(unittest.TestCase):
         self.assertIsNone(rows['blood']['median'])
 
     def test_cli_reports_validation_identity_and_medians_of_per_run_misses(self):
+        evidence = {'unified-release': {'interpreter': '/lib/ld.so', 'needed': ['libc.so', 'libm.so']},
+                    'zig': {'interpreter': None, 'needed': []}}
+        self.linkage.side_effect = lambda path, timeout: evidence.get(path.parent.name, {'unavailable': 'no readelf'})
         self.manifest['system'].update(git_head='test-revision', platform='test-os', cpu='test-cpu')
         validation = json.dumps(self.manifest).encode()
         (self.root / 'validation.json').write_bytes(validation)
@@ -347,3 +389,7 @@ class CompetitorCounts(unittest.TestCase):
         self.assertIn('| packets | blood | 1,000 | 101 | 9 | 7 |', summary)
         self.assertIn('| packets | goose | unavailable |' + ' — |' * 8, summary)
         self.assertIn('missing profiler', summary)
+        self.assertEqual(report['workloads']['packets']['unified-release']['elf_linkage'], evidence['unified-release'])
+        self.assertIn('| packets | unified-release | /lib/ld.so | libc.so, libm.so |', summary)
+        self.assertIn('| packets | zig | None | None |', summary)
+        self.assertIn('packets/blood ELF linkage — no readelf', summary)

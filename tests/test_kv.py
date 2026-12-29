@@ -487,7 +487,7 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(sorted(imports), sorted((WASI_MODULE, name) for name in CALLS | unused))
 
     def test_unit_tests_pass_on_every_backend(self):
-        for name in ("checks.crk", "main.crk"):
+        for name in ("checks.crk", "main.crk", "store.crk"):
             with self.subTest(name):
                 run = crank("test", "--backend", "all", APPLICATION / name, cwd=self.root)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
