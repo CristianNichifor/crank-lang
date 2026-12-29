@@ -231,6 +231,16 @@ def _profile_bodies(project_root, compiler_root):
         yield modules
 
 
+def _timed_request(request, store, counter):
+    """Keep the original elapsed and instruction windows inside the process clock."""
+    cpu_start = time.process_time_ns()
+    before, began = counter.snapshot(), time.perf_counter_ns()
+    found, result = request(store)
+    ended, after = time.perf_counter_ns(), counter.snapshot()
+    cpu_end = time.process_time_ns()
+    return found, result, before, after, ended - began, cpu_end - cpu_start
+
+
 def measure(config):
     """One project in this process, with the compiler that it imports."""
     from crank_lang.incremental.module_cache import differences
@@ -275,19 +285,18 @@ def measure(config):
         was_enabled = gc.isenabled()
         if not collects: gc.disable()
         try:
-            before, began = counter.snapshot(), time.perf_counter_ns()
-            found, result = request(store)
-            ended, after = time.perf_counter_ns(), counter.snapshot()
+            found, result, before, after, elapsed, cpu = _timed_request(request, store, counter)
             # Reclaim cycles left by this request before re-enabling automatic collection.
             collection_start = time.perf_counter_ns()
             gc.collect()
             collected = time.perf_counter_ns() - collection_start
         finally:
             if was_enabled: gc.enable()
-        row = requests.setdefault(label, {"instructions": [], "ms": [], "collection_ms": [],
+        row = requests.setdefault(label, {"instructions": [], "ms": [], "cpu_ms": [], "collection_ms": [],
                                           "rechecked": [], "modules": len(store.modules)})
         counter.record(row["instructions"], before, after)
-        row["ms"].append((ended - began) / 1e6)
+        row["ms"].append(elapsed / 1e6)
+        row["cpu_ms"].append(cpu / 1e6)
         row["collection_ms"].append(collected / 1e6)
         rechecked(found, label, row, edited)
         answer(label, state, found, result)

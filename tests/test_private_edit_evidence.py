@@ -200,6 +200,23 @@ class PairedKVEvidenceTests(unittest.TestCase):
         self.assertIn("| 2 | candidate | candidate | 206.00 | 205.00 | 20,000,001 | commands.crk | undo |", display)
         self.assertIn("cold change +3.00%", display)
 
+    def test_cpu_times_follow_the_tree_when_the_launch_order_reverses(self):
+        report = self.report()
+        self.assertNotIn("Base CPU ms", evidence.describe_paired_kv(report))
+        for arm, runs in report["projects"]["kv"].items():
+            for run in runs:
+                requests = run["requests"]
+                cost = (10 if arm == "base" else 20) + run["round"]
+                requests["no change"]["cpu_ms"] = [0, cost / 10, 8]
+                requests["store.crk"]["cpu_ms"] = [cost, cost + 1] * 3
+        text = evidence.describe_paired_kv(report)
+        self.assertIn("| 1 | no change | 2.00 | 1.10 | 2.00 | 2.10 |", text)
+        self.assertIn("| 2 | store.crk | 205.00 | 12.50 | 205.00 | 22.50 |", text)
+        for bad in (None, [], [1, 2], [1, -1, 2], [1, True, 2], [1, float("nan"), 2]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "candidate round 2 .* CPU times"):
+                report["projects"]["kv"]["candidate"][1]["requests"]["no change"]["cpu_ms"] = bad
+                evidence.describe_paired_kv(report)
+
     def test_order_and_both_arms_have_to_be_complete(self):
         report = self.report()
         base = report["projects"]["kv"]["base"][1]

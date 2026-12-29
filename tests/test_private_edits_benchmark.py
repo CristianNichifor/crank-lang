@@ -40,6 +40,29 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
     def measure(self, **options):
         return bench.measure({**bench.prepare("small", self.folder / "small"), "samples": 1, **options})
 
+    def test_process_clock_surrounds_original_counter_and_elapsed_samples(self):
+        calls = []
+
+        def clock(label, values):
+            ticks = iter(values)
+
+            def tick():
+                calls.append(label)
+                return next(ticks)
+            return tick
+
+        def request(store):
+            calls.append(store)
+            return "checked", "bundle"
+
+        with patch.object(bench, "time") as timer, patch.object(bench, "InstructionCounter") as counter:
+            timer.perf_counter_ns.side_effect = clock("elapsed", (100, 7100))
+            timer.process_time_ns.side_effect = clock("cpu", (90, 3090))
+            counter.snapshot.side_effect = clock("instructions", (10, 500))
+            self.assertEqual(bench._timed_request(request, "store", counter),
+                             ("checked", "bundle", 10, 500, 7000, 3000))
+        self.assertEqual(calls, ["cpu", "instructions", "elapsed", "store", "elapsed", "instructions", "cpu"])
+
     def test_every_edit_still_fits_its_project(self):
         for name in (*bench.APP_EDITS, "edit-reuse", "generated"):
             for edit in bench.prepare(name, self.folder / name)["edits"]:

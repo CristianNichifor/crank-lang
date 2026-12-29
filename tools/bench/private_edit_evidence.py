@@ -182,7 +182,34 @@ def describe_control(comparison, control):
                        for left, right in zip(workers["base"], workers["candidate"])]
             cells.append(f"{median(changes):+.2f}% ({min(changes):+.2f}% to {max(changes):+.2f}%)")
         lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+    for title, workers in (("Candidate vs base", paired), ("Same revision", repeated)):
+        rows = paired_cpu_rows(workers)
+        if rows:
+            lines += ["", f"### {title}", *rows]
     return "\n".join(lines) + "\n"
+
+
+def paired_cpu_rows(workers):
+    """Older reports have elapsed samples alone. Never mix partial CPU samples."""
+    labels = (private.NO_CHANGE, "store.crk")
+    if not any("cpu_ms" in run["requests"][label] for runs in workers.values() for run in runs for label in labels):
+        return []
+    lines = ["", "Median elapsed and process CPU time for the same requests. "
+             "A gap can reflect waiting or scheduling. It does not identify a cause.", "",
+             "| Round | Request | Base wall ms | Base CPU ms | Candidate wall ms | Candidate CPU ms |",
+             "| ---: | --- | ---: | ---: | ---: | ---: |"]
+    for number, pair in enumerate(zip(workers["base"], workers["candidate"], strict=True), 1):
+        for label in labels:
+            cells = []
+            for arm, run in zip(("base", "candidate"), pair, strict=True):
+                row = run["requests"][label]
+                cpu = row.get("cpu_ms")
+                if (not isinstance(cpu, list) or len(cpu) != len(row["ms"])
+                        or any(type(v) not in (int, float) or not isfinite(v) or v < 0 for v in cpu)):
+                    raise ValueError(f"{arm} round {number} has missing or invalid CPU times for {label}")
+                cells.extend((median(row["ms"]), median(cpu)))
+            lines.append(f"| {number} | {label} | " + " | ".join(f"{value:.2f}" for value in cells) + " |")
+    return lines
 
 
 def describe_paired_kv(report):
@@ -207,6 +234,7 @@ def describe_paired_kv(report):
             lines.append(f"| {number} | {order[0]} | {arm} | {cold[arm]:.2f} | {store:.2f} | "
                          f"{peak:,} | {file} | {direction} |")
         cold_ratios.append(cold["candidate"] / cold["base"])
+    lines += paired_cpu_rows(workers)
     lines += ["", f"Median paired cold change {100 * (median(cold_ratios) - 1):+.2f}%. "
               f"Review targets are at most 1% cold overhead, at most {KV_TARGET_MS} ms per store edit "
               "and less than 20,000,000 retained bytes. These measurements do not set pass or fail."]
