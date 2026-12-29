@@ -528,8 +528,11 @@ def _type_node(token, ty):
 
 def _instantiate(checker, spec, mapping):
     """Replace comptime Type parameters by the call's concrete types, so the
-    copy is an ordinary monomorphic function (one copy per literal and type)."""
-    for node in list(_nodes([spec])):
+    copy is an ordinary monomorphic function (one copy per literal and type).
+    Return the body traversal if its shape is unchanged."""
+    nodes = list(_nodes([spec]))
+    replaced = {}
+    for node in nodes:
         # GenericData leaves the symbolic owner of Enum(T).Variant on its
         # name node. Concrete constructors use the instance name directly.
         if node.kind == "name" and "applied_type" in node.attrs:
@@ -543,6 +546,26 @@ def _instantiate(checker, spec, mapping):
                 if replacement is None:
                     checker.fail("E233", f"Type {mapping[child.value]} cannot be passed on from a ref fn template yet", child)
                 node.children[index] = replacement
+                if replaced is not None:
+                    if replacement.kind != "name" or child.children or child.attrs:
+                        replaced = None  # a compound operand can change the walk
+                    else:
+                        replaced[id(child)] = replacement
+    if replaced is None: return None
+    if replaced:
+        # A leaf substitution changes one entry in the traversal. Fall back
+        # on shared syntax: one old name may then have several replacements.
+        seen = set()
+        for index, node in enumerate(nodes):
+            if node.kind == "name" and id(node) in replaced:
+                if id(node) in seen: return None
+                seen.add(id(node))
+                nodes[index] = replaced[id(node)]
+    # _nodes visits the body last, after all signature attributes.
+    if not spec.children: return []
+    start = next(i for i, node in enumerate(nodes) if node is spec.children[-1])
+    del nodes[:start]
+    return nodes
 
 
 def _fresh_names(targets):
@@ -670,11 +693,12 @@ def specialise_call(checker, n, expected=None):
     checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
     spec.attrs["params"] = [part for q in spec.attrs["params"] if not q.attrs["comptime"]
                             for part in (placed.get(q.value, ()) if q.value in targets else (q,))] + extra_params
+    nodes = None
     if mapping:
         spec.attrs["instance"] = ", ".join(f"{name} = {ty}" for name, ty in mapping.items())
-        _instantiate(checker, spec, mapping)
-        spec.attrs["return"] = checker.substitute(template.attrs["return"], mapping)
-    callees, nodes, taken = set(), list(_nodes(spec.children)), {q.value for q in template.attrs["params"]}
+        nodes = _instantiate(checker, spec, mapping)
+    if nodes is None: nodes = list(_nodes(spec.children))
+    callees, taken = set(), {q.value for q in template.attrs["params"]}
     for node in nodes:
         if type(node.value) is str: taken.add(node.value)
         _bind(node, taken)

@@ -347,6 +347,58 @@ class Specialisations(unittest.TestCase):
         self.assertEqual(sorted(n.value for n in checker.program.children if "closure" in str(n.value)),
                          ["closure1__main", "inner__closure2", "outer__closure1"])
 
+    def test_generic_clone_reuses_its_body_walk_for_simple_type_operands(self):
+        source = """fn apply(comptime T: Type, x: T, f: ref fn(T) -> T) -> T {
+    let value: T = x
+    return f(value)
+}
+fn main() { print(apply(i32, 3, fn (x) { return x + 1 })) }
+"""
+        checker, diagnostics, counts = self.walks(source)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(counts, [1])
+        fn = checker.functions["apply__closure1"]
+        self.assertEqual(fn.attrs["return"], Ty("i32"))
+        self.assertEqual(fn.children[0].attrs["type"], Ty("i32"))
+        forwarded = """fn pass(comptime T: Type, x: T) -> T { return x }
+""" + source.replace("f(value)", "f(pass(T, value))")
+        checker, diagnostics, counts = self.walks(forwarded)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(counts, [1])
+        fn = checker.functions["apply__closure1"]
+        self.assertNotIn("T", [node.value for node in closures._nodes(fn.children) if node.kind == "name"])
+
+    def test_compound_and_shared_type_operands_require_a_new_walk(self):
+        checker = SimpleNamespace(substitute=lambda ty, mapping: ty)
+        for shared in (False, True):
+            spec = parsed("fn example() { do_it(T, T) }").children[0]
+            args = spec.children[0].children[0].children
+            if shared: args[2] = args[1]
+            concrete = Ty("i32") if shared else Ty("buffer", Ty("u8"))
+            self.assertIsNone(closures._instantiate(checker, spec, {"T": concrete}))
+            self.assertEqual(args[1].kind, "name" if shared else "call")
+
+    def test_sort_by_clones_match_fresh_body_walks(self):
+        source = """import "core:sort_by"
+type Row { start: usize }
+fn order(rows: mut []Row, names: [8]u8) {
+    sort_by.unstable(Row, mut rows, fn [ref names](a, b) { return names[a.start] < names[b.start] })
+}
+"""
+        instantiate, reused = closures._instantiate, []
+
+        def compare(checker, spec, mapping):
+            nodes = instantiate(checker, spec, mapping)
+            if nodes is not None:
+                reused.append(spec.value)
+                self.assertEqual(list(map(id, nodes)), list(map(id, closures._nodes(spec.children))))
+            return nodes
+
+        with Patched(closures, "_instantiate", compare):
+            _, diagnostics = checked(source)
+        self.assertEqual(diagnostics, [])
+        self.assertTrue(any("quick_sort" in name for name in reused))
+
     def test_the_second_walk_changes_nothing_for_a_valid_clone(self):
         expected, _, _ = self.walks(FORWARDED)
         with Patched(closures, "_fresh_names", lambda targets: set(targets)):
