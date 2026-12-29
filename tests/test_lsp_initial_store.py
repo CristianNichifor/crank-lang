@@ -175,6 +175,49 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(definition[0]["range"]["start"]["line"], 2)
         self.assertEqual(self.query(server, "definition"), definition)
 
+    def test_first_edit_after_included_errors_reuses_only_unchanged_variant_tokens(self):
+        source = ('import "core:bytes"\npub error Error { First = "first", Missing = "missing" }\n'
+                  + self.worker.read_text())
+        self.worker.write_text(source)
+        self.main.write_text(self.main.read_text()
+                             + 'type Box(comptime T: Type) { x: T }\n'
+                             + 'error Failure { include worker.Error }\n'
+                             + 'fn show() { print(error_message(Failure.Missing)) }\n')
+        # Both edits keep the compiler's entry. A newline in place of
+        # a space preserves byte offsets but moves the second variant.
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                edited = source.replace("7", "8")
+                if moved: edited = edited.replace(", Missing", ",\nMissing")
+                server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+                for instance in (server, fresh):
+                    self.open(instance, self.main)
+                    self.open(instance, self.worker)
+                    instance.handle({"method": "textDocument/didChange", "params": {
+                        "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": edited}]}})
+                main = server.stores.held[str(self.main)][0]
+                self.assertIsNotNone(main.prior_entry)
+                checked = []
+                original = IndexStore._recheck
+
+                def observe(index, store, path, *args):
+                    checked.append(path)
+                    return original(index, store, path, *args)
+
+                expected = self.query(fresh, "references")
+                with patch.object(IndexStore, "_recheck", observe):
+                    self.assertEqual(self.query(server, "references"), expected)
+                self.assertEqual(checked, [self.main] if moved else [])
+                self.assertFalse(server.analyses.unfinished(str(self.main)).whole)
+                params = {"textDocument": {"uri": self.main.as_uri()}, "position": {"line": 5, "character": 42}}
+                for method in ("definition", "references", "hover"):
+                    request = {"method": "textDocument/" + method, "params": params}
+                    expected = fresh.handle(request)
+                    self.assertTrue(expected)
+                    if method == "definition":
+                        self.assertEqual(expected[0]["range"]["start"]["line"], 2 if moved else 1)
+                    self.assertEqual(server.handle(request), expected)
+
     def test_first_references_rechecks_importer_if_a_name_moves_within_its_header(self):
         self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
         server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
