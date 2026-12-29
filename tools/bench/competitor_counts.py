@@ -171,6 +171,32 @@ def elf_linkage(program, timeout):
     return {'interpreter': interpreters[0] if interpreters else None, 'needed': needed}
 
 
+SPLIT_CONTRASTS = (('last-byte', 'first-byte'), ('last-byte', 'miss-33'), ('miss-33', 'miss-135'))
+
+
+def split_controls():
+    """Use the paired trial shapes at the medium workload's 2,048 short lines."""
+    from tools.bench.optimization_trials import focused_cases
+    names = {name for pair in SPLIT_CONTRASTS for name in pair}
+    cases = {case.name: case for case in focused_cases('split-once', repeats=512) if case.name in names}
+    if cases.keys() != names or len({len(case.data) for case in cases.values()}) != 1:
+        raise ValueError('Expected equal-size split-once controls')
+    return cases
+
+
+def profile(program, case, work, samples, timeout):
+    profiles, reason = collect(count, program, case, work, samples, timeout)
+    instructions = [p['instructions'] for p in profiles]
+    events = [p['raw'] for p in profiles]
+    result = dict(instructions=instructions, median=statistics.median(instructions) if events else None,
+                  events=events)
+    if reason:
+        result['unavailable'] = reason
+    else:
+        result['event_medians'] = medians(events)
+    return result
+
+
 def measure(root, manifest, size, samples, *, trace_kv=False, resources=False, resource_samples=3, require_seven=False, timeout=180):
     if not manifest['complete'] or not manifest['workloads']:
         raise ValueError('Run validation to completion before measuring')
@@ -209,15 +235,18 @@ def measure(root, manifest, size, samples, *, trace_kv=False, resources=False, r
                         calls, reason = collect(kv_calls, program, case, work, 1, timeout)
                         row['io_calls'] = {'unavailable': reason} if reason else calls[0]
                     if s == size:
-                        profiles, reason = collect(count, program, case, work, samples, timeout)
-                        instructions = [p['instructions'] for p in profiles]
-                        events = [p['raw'] for p in profiles]
-                        row.update(instructions=instructions, median=statistics.median(instructions) if events else None,
-                                   events=events)
-                        if reason:
-                            row['unavailable'] = reason
-                        else:
-                            row['event_medians'] = medians(events)
+                        row.update(profile(program, case, work, samples, timeout))
+            if name == 'split-once':
+                # One profile per distinct control and sample. Reuse last-byte and
+                # miss-33 in both contrasts. Skip an unavailable profiler.
+                for label, case in split_controls().items():
+                    (work / 'input').write_bytes(case.data)
+                    for key, row in rows[name].items():
+                        if 'unavailable' in row:
+                            continue
+                        controls = row.setdefault('split_controls', {})
+                        controls[label] = {'input': case.metadata(),
+                                           **profile(bp.artifact(base, key), case, work, samples, min(timeout, 10))}
     return rows
 
 
@@ -261,6 +290,27 @@ def summary(report):
                 values = [statistics.median(sum(sample[key] for key in keys) for sample in row['events'])
                           for keys in CACHE_COLUMNS.values()]
                 lines.append(prefix + ''.join(f' {value:,} |' for value in values))
+    split = report['workloads'].get('split-once', {})
+    sizes = {cell['input']['bytes'] for row in split.values() for cell in row.get('split_controls', {}).values()}
+    if sizes:
+        if len(sizes) != 1:
+            raise ValueError('Split-once control sizes differ')
+        size = sizes.pop()
+        lines.extend(['', '### Split-once at equal input size', '',
+                      'Differences of whole-process median Ir. Positive means the first input executed more '
+                      f'instructions. Each input has {size:,} bytes. Ports can combine scanning and summing, '
+                      'so these differences cannot isolate a single operation.', '',
+                      '| Release | Search (last-byte − first-byte) | Match and checksum (last-byte − miss-33) | '
+                      'Iteration (miss-33 − miss-135) |', '|---|---:|---:|---:|'])
+        for key, row in split.items():
+            controls = row.get('split_controls', {})
+            for label, data in controls.items():
+                if 'unavailable' in data:
+                    unavailable.append(f"split-once/{key}/{label} Cachegrind — {data['unavailable']}")
+            values = {label: data['median'] for label, data in controls.items() if data['median'] is not None}
+            cells = [f'{values[a] - values[b]:+,}' if a in values and b in values else '—'
+                     for a, b in SPLIT_CONTRASTS]
+            lines.append(f"| {key} | " + ' | '.join(cells) + ' |')
     lines.extend(['', '### Linux ELF linkage', '',
                   'readelf reports the requested interpreter and direct library dependencies. '
                   'None means the entry was absent. Runtime loading can add other libraries.', '',

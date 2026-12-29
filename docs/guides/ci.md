@@ -915,6 +915,25 @@ retains the Markdown summary and raw evidence for seven days. Each
 group, including `ports`, contains `host.txt`, `programs/validation.json`
 and `programs/report.json`. The workflow commits nothing back.
 
+The `ports` job also compares split-once instruction counts for four
+equal-size inputs on each native release. It reuses the validated
+executables and checks each result against Python. The three columns
+subtract whole-process Cachegrind Ir medians for the following inputs.
+
+- **Search** moves the separator from the first to the last byte while
+  keeping the same 32 bytes to sum.
+- **Match and checksum** replaces a final miss with a hit on each line.
+  This changes both the checksums and the counters printed at exit.
+- **Iteration** compares 2,048 lines of 33 bytes with 512 lines of
+  135 bytes. Both miss every separator. Longer lines replace three
+  line breaks per group with payload.
+
+These differences include any work the port combines into one loop.
+Read them alongside the ordinary medium case. Each extra launch has
+a ten-second limit. A dash means a required sample was unavailable.
+The `split_controls` entries in `ports/native-metrics/metrics.json`
+retain input digests, expected output and raw events.
+
 #### Separate measurements
 
 Manual runs and `bench/**` pushes also run two experiments on the
