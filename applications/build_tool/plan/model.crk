@@ -36,6 +36,7 @@ pub enum What {
     Cycle(Buffer(u8)),
     NoCommand(Buffer(u8)),
     BadPath(Buffer(u8)),
+    ReservedState(Buffer(u8)),
     MadeTwice { file: Buffer(u8), first: u64 },
     OwnOutput(Buffer(u8)),
     NotNeeded { file: Buffer(u8), maker: Buffer(u8) },

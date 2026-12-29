@@ -100,6 +100,27 @@ class BuildToolTests(unittest.TestCase):
         self.assertEqual(expected.count("targets need each other"), 3)
         self.assertEqual(self.run_tool("--list"), (2, "", expected))
 
+    def test_state_collision_is_refused_before_dispatch_and_repair_keeps_prior_work(self):
+        for name in ("build.targets", "dir/custom plan"):
+            with self.subTest(name=name):
+                state = name + ".state"
+                args = ["--file", name] if name != "build.targets" else []
+                good = oracle.Target("app", inputs=["source"], outputs=["result"], run=["sort", "-o", "result", "source"])
+                self.write({"source": "z\na\n"})
+                self.plan([good], name)
+                self.assertEqual(self.run_tool(*args), (0, oracle.shown(good), ""))
+                saved = (self.folder / state).read_bytes()
+                for bad in (oracle.Target("writer", outputs=[state], run=["sort", "-o", state, "source"]),
+                            oracle.Target("reader", inputs=[state], run=["sort", state])):
+                    self.plan([bad], name)
+                    expected = oracle.mistakes(name, [bad], {state})
+                    self.assertIn("reserved for build state", expected)
+                    for mode in ([], ["--list"], ["--dry-run"], ["--jobs", "2"]):
+                        self.assertEqual(self.run_tool(*args, *mode), (2, "", expected))
+                        self.assertEqual((self.folder / state).read_bytes(), saved)
+                self.plan([good], name)
+                self.assertEqual(self.run_tool(*args), (0, "", ""))
+
     def test_only_what_is_out_of_date_runs(self):
         for seed in range(25):
             rng = random.Random(seed)

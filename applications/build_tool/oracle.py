@@ -61,6 +61,7 @@ def mistakes(name, targets, present):
             if need not in first: say((number, "needs", at), f"there is no target '{need}'")
         for at, file in enumerate(target.outputs):
             if bad_path(file): say((number, "outputs", at), f"'{file}' is not a plain path beneath the working directory")
+            elif file == name + ".state": say((number, "outputs", at), f"'{file}' is reserved for build state")
             elif file in makers: say((number, "outputs", at), f"'{file}' is already made on line {makers[file][1]}")
             else: makers[file] = number, places[number, "outputs", at][0]
         if (target.inputs or target.outputs) and not target.run:
@@ -69,6 +70,7 @@ def mistakes(name, targets, present):
         for at, file in enumerate(targets[number].inputs):
             place = number, "inputs", at
             if bad_path(file): say(place, f"'{file}' is not a plain path beneath the working directory")
+            elif file == name + ".state": say(place, f"'{file}' is reserved for build state")
             elif file not in makers:
                 if file not in present: say(place, f"input '{file}': no such file or directory")
             elif makers[file][0] == number: say(place, f"'{file}' is an output of the same target")

@@ -31,6 +31,7 @@ fn what(out: mut Buffer(u8), found: ref model.What) -> mem.Error!void {
         model.What.Cycle(way) { try format.write(mut out, "targets need each other: {}", way) }
         model.What.NoCommand(name) { try format.write(mut out, "target '{}' has files but no command", name) }
         model.What.BadPath(name) { try format.write(mut out, "'{}' is not a plain path beneath the working directory", name) }
+        model.What.ReservedState(name) { try format.write(mut out, "'{}' is reserved for build state", name) }
         model.What.MadeTwice { file, first } { try format.write(mut out, "'{}' is already made on line {}", file, first) }
         model.What.OwnOutput(name) { try format.write(mut out, "'{}' is an output of the same target", name) }
         model.What.NotNeeded { file, maker } {

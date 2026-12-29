@@ -20,7 +20,7 @@ impl Equal for Mark from fields
 type Step { target: usize, next: usize }
 
 // Everything that is wrong between the targets, but for files that are not there.
-pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(model.Problem)) -> map.Error!Graph {
+pub fn check(space: mut Allocator, plan: ref read.Plan, state: []u8, problems: mut Buffer(model.Problem)) -> map.Error!Graph {
     mut makers = try map.new(Maker, mut space, plan.targets.len)
     for at in 0..plan.targets.len {
         let target = ref plan.targets[at]
@@ -31,7 +31,7 @@ pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(mod
             }
         }
         for file in target.outputs {
-            if !try is_path(mut space, file, mut problems) { continue }
+            if !try is_path(mut space, file, state, mut problems) { continue }
             if map.contains(makers, file.text) {
                 let first = (try map.get(makers, file.text)).line
                 try model.report(mut problems, file.place, model.What.MadeTwice { file: try clone(mut space, file.text), first })
@@ -47,7 +47,7 @@ pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(mod
         let target = ref plan.targets[at]
         if target.repeated { continue }
         for file in target.inputs {
-            if !try is_path(mut space, file, mut problems) { continue }
+            if !try is_path(mut space, file, state, mut problems) { continue }
             let maker = map.get(makers, file.text) catch continue
             if maker.target == at {
                 try model.report(mut problems, file.place, model.What.OwnOutput(try clone(mut space, file.text)))
@@ -64,7 +64,11 @@ pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(mod
     return Graph { makers: move makers }
 }
 
-fn is_path(space: mut Allocator, file: ref model.Word, problems: mut Buffer(model.Problem)) -> mem.Error!bool {
+fn is_path(space: mut Allocator, file: ref model.Word, state: []u8, problems: mut Buffer(model.Problem)) -> mem.Error!bool {
+    if view(file.text) == state {
+        try model.report(mut problems, file.place, model.What.ReservedState(try clone(mut space, file.text)))
+        return false
+    }
     let _parsed = path.parse(mut space, file.text) catch {
         try model.report(mut problems, file.place, model.What.BadPath(try clone(mut space, file.text)))
         return false

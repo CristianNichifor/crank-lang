@@ -14,7 +14,7 @@ fn mistakes(text: []u8) -> map.Error!Buffer(u8) {
     mut heap = system_allocator()
     mut problems = try buffer.reserve(model.Problem, mut heap, 0)
     let plan = try read.read(mut heap, text, mut problems)
-    let _graph = try graph.check(mut heap, plan, mut problems)
+    let _graph = try graph.check(mut heap, plan, "f.state", mut problems)
     mut said = try buffer.reserve(u8, mut heap, 0)
     for problem in problems { try messages.problem(mut said, "f", problem) }
     return move said
@@ -102,4 +102,10 @@ test "ready targets follow build order after out of order completions" {
     let all = try schedule.next(mut pending)
     assert_equal(order[all], try map.get(plan.names, "all"))
     assert_equal(schedule.next(mut pending) catch 99, 99)
+}
+
+test "the tool owns the incremental state path" {
+    try assert_mistakes("target a\n inputs f.state\n outputs f.state\n run x\n",
+        "f:3:10: 'f.state' is reserved for build state\nf:2:9: 'f.state' is reserved for build state\n")
+    try assert_mistakes("target a\n inputs other.state\n outputs f.state.new\n run x\n", "")
 }
