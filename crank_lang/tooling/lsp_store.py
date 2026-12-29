@@ -101,6 +101,33 @@ class EditorParseCache(ParseCache):
         return None
 
 
+class DiscoveryCache:
+    """Private parse view for rediscovering a previously checked import graph.
+
+    Give the resolver the original imports, declaration signatures and
+    parser metadata (including implicit enum dependencies). Only a matching
+    graph can be reused. These copies must never reach the checker or index.
+    """
+
+    collect_identities = False
+
+    def __init__(self, cache, previous):
+        self.cache, self.previous = cache, previous
+
+    def parse(self, path, source):
+        if self.previous.get(str(path)) == source:
+            held = self.cache._entries.get((str(path), sha256(source.encode()).digest()))
+            if held is not None:
+                from copy import deepcopy
+                tree, tasks = held
+                _TASK_FORMS_PARSED[0] |= tasks
+                # Preserve aliases in the private copy, including references
+                # to functions from traits. Never strip the cached tree.
+                bodies = {id(node.children): [] for node in tree.children if node.kind == "fn"}
+                return deepcopy(tree, bodies)
+        return self.cache.parse(path, source)
+
+
 class BufferStore(FaultStore):
     """A FaultStore that reads the open buffers before the disk, as the loader of the server does."""
 

@@ -60,7 +60,7 @@ jobs:
       - name: Compare editor responses to fresh analysis
         if: ${{ !cancelled() }}
         run: |
-          python tools/bench/benchmark_lsp.py --projects --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
+          python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
@@ -89,7 +89,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          # Use the same measurement code with each checkout's own server and projects.
+          # Both servers must see the same application sources, including
+          # unopened importers whose reference locations move when tests change.
+          projects=(applications/formatter applications/build_tool applications/kv)
+          git -C "$RUNNER_TEMP/base" restore --source="$GITHUB_SHA" --staged --worktree -- "${projects[@]}"
+          git -C "$RUNNER_TEMP/base" diff --exit-code "$GITHUB_SHA" -- "${projects[@]}"
           cp tools/bench/{benchmark_lsp,benchmark_build_watch,profile_lsp_navigation,profile_lsp_cold}.py "$RUNNER_TEMP/base/tools/bench/"
           cd "$RUNNER_TEMP/base"
           out="$RUNNER_TEMP/measurements"
@@ -107,7 +111,7 @@ jobs:
           for arm, before, after in compare_saves(base, candidate):
               print(f"| {arm} | {before:.2f} | {after:.2f} |")
           PYTHON
-          python tools/bench/benchmark_lsp.py --projects --profile-formatter --samples 5 --output "$out/editor-base.json"
+          python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$out/editor-base.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
@@ -130,6 +134,14 @@ jobs:
           print("| Project | Diagnostics after navigation | Diagnostics before navigation | Open | Navigation after edit | Open + edit + navigation |")
           print("| --- | ---: | ---: | ---: | ---: | ---: |")
           for name, old, new in compare_first_edits(base, candidate):
+              cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
+              print(f"| {name} | " + " | ".join(cells) + " |")
+          print()
+          print("### First edit before navigation in ms (base → candidate)")
+          print("Each edit runs once on a fresh server. The last three columns follow the literal edit.")
+          print("| Project | Comment diagnostics | Literal diagnostics | Open | Navigation after edit | Open + edit + navigation |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for name, old, new in compare_first_edits(base, candidate, semantic=True):
               cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()

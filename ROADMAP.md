@@ -15,7 +15,7 @@ standing rules. What was done and decided before is in the
   and the [#388 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-388).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through [#446](https://github.com/CristianNichifor/crank-lang/pull/446) (`b66d0a243`).
+Selected changes since #290, through [#448](https://github.com/CristianNichifor/crank-lang/pull/448) (`e836c3570`).
 
 | Area | Change |
 | --- | --- |
@@ -77,20 +77,21 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. The [#402 paired KV run](https://github.com/CristianNichifor/crank-lang/actions/runs/52171759003)
-   measured 217 to 213 ms for a store edit through C emission, 51 to 45 ms
-   for an unchanged input and 864 to 845 ms cold. Retained allocations
-   rose from 16.14 to 16.60 MB. A separate 18-sample median of 212.4 ms
-   exceeded the 200 ms target. The runner lacked hardware counters.
-   Profile C generation and checking separately. Keep the
-   [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
-   for imported facts and local captures before extending reuse.
+2. The [#448 private edit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52430595914)
+   matched fresh checks and C emission after the allocator fixes in #447 and
+   #448. Across 18 KV store edits and reversals the median was 140 ms
+   (134–156 ms), within the 200 ms target. Peak retained Python allocations
+   were 17.20 MB. The paired cold overhead of 1.38% exceeded the 1% review
+   target. Unchanged build tool inputs also took 11% longer across two rounds.
+   Repeat those comparisons and profile C generation and checking separately.
+   Preserve the [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
+   for imported facts and local captures when extending reuse.
 3. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
-   are opt-in on hosted Linux. The [#444 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52413515664)
-   matched fresh checks in all three projects. The first valid edit took 776 ms
-   for the formatter, 1,856 ms for the build tool and 877 ms for KV. Measure
-   diagnostics for the entry and its import separately. Track navigation and
-   subsequent edits alongside the first edit.
+   are opt-in on hosted Linux. The [#448 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52430595911)
+   matched fresh diagnostics and navigation in all three projects. Prepending
+   comments before navigation took 376 ms for the formatter, 493 ms for the
+   build tool and 241 ms for KV. The next formatter navigation took another
+   3,017 ms. Track edits that change an expression separately.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
@@ -151,8 +152,12 @@ to guide the next checks.
   the file replacement preserved. Reverse-order records still needed 4,098
   reads and showed no clear timing change.
 - Profile large Direct Wasm log-summary, group-by and split-once against Clang
-  Wasm. Keep architectures separate. Large binary-trees took 165 ms with Direct
-  Wasm and 232 ms with Clang Wasm on x64, but 222 and 162 ms on Neoverse-N2.
+  Wasm. Report CPU models separately. With identical Wasm binaries, the
+  [first binary-trees comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52433523780)
+  measured median Direct/Clang ratios of 0.805 on EPYC 7763 and 1.500 on
+  Neoverse-V3. The [second comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52435346003)
+  measured 1.221 on EPYC 9V45 and 1.373 on Neoverse-N2. Each used ten pairs
+  on the large input. The x64 result changed direction between hosts.
 - The [isolated word-count comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52421337806)
   saved 16 bytes with the unsigned comparison rewrite. All five timing intervals
   included parity. The two slower large-input medians in #444 did not recur.

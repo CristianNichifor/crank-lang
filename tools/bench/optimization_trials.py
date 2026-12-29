@@ -22,7 +22,8 @@ SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
 CROSS_HOST = ('group-by', 'binary-trees')
 CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_HOST)
 DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
-KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk')
+KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk',
+            'applications/kv/log/record.crk', 'applications/kv/log/checksum.crk')
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
               'applications/log_summary/main.crk', 'benchmarks/programs/split-once/main.crk')
 NATIVE_REFERENCES = ('nbody', 'split-once')

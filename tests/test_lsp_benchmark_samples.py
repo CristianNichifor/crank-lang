@@ -59,6 +59,39 @@ class EditorSampleTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "exited with 7"):
             self.cold_edit(exit_code=7)
 
+    def test_semantic_edits_use_one_real_literal_and_a_fresh_oracle(self):
+        from tools.bench import benchmark_lsp as bench
+
+        self.assertEqual(bench.PROJECTS.keys(), bench.SEMANTIC_EDITS.keys())
+        for project, (filename, _) in bench.PROJECTS.items():
+            text = (bench.ROOT / "applications" / project / filename).read_text()
+            original = open_document(filename, text)
+            answers = ({}, {"locations": [1]})
+            with (self.subTest(project=project),
+                  patch.object(bench, "fresh_answers", return_value=answers) as fresh,
+                  patch.object(bench, "edit_before_navigation") as measure):
+                bench.semantic_edit(project, {}, "entry", original, "query", answers, 30)
+                old, new = bench.SEMANTIC_EDITS[project]
+                changed = text.replace(old, new)
+                self.assertNotEqual(text, changed)
+                self.assertEqual(len(text), len(changed))
+                fresh.assert_called_once_with({}, ("entry", open_document(filename, changed)), "query")
+                measure.assert_called_once_with({}, "entry", original, changed, "query", answers, 30)
+                self.assertEqual(original["textDocument"]["text"], text)
+
+    def test_semantic_probe_refuses_stale_anchors_and_changed_locations(self):
+        from tools.bench import benchmark_lsp as bench
+
+        old, _ = bench.SEMANTIC_EDITS["kv"]
+        with (patch.object(bench, "fresh_answers", return_value=({}, {"locations": [2]})),
+              patch.object(bench, "edit_before_navigation") as measure):
+            for text in ("", old * 2):
+                with self.assertRaisesRegex(ValueError, "anchor"):
+                    bench.semantic_edit("kv", {}, {}, open_document("file", text), {}, ({}, {}), 30)
+            with self.assertRaisesRegex(AssertionError, "changed diagnostics or navigation"):
+                bench.semantic_edit("kv", {}, {}, open_document("file", old), {}, ({}, {"locations": [1]}), 30)
+            measure.assert_not_called()
+
     def test_one_round_has_no_later_samples(self):
         report = timing_summary([0.125])
         self.assertEqual(report["first_ms"], 125.0)
@@ -91,6 +124,13 @@ class EditorSampleTests(unittest.TestCase):
         moved["before_navigation"] = dict(project["before_navigation"], edit_ms=10, navigation_ms=80)
         self.assertEqual(list(compare_first_edits(report, candidate)),
                          [("app", (500, 30, 140, 50, 220), (500, 10, 140, 80, 230))])
+        project["semantic_before_navigation"] = dict(project["before_navigation"], edit_ms=110)
+        moved["semantic_before_navigation"] = dict(moved["before_navigation"], edit_ms=70)
+        self.assertEqual(list(compare_first_edits(report, candidate, semantic=True)),
+                         [("app", (30, 110, 140, 50, 300), (10, 70, 140, 80, 290))])
+        moved["semantic_before_navigation"]["server_exit"] = 1
+        with self.assertRaisesRegex(ValueError, "incomplete semantic edit"):
+            list(compare_first_edits(report, candidate, semantic=True))
         moved["before_navigation"]["parity"] = "failed"
         with self.assertRaisesRegex(ValueError, "incomplete edit"):
             list(compare_first_edits(report, candidate))

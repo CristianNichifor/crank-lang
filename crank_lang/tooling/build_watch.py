@@ -17,6 +17,9 @@ import subprocess
 import sys
 
 from crank_lang.backends.c import runtime_files
+from crank_lang.frontend.c_inputs import INPUTS_FILE
+from crank_lang.frontend.lockfile import LOCK_FILE
+from crank_lang.frontend.modules import CONFIG_FILE
 from crank_lang.frontend.target_files import asked
 from crank_lang.tooling import check_watch
 from crank_lang.tooling.check_watch import Files, UNKNOWN_STAMP, Watch, captured, content, output_closed, publish_text, stamp, stay
@@ -48,9 +51,19 @@ class BuildFiles(Files):
     """The driver is a search result, separate from the source files."""
 
     compiler = None
-    runtime = ()
     pending = None
     rejected = None
+
+    def __init__(self):
+        super().__init__()
+        self.runtime, self.manifests = set(), set()
+
+    def note(self, path):
+        # Even when lowering falls back, a changed manifest can select
+        # different dependencies or options. Remember it on cache hits too.
+        if os.path.basename(path) in (CONFIG_FILE, LOCK_FILE, INPUTS_FILE):
+            self.manifests.add(str(path))
+        super().note(path)
 
     def observe(self, path, seen):
         # The module store will read and hash each selected source even at
@@ -79,7 +92,8 @@ class BuildFiles(Files):
     def __enter__(self):
         self.rejected = None
         self.compiler = _compiler()
-        self.runtime = set()
+        self.runtime.clear()
+        self.manifests.clear()
         self.token = runtime_files.reader.set(self.read_runtime)
         return super().__enter__()
 
@@ -195,7 +209,7 @@ class Rounds(Watch):
         # Foreign inputs force ordinary lowering. An equal stamp can still
         # hide a replacement between staging a link input and publication.
         return self.files.changed(read=self.used_incremental or self.foreign_inputs,
-                                  verify=self.files.runtime, during=True)
+                                  verify=self.files.runtime | self.files.manifests, during=True)
 
     def _included(self, headers):
         """What the headers include, system headers left out. While Clang cannot tell, what it said last."""

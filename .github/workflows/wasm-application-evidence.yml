@@ -9,7 +9,11 @@ on:
       - tests/test_wasm_application_profile.py
       - crank_lang/backends/**
       - core/map.crk
+      - applications/config_check/*.crk
+      - applications/log_summary/*.crk
+      - benchmarks/programs/group-by/main.crk
       - applications/kv/*.crk
+      - applications/kv/log/*.crk
       - applications/kv/oracle.py
       - tools/bench/benchmark_programs_wasm.mjs
       - tools/profiling/wasm_instruction_profile.*

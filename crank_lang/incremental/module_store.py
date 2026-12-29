@@ -63,6 +63,7 @@ class ModuleStore:
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
         self.modules, self.named, self.permissions = {}, None, None
+        self._request_loader = None
         self.modules_checked = False  # whether the current request finished without a fault
         self.tasks = set()  # files parsed here that use a form of task.* or time.*
         self.keeps_calls = False  # whether the modules were checked under a table of permissions
@@ -107,6 +108,7 @@ class ModuleStore:
             return self.finished()
         except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
         except RecursionError: raise WholeProgram("nesting") from None
+        finally: self._request_loader = None
 
     def finished(self):
         """The answer once every module was checked."""
@@ -139,7 +141,7 @@ class ModuleStore:
 
     def _start(self):
         """Find every import below the entry before the first check: the names of modules follow from all of them."""
-        loader = ModuleLoader()
+        loader = self._request_loader = ModuleLoader()
         loader._entry = self.entry
         if not self.exists(self.entry): raise WholeProgram("no entry")
         permissions = loader.load_permissions(None)
@@ -196,7 +198,9 @@ class ModuleStore:
         # Links and files may have changed since the last request, so every import is resolved again.
         targets = {}
         for name, _ in spellings:
-            if name in COMPILER_MODULES: continue
+            # Selective imports can name one module several times. Resolve it
+            # once here and keep every site in the ordered import list below.
+            if name in targets or name in COMPILER_MODULES: continue
             # Reused spellings bypass parse_import. A collection may since have
             # disappeared, and only the ordinary loader has every import token.
             if ":" in name:
@@ -276,8 +280,9 @@ class ModuleStore:
     def _read_unnamed(self, path, loader=None):
         """A module that no import names: the prelude, or the one with the error enum of a builtin."""
         if _resolved_builtin_module_name(path) is None: raise WholeProgram("unnamed module")
-        # As for explicit imports, resolve repeated spellings once in this
-        # traversal. No loader or resolution survives into another request.
+        # Implicit imports can share dependencies with explicit imports.
+        # Reuse this check's resolutions, including the target-file probes.
+        if loader is None: loader = self._request_loader
         if loader is None:
             loader = ModuleLoader()
             loader._entry = self.entry

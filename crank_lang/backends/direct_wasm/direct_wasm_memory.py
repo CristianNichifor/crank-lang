@@ -2639,14 +2639,8 @@ class MemoryEmitter(FunctionEmitter):
             code += part
             value = local_get(offered)
         else:
-            # Each field value waits in a local, evaluated in source order, and
-            # is stored straight into the new element: no frame snapshot.
-            captured = []
-            for operand, offset, target in fields:
-                word = self.niche_word(operand) if is_aggregate(operand.attrs["resolved"]) else self.expr(operand)
-                part, local = self.capture(word, target)
-                code += part
-                captured.append((local, offset, target))
+            part, captured = self.capture_push_fields(fields)
+            code += part
             value = None
         buffer = local_get(address)
         part, index = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
@@ -2683,8 +2677,8 @@ class MemoryEmitter(FunctionEmitter):
             code += part
             if error_code is not None and destination.kind == "name" and id(n) in self.pushed_ids:
                 self.slab_addresses[destination.attrs["binding"], self.pushed_ids[id(n)]] = slot
-            for local, offset, target in captured:
-                code += self.write(add_offset(local_get(slot), offset), local_get(local), target)
+            for word, offset, target in captured:
+                code += self.write(add_offset(local_get(slot), offset), word, target)
         else:
             code += self.write(self.element(buffer, buffer_ty, length), value, element)
             code += self.clear(value, element, item)
@@ -2695,6 +2689,26 @@ class MemoryEmitter(FunctionEmitter):
             # A propagated slab push yields the new id, the old length.
             return code + OP["end"] + length + OP["i32.wrap_i64"]
         return code + (OP["end"] if skips or full == "slab full" else b"") + (b"" if result is None else result)
+
+    def capture_push_fields(self, fields):
+        """Stage a tiled record before the capacity check, in source order."""
+        code, captured = b"", []
+        for operand, offset, target in fields:
+            word = self.niche_word(operand) if is_aggregate(operand.attrs["resolved"]) else self.expr(operand)
+            # Pure zero and all-one words (including empty niche variants)
+            # can wait until the store. Two adjacent equal words fill exactly
+            # one i64, with no padding or alignment assumption.
+            if target.name in {"u32", "i32"} and word in (const(0, "i32"), const(-1, "i32")):
+                if captured and captured[-1][0] == word and captured[-1][1] == offset - 4:
+                    wide = const(0 if word == const(0, "i32") else -1, "i64")
+                    captured[-1] = (wide, offset - 4, Ty("u64"))
+                    continue
+            else:
+                part, local = self.capture(word, target)
+                code += part
+                word = local_get(local)
+            captured.append((word, offset, target))
+        return code, captured
 
     def scalar_record_fields(self, n):
         """(operand, offset, type) per field of a record literal of scalars that tile it, else None."""

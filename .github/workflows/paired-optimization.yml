@@ -19,6 +19,8 @@ on:
       - applications/kv/commands.crk
       - applications/kv/main.crk
       - applications/kv/store.crk
+      - applications/kv/log/record.crk
+      - applications/kv/log/checksum.crk
       - core/bytes.crk
       - examples/word-count.crk
       - applications/log_summary/entry.crk

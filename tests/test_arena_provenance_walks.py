@@ -260,6 +260,49 @@ fn main() {}
         for name in ('pick', 'choose', 'plain'):
             self.assertEqual(summaries[name], dataclasses.replace(reference.summaries[name], checked=False))
 
+    def test_default_allocation_keeps_only_its_scalar_callers_and_memory_bodies(self):
+        from types import SimpleNamespace
+        _, _, checker, diagnostics = frontend.compile_source("""fn leaf(x: i32) -> i32 {
+    mut heap = system_allocator()
+    let bytes = buffer(u8, mut heap, 4) catch return 0
+    return x
+}
+fn adjust(x: i32) -> i32 { return leaf(x) }
+pub fn invoke(x: i32) -> i32 { return adjust(increment(x)) }
+fn increment(x: i32) -> i32 { return x + 1 }
+pub fn unrelated(x: i32) -> i32 { return increment(x) }
+pub fn pick(x: []u8) -> []u8 { return x }
+""")
+        self.assertEqual(diagnostics, [])
+        names = ['invoke', 'unrelated', 'pick']
+        indexed = []
+        original = ArenaProvenance.index_scope
+
+        def count(analysis, body, scope):
+            if len(scope) == 1: indexed.append(scope[0])
+            original(analysis, body, scope)
+
+        def observe(ir, provenance, brands):
+            self.assertIsNone(provenance)
+            reference = ArenaProvenance(copy.deepcopy(ir))
+            reference.run()
+            self.assertTrue(reference.summaries['invoke'].allocates_from)
+            indexed.clear()
+            with patch.object(ArenaProvenance, 'index_scope', count):
+                summaries = arena_provenance.summaries_without_allocators(ir, names)
+            self.assertCountEqual(indexed, ['invoke', 'adjust', 'leaf', 'pick'])
+            for name in names + ['adjust', 'increment']:
+                self.assertEqual(summaries[name], dataclasses.replace(reference.summaries[name], checked=False))
+
+        ir = lower(checker, _observe=observe)
+        # The same effect now reaches the caller exclusively through an import.
+        leaf = ir.functions['leaf']
+        memory = arena_provenance.summaries_without_allocators(ir, ['leaf'])['leaf']
+        leaf.children = []
+        ir.imported['leaf'] = SimpleNamespace(memory=memory)
+        self.assertFalse(needs_arena_provenance(ir))
+        observe(ir, None, None)
+
     def check(self, compared):
         self.assertEqual(compared.mismatches, [])
         self.assertEqual(compared.runs, 1)
