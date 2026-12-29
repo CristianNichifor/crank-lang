@@ -144,6 +144,14 @@ Linux link regression in `test_build_watch.py` checks the prior executable
 and receipt after interruption and compares repaired output with a fresh
 build. The backend validates explicit foreign inputs even on a module cache hit.
 
+When the command names an object, bitcode file or link library, a hosted
+Linux watch can check entry exports together with scalar C function imports.
+A header alone provides no definitions. The backend still checks declared
+prototypes against headers, stages provider inputs and links the current
+build. A permission table with explicit foreign inputs, C inputs from
+a manifest or a C declaration in a dependency keeps whole-program checking.
+The watch policy is separate from the individual `ModuleEditSession` modes.
+
 Native watch keeps the input path spelling through a directory symlink
 followed by `..`, as the object and bitcode readers do. A retarget can
 therefore select a different object even if the two files have equal bytes.
