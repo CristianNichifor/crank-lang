@@ -79,6 +79,24 @@ class EditorParseReuseTests(unittest.TestCase):
         self.assertFalse(self.store.tasks)
         self.assertEqual(self.cache.store_hits, 3)
 
+    def test_discarded_store_transfers_only_matching_unchecked_syntax(self):
+        task = "fn ignore(clock: time.Clock) {}\n"
+        self.cache.parse(self.root / "older.crk", self.source)
+        self.store.parsed = {self.entry: self.parse(self.entry, task),
+                             self.worker: self.parse(self.worker, self.source)}
+        self.cache.take_unchecked(self.store)
+        self.assertFalse(self.store.parsed)
+        self.assertEqual(len(self.cache._entries), 2)
+        _TASK_FORMS_PARSED[0] = False
+        self.cache.parse(self.entry, task)
+        self.assertTrue(_TASK_FORMS_PARSED[0])
+        self.cache.parse(self.worker, self.source).children.clear()
+        self.assertEqual(self.cache.parse(self.worker, self.source).children[0].value, "answer")
+        self.assertEqual(self.cache.hits, 3)
+        changed = self.cache.parse(self.worker, self.source.replace("answer", "updated"))
+        self.assertEqual(changed.children[0].value, "updated")
+        self.assertEqual(self.cache.hits, 3)
+
     def test_copy_recursion_falls_back_to_fresh_parse(self):
         self.cache.parse(self.worker, self.source)
         with patch.object(self.cache, "_restore", side_effect=RecursionError):

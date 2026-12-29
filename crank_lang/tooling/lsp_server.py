@@ -1148,7 +1148,9 @@ class Server:
             if initial and (checked is None or checked[0].diagnostics):
                 # Answer faults from the ordinary analysis and avoid retrying
                 # a refused graph when the next dependency opens.
-                self.stores.held.pop(path, None)
+                discarded = self.stores.held.pop(path, None)
+                if discarded is not None:
+                    self.parse_cache.take_unchecked(discarded[0])
                 checked = None
         if checked is not None:
             self.count_garbage()

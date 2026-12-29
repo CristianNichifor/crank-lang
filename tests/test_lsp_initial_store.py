@@ -51,6 +51,35 @@ class InitialStoreTests(unittest.TestCase):
             self.assertTrue(expected)
             self.assertEqual(self.query(self.server, method), expected)
 
+    def test_malformed_dependency_fallback_reuses_untouched_parses(self):
+        from crank_lang.frontend import modules
+        from crank_lang.incremental import module_store
+
+        valid = self.worker.read_text()
+        self.worker.write_text("pub fn value( {\n")
+        # Store discovery uses a stack. Let it parse the healthy dependency
+        # first, then fail before checking any module.
+        text = ('import "project:worker"\nimport "core:bytes"\n'
+                'fn main() { print(worker.value()) }\n')
+        self.open(self.control, self.main, text)
+        with patch.object(module_store, "_parse_module", wraps=module_store._parse_module) as initial, \
+                patch.object(modules, "_parse_module", wraps=modules._parse_module) as fallback:
+            self.open(self.server, self.main, text)
+        self.assertEqual(self.server.published, self.control.published)
+        self.assertTrue(self.server.published[str(self.main)][str(self.worker)])
+        self.assertFalse(self.server.stores.held)
+        self.assertIn(self.main, [call.args[0] for call in initial.call_args_list])
+        self.assertEqual([call.args[0] for call in fallback.call_args_list], [self.worker])
+
+        # An overlay repair must rediscover the graph and use the fresh text.
+        for server in (self.server, self.control):
+            self.open(server, self.worker, valid)
+        self.assertEqual(self.server.published, self.control.published)
+        for method in ("definition", "references"):
+            expected = self.query(self.control, method)
+            self.assertTrue(expected)
+            self.assertEqual(self.query(self.server, method), expected)
+
     def test_refusal_drops_store_before_dependency_open(self):
         with patch.object(BufferStore, "check_resident", side_effect=WholeProgram("unsupported")) as attempt:
             self.open(self.server, self.main)
