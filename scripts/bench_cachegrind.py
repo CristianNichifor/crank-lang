@@ -37,9 +37,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'kv')
-KEYS = ('unified-release', 'c')
+KEYS = ('crank', 'c')
 # Only our builds are gated; the C port is a control and is never gated.
-GATED_KEYS = ('unified-release',)
+GATED_KEYS = ('crank',)
 # Owner decision: any gated program whose executed instruction count (Ir) rises
 # by more than 0.1% against base fails the job. Cache misses and branch
 # mispredicts are reported only: they follow the simulated model, not the code.
@@ -58,6 +58,21 @@ SEED = 173205
 # many ticks of a coarse VM clock (GitHub's Hyper-V runners tick at 64 Hz).
 MIN_SAMPLE_MS = 50.0
 MAX_REPEATS = 64
+
+
+def release_command(commands, dest):
+    """Use the base tree's own native release flags, even before the label change."""
+    if 'crank' in commands:
+        return commands['crank']
+    # Previous harnesses used a different key and output directory. Select
+    # by compiler options so no particular historical label is required.
+    matches = [args for args in commands.values() if '--release' in args and '--target' in args
+               and args[args.index('--target') + 1] == 'native']
+    if len(matches) != 1 or '-o' not in matches[0]:
+        raise SystemExit('Expected one native Crank release build in the base harness')
+    release = list(matches[0])
+    release[release.index('-o') + 1] = str(dest / 'crank')
+    return release
 
 
 def build(args):
@@ -80,6 +95,7 @@ def build(args):
         case = next(c for c in bp.GENERATORS[workload]() if c.name == args.size)
         dest = out / workload
         commands = bp.build_commands(workload, dest, tools)
+        commands['crank'] = release_command(commands, dest)
         for key in KEYS:
             (dest / key).mkdir(parents=True, exist_ok=True)
             made = subprocess.run(commands[key], cwd=tree, capture_output=True, text=True)
@@ -211,9 +227,9 @@ def against_c(results, limits=MAX_C_RATIO):
     """
     rows = []
     for workload, builds in results.items():
-        if 'unified-release' not in builds or 'c' not in builds:
+        if 'crank' not in builds or 'c' not in builds:
             continue
-        crank = builds['unified-release']['candidate']['instructions']
+        crank = builds['crank']['candidate']['instructions']
         c = builds['c']['candidate']['instructions']
         limit = limits.get(workload)
         rows.append((workload, crank, c, ratio(c, crank), limit, limit is not None and crank > c * limit))
@@ -289,7 +305,7 @@ def cachegrind(args):
     if offenders:
         lines += ['', '```', gate_message(offenders, args.max_instruction_increase), '```']
     c_rows = against_c(report['results'])
-    report['against_c'] = {workload: {'unified-release': crank, 'c': c, 'ratio': measured,
+    report['against_c'] = {workload: {'crank': crank, 'c': c, 'ratio': measured,
                                       'limit': float(limit) if limit is not None else None, 'failed': failed}
                            for workload, crank, c, measured, limit, failed in c_rows}
     c_failed = any(row[5] for row in c_rows)

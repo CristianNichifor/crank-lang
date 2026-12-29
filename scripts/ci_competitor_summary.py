@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+NATIVE = ('crank', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
 ARENA_NATIVE = ('unified-native', 'c', 'rust', 'go', 'zig')
 WASM = ('direct-wasm', 'clang-wasm')
 

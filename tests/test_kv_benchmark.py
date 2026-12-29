@@ -13,7 +13,7 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 
 
 def native_engines(tools):
-    engines = ['unified-release', 'c']
+    engines = ['crank', 'c']
     if tools['rustc']:
         engines.append('rust')
     if tools['go'] and bench.kv_go_supported(tools['go']):
@@ -27,7 +27,7 @@ def native_engines(tools):
 class CaseTests(unittest.TestCase):
     def test_only_compatible_go_is_selected_for_kv(self):
         tools = dict(rustc='rustc', go=None, zig=None)
-        baseline = ['unified-release', 'c', 'rust']
+        baseline = ['crank', 'c', 'rust']
         with patch.object(bench, 'kv_go_supported', side_effect=[False, True]) as supported:
             self.assertEqual(native_engines(tools), baseline)
             supported.assert_not_called()

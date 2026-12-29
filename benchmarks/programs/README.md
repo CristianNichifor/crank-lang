@@ -124,8 +124,14 @@ commands, compiler versions, Blood and Goose executable hashes and
 artifact sizes and hashes. Measurement verifies the validation inputs,
 tools and artifacts before timing. Each timed result is checked outside
 the clock. `report.json` retains raw samples, launch orders and paired
-ratios. In these files `unified-release` and `unified-debug` denote the
-native Crank builds.
+ratios. In these files `crank` denotes the native Crank release build
+and `unified-debug` denotes the native debug build. Revalidate before
+measuring a directory produced with older labels.
+
+The archived December 4 report uses the current release label in its keys
+and output paths. Its measurements, build options and artifact hashes
+are unchanged. For the original paths and file digest, see the report
+at revision `ba2a92909`.
 
 ## Runtime measurements
 

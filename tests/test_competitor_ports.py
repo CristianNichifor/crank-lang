@@ -11,7 +11,7 @@ from tools.bench import benchmark_programs as programs
 
 
 WORKLOADS = ('hash-mix', 'split-once')
-NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+NATIVE = ('crank', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
 WASM = ('clang-wasm', 'direct-wasm')
 ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 TOOLS = {name: name for name in ('clang', 'rustc', 'go', 'zig', 'blood', 'goose', 'node')}

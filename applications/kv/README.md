@@ -207,7 +207,7 @@ processor gave it, through `tools/icount.c`, not Cachegrind:
 python3 scripts/bench_cachegrind.py build --tree . --out OUT --workloads kv
 clang -O2 tools/icount.c -o icount
 mkdir run && cp OUT/kv/files/s.kv run && cd run
-../icount count.txt ../OUT/kv/unified-release/program s.kv batch < ../OUT/kv/input > /dev/null
+../icount count.txt ../OUT/kv/crank/program s.kv batch < ../OUT/kv/input > /dev/null
 ```
 
 ## Competitor comparison

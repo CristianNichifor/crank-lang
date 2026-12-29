@@ -51,7 +51,7 @@ from tools.bench import benchmark_programs as bench
 ROOT = bench.ROOT
 # Workload name in benchmark_programs.py; each has a C port in benchmarks/programs.
 APPLICATIONS = ('log-summary',)
-CANDIDATE, BASE = 'unified-release', 'c'
+CANDIDATE, BASE = 'crank', 'c'
 ARMS = (CANDIDATE, BASE)
 paired = bench.paired
 MIN_ROUNDS = 3

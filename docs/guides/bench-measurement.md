@@ -162,7 +162,7 @@ branch is in this repository (never from forks), on pushes to `dev` and
 outputs and the `cg_annotate` files.
 
 It gates on instructions twice. The job fails when any Crank release build
-(`unified-release`) executes more than 0.1% more instructions (`Ir`) than
+(`crank`) executes more than 0.1% more instructions (`Ir`) than
 base (`candidate > base × 1.001`, compared exactly; exactly +0.1% passes).
 The error and the `cachegrind.md` summary list each offending program with
 its base and candidate counts. It also fails when a candidate release build

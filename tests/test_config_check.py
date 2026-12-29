@@ -11,7 +11,7 @@ from tests.program_runs import Interpreted, wasm_runs
 from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
-ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm')
+ENGINES = ('unified-debug', 'crank', 'clang-wasm', 'direct-wasm')
 APPLICATION = bench.ROOT / 'applications' / 'config_check'
 # The interpreter is slow: a few cases, each of the kinds of answer.
 INTERPRETED = ('space-changed-7', 'space-runs', 'space-different-7', 'column-reuse',
@@ -197,7 +197,7 @@ class ConfigCheckTests(unittest.TestCase):
         good_file, bad_file = self.folder / 'good.json', self.folder / 'bad.json'
         good_file.write_bytes(good.data)
         bad_file.write_bytes(bad.data)
-        for key in ('unified-debug', 'unified-release'):
+        for key in ('unified-debug', 'crank'):
             program = bench.artifact(self.folder, key)
             for args, status, out, err in (
                     ([good_file], 0, b'', b''),
@@ -213,7 +213,7 @@ class ConfigCheckTests(unittest.TestCase):
     def test_cli_validates_arguments_before_reading_input(self):
         good = self.cases['good'].data
         (self.folder / '--help').write_bytes(good)
-        for key in ('unified-debug', 'unified-release'):
+        for key in ('unified-debug', 'crank'):
             program = bench.artifact(self.folder, key)
             def run(*args, data=b'bad JSON'):
                 return subprocess.run([program, *args], input=data, cwd=self.folder,
@@ -236,7 +236,7 @@ class ConfigCheckTests(unittest.TestCase):
         literal = self.folder / '--json'
         literal.write_bytes(b'\n  ?')
         many = b'{' + b','.join(b'"unknown%d":0' % i for i in range(120)) + b'}'
-        for key in ('unified-debug', 'unified-release'):
+        for key in ('unified-debug', 'crank'):
             program = bench.artifact(self.folder, key)
 
             def run(*args, data=b''):
@@ -276,7 +276,7 @@ class ConfigCheckTests(unittest.TestCase):
 
     @unittest.skipUnless(Path('/dev/full').exists(), 'requires a failing output device')
     def test_json_write_failure_takes_precedence_over_invalid_config(self):
-        for key in ('unified-debug', 'unified-release'):
+        for key in ('unified-debug', 'crank'):
             with self.subTest(engine=key), open('/dev/full', 'wb') as full:
                 run = subprocess.run([bench.artifact(self.folder, key), '--json'], input=b'?',
                                      stdout=full, stderr=subprocess.PIPE, timeout=60)

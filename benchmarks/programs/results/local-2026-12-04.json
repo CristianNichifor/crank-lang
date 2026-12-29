@@ -260,7 +260,7 @@
           "-o",
           "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/unified-debug"
         ],
-        "unified-release": [
+        "crank": [
           "/home/cristianvn/.rostr/venv/bin/python3",
           "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
           "build",
@@ -269,7 +269,7 @@
           "native",
           "--release",
           "-o",
-          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/unified-release"
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/expressions/crank"
         ],
         "clang-wasm": [
           "/home/cristianvn/.rostr/venv/bin/python3",
@@ -340,7 +340,7 @@
             "status": 0,
             "stdout": "32 -36384\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "32 -36384\n"
           },
@@ -374,7 +374,7 @@
             "status": 0,
             "stdout": "2048 -2565930\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "2048 -2565930\n"
           },
@@ -408,7 +408,7 @@
             "status": 0,
             "stdout": "32768 -39712943\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "32768 -39712943\n"
           },
@@ -442,7 +442,7 @@
             "status": 0,
             "stdout": "0 0\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "0 0\n"
           },
@@ -476,7 +476,7 @@
             "status": 0,
             "stdout": "1 -2147483648\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "1 -2147483648\n"
           },
@@ -510,7 +510,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -544,7 +544,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -578,7 +578,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -612,7 +612,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -646,7 +646,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -680,7 +680,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -714,7 +714,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -748,7 +748,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -782,7 +782,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -816,7 +816,7 @@
             "status": 1,
             "stdout": "error\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "error\n"
           },
@@ -901,7 +901,7 @@
           "bytes": 46016,
           "sha256": "52b81790e52efe5396c4752e0bd109f80b913fd0e8afb89266429035ae89ff92"
         },
-        "unified-release": {
+        "crank": {
           "bytes": 38024,
           "sha256": "217411cf257065acf1618fb9857436e96562ced1c19e1154fe00f24ca03fa438"
         },
@@ -932,7 +932,7 @@
       },
       "runtime": {
         "small": {
-          "unified-release": {
+          "crank": {
             "process_ms": {
               "median_ms": 1.330951,
               "samples_ms": [
@@ -1118,7 +1118,7 @@
           }
         },
         "medium": {
-          "unified-release": {
+          "crank": {
             "process_ms": {
               "median_ms": 0.896662,
               "samples_ms": [
@@ -1304,7 +1304,7 @@
           }
         },
         "large": {
-          "unified-release": {
+          "crank": {
             "process_ms": {
               "median_ms": 4.035355,
               "samples_ms": [
@@ -1491,7 +1491,7 @@
         }
       },
       "build_commands": {
-        "unified-release": [
+        "crank": [
           "/home/cristianvn/.rostr/venv/bin/python3",
           "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
           "build",
@@ -1500,7 +1500,7 @@
           "native",
           "--release",
           "-o",
-          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/unified-release"
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/expressions/crank"
         ],
         "clang-wasm": [
           "/home/cristianvn/.rostr/venv/bin/python3",
@@ -1596,7 +1596,7 @@
             9.377787
           ]
         },
-        "unified-release_full_command": {
+        "crank_full_command": {
           "median_ms": 534.392052,
           "samples_ms": [
             497.820843,
@@ -1680,7 +1680,7 @@
           "-o",
           "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/unified-debug"
         ],
-        "unified-release": [
+        "crank": [
           "/home/cristianvn/.rostr/venv/bin/python3",
           "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
           "build",
@@ -1689,7 +1689,7 @@
           "native",
           "--release",
           "-o",
-          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/unified-release"
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/packets/crank"
         ],
         "clang-wasm": [
           "/home/cristianvn/.rostr/venv/bin/python3",
@@ -1759,7 +1759,7 @@
             "status": 0,
             "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "frames 12 bytes 1462 tags 6 4 2 digest 3605\n"
           },
@@ -1793,7 +1793,7 @@
             "status": 0,
             "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "frames 512 bytes 66315 tags 166 169 177 digest 56848\n"
           },
@@ -1827,7 +1827,7 @@
             "status": 0,
             "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "frames 8192 bytes 1051352 tags 2739 2787 2666 digest 5374\n"
           },
@@ -1861,7 +1861,7 @@
             "status": 0,
             "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "frames 0 bytes 0 tags 0 0 0 digest 1\n"
           },
@@ -1895,7 +1895,7 @@
             "status": 0,
             "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "frames 1 bytes 0 tags 0 0 1 digest 30665\n"
           },
@@ -1929,7 +1929,7 @@
             "status": 0,
             "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 0,
             "stdout": "frames 1 bytes 65535 tags 0 1 0 digest 55971\n"
           },
@@ -1963,7 +1963,7 @@
             "status": 1,
             "stdout": "truncated frame\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "truncated frame\n"
           },
@@ -1997,7 +1997,7 @@
             "status": 1,
             "stdout": "invalid tag\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "invalid tag\n"
           },
@@ -2031,7 +2031,7 @@
             "status": 1,
             "stdout": "truncated frame\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "truncated frame\n"
           },
@@ -2065,7 +2065,7 @@
             "status": 1,
             "stdout": "truncated frame\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "truncated frame\n"
           },
@@ -2099,7 +2099,7 @@
             "status": 1,
             "stdout": "checksum mismatch\n"
           },
-          "unified-release": {
+          "crank": {
             "status": 1,
             "stdout": "checksum mismatch\n"
           },
@@ -2168,7 +2168,7 @@
           "bytes": 32944,
           "sha256": "0e0c92a4680306473cd43733ae77cca2180edbbc944c5a0953ca7498ec2fb47d"
         },
-        "unified-release": {
+        "crank": {
           "bytes": 33648,
           "sha256": "2ec35abdd5f4425d8a2bbb6a8ecbfcdb5186e70be9840688a30da22ce63f3b05"
         },
@@ -2199,7 +2199,7 @@
       },
       "runtime": {
         "small": {
-          "unified-release": {
+          "crank": {
             "process_ms": {
               "median_ms": 0.73071,
               "samples_ms": [
@@ -2385,7 +2385,7 @@
           }
         },
         "medium": {
-          "unified-release": {
+          "crank": {
             "process_ms": {
               "median_ms": 1.160905,
               "samples_ms": [
@@ -2571,7 +2571,7 @@
           }
         },
         "large": {
-          "unified-release": {
+          "crank": {
             "process_ms": {
               "median_ms": 5.457321,
               "samples_ms": [
@@ -2758,7 +2758,7 @@
         }
       },
       "build_commands": {
-        "unified-release": [
+        "crank": [
           "/home/cristianvn/.rostr/venv/bin/python3",
           "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/uni.py",
           "build",
@@ -2767,7 +2767,7 @@
           "native",
           "--release",
           "-o",
-          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/unified-release"
+          "/home/cristianvn/Work/Dev/Repos/cnwebify/language-prototype/outputs/program-benchmarks/build-timing/packets/crank"
         ],
         "clang-wasm": [
           "/home/cristianvn/.rostr/venv/bin/python3",
@@ -2862,7 +2862,7 @@
             5.622901
           ]
         },
-        "unified-release_full_command": {
+        "crank_full_command": {
           "median_ms": 486.04959,
           "samples_ms": [
             486.04959,

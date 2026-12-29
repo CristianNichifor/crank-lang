@@ -9,7 +9,7 @@ from tools.bench import benchmark_programs as programs
 class LinearWorkload(unittest.TestCase):
     def test_equal_input_width_checked_outputs_balanced_pairs_and_inclusive_limits(self):
         calls = {}
-        ratios = {'unified-release': 8.5, 'c': 11.5, 'go': 8.49, 'rust': 11.51}
+        ratios = {'crank': 8.5, 'c': 11.5, 'go': 8.49, 'rust': 11.51}
 
         def execute(dest, key, case, tools):
             calls.setdefault(key, []).append(case.name)
