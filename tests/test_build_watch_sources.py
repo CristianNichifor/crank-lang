@@ -111,7 +111,7 @@ class BuildWatchSources(unittest.TestCase):
             self.assertIsNotNone(self.lower(exports=True, executable=True))
         self.assertTrue(self.watch.store.entry_exports)
         self.assertFalse(self.watch.store.scalar_exports)
-        self.assertFalse(self.watch.store.scalar_imports)
+        self.assertFalse(self.watch.store.explicit_provider)
         self.assertTrue(self.watch.used_incremental)
         with self.watch.files:
             self.assertIsNone(self.lower(exports=True))
@@ -140,7 +140,7 @@ class BuildWatchSources(unittest.TestCase):
                 self.assertIsNotNone(self.lower(exports=True, executable=True))
             self.assertIsNot(self.watch.store, prior)
             self.assertTrue(self.watch.store.entry_exports)
-            self.assertEqual(self.watch.store.scalar_imports, bool(inputs))
+            self.assertEqual(self.watch.store.explicit_provider, bool(inputs))
 
     def test_shared_watch_rechecks_project_defaults_after_each_save(self):
         self.args.native_artifact = "shared"
