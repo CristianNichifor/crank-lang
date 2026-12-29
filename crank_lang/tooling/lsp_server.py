@@ -1963,6 +1963,51 @@ class Server:
         if edited: self.last_edited = edited[-1]
         if edited: self._refresh_entries(set(edited), edited=edited, typed=True)
 
+    def _reuse_open_importer(self, path, edited, targets):
+        """Check complete ordinary comment lines before reusing a successful open index."""
+        previous = self.analyses.unfinished(path)
+        if not isinstance(previous, Analysis) or previous.open_inputs is None or self.check_item_docs:
+            return False
+        file = str(edited.entry)
+        old, text = previous.sources.get(file), self.documents.get(file)
+        if not old or not text or len(text) <= len(old) or not text.endswith(old):
+            return False
+        # A small importer can use the edited module's checked dependencies
+        # directly. Rediscovery only helps with work outside that graph.
+        if not any(other != path and Path(other) not in edited.sources for other in previous.sources):
+            return False
+        delta = len(text) - len(old)
+        prefix = text[:delta]
+        if not prefix.endswith("\n"): return False
+        from crank_lang.frontend.frontend import lex
+        tokens, issues = lex(prefix)
+        if issues or any(t.kind not in {"space", "nl", "comment", "eof"} or t.text.startswith("///")
+                         for t in tokens):
+            return False
+        # Never infer pins, selected sources, target or permissions from
+        # unchanged buffer text. Rediscover before accepting the displacement.
+        loader = OverlayLoader(self.documents, self.parse_cache)
+        try:
+            loader.discover(path)
+        except (Fault, OSError, RecursionError, ValueError):
+            return False
+        before, now = previous.open_inputs, loader.open_inputs()
+        if now is None or before[:2] != now[:2] or before[3:] != now[3:]:
+            return False
+        def unchanged(inputs):
+            return [(name, digest) for name, digest in inputs[2] if name != file]
+        # A digest alone does not distinguish a normalized disk read
+        # from a CRLF-preserving buffer with the same original bytes.
+        if (unchanged(before) != unchanged(now) or loader.sources.get(file) != text
+                or any(previous.sources.get(name) != source
+                       for name, source in loader.sources.items() if name != file)):
+            return False
+        from crank_lang.tooling.lsp_index import LeadingLines
+        later = LeadingLines(path, loader, now[2], self._finish, previous, file, delta)
+        self.analyses[path] = self.last_good[path] = later
+        self._remember_diagnostics(path, later.made, targets)
+        return True
+
     def _refresh_entries(self, changed, *, edited=(), rediscover=False, saved=False, typed=False, opening=False):
         """Refresh each affected open entry once, including transitive users.
 
@@ -2033,6 +2078,9 @@ class Server:
                       and sibling.entry.parent == Path(entry).parent):
                     from functools import partial
                     from crank_lang.tooling.lsp_index import SiblingStore
+                    if self._reuse_open_importer(entry, sibling, targets):
+                        sibling = None
+                        continue
                     first_factory = partial(SiblingStore, sibling=sibling)
                     sibling = None
                 self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
