@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <unistd.h>
+#include <time.h>
+#include <sys/stat.h>
 #include "c_runtime.h"
 
 static const uni_u8 bytes[] = "abc";
@@ -44,7 +46,22 @@ static ssize_t scripted_pread(int fd, void *data, size_t count, off_t at) {
     return 1;
 }
 
+static int want_eof;
+static ssize_t scripted_read(int fd, void *data, size_t count) {
+    assert(fd == 17 && count == 2);
+    ++now;
+    if (++attempts == 1) {
+        errno = error_on_retry ? EIO : EINTR;
+        return -1;
+    }
+    assert(attempts == 2);
+    if (want_eof) return 0;
+    *(uni_u8 *)data = 42;
+    return 1;
+}
+
 #define UNI_FILE_AT 1
+#define read scripted_read
 #define pread scripted_pread
 #define write scripted_write
 #define uni_monotonic_ns scripted_now
@@ -52,16 +69,18 @@ static ssize_t scripted_pread(int fd, void *data, size_t count, off_t at) {
 #undef uni_monotonic_ns
 #undef write
 #undef pread
+#undef read
 
 static uni_i64 token(uni_i64 limit) {
     return (limit + 2) * 2 + 1;
 }
 
 static void reset(void) {
-    now = ticks = attempts = accepted = error_on_retry = 0;
+    now = ticks = attempts = accepted = error_on_retry = want_eof = 0;
 }
 
 static void task_positioned_reads(void);
+static void sequential_reads(void);
 
 int main(void) {
     uni_u8 out = 0;
@@ -114,11 +133,70 @@ int main(void) {
     reset();
     assert(uni_file_output(17, bytes, 3) == 0);
     assert(attempts == 3 && accepted == 3 && !ticks);
+    sequential_reads();
     task_positioned_reads();
 }
 
-/* Install the task adapter after testing the ordinary calls above. */
+static int scripted_stat(int fd, struct stat *info) {
+    assert(fd == 17 || fd == STDIN_FILENO);
+    ++now;
+    info->st_mode = S_IFREG;
+    return 0;
+}
+
+static int scripted_clock(clockid_t clock, struct timespec *value) {
+    assert(clock == CLOCK_MONOTONIC);
+    *value = (struct timespec){0, scripted_now()};
+    return 0;
+}
+
+static int scripted_stdin(uni_u8 *data, uni_u32 count) {
+    assert(count == 2);
+    data[0] = 33;
+    return 1;
+}
+
+#define UNI_TOKEN_FIFO_READ 1
+#define UNI_TOKEN_STDIN_READ 1
+#define fstat scripted_stat
+#define clock_gettime scripted_clock
+#define uni_input scripted_stdin
+#define read scripted_read
 #include "c_cancel_file_read.h"
+#undef read
+#undef uni_input
+#undef clock_gettime
+#undef fstat
+
+static void sequential_reads(void) {
+    uni_u8 out[2] = {0, 7};
+    reset();
+    /* Metadata takes the first tick. The first read consumes the second. */
+    assert(uni_file_read_cancel(17, out, 2, token(1)) == -2);
+    assert(!attempts && ticks == 1 && out[0] == 0);
+    reset();
+    assert(uni_file_read_cancel(17, out, 2, token(2)) == -2);
+    assert(attempts == 1 && ticks == 2 && out[0] == 0);
+    reset();
+    error_on_retry = 1;
+    assert(uni_file_read_cancel(17, out, 2, token(2)) == -1);
+    assert(attempts == 1 && ticks == 1 && out[0] == 0);
+    reset();
+    want_eof = 1;
+    assert(uni_file_read_cancel(17, out, 2, token(3)) == 0);
+    assert(attempts == 2 && ticks == 2 && out[0] == 0);
+    reset();
+    assert(uni_file_read_cancel(17, out, 2, token(3)) == 1);
+    assert(attempts == 2 && ticks == 2 && out[0] == 42 && out[1] == 7);
+    reset();
+    assert(uni_file_read_cancel(17, out, 2, 6) == 1);
+    assert(attempts == 2 && !ticks && now == 2);
+    reset();
+    assert(uni_stdin_read_cancel(out, 2, token(1)) == 1);
+    assert(!attempts && !ticks && out[0] == 33);
+}
+
+/* Install the task adapter after testing the ordinary calls above. */
 #include "c_task_file_cancel.h"
 
 static void task_positioned_reads(void) {
