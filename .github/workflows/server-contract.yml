@@ -10,6 +10,10 @@ on:
         description: Run eight HTTP windows per tier through 1,000 slots on macOS and 10,000 on Linux
         type: boolean
         default: false
+      long_turnover:
+        description: Run 32 HTTP windows at 10,000 slots on hosted Linux alone (leave other inputs off)
+        type: boolean
+        default: false
       capacity:
         description: Run sequential loopback capacity measurements after contract checks
         type: boolean
@@ -53,10 +57,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.scale && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
+        os: ${{ fromJSON((inputs.scale || inputs.long_turnover) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.scale && 65 || inputs.capacity && 30 || 15 }}
+    timeout-minutes: ${{ inputs.long_turnover && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
     steps:
+      - name: Require a separate hosted Linux run for long HTTP turnover
+        if: inputs.long_turnover && (inputs.capacity || inputs.scale || inputs.sustained || runner.environment != 'github-hosted')
+        run: exit 1
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -124,13 +131,16 @@ jobs:
         # The HTTP trial starts a fresh process. Preserve its evidence even
         # when the independent occupancy trial fails on the same runner.
         if: ${{ !cancelled() && steps.contract.outcome == 'success' }}
-        timeout-minutes: ${{ inputs.sustained && 9 || 4 }}
+        timeout-minutes: ${{ inputs.long_turnover && 18 || inputs.sustained && 9 || 4 }}
         env:
           SUSTAINED: ${{ inputs.sustained }}
+          LONG_TURNOVER: ${{ inputs.long_turnover }}
+          CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
           python -m unittest tests.test_server_service
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
+          if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
           python -m tools.bench.server_service --output "$RUNNER_TEMP/service/report.json" "${flags[@]}"
       - name: Keep per-client HTTP results
         if: always() && steps.service.outcome != 'skipped'
