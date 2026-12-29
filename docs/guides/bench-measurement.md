@@ -64,6 +64,11 @@ the oracle. These samples stay outside the timing ratios.
   counters. Compare peak RSS in KiB, user and system CPU time in
   microseconds, page faults and context switches within a host. Block I/O
   counts include captured output and can be zero on a cache hit.
+- Linux ELF inspection records the interpreter and direct `DT_NEEDED`
+  entries of each validated executable. This shows which loader and
+  libraries the file requests. It cannot identify libraries loaded later
+  or attribute a startup time to linking alone. Compare builds of the
+  same program with identical inputs before changing a linker default.
 - One Cachegrind run per medium input records instruction, cache and branch
   events. Cache and branch results are simulations. Runtime scheduling
   can change counts between launches.
@@ -120,8 +125,14 @@ alongside three independent checks.
   and renames. The adjacent and disordered logs compact to the same bytes,
   but only adjacent live records can share one positional read.
 - **Memory.** The Linux runner measures whole-process peak resident memory
-  in three alternating pairs after timing. Compare medium and large
-  separately. The additional `window-retained` and `window-slid` cases
+  and minor and major page faults in three alternating pairs after timing.
+  Compare small, medium and large separately. For example, the
+  [#454 small KV sample](https://github.com/CristianNichifor/crank-lang/actions/runs/52458853063)
+  had 448 minor faults for Crank and 157 for C. The old KV scanner
+  explicitly filled 1,152 KiB even for tiny stores. That spans 288 pages
+  at 4 KiB per page. The counters alone cannot attribute a fault to a
+  specific allocation. Use the paired revisions to test this explanation.
+  The additional `window-retained` and `window-slid` cases
   exercise a log with one live key and the same batch. One extra byte in a
   superseded value leaves less than a header of free space at EOF, so the
   scanner slides its buffer. The reported difference is retained minus
