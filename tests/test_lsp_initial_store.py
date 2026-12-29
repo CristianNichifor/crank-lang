@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.frontend.lockfile import lock_command
 from crank_lang.incremental.module_unit import WholeProgram
+from crank_lang.tooling.lsp_index import IndexStore
 from crank_lang.tooling.lsp_server import Analysis, Server
 from crank_lang.tooling.lsp_store import BufferStore, Later, Superseded
 
@@ -50,6 +52,71 @@ class InitialStoreTests(unittest.TestCase):
             expected = self.query(self.control, method)
             self.assertTrue(expected)
             self.assertEqual(self.query(self.server, method), expected)
+
+    def test_same_cursor_edit_retargets_before_first_navigation(self):
+        self.worker.write_text(self.worker.read_text() + "pub fn other() -> i32 { return 9 }\n")
+        for server in (self.server, self.control):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertIsNotNone(store.opening)
+        for server in (self.server, self.control):
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.main.as_uri()},
+                "contentChanges": [{"text": self.main.read_text().replace("value", "other")}]}})
+        self.assertIsNone(store.opening)
+        self.assertFalse(store.captured)
+        definition = self.query(self.server, "definition")
+        self.assertEqual(definition, self.query(self.control, "definition"))
+        self.assertEqual(definition[0]["range"]["start"]["line"], 1)
+        self.assertEqual(self.query(self.server, "references"), self.query(self.control, "references"))
+
+    def test_opening_missing_a_program_wide_error_helper_rechecks_entry(self):
+        self.main.write_text(self.main.read_text() + 'error Error { Empty = "empty" }\n')
+        self.worker.write_text(self.worker.read_text() + 'error Failure { Missing = "missing" }\n'
+                               'fn message() { print(error_message(Failure.Missing)) }\n')
+        for server in (self.server, self.control):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertIsNotNone(store.opening)
+        checked, original = [], IndexStore._recheck
+
+        def record(index, owner, path, *args):
+            if owner is store: checked.append(path)
+            return original(index, owner, path, *args)
+
+        with patch.object(IndexStore, "_recheck", record):
+            for method in ("definition", "references"):
+                expected = self.query(self.control, method)
+                self.assertTrue(expected)
+                self.assertEqual(self.query(self.server, method), expected)
+        self.assertIn(self.main, checked)
+        self.assertIsNone(store.opening)
+        self.assertFalse(store.captured)
+
+    def test_lock_change_before_first_navigation_drops_opening_until_repaired(self):
+        library = self.main.parent / "lib"
+        library.mkdir()
+        self.worker.rename(library / self.worker.name)
+        self.main.write_text(self.main.read_text().replace("project:worker", "ext:worker"))
+        self.config.write_text('[collections]\next = "lib"\n')
+        self.assertEqual(lock_command(self.main.parent, out=lambda _: None), 0)
+        lock = self.main.with_name("crank.lock")
+        original = lock.read_bytes()
+        for server in (self.server, self.control):
+            self.open(server, self.main)
+        store = self.server.stores.held[str(self.main)][0]
+        self.assertIsNotNone(store.opening)
+        for data, valid in ((b"lock = 0\n", False), (original, True)):
+            lock.write_bytes(data)
+            for server in (self.server, self.control):
+                server.handle({"method": "workspace/didChangeWatchedFiles", "params": {
+                    "changes": [{"uri": lock.as_uri(), "type": 2}]}})
+            self.assertIsNone(store.opening)
+            self.assertEqual(self.server.published, self.control.published)
+            for method in ("definition", "references"):
+                expected = self.query(self.control, method)
+                self.assertEqual(bool(expected), valid)
+                self.assertEqual(self.query(self.server, method), expected)
 
     def test_malformed_dependency_fallback_reuses_untouched_parses(self):
         from crank_lang.frontend import modules
