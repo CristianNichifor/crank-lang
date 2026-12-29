@@ -12,8 +12,10 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 
@@ -145,6 +147,30 @@ def collect(action, program, case, directory, samples, timeout):
         return [], str(error) or type(error).__name__
 
 
+def elf_linkage(program, timeout):
+    """Inspect the executable itself. Empty fields require a complete readelf report."""
+    if sys.platform != 'linux':
+        return {'unavailable': 'Linux ELF inspection only'}
+    try:
+        result = subprocess.run(['readelf', '-lW', '-dW', program], capture_output=True, text=True,
+                                env={**os.environ, 'LC_ALL': 'C'}, timeout=min(timeout, 10))
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+        return {'unavailable': f'readelf: {error}'}
+    if result.returncode or result.stderr.strip():
+        return {'unavailable': result.stderr.strip()[:240] or f'readelf exited {result.returncode}'}
+    text = result.stdout
+    interpreters = re.findall(r'\[Requesting program interpreter: (.+)\]', text)
+    needed = re.findall(r'\(NEEDED\)\s+Shared library: \[(.+)\]', text)
+    dynamic = 'Dynamic section at offset' in text
+    if ('Program Headers:' not in text or not re.search(r'^\s*LOAD\s', text, re.M)
+            or len(interpreters) > 1 or len(interpreters) != len(re.findall(r'^\s*INTERP\s', text, re.M))
+            or len(needed) != text.count('(NEEDED)')
+            or (dynamic and '(NULL)' not in text)
+            or (not dynamic and (needed or 'There is no dynamic section' not in text))):
+        return {'unavailable': 'incomplete or unrecognized readelf output'}
+    return {'interpreter': interpreters[0] if interpreters else None, 'needed': needed}
+
+
 def measure(root, manifest, size, samples, *, trace_kv=False, resources=False, resource_samples=3, require_seven=False, timeout=180):
     if not manifest['complete'] or not manifest['workloads']:
         raise ValueError('Run validation to completion before measuring')
@@ -166,7 +192,8 @@ def measure(root, manifest, size, samples, *, trace_kv=False, resources=False, r
         artifacts = bp.artifact_inventory(base, keys)
         if any(artifacts[k] != entry['artifacts'].get(k) for k in keys):
             raise ValueError(f'{name}: native artifact changed since validation')
-        rows[name] = {key: dict(artifacts[key]) for key in keys}
+        rows[name] = {key: dict(artifacts[key], elf_linkage=elf_linkage(bp.artifact(base, key), timeout))
+                      for key in keys}
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             for s in sizes:
@@ -234,6 +261,20 @@ def summary(report):
                 values = [statistics.median(sum(sample[key] for key in keys) for sample in row['events'])
                           for keys in CACHE_COLUMNS.values()]
                 lines.append(prefix + ''.join(f' {value:,} |' for value in values))
+    lines.extend(['', '### Linux ELF linkage', '',
+                  'readelf reports the requested interpreter and direct library dependencies. '
+                  'None means the entry was absent. Runtime loading can add other libraries.', '',
+                  '| Program | Release | Interpreter | DT_NEEDED |', '|---|---|---|---|'])
+    for name, entries in report['workloads'].items():
+        for key, row in entries.items():
+            linkage = row.get('elf_linkage', {'unavailable': 'linkage not recorded'})
+            if 'unavailable' in linkage:
+                unavailable.append(f"{name}/{key} ELF linkage — {linkage['unavailable']}")
+                lines.append(f'| {name} | {key} | unavailable | — |')
+            else:
+                interpreter = linkage['interpreter'] or 'None'
+                libraries = ', '.join(linkage['needed']) or 'None'
+                lines.append(f'| {name} | {key} | {interpreter} | {libraries} |')
     if report['resource_samples']:
         lines.extend(['', f"### Native resources · {report['resource_samples']} sample(s) per size", '',
                       'Runs without Valgrind. I/O blocks include captured output and depend on kernel caching.', '',
