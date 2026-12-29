@@ -378,19 +378,28 @@ class TrialTests(unittest.TestCase):
                     self.assertIn(b'malformed lines: 20', case.stdout)
 
     def test_split_separator_positions_keep_byte_counts_and_sums(self):
-        first, last = trials.focused_cases('split-once', repeats=1)
+        first, last, *misses = trials.focused_cases('split-once', repeats=1)
         self.assertEqual(len(first.data), len(last.data))
         self.assertEqual(first.stdout, b'4 0 0 128 0 15900\n')
         self.assertEqual(last.stdout, b'4 0 128 0 15900 0\n')
+        focused = (first, last, *misses)
         self.assertIn('split-once', trials.NATIVE_REFERENCES)
         for engine in trials.engines('scan')['split-once']:
             with patch.object(programs, 'execute', return_value=({}, {})), patch.object(trials, 'timings') as timed:
                 cases = {key: programs.Case(key, b'', b'') for key in (*trials.EDGES['split-once'], 'large')}
-                cases.update({case.name: case for case in (first, last)})
+                cases.update({case.name: case for case in focused})
                 trials.trial('split-once', engine, cases, {arm: Path(arm) for arm in trials.ARMS}, {},
-                             [first.name, last.name])
+                             [case.name for case in focused])
                 self.assertCountEqual([c.args[2].name for c in timed.call_args_list],
-                                      [*programs.SIZES, 'first-byte', 'last-byte'])
+                                      [*programs.SIZES, 'first-byte', 'last-byte', 'miss-8', 'miss-7-9'])
+
+    def test_split_misses_straddle_one_word_without_checksum_work(self):
+        _, _, exact, mixed = trials.focused_cases('split-once', repeats=3)
+        for case, widths in [(exact, [8, 8]), (mixed, [7, 9])]:
+            self.assertEqual(len(case.data), 3 * 18 - 1)
+            self.assertEqual(list(map(len, case.data.split(b'\n'))), widths * 3)
+            self.assertEqual(case.data.replace(b'\n', b''), b'x' * 48)
+            self.assertEqual(case.stdout, b'0 6 0 0 0 0\n')
 
     def test_scan_modules_are_distinct_for_both_engines_and_revisions(self):
         with tempfile.TemporaryDirectory() as work:
