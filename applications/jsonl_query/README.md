@@ -165,9 +165,11 @@ record error. If a read fails, the diagnostic names the next physical line
 being read, even while skipping rows or draining an overlong line. The
 incomplete record produces no output and the command exits with status 2
 without a summary. The summary appears at EOF or when either limit is reached.
-A failed result or diagnostic write stops the scan immediately. A failure
-writing the summary also gives status 2. Earlier output may already have
-reached the consumer.
+A failed result write identifies the physical input line that produced the
+row, even after skipped or malformed records. The scan stops immediately
+with status 2 and no summary. Earlier rows and part of the failed row may
+already have reached the consumer. A failed diagnostic or summary write
+also stops the command with status 2.
 
 ```sh
 ./crank fmt --check applications/jsonl_query/main.crk

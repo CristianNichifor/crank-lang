@@ -25,14 +25,15 @@ class EditorSampleTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "unexpected open diagnostics"):
             time_project_open(client, open_document("file:///main.crk", ""), open_document("file:///lib.crk", ""))
 
-    def cold_edit(self, *, mismatch=False, exit_code=0):
-        client = Mock(published={})
+    def cold_edit(self, *, mismatch=False, exit_code=0, intervals=(2, 2.01, 3, 3.04)):
+        client = Mock(published={"import": ["unexpected"]} if mismatch == "diagnostics" else {})
         client.request.side_effect = [{}, {"result": [1]}, {"result": [2]}]
         client.diagnostics_for.return_value = []
         client.close.return_value = exit_code
-        expected = ({}, {"textDocument/definition": [1], "textDocument/references": [3 if mismatch else 2]})
+        expected = ({}, {"textDocument/definition": [3 if mismatch == "definition" else 1],
+                         "textDocument/references": [3 if mismatch == "references" else 2]})
         with patch("tools.bench.benchmark_lsp.Client", return_value=client) as factory, patch(
-                "tools.bench.benchmark_lsp.time.perf_counter", side_effect=[0, .1, .14, 1, 1.03, 2, 2.01, 3, 3.04]):
+                "tools.bench.benchmark_lsp.time.perf_counter", side_effect=[0, .1, .14, 1, 1.03, *intervals]):
             try:
                 result = edit_before_navigation({}, open_document("entry", ""), open_document("import", "base"),
                                                 "moved", {}, expected, 15)
@@ -43,7 +44,10 @@ class EditorSampleTests(unittest.TestCase):
 
     def test_first_edit_precedes_both_queries_and_waits_for_diagnostics(self):
         result, client = self.cold_edit()
+        self.assertEqual(result["samples"], 1)
+        self.assertEqual(result["navigation_order"], ["textDocument/definition", "textDocument/references"])
         self.assertEqual((result["open_ms"], result["edit_ms"], result["navigation_ms"]), (140, 30, 50))
+        self.assertEqual((result["definition_ms"], result["references_ms"]), (10, 40))
         self.assertEqual(client.mock_calls, [
             call.request("initialize", {}), call.notify("initialized", {}),
             call.notify("textDocument/didOpen", open_document("entry", "")), call.diagnostics_for("entry"),
@@ -53,9 +57,15 @@ class EditorSampleTests(unittest.TestCase):
             call.diagnostics_for("import"), call.request("textDocument/definition", {}),
             call.request("textDocument/references", {}), call.close(), call.stop()])
 
+    def test_split_navigation_rounds_the_combined_interval_only_once(self):
+        result, _ = self.cold_edit(intervals=(2, 2.0100004, 3, 3.0400004))
+        self.assertEqual((result["definition_ms"], result["references_ms"]), (10, 40))
+        self.assertEqual(result["navigation_ms"], 50.001)
+
     def test_cold_edit_checks_answers_and_shutdown(self):
-        with self.assertRaisesRegex(AssertionError, "references differs"):
-            self.cold_edit(mismatch=True)
+        for mismatch in ("definition", "references", "diagnostics"):
+            with self.subTest(mismatch=mismatch), self.assertRaisesRegex(AssertionError, mismatch + " differ"):
+                self.cold_edit(mismatch=mismatch)
         with self.assertRaisesRegex(AssertionError, "exited with 7"):
             self.cold_edit(exit_code=7)
 
@@ -128,6 +138,17 @@ class EditorSampleTests(unittest.TestCase):
         moved["semantic_before_navigation"] = dict(moved["before_navigation"], edit_ms=70)
         self.assertEqual(list(compare_first_edits(report, candidate, semantic=True)),
                          [("app", (30, 110, 140, 50, 300), (10, 70, 140, 80, 290))])
+        literal = moved["semantic_before_navigation"]
+        literal.update(definition_ms=5, references_ms=74.999)
+        self.assertEqual(list(compare_first_edits(report, candidate, semantic=True, split=True)),
+                         [("app", (30, 110, 140, 10, 40, 50, 300), (10, 70, 140, 5, 74.999, 80, 290))])
+        with patch.dict(literal, navigation_order=list(reversed(literal["navigation_order"]))):
+            with self.assertRaisesRegex(ValueError, "navigation timings"):
+                list(compare_first_edits(report, candidate, semantic=True, split=True))
+        for bad in (None, float("nan"), -1, 74):
+            literal["references_ms"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "navigation timings"):
+                list(compare_first_edits(report, candidate, semantic=True, split=True))
         moved["semantic_before_navigation"]["server_exit"] = 1
         with self.assertRaisesRegex(ValueError, "incomplete semantic edit"):
             list(compare_first_edits(report, candidate, semantic=True))

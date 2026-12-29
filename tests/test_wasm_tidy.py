@@ -62,6 +62,19 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(clean(local_get(0) + b"\x28\x02\x00" + local_set(2), locals_=("i32",)),
                          (local_get(0) + b"\x28\x02\x00" + DROP, ()))
 
+    def test_unused_field_addresses_disappear_but_accesses_and_effects_stay(self):
+        offset = const(136, "i32") + OP["i32.add"]
+        address = local_get(0) + offset
+        # A returned slice descriptor leaves its stack address after the stores.
+        store = local_get(0) + local_get(1) + memory_op("i32.store", 0, 136)
+        self.assertEqual(clean(store + address + DROP)[0], store)
+        self.assertEqual(clean(address + local_set(2), locals_=("i32",)), (b"", ()))
+        self.same(address, results=1)
+        self.same(address + memory_op("i32.load") + DROP)
+        self.same(local_get(0) + memory_op("i32.load") + offset + DROP)
+        self.same(call(2) + offset + DROP, arity=lambda index: (0, 1))
+        self.same(local_get(0) + const(0, "i32") + OP["i32.div_u"] + DROP)
+
     def test_untargeted_blocks_go_and_branches_are_renumbered(self):
         code = BLOCK + BLOCK + local_get(0) + br_if(1) + call(1) + END + call(2) + END
         self.assertEqual(clean(code)[0], BLOCK + local_get(0) + br_if(0) + call(1) + call(2) + END)

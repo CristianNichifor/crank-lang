@@ -280,3 +280,29 @@ importer and only one on the next edit. Compare the combined time as well
 as each stage to spot costs that shift to opening the project. Check
 retained allocations separately. The timing samples on a shared runner
 do not establish a general latency bound.
+
+## Editing before navigation in #453
+
+The [#453 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493960)
+opened the entry and one import, changed a string literal in the import,
+then requested its definition and references. All three projects matched
+fresh analysis. Each cell shows base → candidate in milliseconds, rounded
+independently. Opening includes both documents through diagnostics.
+
+| Project | Open | Edit to diagnostics | Navigation | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 1,923 → 1,688 | 1,601 → 136 | 1,462 → 958 | 4,987 → 2,783 |
+| Build tool | 1,460 → 1,384 | 1,130 → 143 | 898 → 861 | 3,487 → 2,388 |
+| KV | 845 → 753 | 599 → 83 | 594 → 571 | 2,038 → 1,407 |
+
+In the workflow artifact, look under `projects.<name>.semantic_before_navigation`
+in `editor-base.json` and `editor.json`. The current driver also splits
+`navigation_ms` into `definition_ms` and `references_ms`. Definition runs
+first and can warm references. Each revision ran this sequence once, so
+the results cannot establish run-to-run variability.
+
+The separate `opener.json` profile switches initial module reuse off and
+on **within the candidate revision**. For the formatter, definition took
+850 → 62 ms and references took 103 → 914 ms. This in-process profile
+excludes transport. Use its combined time to see when work moves between
+requests.

@@ -109,17 +109,18 @@ def _prepare_add(name, path, update, origin, *, stage=None):
     # A checkout can lack several caches at once. Only an exact replay
     # may leave another absent cache for a subsequent crank add.
     replay = origin is not None and name in old and old[name]["origin"] == origin
-    pending = set()
+    pending = {}
 
     def pending_cache(key, directory):
         if not replay or key == name or key not in old: return False
         pin = old[key]
-        if not lockfile.snapshot_revision(key, pin): return False
+        revision = lockfile.snapshot_revision(key, pin)
+        if not revision: return False
         if directory != project / pin["path"]: return False
         try:
             directory.lstat()
         except FileNotFoundError:
-            pending.add(key)
+            pending[key] = revision
             return True
         except OSError:
             return False
@@ -203,11 +204,11 @@ def _prepare_add(name, path, update, origin, *, stage=None):
     # The inventory used for checking may omit pending roots. A replay
     # never publishes that inventory or normalizes the lock's original bytes.
     proposed = previous if replay else text.encode("utf-8")
-    return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name]
+    return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name], pending
 
 
 def add_command(name, path, *, update=False, origin=None):
-    manifest, lock, _, pin = _prepare_add(name, path, update, origin)
+    manifest, lock, _, pin, _ = _prepare_add(name, path, update, origin)
     if manifest.changed or lock.changed:
         _publish(manifest.path, manifest.before, manifest.after, lock.path, lock.before, lock.after)
     print(f"{name} {pin['tree']}")
@@ -218,7 +219,7 @@ def _preview(name, path, update, *, diff=False):
     return _preview_report(*_prepare_add(name, path, update, None), diff=diff)
 
 
-def _preview_report(manifest, lock, old, pin, *, diff=False):
+def _preview_report(manifest, lock, old, pin, pending, *, diff=False):
     changes = []
     for field, kind in (("files", "source"), ("inputs", "c_input")):
         before, after = old[field] if old else {}, pin[field]
@@ -228,6 +229,9 @@ def _preview_report(manifest, lock, old, pin, *, diff=False):
     report = {"status": "changed" if manifest.changed or lock.changed else "current",
               "manifest": manifest.report(), "lock": lock.report(), "changes": changes,
               "previous_tree": old["tree"] if old else None, "tree": pin["tree"]}
+    if pin["origin"] and pin["origin"].startswith(("git+", "registry+")):
+        report["pending_caches"] = [dict(name=name, kind=kind, revision=value)
+                                    for name, (kind, value) in sorted(pending.items())]
     if diff:
         report["diff"] = manifest.diff() + lock.diff()
     return report
@@ -266,6 +270,9 @@ def preview_command(args):
         print(f"Dry run ({result['status']}): {args.name} {result['tree']}")
         if "cache" in result:
             print(lockfile.plain(f"  {result['cache']} {result['origin']}"))
+            for item in result["pending_caches"]:
+                command = lockfile.restore_command(**item)
+                print(lockfile.plain(f"  Still missing {item['name']}. Restore with {command}"))
         for key in ("manifest", "lock"):
             item = result[key]
             if item["changed"]:

@@ -98,6 +98,48 @@ class IncrementalFunctionTests(unittest.TestCase):
                 assert lines == [f'{n} own'], lines
         '''.replace('SESSION', session))
 
+    def test_source_closure_walk_only_visits_replay_candidates_on_edit_and_undo(self):
+        self.client(r'''
+            from unittest.mock import patch
+            from crank_lang.backends.c.backend import CBackend
+            from crank_lang.frontend import closures
+            from crank_lang.frontend.modules import ModuleLoader
+            from crank_lang.incremental.incremental_functions import FunctionReuseSession
+            from crank_lang.interpreter.runtime import Interpreter
+            from crank_lang.ir.ir import lower
+
+            entry = root / 'main.crk'
+            source = ('fn keep(x:i32)->i32 { return x+1 }\n'
+                      'fn apply(f:ref fn(i32)->i32)->i32 { return f(2) }\n'
+                      'fn main()->i32 { let k = keep(3) return apply(fn [copy k](x) { return x+k+%d }) }')
+            session = FunctionReuseSession()
+            visits = []
+            original = closures.must_check
+
+            def observe(checker, fn):
+                if checker._source_body_reuse is not None and checker.closure_templates:
+                    visits.append(fn.value)
+                    if force_check:
+                        return True
+                return original(checker, fn)
+
+            # Edit and undo, then veto replay for an otherwise eligible leaf.
+            for step, delta in enumerate((1, 5, 1, 1)):
+                force_check = step == 3
+                entry.write_text(source % delta)
+                visits.clear()
+                with patch.object(closures, 'must_check', observe):
+                    result = session.compile(entry)
+                _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(entry)
+                assert not diagnostics, diagnostics
+                fresh = lower(checker, stable_bindings=True)
+                assert CBackend(result.ir).generate() == CBackend(fresh).generate(), step
+                assert Interpreter(result.ir).run('main') == 6 + delta
+                if step:
+                    assert visits == ['keep'], visits
+                    assert result.source_body_skips == (0 if force_check else 1), result.source_body_skips
+        ''')
+
     def test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering(self):
         self.client('''
             from crank_lang.incremental.incremental_functions import FunctionReuseSession

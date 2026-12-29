@@ -45,9 +45,11 @@ def reference(data, fields=None, *, column=1, header=None, merge=False, top=None
         if header is not None and record == 1:
             if header not in names:
                 return 1, b'', b'record 1: selected header missing\n'
-            if names.count(header) > 1:
-                return 1, b'', b'record 1: duplicate selected header\n'
             column = names.index(header) + 1
+            if header in names[column:]:
+                duplicate = names.index(header, column) + 1
+                return 1, b'', (f'record 1 field {duplicate}: duplicate selected header '
+                                f'(first at field {column})\n').encode()
             continue
         if column > len(row):
             return 1, b'', f'record {record} field {column}: selected column missing\n'.encode()
@@ -115,6 +117,13 @@ class CsvCountsTests(unittest.TestCase):
         self.assertEqual(expected, (0, b'"a"";,b",2\r\n', b''))
         self.check_backends(data, *expected, steps=600000,
                             args=['--header', 'city;name,full', '--delimiter', ';', '--fields', '0'])
+
+    def test_first_duplicate_header_spans_reads_and_precedes_another_match(self):
+        data = b'id;city;' + (b'x' * 255 + b';') * 3 + b'y' * 243 + b';"city";city'
+        self.assertEqual(data[1023:1025], b'ty')
+        expected = reference(data, header='city', delimiter=';')
+        self.assertEqual(expected, (1, b'', b'record 1 field 7: duplicate selected header (first at field 2)\n'))
+        self.check_backends(data, *expected, steps=600000, args=['--header', 'city', '--delimiter', ';'])
 
     def test_input_delimiter_keeps_comma_output(self):
         cases = [

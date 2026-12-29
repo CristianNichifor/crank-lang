@@ -329,6 +329,25 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(self.kv("native", "set", "after", "1")[0], 0)
             self.assertEqual(self.kv("native", "get", "after"), (0, "1\n", ""))
 
+    def test_batch_reopens_the_repaired_log_before_reading_and_replacing_a_key(self):
+        kept = MAGIC + record(b"k", b"first") + record(b"k", b"latest")
+        partial = kept + record(b"k", b"unfinished")[:-1]
+        script = b"get k\ndelete k\nget k\nset k \nget k\nbad\nset k ignored\n"
+        status, output, image = oracle.effects(kept, script, "batch")
+        errors = (DROPPED + "kv: line 3: no such key\n"
+                  "kv: line 6: a line is: get KEY, set KEY VALUE or delete KEY\n"
+                  "kv: the batch stopped there; what came before that line is kept\n")
+        for way in ("interpreter", "native"):
+            with self.subTest(way=way):
+                self.store.write_bytes(partial)
+                # A standalone reader ignores a torn tail and leaves it for the writer.
+                self.assertEqual(self.kv(way, "get", "k"), (0, "latest\n", ""))
+                self.assertEqual(self.store.read_bytes(), partial)
+                self.assertEqual(self.kv(way, "batch", given=script), (status, output.decode(), errors))
+                self.assertEqual(self.store.read_bytes(), image)
+                self.assertEqual(self.kv(way, "get", "k"), (0, "\n", ""))
+                self.assertEqual(list(self.root.iterdir()), [self.store])
+
     def test_batch_uses_checked_window_until_replacement(self):
         script = b"get keep\nset keep after\nget keep\ndelete keep\nset keep restored\nget keep\n"
         with patch.object(os_dirs, "read_at", side_effect=AssertionError("resident value read again")):

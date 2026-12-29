@@ -22,6 +22,9 @@ SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
 CROSS_HOST = ('group-by', 'binary-trees')
 CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_HOST)
 DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
+KV_WINDOW = 1152 * 1024  # applications/kv/store.crk
+KV_HEADER = 16  # applications/kv/log/record.crk
+KV_WINDOW_CASES = ('window-retained', 'window-slid')
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk',
             'applications/kv/log/record.crk', 'applications/kv/log/checksum.crk')
 SCAN_PATHS = ('runtime/c/c_runtime.h', 'core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
@@ -437,6 +440,16 @@ def summary(report):
         for size, data in kv['peak_rss'].items():
             if 'unavailable' in data:
                 lines.extend(['', f"- {size} — {data['unavailable']}"])
+        if all(key in kv['peak_rss'] for key in KV_WINDOW_CASES):
+            kept, slid = (kv['inputs'][key]['store_bytes'] for key in KV_WINDOW_CASES)
+            lines.extend(['', f'The {kept:,} and {slid:,} byte logs hold one live meter snapshot. '
+                          'One extra stale byte forces the original scanner to slide at EOF. '
+                          f'The retained reservation can reach {KV_WINDOW // 1024:,} KiB. '
+                          'Both cases run the same batch. Peak RSS also reflects allocator and OS behavior.'])
+            if 'window_peak_delta_kib' in kv:
+                delta = kv['window_peak_delta_kib']
+                lines.extend(['', f"Retained minus slid median peak RSS in KiB was {delta['base']:+,} "
+                              f"on base and {delta['candidate']:+,} on candidate."])
     traces = dict(kv.get('compact_io_calls', {}))
     if kv.get('medium_io_calls'):
         traces['medium input'] = kv['medium_io_calls']
@@ -476,6 +489,37 @@ def native_reference(workload, directory, output, cases, tools):
     checks = {name: programs.execute(directory, 'c', case, tools)[0] for name, case in cases.items()}
     save_native_evidence(directory, 'c', output, tools)
     return {'command': commands['c'], 'checks': checks, **programs.artifact_inventory(directory, ['c'])['c']}
+
+
+def kv_window_cases(window=KV_WINDOW, updates=2048):
+    """Same live snapshot and batch on either side of the final header probe."""
+    oracle = programs.kv_oracle
+    key = b'meter/latest'
+    readings = b','.join(b'%03d' % (i * 43 % 1000) for i in range(256))
+
+    def snapshot(sequence):
+        return b'%08d:' % sequence + readings
+
+    # Leave room for one header at EOF. One more byte in the superseded
+    # first value makes reach slide the exhausted window before it sees EOF.
+    available = window - KV_HEADER - len(oracle.MAGIC) - len(oracle.record(key))
+    count, padding = divmod(available, len(oracle.record(key, snapshot(0))))
+    if count < 1:
+        raise ValueError('window too small for a complete live snapshot')
+    history = b''.join(oracle.record(key, snapshot(i)) for i in range(count))
+    # Read the live snapshot, then overwrite the same key. The batch input
+    # overlaps the scan allocation without growing the live index.
+    get = b'get ' + key + b'\n'
+    script = get + b''.join(b'set ' + key + b' ' + snapshot(count + i) + b'\n'
+                            for i in range(updates)) + get
+    for extra, name in enumerate(KV_WINDOW_CASES):
+        initial = oracle.MAGIC + oracle.record(key, b'0' * (padding + extra)) + history
+        status, stdout, final = oracle.effects(initial, script, 'batch')
+        if status != 0:
+            raise ValueError(f'{name}: snapshot batch rejected by oracle')
+        yield programs.Case(name, script, stdout, args=(programs.KV_STORE, 'batch'),
+                            files=((programs.KV_STORE, initial),), stderr=b'',
+                            final_files=((programs.KV_STORE, final),))
 
 
 def kv_peak_rss(dirs, case):
@@ -586,7 +630,15 @@ def run(base, scope, output):
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
                         record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}
                 if name == 'kv' and 'unified-release' in keys:
-                    record['peak_rss'] = {size: kv_peak_rss(dirs, cases[size]) for size in ('medium', 'large')}
+                    rss = record['peak_rss'] = {size: kv_peak_rss(dirs, cases[size]) for size in ('medium', 'large')}
+                    for case in kv_window_cases():
+                        record['inputs'][case.name] = {**case.metadata(), 'store_bytes': len(case.files[0][1])}
+                        rss[case.name] = kv_peak_rss(dirs, case)
+                    retained, slid = (rss[key] for key in KV_WINDOW_CASES)
+                    if 'samples_kib' in retained and 'samples_kib' in slid:
+                        record['window_peak_delta_kib'] = {
+                            arm: statistics.median(retained['samples_kib'][arm]) - statistics.median(slid['samples_kib'][arm])
+                            for arm in ARMS}
                 if name == 'binary-trees' and all(engine in keys for engine in programs.WASM):
                     record['candidate_engine_pair'] = tree_engine_pair(dirs['candidate'], cases['large'], tools)
         report['complete'] = True

@@ -276,6 +276,7 @@ class _FragmentRecorder:
         return self._digests[name]
 
     def lookup(self, function, signature):
+        self._changed_dependency = None
         if self.environment is None:
             return None
         content = self._digest(function.value)
@@ -283,9 +284,16 @@ class _FragmentRecorder:
             return None
         key = function.value, signature, content[0]
         fragment = self.previous.get(key)
-        if fragment is not None and all(
-                (current := self._digest(name)) is not None and current[0] == digest
-                for name, digest in fragment.dependencies):
+        if fragment is not None:
+            for name, digest in fragment.dependencies:
+                current = self._digest(name)
+                if current is None or current[0] != digest:
+                    # The module recorder reports this miss. Do not query
+                    # the same prefix again just to identify the change.
+                    self._changed_dependency = name
+                    fragment = None
+                    break
+        if fragment is not None:
             self.staged[key] = fragment
             self.hits += 1
             # A hit already records its complete type list. Replay first
@@ -295,6 +303,7 @@ class _FragmentRecorder:
                 if ty not in self._spellings:
                     self.backend.ctype(ty)
             self._select(fragment.selections)
+            self._hit_key = key
             return fragment.body
         # The fragment holds every type and selection the body uses, not only
         # the ones it is the first to use.

@@ -76,6 +76,26 @@ class EditorParseCache(ParseCache):
         _TASK_FORMS_PARSED[0] |= tasks
         return result
 
+    def take_unchecked(self, store):
+        """Salvage pristine syntax from a discarded first-open store.
+
+        ModuleStore pops a tree before giving it to the checker. Only the
+        untouched parses left by interrupted discovery may enter this cache.
+        Keys use the decoded text digest, since disk bytes may include CRLF.
+        """
+        pending = getattr(store, "parsed", {})
+        while pending:
+            path, tree = pending.popitem()
+            key = str(path), bytes.fromhex(store.texts[path])
+            old = self._by_path.get(key[0])
+            if old == key:
+                continue
+            if old is not None:
+                self._discard(old)
+            self._by_path[key[0]] = key
+            self._entries[key] = tree, path in store.tasks
+            self._trim()
+
     def cached_error_text_uses(self, path, text_digest):
         # The index needs just the names. Inspect pristine syntax in place
         # without lending the tree to a caller or copying the module again.
@@ -224,10 +244,10 @@ class Later:
         """Try one qualified call before constructing a cold project's index."""
         if self.made is not None or self.audit: return None
         store = self.store
-        if (type(store) is not BufferStore or self.turn != store.turn
+        from crank_lang.tooling.lsp_index import IndexStore, OpeningStore
+        if (type(store) not in (BufferStore, OpeningStore) or self.turn != store.turn
                 or not store.modules_checked or any(self.grouped.values())):
             return None
-        from crank_lang.tooling.lsp_index import IndexStore
         from crank_lang.tooling.lsp_server import LineIndex
         try:
             if store.index is None: store.index = IndexStore()

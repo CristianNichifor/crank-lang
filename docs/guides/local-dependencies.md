@@ -41,6 +41,14 @@ registry must provide the pinned sources. Preview each command with
 `--dry-run` and look for the `restore` action. Restoring one cache preserves
 the exact manifest and lock bytes, even while other pinned caches are absent.
 
+A preview reports `current` for a verified cache even when other caches
+are missing. It lists the remaining restore commands in collection name
+order. Replace `REPOSITORY` or `DIRECTORY` with the original location.
+In a successful Git or registry `--dry-run --json` report, `pending_caches`
+lists the other caches that would still be absent after this command.
+Each entry has a `name`, a `kind` of `git` or `registry` and a `revision`
+containing the pinned commit or version. The list is empty when none remain.
+
 Keep local path dependencies available throughout. Missing local directories,
 changed pins and modified sibling sources still stop the restore. Once all
 caches are present, run `crank lock --check` before updating any dependency.

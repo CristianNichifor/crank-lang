@@ -62,6 +62,49 @@ class SourceIdentityTests(TemporarySource):
                 self.store._text(self.entry)
         self.assertIs(self.store.held[self.entry], record)
 
+    def test_one_collection_resolution_per_request_including_manifest_remaps(self):
+        from crank_lang.frontend.lockfile import lock_command
+
+        manifest = self.root / "crank.toml"
+        self.entry.write_text('import "plan:work"\nfn main() { work.act() }\n')
+        for folder in ("plan", "replacement"):
+            directory = self.root / folder
+            directory.mkdir()
+            leaf = directory / "work.crk"
+            leaf.write_text("pub fn act() {}\n")
+            manifest.write_text(f'[collections]\nplan = "{folder}"\n[permissions]\nproject = []\nplan = []\n')
+            self.assertEqual(lock_command(self.root, out=lambda line: None), 0)
+            for cold in (True, False):
+                with (mock.patch.object(modules, "_checked_collection_table", wraps=modules._checked_collection_table) as resolve,
+                      mock.patch.object(self.store, "read_file", wraps=self.store.read_file) as read):
+                    found = self.store.check_modules()
+                self.assertEqual(resolve.call_count, 1)
+                self.assertEqual(read.call_args_list, [mock.call(self.entry), mock.call(leaf)])
+                self.assertEqual(found.modules, [str(leaf), str(self.entry)] if cold else [])
+                self.assertEqual(self.store.named["plan"], directory)
+                self.assertIsNotNone(self.store.lock_sha256)
+
+    def test_private_edits_reuse_import_owners_but_not_changed_edges_or_roots(self):
+        manifest = self.root / "crank.toml"
+        for folder in ("one", "two"): (self.root / folder).mkdir()
+        for name in ("left", "right"):
+            (self.root / f"{name}.crk").write_text("pub fn act() {}\n")
+
+        def request(name, folder, count):
+            manifest.write_text(f'[collections]\nlib = "{folder}"\n[permissions]\nproject = []\nlib = []\n')
+            self.entry.write_text(f"import {name}.{{act}}\nfn main() {{ act() }}\n")
+            self.store.check_modules()
+            self.assertEqual(owners.call_count, count)
+
+        with mock.patch.object(module_store, "module_owners", wraps=module_store.module_owners) as owners:
+            request("left", "one", 1)
+            (self.root / "left.crk").write_text("pub fn act() { hidden() }\nfn hidden() {}\n")
+            request("left", "one", 1)
+            self.assertEqual(self.store.rechecked, [str(self.root / "left.crk")])
+            request("right", "one", 2)
+            request("right", "two", 3)
+            request("left", "two", 4)
+
     def test_manifest_changes_the_entry_owner_without_rechecking_the_graph(self):
         from tests.test_module_store import shown, whole
 

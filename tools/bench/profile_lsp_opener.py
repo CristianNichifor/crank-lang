@@ -161,14 +161,15 @@ def main():
     print("### Initial editor store on the candidate revision\n")
     print("The control disables the initial store. The default uses the production opening policy. "
           "Each runs once in a fresh process. Times in ms cover both opens, the edit, definition and references. "
-          "Peak RSS covers the process. Diagnostics were empty and edited locations matched fresh analysis.\n")
-    print("| Project | Policy | Entry path | Open | Edit | Navigation | Total | Peak KiB |")
-    print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
+          "Definition runs first and can warm references. Peak RSS covers the process. Diagnostics were empty and edited locations matched fresh analysis.\n")
+    print("| Project | Policy | Entry path | Open | Edit | Definition | References | Navigation | Total | Peak KiB |")
+    print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for name, rows in projects.items():
         for arm in ("baseline", "open_store"):
             row = rows[arm]
             policy = report["policies"][arm]
             print(f"| {name} | {policy} | {row['entry_path']} | {row['open_ms']:.2f} | {row['edit_ms']:.2f} | "
+                  f"{row['stages']['definition']['total_ms']:.2f} | {row['stages']['references']['total_ms']:.2f} | "
                   f"{row['navigation_ms']:.2f} | {row['total_ms']:.2f} | {row['peak_rss_kib'] or '—'} |")
 
 

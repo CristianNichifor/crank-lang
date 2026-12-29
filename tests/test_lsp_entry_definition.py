@@ -40,6 +40,28 @@ class EntryDefinitionTests(unittest.TestCase):
             server.handle({"method": "textDocument/didChange", "params": {
                 "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": text}]}})
 
+    def test_identical_dependency_open_keeps_only_the_entry_until_navigation(self):
+        checked, original = [], IndexStore._recheck
+
+        def record(index, store, path, *args):
+            if store is self.store: checked.append(path)
+            return original(index, store, path, *args)
+
+        with patch.object(IndexStore, "_recheck", record):
+            self.query()
+            self.assertEqual(checked, [])
+            self.assertEqual(list(self.store.captured), [self.main])
+            self.query("references")
+            self.assertNotIn(self.main, checked)
+            self.assertIn(self.worker, checked)
+            self.assertFalse(self.store.captured)
+
+    def test_dependency_move_before_first_query_drops_the_opening_spans(self):
+        self.assertIsNotNone(self.store.opening)
+        self.change("// moved before navigation\n" + self.worker.read_text())
+        self.assertIsNone(self.store.opening)
+        self.assertEqual(self.query()[0]["range"]["start"]["line"], 1)
+
     def test_only_entry_rechecked_until_references_require_the_graph(self):
         self.change("// moved\n" + self.worker.read_text().replace("7", "8"))
         self.assertIsNone(self.store.index)

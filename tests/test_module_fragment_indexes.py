@@ -37,7 +37,10 @@ class FragmentIndexTests(unittest.TestCase):
         self.fn = SimpleNamespace(value="caller", token=SimpleNamespace(file="test"))
 
     def test_a_hit_checks_dependencies_without_building_either_index(self):
-        self.assertIs(self.recorder.lookup(self.fn, "sig"), self.body)
+        with patch.object(self.recorder, "_digest", wraps=self.recorder._digest) as digest:
+            self.assertIs(self.recorder.lookup(self.fn, "sig"), self.body)
+            self.assertEqual([call.args[0] for call in digest.call_args_list], ["caller", "target"])
+        self.assertEqual(self.recorder.reused, {("caller", "sig", 1)})
         self.assertEqual(self.recorder.hits, 1)
         self.assertEqual((self.fragments.key_walks, self.fragments.dependency_walks), (0, 0))
 
@@ -88,3 +91,45 @@ class FragmentIndexTests(unittest.TestCase):
         request("known")
         self.recorder.capture(self.body)
         self.assertEqual(self.recorder.staged["caller", "first", 1].types, ("last", "known"))
+
+    def test_table_facts_are_shared_only_within_one_request(self):
+        symbol = module_c._SYMBOL, "target"
+        external = module_c._EXTERNAL, "target"
+        passed = module_c._PASSED, "target"
+        expected = ((symbol, "old"), (external, False), (passed, (1,)))
+        other = SimpleNamespace(value="other", token=self.fn.token)
+        for fn in (self.fn, other):
+            self.fragments[fn.value, "sig", 1] = _Fragment(self.body, expected, (), ())
+        params = [SimpleNamespace(attrs={"binding": i}) for i in (4, 7)]
+        self.recorder._functions = module_c._Functions({"target": SimpleNamespace(attrs={"params": params})})
+        self.recorder._digests["other"] = (1, False)
+        self.recorder.tables = {module_c._SYMBOL: {"target": "old"}, module_c._EXTERNAL: set(),
+                                module_c._PASSED: {"target": {7}}}
+        with patch.object(self.recorder, "_fact", wraps=self.recorder._fact) as fact:
+            for fn in (self.fn, other):
+                self.assertIs(self.recorder.lookup(fn, "sig"), self.body)
+            self.assertEqual(fact.call_count, 3)
+
+        held = module_c.KeptC()
+        held.fragments = self.recorder.staged
+        later = module_c._Recorder(SimpleNamespace(ir=None), held, None)
+        later.environment, later.changed = (), False
+        later._digests["caller"] = (1, False)
+        later._functions = module_c._Functions(dict.copy(self.recorder._functions))
+        later._spellings = _ObservedSpellings({})
+        later.tables = {**self.recorder.tables, module_c._PASSED: {"target": {4}}}
+        self.assertIsNone(later.lookup(self.fn, "sig"))
+        self.assertEqual(later.reason, "a fact that it read changed: passed")
+
+    def test_reporting_a_failed_dependency_does_not_repeat_the_prefix(self):
+        self.fragments["caller", "sig", 1] = _Fragment(
+            self.body, (self.pair, ("changed", 3), ("unreachable", 5)), (), ())
+        self.recorder._digests["changed"] = (4, False)
+        with patch.object(self.recorder, "_digest", wraps=self.recorder._digest) as digest:
+            self.assertIsNone(self.recorder.lookup(self.fn, "sig"))
+            self.assertEqual(self.recorder.reason, "a function that it read changed")
+            self.assertEqual([call.args[0] for call in digest.call_args_list], ["caller", "target", "changed"])
+        self.assertEqual(self.fragments.key_walks, 0)
+        self.recorder.capture(self.body)
+        self.assertIsNone(self.recorder.lookup(self.fn, "new"))
+        self.assertEqual(self.recorder.reason, "its signature changed")

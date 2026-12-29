@@ -194,18 +194,22 @@ A mismatch or missing required coverage fails the job. Inspect
 or `results/kv.json` for its underlying measurements. A run interrupted
 before the report is written can still have partial artifacts.
 
-On pull requests, a second job runs in parallel. Each job records its own
-revision and host in `host.txt`. The sustained job saves the replay and
-single-revision emission profiles in the `private-edits-sustained-` artifact.
-The `private-edits-paired-` artifact contains the comparison. Compare timings
-only within that job. It runs both revisions on the same host and alternates
-their order across two rounds for KV, the edit-reuse workload, the generated
-project, the formatter and the build tool.
-`paired.json` contains both sets of samples and the comparison appears in
-`paired.md`. The timing ratios pair medians within each round. The report
-shows unavailable instruction counts as `n/a`. A separate KV replay with
-pass timings and body counts writes `paired-profiles.json`. Exclude its instrumented
-measurements from the timing comparison.
+Pull requests run two jobs in parallel. Each artifact includes its own
+revision and host in `host.txt`. Compare the two revisions within each job.
+
+- `private-edits-paired-*` contains the uninstrumented comparison. The job
+  alternates revision order across two rounds for KV, the edit-reuse workload,
+  the generated project, the formatter and the build tool. `paired.json`
+  contains both sets of samples. `paired.md` compares medians within each
+  round and marks unavailable instruction counts as `n/a`. `paired-kv.md`
+  summarizes the KV results.
+- `private-edits-sustained-*` contains the sustained replay and the
+  single-revision emission profiles. On pull requests it also includes
+  `paired-profiles.json` and `paired-profiles.md` from an instrumented KV
+  replay of both revisions on this runner. Use these for pass timings and
+  body counts. Exclude them from the uninstrumented timing comparison.
+  Earlier runs such as [#452](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
+  stored the instrumented pair in `private-edits-paired-*`.
 
 ## Paired check in #389
 

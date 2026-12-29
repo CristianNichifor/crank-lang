@@ -205,10 +205,10 @@ class Rounds(Watch):
         self.used_incremental = True
         return ir
 
-    def changed_during_round(self):
+    def changed_during_round(self, *, read=False):
         # Foreign inputs force ordinary lowering. An equal stamp can still
         # hide a replacement between staging a link input and publication.
-        return self.files.changed(read=self.used_incremental or self.foreign_inputs,
+        return self.files.changed(read=read or self.used_incremental or self.foreign_inputs,
                                   verify=self.files.runtime | self.files.manifests, during=True)
 
     def _included(self, headers):

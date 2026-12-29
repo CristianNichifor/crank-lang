@@ -224,12 +224,12 @@ fn say_problems(host: ref core_host.Host, file: []u8, problems: ref Buffer(model
 }
 
 // Every input that no target makes has to be there.
-fn check_files(host: ref core_host.Host, plan: ref read.Plan, made: ref graph.Graph, problems: mut Buffer(model.Problem)) -> Failure!void {
+fn check_files(host: ref core_host.Host, plan: ref read.Plan, made: ref graph.Graph, state: []u8, problems: mut Buffer(model.Problem)) -> Failure!void {
     mut heap = system_allocator()
     for target in plan.targets {
         if target.repeated { continue }
         for file in target.inputs {
-            if map.contains(made.makers, file.text) { continue }
+            if view(file.text) == state or map.contains(made.makers, file.text) { continue }
             // A name that is no path is a problem already.
             let at = path.parse(mut heap, file.text) catch continue
             let opened = dir.open_read(host.files, at) catch |why| {
@@ -413,8 +413,10 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
     }
     mut problems = try buffer.reserve(model.Problem, mut heap, 0)
     let plan = try read.read(mut heap, text, mut problems)
-    let made = try graph.check(mut heap, plan, mut problems)
-    try check_files(host, plan, made, mut problems)
+    mut name = try clone(mut heap, chosen.file)
+    try buffer.append(mut name, ".state")
+    let made = try graph.check(mut heap, plan, name, mut problems)
+    try check_files(host, plan, made, name, mut problems)
     if problems.len > 0 {
         try say_problems(host, chosen.file, problems)
         return REFUSED
@@ -424,8 +426,6 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
         option.Option.Some(roots) {
             let order = try graph.order(mut heap, plan, roots, mut problems)
             if chosen.mode == options.Mode.List { return list(host, plan, order) }
-            mut name = try clone(mut heap, chosen.file)
-            try buffer.append(mut name, ".state")
             let state = try path.parse(mut heap, name)
             mut build = Build {
                 host: ref host,

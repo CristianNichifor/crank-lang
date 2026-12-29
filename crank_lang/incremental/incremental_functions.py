@@ -17,6 +17,7 @@ import pickle
 import re
 
 from crank_lang.support.compiler_profile import phase
+from crank_lang.frontend import closures
 from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, may_spell_native_only, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
 from crank_lang.frontend.modules import ParseCache, _NotRestored
@@ -388,7 +389,9 @@ class _Transaction:
                 or not checker.records['IO'].attrs.get('intrinsic')):
             return False
         key = _key(function, _source=True)
-        if key is None:
+        # Walk for closure specialisations only after rejecting ineligible
+        # source bodies, but before recording a key or replaying anything.
+        if key is None or closures.must_check(checker, function):
             return False
         if with_calls:
             if not self._allow_parser_replay:

@@ -23,7 +23,7 @@ error Failure {
     include utf8.Error,
     Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...\n       prefix any form with --skip N to discard N output rows (nonnegative decimal)\n       --limit N to stop after writing N rows (positive decimal)\n       --max-errors N to stop after reporting N bad records (positive decimal)",
     CountOverflow = "line count exceeds u64",
-    InputReported = "input error already reported",
+    StreamReported = "stream error already reported",
 }
 
 type Query {
@@ -250,7 +250,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
             // A partial record, including one being drained, has no LF or EOF yet.
             if counts.lines == int.max_value(u64) { fail Failure.CountOverflow }
             try report(mut errors, counts.lines + 1, error_message(why))
-            fail Failure.InputReported
+            fail Failure.StreamReported
         }
         match next { lines.Next.End { return counts } _ {} }
         if counts.lines == int.max_value(u64) { fail Failure.CountOverflow }
@@ -269,7 +269,10 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
                         current.skip -= 1
                         continue
                     }
-                    try io_sink.write_all(mut output, decoded[0..selection.size])
+                    io_sink.write_all(mut output, decoded[0..selection.size]) catch |why| {
+                        try report(mut errors, counts.lines, error_message(why))
+                        fail Failure.StreamReported
+                    }
                     counts.emitted += 1
                     if counts.emitted == q.limit { return counts }
                 }
@@ -340,7 +343,7 @@ fn execute(host: mut system.Host, q: Query, heap: mut Allocator) -> Failure!i32 
 fn main(host: system.Host) -> i32 {
     mut own = move host
     return run(mut own) catch |why| {
-        if why == Failure.InputReported { return 2 }
+        if why == Failure.StreamReported { return 2 }
         io.write_stream(own.stderr, "jsonl_query: ") catch {}
         io.write_stream(own.stderr, view(error_message(why))) catch {}
         io.write_stream(own.stderr, "\n") catch {}
@@ -677,7 +680,7 @@ test "a failed refill reports the current physical line after skipped and malfor
     mut output = io_sink.Memory { out: values[0..], used: 0 }
     mut errors = io_sink.Memory { out: messages[0..], used: 0 }
     scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
-        assert_equal(why, Failure.InputReported)
+        assert_equal(why, Failure.StreamReported)
         assert_equal(output.out[0..output.used], view("8\n"))
         assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\njsonl_query: line 4: input read failed\n"))
         return
@@ -696,9 +699,28 @@ test "a failed refill while draining a long record reports only the read failure
     mut output = io_sink.Memory { out: values[0..], used: 0 }
     mut errors = io_sink.Memory { out: messages[0..], used: 0 }
     scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
-        assert_equal(why, Failure.InputReported)
+        assert_equal(why, Failure.StreamReported)
         assert_equal(output.used, 0)
         assert_equal(errors.out[0..errors.used], view("jsonl_query: line 1: input read failed\n"))
+        return
+    }
+    assert(false)
+}
+
+test "a failed output row reports its physical line and stops before the next refill" {
+    let q = try query("--skip\x001\x00--limit\x001\x00k\x00x\x00v\x00")
+    mut input = BrokenInput { at: 0, partial_only: false }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 16)
+    mut decoded = [16]u8 { repeat 0 }
+    mut values = [1]u8 { repeat 0 }
+    mut messages = [128]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
+        assert_equal(output.used, 0)
+        assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\njsonl_query: line 3: output exceeds the memory sink capacity\n"))
+        assert_equal(why, Failure.StreamReported)
         return
     }
     assert(false)

@@ -1190,6 +1190,32 @@ fn main() {}
                 check.assert_not_called()
             self.assertEqual([item["detail"] for item in reply["items"]], ["value: i32"])
 
+    def test_nested_borrowed_field_beats_same_named_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "child.crk").write_text(
+                "module child\npub type Child { value: i32, private hidden: bool }\n"
+                "pub fn make() -> Child { return Child { value: 1, hidden: true } }\n")
+            prefix = ('import "project:child"\ntype Parent { child: ref child.Child }\n'
+                      'fn main() { let n = child.make() let row = Parent { child: ref n } print(')
+
+            def complete(server, uri, before):
+                position = {"line": before.count("\n"), "character": len(before.split("\n")[-1])}
+                reply = server.completion({"textDocument": {"uri": uri}, "position": position})
+                return [item["label"] for item in reply["items"]]
+
+            for access in ("row.child.", "row. // nested\n child. "):
+                before = prefix + access
+                server, uri, _ = self.serve_text(directory, before + "value) }")
+                with patch("crank_lang.tooling.lsp_server.OverlayLoader.check") as check:
+                    self.assertEqual(complete(server, uri, before.rstrip()), ["value"])
+                    self.assertEqual(complete(server, uri, before + "v"), ["value"])
+                    self.assertEqual(complete(server, uri, prefix.split("make()")[0]), ["Child", "make"])
+                    check.assert_not_called()
+                server, uri, output = self.serve_text(directory, before + ") }")
+                previous = output.getvalue()
+                self.assertEqual(complete(server, uri, before), ["value"])
+                self.assertEqual(output.getvalue(), previous)
+
     def test_completion_disambiguates_shared_generic_field_site(self):
         text = ('type Box(comptime T: Type) { value: T }\n'
                 'fn main() { let a = Box(i32) { value: 1 } let b = Box(bool) { value: true } '

@@ -362,10 +362,14 @@ def _restore_hint(lock, error):
     if not pin or pin["path"] != relative: return None
     revision = snapshot_revision(name, pin)
     if revision:
-        kind, value = revision
-        option = "--git REPOSITORY --rev" if kind == "git" else "--registry DIRECTORY --version"
-        return f"Restore the pinned cache with crank add {name} {option} {value}"
+        return f"Restore the pinned cache with {restore_command(name, *revision)}"
     return None
+
+
+def restore_command(name, kind, revision):
+    """The location is supplied by the user, the exact revision by the lock."""
+    option = "--git REPOSITORY --rev" if kind == "git" else "--registry DIRECTORY --version"
+    return f"crank add {name} {option} {revision}"
 
 
 def snapshot_revision(name, pin):

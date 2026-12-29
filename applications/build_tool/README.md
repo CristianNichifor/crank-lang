@@ -80,6 +80,11 @@ of files do not count. What was there is in `build.targets.state`, written after
 step that a crash cannot cut in two. Without that file everything is made again. The digests have
 64 bits (FNV-1a) and keep off accidents, not an attacker.
 
+The tool reserves the selected target file's name followed by `.state` for its own records.
+For example, with `--file dir/tasks`, declaring `dir/tasks.state` as an input or output
+is an error before any command runs. Choose a different path for generated files.
+Otherwise saving the records could overwrite a command's output or change its own input.
+
 A command that fails ends the build. What was made before it stays made, and the next build
 goes on there. `--dry-run` takes it that a target that runs changes its outputs, so a build
 can run fewer commands than it says.

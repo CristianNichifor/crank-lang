@@ -166,7 +166,7 @@ class JsonlQueryTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 2)
                 self.assertEqual(run.stderr.splitlines(), [
                     b"jsonl_query: line 1: invalid JSON syntax",
-                    b"jsonl_query: output write failed",
+                    b"jsonl_query: line 2: output write failed",
                 ])
 
     @unittest.skipUnless(Path("/dev/full").exists(), "requires a failing output device")

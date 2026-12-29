@@ -66,6 +66,7 @@ class ModuleStore:
         self._request_loader = None
         self.modules_checked = False  # whether the current request finished without a fault
         self.tasks = set()  # files parsed here that use a form of task.* or time.*
+        self._owners = None, None  # ordered roots and resolved imports, unambiguous file owners
         self._library_uses = None, None  # (graph version, file owners), uses by library
         self.keeps_calls = False  # whether the modules were checked under a table of permissions
         self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
@@ -148,8 +149,14 @@ class ModuleStore:
         permissions = loader.load_permissions(None)
         # Only a check under a table keeps who calls what.
         if permissions is not None and not self.keeps_calls: self.modules.clear()
-        if permissions is None: self._library_uses = None, None
+        if permissions is None:
+            self._library_uses = self._owners = None, None
         self.permissions, self.keeps_calls = permissions, permissions is not None
+        # Permission parsing already resolved this request's collection roots,
+        # including project and command-line overrides. Use the same paths for
+        # import resolution and pin checks without reading the manifest again.
+        if permissions is not None:
+            loader._named_collections = {name: Path(root) for name, root in permissions.roots}
         self.named = loader.named_collections()
         pending, seen = [self.entry], set()
         while pending:
@@ -371,8 +378,17 @@ class ModuleStore:
 
     def _enforce(self, modules):
         """The rules of [permissions]: what the reachable code of each library answers for must be on its line."""
-        owners, unclear = module_owners(self.entry, self.imports, self.named)
-        if unclear: raise WholeProgram("permissions")
+        # Ownership follows the resolved import edges, including any discovered
+        # while checking builtins. A private edit changes tokens and graph
+        # versions but usually leaves these inputs alone. Keep root order for
+        # equal-depth ties and exact path spellings for string-keyed lookups.
+        identity = (str(self.entry), tuple((name, str(root)) for name, root in self.named.items()),
+                    tuple((str(source), name, str(target)) for source, name, target, _ in self.imports))
+        previous, owners = self._owners
+        if identity != previous:
+            owners, unclear = module_owners(self.entry, self.imports, self.named)
+            if unclear: raise WholeProgram("permissions")
+            self._owners = identity, owners
         # A manifest edit may reassign files without changing any source.
         # Cache only the joined uses, never whether the current limits allow them.
         key = self.modules[self.entry].graph_version, owners

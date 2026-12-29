@@ -13,10 +13,10 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and the [#450 and #451 results and limits](docs/status/production-readiness.md#ci-coverage-for-450-and-451).
+  and the [#452 and #453 results and limits](docs/status/production-readiness.md#ci-coverage-for-452-and-453).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through [#451](https://github.com/CristianNichifor/crank-lang/pull/451) (`d4b243e68`).
+Selected changes since #290, through [#453](https://github.com/CristianNichifor/crank-lang/pull/453) (`8cf241804`).
 
 | Area | Change |
 | --- | --- |
@@ -82,27 +82,22 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. The [#448 private edit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52430595914)
-   matched fresh checks and C emission after the allocator fixes in #447 and
-   #448. Across 18 KV store edits and reversals the median was 140 ms
-   (134–156 ms), within the 200 ms target. Peak retained Python allocations
-   were 17.20 MB. The paired cold overhead of 1.38% exceeded the 1% review
-   target. Unchanged build tool inputs also took 11% longer across two rounds.
-   In the [#451 follow-up](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727289),
-   KV edits took 164.9 ms at the median and paired cold time fell 0.76%.
-   Repeat the unchanged build tool comparison and profile C generation and
-   checking separately.
+2. Keep the 200 ms compiler edit and 1% cold overhead targets open.
+   The [#452 compiler run](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
+   measured 134.7 ms median KV edits through hosted C and 1.16% paired cold
+   overhead. The [#453 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493998)
+   measured 218.4 ms and 1.64% respectively. The runners differed. Repeat
+   on matched hosts, include unchanged build tool inputs and profile
+   checking and C emission separately.
    Preserve the [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
    for imported facts and local captures when extending reuse.
 3. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
-   are opt-in on hosted Linux. The [#448 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52430595911)
-   matched fresh diagnostics and navigation in all three projects. Prepending
-   comments before navigation took 376 ms for the formatter, 493 ms for the
-   build tool and 241 ms for KV. The next formatter navigation took another
-   3,017 ms. The [#451 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52443727316)
-   measured 174 ms for the formatter comment edit and 1,806 ms for the first
-   semantic edit. Prioritize reuse across the 43 modules rechecked for the
-   main entry, with fresh diagnostics and navigation as the reference.
+   are opt-in on hosted Linux. Following the [#452 editor pilot](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062929),
+   #453 retains a bounded module store on eligible first opens. In the
+   [editor replay](docs/status/production-readiness.md#ci-coverage-for-452-and-453)
+   first semantic edits took 83–143 ms. Prioritize the subsequent definition
+   and reference requests, which together took 571–958 ms. Keep comparing
+   both diagnostics and navigation with fresh analysis.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
@@ -152,13 +147,14 @@ Show losses alongside wins. Report peak RSS, binary size and build time
 separately. For parallel workloads include single-thread performance, scaling
 and tail latency where relevant. Keep safety checks and resource limits intact.
 
-The [#442 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52409707552)
-verified 351 timings across 13 workloads, three sizes, seven native programs
-per workload and two Crank Wasm backends. Use the
-[#444 paired trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52413515640)
-to guide the next checks.
+The [#453 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493955)
+verified 351 timings across 13 workloads and three sizes with seven native
+languages and two Crank Wasm backends. On large KV the native medians were
+251 ms for Crank, 374 ms for Blood and 426 ms for C. On small KV, C took
+1.29 ms and Crank took 1.97 ms. Both sizes include process startup.
 
-- On x64, compacting adjacent KV records took 0.659× and 0.657× the previous
+- In the [#444 x64 trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52413515640),
+  compacting adjacent KV records took 0.659× and 0.657× the previous
   time in two runs. Positional reads fell from 4,098 to 3 with both syncs and
   the file replacement preserved. Reverse-order records still needed 4,098
   reads and showed no clear timing change.

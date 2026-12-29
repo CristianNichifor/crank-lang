@@ -245,7 +245,7 @@ class _Recorder(_FragmentRecorder):
 
     def __init__(self, backend, held, contents):
         super().__init__(backend, held.fragments, held.environment, contents)
-        self.emitted_functions, self.reason, self.tables, self.positions = [], None, None, {}
+        self.emitted_functions, self.reason, self.tables = [], None, None
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
 
@@ -310,18 +310,20 @@ class _Recorder(_FragmentRecorder):
         if kind is _SYMBOL: return plain.get(name)
         if kind is not _PASSED: return name in plain
         # The bindings are those of one lowering of the function: their places among its parameters are what a text reads.
-        found = self.positions.get(name)
-        if found is None:
-            bindings, function = plain.get(name, ()), dict.get(self._functions, name)
-            found = self.positions[name] = tuple(at for at, parameter in enumerate(function.attrs["params"]) if parameter.attrs["binding"] in bindings) if bindings else ()
-        return found
+        bindings, function = plain.get(name, ()), dict.get(self._functions, name)
+        return tuple(at for at, parameter in enumerate(function.attrs["params"]) if parameter.attrs["binding"] in bindings) if bindings else ()
 
     def _digest(self, name):
-        if type(name) is tuple: return self._fact(*name), False
+        # The emitter's read-only tables are fixed for the duration of this
+        # recorder. A new request starts with no answers, even for kept bodies.
         found = self._digests.get(name, _UNKNOWN)
         if found is _UNKNOWN:
-            function = dict.get(self._functions, name)
-            found = self._digests[name] = (None, False) if function is None else self._contents.digest(function)
+            if type(name) is tuple:
+                found = self._fact(*name), False
+            else:
+                function = dict.get(self._functions, name)
+                found = (None, False) if function is None else self._contents.digest(function)
+            self._digests[name] = found
         return found
 
     def lookup(self, function, signature):
@@ -329,12 +331,14 @@ class _Recorder(_FragmentRecorder):
         if found is not None:
             REASONS["kept"] += 1
             text = unpacked(found.text)
-            key = function.value, signature, self._digest(function.value)[0]
-            self.texts[key] = text
-            self.reused.add(key)
+            self.texts[self._hit_key] = text
+            self.reused.add(self._hit_key)
             return found if text is found.text else type(found)(text, found.helpers, found.uses_process, found.uses_network)
         name = function.value
         if self.environment is None: reason = "a mode that keeps no text"
+        elif self._changed_dependency is not None:
+            kind = self._changed_dependency
+            reason = "a function that it read changed" if type(kind) is str else f"a fact that it read changed: {kind[0]}"
         else:
             content = self._digest(name)
             if content is None: reason = "content without a canonical form"
@@ -342,9 +346,7 @@ class _Recorder(_FragmentRecorder):
             elif (before := self.known.get(name)) is None: reason = "new, or not kept by the last request"
             elif before[1] != signature: reason = "its signature changed"
             elif before[2] != content[0]: reason = "its content changed"
-            else:
-                kind = next((read for read, digest in self.previous[before].dependencies if self._digest(read) != (digest, False)), None)
-                reason = "a function that it read changed" if type(kind) is str else f"a fact that it read changed: {kind[0] if kind else 'none'}"
+            else: reason = "a fact that it read changed: none"
         self.reason = reason
         self.emitted_functions.append((str(function.token.file), name))
         return None
