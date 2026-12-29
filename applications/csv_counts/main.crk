@@ -163,7 +163,7 @@ type Tail { start: usize, end: usize }
 fn read_header(comptime S: Type, input: mut S, width: mut Width, block: mut []u8, field: mut []u8) -> Failure!Tail where S: io_source.Source {
     mut reader = try csv.delimited(width.delimiter)
     while true {
-        let n = try io_source.Source.read(mut input, mut block)
+        let n = try io_source.read_once(mut input, mut block)
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field)
@@ -196,7 +196,7 @@ fn read_column(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: 
                 try accept_column(mut width, mut counts, field, event)
             }
         }
-        let n = try io_source.Source.read(mut input, mut block[0..])
+        let n = try io_source.read_once(mut input, mut block[0..])
         if n == 0 { break }
         tail = Tail { start: 0, end: n }
     }
@@ -234,7 +234,7 @@ fn read_counts(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: 
     mut reader = try csv.delimited(width.delimiter)
     mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
     while true {
-        let n = try io_source.Source.read(mut input, mut block[0..])
+        let n = try io_source.read_once(mut input, mut block[0..])
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field[0..])
@@ -348,7 +348,7 @@ fn explain(comptime T: Type, output: mut T, why: Failure, width: Width) -> Failu
         try format.text(mut out, ": ")
     }
     match why {
-        Failure.InputFailed, Failure.NoInputRight, Failure.ReadFailed, Failure.NoReadRight {
+        Failure.InputFailed, Failure.NoInputRight, Failure.ReadFailed, Failure.NoReadRight, Failure.InvalidReadCount {
             try format.write(mut out, "record {}: ", width.record)
             try format.text(mut out, error_message(why))
         }
@@ -623,6 +623,33 @@ test "failed CSV output stops inside the second ranked row after short writes" {
         assert_equal(output.calls, 8)
         assert_equal(view(output.data), view("a,2\r\nb,"))
         assert_equal(errors.out[0..errors.used], view("output row 2 (2 B confirmed): output write failed\n"))
+        return
+    }
+    assert(false)
+}
+
+type OversizedRead { calls: usize }
+
+impl io_source.Source for OversizedRead {
+    fn read(self: mut OversizedRead, into: mut []u8) -> io_source.Error!usize {
+        self.calls += 1
+        return into.len + 1
+    }
+}
+
+test "an oversized CSV read stops before opening a field" {
+    mut width = try options("")
+    mut input = OversizedRead { calls: 0 }
+    mut values = [8]u8 { repeat 0 }
+    mut messages = [80]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    run(mut input, mut output, mut width) catch |why| {
+        assert_equal(why, Failure.InvalidReadCount)
+        try explain(mut errors, why, width)
+        assert_equal(input.calls, 1)
+        assert_equal(output.used, 0)
+        assert_equal(errors.out[0..errors.used], view("record 1: input source reported more bytes than requested\n"))
         return
     }
     assert(false)

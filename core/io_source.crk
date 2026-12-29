@@ -7,12 +7,25 @@ import "core:io"
 pub error Error {
     include fs.Error,
     include io.Error,
+    InvalidReadCount = "input source reported more bytes than requested",
 }
 
 pub trait Source {
     /// Read once into caller storage and return the number of bytes written.
     /// A short read can precede more data. For nonempty into, zero means EOF.
     fn read(self: mut Self, into: mut []u8) -> Error!usize
+}
+
+pub(package) fn checked_count(count: usize, capacity: usize) -> Error!usize {
+    if count > capacity { fail Error.InvalidReadCount }
+    return count
+}
+
+/// Read once and check the returned count before using it as a slice bound.
+/// Empty destinations still reach the source for permission checks.
+export fn read_once(comptime S: Type, source: mut S, into: mut []u8) -> Error!usize where S: Source {
+    let count = try Source.read(mut source, mut into)
+    return checked_count(count, into.len)
 }
 
 // Keep the stream's read permission check even for an empty destination.
