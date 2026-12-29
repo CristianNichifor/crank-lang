@@ -312,17 +312,31 @@ def timings(workload, engine, case, dirs, tools):
     metric = 'guest_ms' if engine in programs.WASM else 'process_ms'
     rounds = 10 if engine in programs.WASM else 20
     seed = f'{programs.SEED}/{workload}/{case.name}/{engine}'
-    samples = {arm: [] for arm in ARMS}
-    orders = list(programs.round_orders(ARMS, rounds, seed))
+    return paired_samples(seed, metric, rounds, case, tools, {arm: (dirs[arm], engine) for arm in ARMS})
+
+
+def tree_engine_pair(directory, case, tools):
+    """Alternate the two already-built candidate modules on one host and one input."""
+    seed = f'{programs.SEED}/binary-trees/{case.name}/direct-over-clang'
+    runners = {engine: (directory, engine) for engine in ('clang-wasm', 'direct-wasm')}
+    return {'reference': 'clang-wasm', 'candidate': 'direct-wasm', 'input': case.name,
+            **paired_samples(seed, 'guest_ms', 10, case, tools, runners)}
+
+
+def paired_samples(seed, metric, rounds, case, tools, runners):
+    reference, candidate = runners
+    samples = {arm: [] for arm in runners}
+    orders = list(programs.round_orders(runners, rounds, seed))
     for order in orders:
         for arm in order:
-            _, metrics = programs.execute(dirs[arm], engine, case, tools)
+            directory, engine = runners[arm]
+            _, metrics = programs.execute(directory, engine, case, tools)
             value = metrics[metric]
             if not math.isfinite(value) or value <= 0:
-                raise ValueError(f'{workload}/{engine}/{arm}: invalid {metric} {value}')
+                raise ValueError(f'{seed}/{arm}: invalid {metric} {value}')
             samples[arm].append(value)
     return {'metric': metric, 'orders': orders, 'samples_ms': samples, 'seed': seed,
-            **programs.paired(samples['base'], samples['candidate'], seed)}
+            **programs.paired(samples[reference], samples[candidate], seed)}
 
 
 def summary(report):
@@ -376,10 +390,18 @@ def summary(report):
                 comparisons.append(f'| {name} | {arm} | {direct:.3f} | {clang:.3f} | {direct / clang:.3f} |')
     if comparisons:
         lines.extend(['', '### Large Wasm inputs on this host', '',
-                      'Direct and Clang guest medians come from separate series. Only the revision comparisons '
-                      'above use matched rounds. Compare hosts separately.', '',
+                      'This table divides guest medians from separate engine series. Compare hosts separately.', '',
                       '| Program | Revision | Direct ms | Clang ms | Direct/Clang |',
                       '|---|---|---:|---:|---:|', *comparisons])
+    pair = report['workloads'].get('binary-trees', {}).get('candidate_engine_pair')
+    if pair:
+        low, high = pair['interval95']
+        lines.extend(['', '### Binary trees on the candidate revision', '',
+                      'The large input runs in alternating engine order on this host. '
+                      'The interval resamples paired guest times. Ratios below one favor Direct Wasm.', '',
+                      '| Median Direct/Clang | 95% interval | Direct faster |', '|---:|---:|---:|',
+                      f"| {pair['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
+                      f"{pair['candidate_faster_rounds']}/{len(pair['ratios'])} |"])
     kv = report['workloads'].get('kv', {})
     traces = dict(kv.get('compact_io_calls', {}))
     if kv.get('medium_io_calls'):
@@ -508,6 +530,8 @@ def run(base, scope, output):
                     if compact:
                         record['medium_io_calls'] = kv_io_pair(dirs, cases['medium'])
                         record['compact_io_calls'] = {key: kv_io_pair(dirs, case) for key, case in compact.items()}
+                if name == 'binary-trees' and all(engine in keys for engine in programs.WASM):
+                    record['candidate_engine_pair'] = tree_engine_pair(dirs['candidate'], cases['large'], tools)
         report['complete'] = True
     finally:
         programs.write_json(output / 'paired.json', report)

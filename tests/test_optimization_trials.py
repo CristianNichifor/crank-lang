@@ -195,6 +195,43 @@ class TrialTests(unittest.TestCase):
         del cells['direct-wasm']
         self.assertNotIn('Direct/Clang', trials.summary(report))
 
+    def test_tree_engine_pair_uses_only_the_candidate_and_reverses_order(self):
+        calls = []
+        case = trials.trial_cases('binary-trees')['large']
+
+        def execute(directory, engine, actual, tools):
+            self.assertEqual(directory, Path('candidate'))
+            self.assertIs(actual, case)
+            calls.append(engine)
+            return {}, {'guest_ms': 4 if engine == 'clang-wasm' else 6, 'process_ms': 100}
+
+        with patch.object(programs, 'execute', side_effect=execute):
+            pair = trials.tree_engine_pair(Path('candidate'), case, {})
+        self.assertEqual(pair['orders'].count(('clang-wasm', 'direct-wasm')), 5)
+        self.assertEqual(pair['orders'].count(('direct-wasm', 'clang-wasm')), 5)
+        self.assertEqual(calls, [engine for order in pair['orders'] for engine in order])
+        self.assertEqual(pair['ratios'], [1.5] * 10)
+        report = {'host': {'git_head': 'new', 'cpu': 'Neoverse', 'architecture': 'aarch64'},
+                  'base_sha': 'old', 'workloads': {'binary-trees': {'engines': {}, 'candidate_engine_pair': pair}},
+                  'complete': True}
+        self.assertIn('| 1.500 | 1.500–1.500 | 0/10 |', trials.summary(report))
+
+    def test_tree_engine_pair_rejects_bad_output_on_a_late_round(self):
+        case = trials.trial_cases('binary-trees')['large']
+        calls = []
+
+        def run(args, actual, *, timeout):
+            calls.append(actual)
+            output = actual.stdout if len(calls) < 20 else b'incorrect'
+            metrics = {'guest_ms': 1, 'status': 0, 'stdout_base64': base64.b64encode(output).decode(),
+                       'consumed_bytes': len(actual.data)}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(metrics).encode(), stderr=b'')
+
+        with patch.object(programs, 'run_case', side_effect=run):
+            with self.assertRaises(ValueError):
+                trials.tree_engine_pair(Path('candidate'), case, {'node': 'node'})
+        self.assertEqual(len(calls), 20)
+
     def test_every_workload_checks_and_pairs_all_standard_sizes(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
         for name, engines in trials.engines('all').items():
