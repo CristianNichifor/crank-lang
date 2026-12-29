@@ -505,6 +505,12 @@ includes late completions. It is not a pooled p99.
 These measures include client scheduling and can miss a slowdown
 shared by every reader. They add no timing threshold to the progress check.
 
+Equal totals can hide brief stalls. Each reader's `min_progress` identifies
+its weakest second and window. Its `max_gap` locates the longest pause within
+a window, even if it straddles a second boundary. Check `replacement_progress`
+for the same measures on the replacement worker at its own pace. Ties keep
+the earliest occurrence. Neither measure includes time between windows.
+
 Over eight windows the extended trial must record `distinct_replaced` of
 988, `idle_closed` of 999 and `reopened_items` of 13. Reusing the same
 place increases `verified_replacements` without increasing distinct coverage.

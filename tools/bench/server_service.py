@@ -137,6 +137,18 @@ def traffic(index, peer, start, ready, number=None, replace=None, tick_ns=TICK_N
     return row, samples
 
 
+def record_progress(summary, row, origin):
+    # Use only on-time completions for progress. A late batch can still
+    # contribute to its own peer's latency distribution.
+    for second, count in enumerate(row["batches_per_second"], 1):
+        minimum = summary.get("min_progress")
+        if minimum is None or count < minimum["batches"]:
+            summary["min_progress"] = {**origin, "second": second, "batches": count}
+    gap = row.get("max_gap")
+    if gap and ("max_gap" not in summary or gap["us"] > summary["max_gap"]["us"]):
+        summary["max_gap"] = {**origin, **gap}
+
+
 def extremes_by_depth(windows):
     """Keep the weakest peer-second, longest gap and worst p99s at each depth."""
     result = {}
@@ -146,20 +158,12 @@ def extremes_by_depth(windows):
             origin = {"peer": row["peer"]}
             if "number" in window:
                 origin["window"] = window["number"]
-            # Use only on-time completions for progress. A late batch can still
-            # contribute to its own peer's latency distribution.
-            for second, count in enumerate(row["batches_per_second"], 1):
-                minimum = group.get("min_progress")
-                if minimum is None or count < minimum["batches"]:
-                    group["min_progress"] = {**origin, "second": second, "batches": count}
+            record_progress(group, row, origin)
             for second, seen in enumerate(row.get("visibility_us", []), 1):
                 for name, offset in seen.items():
                     key = f"latest_{name}_us"
                     if key not in group or offset > group[key]["us"]:
                         group[key] = {**origin, "second": second, "us": offset}
-            gap = row.get("max_gap")
-            if gap and ("max_gap" not in group or gap["us"] > group["max_gap"]["us"]):
-                group["max_gap"] = {**origin, **gap}
             if row["batch_us"] is not None:
                 p99 = row["batch_us"]["p99"]
                 worst = group.get("max_peer_p99_us")
@@ -194,6 +198,7 @@ def reader_fairness(windows):
                 batches = counts[peer]
                 reader = peers.setdefault(peer, {"peer": peer, "batches": 0, "windows_below_median": 0,
                                                  "window_p99s": []})
+                record_progress(reader, row, {"window": window["number"]})
                 reader["batches"] += batches
                 reader["window_p99s"].append(row["batch_us"]["p99"])
                 if batches < middle:
@@ -217,6 +222,10 @@ def complete_window(scenario, window, checkpoint):
     window["status"] = "passed"
     scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
     scenario["fairness_by_depth"] = reader_fairness(scenario["windows"])
+    if "turnover" in window:
+        # The replacement worker has its own cadence and no persistent socket.
+        record_progress(scenario.setdefault("replacement_progress", {}), window["turnover"],
+                        {"window": window["number"]})
     checkpoint()
 
 
