@@ -11,6 +11,32 @@ INCREMENTAL = ROOT / "crank_lang/incremental"
 
 
 class CompilerBootstrapTests(unittest.TestCase):
+    def test_edit_tools_do_not_require_the_session_driver(self):
+        # The private-edit worker imports the evidence tools before it
+        # selects a compiler tree. Avoid accidentally loading either tree.
+        client = textwrap.dedent("""
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            sys.modules['tools.bench.benchmark_semantic_session'] = None
+            from tools.bench import benchmark_private_edits, edit_support
+            bundle = edit_support._emitted_bundle_sha256
+            assert benchmark_private_edits._emitted_bundle_sha256 is bundle
+            assert bundle('a', {}, '', {'a': '1', 'b': '2'}, '') != bundle(
+                'a', {}, '', {'b': '2', 'a': '1'}, '')
+            assert 'crank_lang' not in sys.modules
+
+            from tools.profiling import profile_emitted_c_session, profile_semantic_session
+            assert profile_semantic_session.canonical_ir_sha256 is edit_support.canonical_ir_sha256
+            assert profile_emitted_c_session.compile_fresh_stable is edit_support.compile_fresh_stable
+            for name in ('crank_lang.backends.c.emitted_c',
+                         'crank_lang.incremental.incremental_functions',
+                         'crank_lang.incremental.semantic_session'):
+                assert name not in sys.modules, name
+        """)
+        result = subprocess.run([sys.executable, "-I", "-S", "-c", client, str(ROOT)],
+                                cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_both_launchers_share_runtime_without_loading_the_legacy_session(self):
         with tempfile.TemporaryDirectory() as folder:
             client = Path(folder) / "client.py"
@@ -42,7 +68,8 @@ class CompilerBootstrapTests(unittest.TestCase):
                 assert module_c.difference(again, emission.generate(backend)) is None
                 session.close()
                 runtime.validate()
-                for module in ('crank_lang.backends.c.emitted_c',
+                for module in ('tools.bench.benchmark_semantic_session',
+                               'crank_lang.backends.c.emitted_c',
                                'crank_lang.incremental.incremental_functions',
                                'crank_lang.incremental.semantic_session'):
                     assert module not in sys.modules, module

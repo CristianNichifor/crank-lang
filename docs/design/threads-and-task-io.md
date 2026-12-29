@@ -816,6 +816,22 @@ This cannot shorten a blocked syscall or interrupt retries internal to
 Python's `os.write`. The [scripted write test](../../tests/support/file-write-deadline.c)
 covers each of these boundaries without relying on scheduler timing.
 
+For live Linux interpreter output, `io.write_stream_cancellable` can
+wait on a full stdout pipe or FIFO until a monotonic deadline. Use
+`crank run` without `--json`, with one writer through all aliases of the
+pipe and stable pipe capacity. Each readiness notification permits one
+write of at most `PIPE_BUF` bytes. A short write, reported interruption
+or would-block result starts a fresh wait for the remaining bytes at
+the original deadline. Descriptor flags stay unchanged.
+
+A completed final write succeeds. An accepted prefix stays written on
+failure, and retrying the whole message can duplicate that prefix. The
+64 KiB interpreter output budget counts the requested bytes even if a
+write times out. Handle a timeout before returning from a fallible main
+because its default error report can itself block on stdout. This wait
+does not cover stderr, embedded callbacks, native stdio or an ongoing
+system call.
+
 On hosted Linux, macOS or Windows, use
 `crank build --target native --file-read-deadlines` when the task has
 exclusive read access to the held input. The timed wait supports a FIFO on

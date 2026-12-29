@@ -17,6 +17,7 @@ class SelectionTests(unittest.TestCase):
     def test_paths_select_covering_suites(self):
         cases = {
             ('crank_lang/incremental/semantic_session.py',): {'compile', 'edit-reuse'},
+            ('tools/bench/edit_support.py',): {'compile', 'edit-reuse'},
             ('crank_lang/backends/direct_wasm/direct_wasm_memory.py',): {'compile', 'direct-wasm', 'config-arena', 'programs'},
             ('core/map.crk',): {'compile', 'direct-wasm', 'clang-wasm', 'config-arena', 'programs'},
             ('crank_lang/backends/shared/backend_ops.py',): {'compile', 'clang-wasm', 'config-arena', 'programs'},

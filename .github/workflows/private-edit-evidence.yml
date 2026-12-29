@@ -14,6 +14,7 @@ on:
       - crank_lang/incremental/**
       - crank_lang/backends/c/backend.py
       - tools/bench/benchmark_private_edits.py
+      - tools/bench/edit_support.py
       - tools/bench/private_edit_evidence.py
       - tests/test_private_edit_evidence.py
       - tests/test_private_edits_benchmark.py

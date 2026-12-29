@@ -612,6 +612,64 @@ class ServiceReports(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in limits.call_args_list], [1000, 10_000])
         self.assertEqual(data["extended_turnover"]["status"], "passed")
 
+    def test_long_turnover_requires_manual_hosted_linux(self):
+        for platform, event, host in [("darwin", "workflow_dispatch", "github-hosted"),
+                                      ("linux", "pull_request", "github-hosted"),
+                                      ("linux", "workflow_dispatch", "self-hosted")]:
+            with self.subTest(platform=platform, event=event, host=host), \
+                    patch.object(service.sys, "platform", platform), \
+                    patch.dict(os.environ, GITHUB_EVENT_NAME=event, CRANK_SERVICE_RUNNER=host), \
+                    self.assertRaises(SystemExit):
+                self.invoke("--long-turnover")
+        self.build.assert_not_called()
+
+    @staticmethod
+    def long_receipt(program, stage, checkpoint):
+        stage.update(distinct_replaced=stage["connections"] - 12, idle_closed=stage["connections"] - 1,
+                     reopened_items=13)
+        if stage["connections"] == 10_000:
+            for number in range(1, 33):
+                stage["windows"].append({
+                    "number": number, "status": "passed", "verified_before": 10_000, "verified_after": 10_000,
+                    "clients": [{"peer": i, "batches_per_second": [20 if i == 0 else 100] * 4} for i in range(12)],
+                    "turnover": {"peer": 12, "batches_per_second": [100] * 4}})
+
+    @patch.object(service.sys, "platform", "linux")
+    @patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", CRANK_SERVICE_RUNNER="github-hosted")
+    def test_long_turnover_preserves_budget_and_smaller_trials(self):
+        def preflight(size, scenario):
+            scenario["limits"] = {"blockers": [], "usable_ports": 22_800, "conntrack_available": 22_800}
+
+        self.turnover.side_effect = self.long_receipt
+        with patch.object(service, "descriptors", return_value=nullcontext()), \
+                patch.object(service.server_scale_limits, "preflight", preflight):
+            self.assertEqual(self.invoke("--long-turnover"), 0)
+        data = self.report()
+        self.assertNotIn("linux_turnover", data)
+        self.assertEqual(data["extended_turnover"]["expected_windows"], 8)
+        stage = data["long_turnover"]
+        self.assertEqual(stage["status"], "passed")
+        self.assertEqual(stage["expected_windows"], 32)
+        self.assertEqual(stage["replacement_tick_ns"], 10_000_000)
+        self.assertEqual(stage["limits"]["http_port_budget"], 22_800)
+
+    def test_long_turnover_rejects_missing_progress_coverage_and_restart(self):
+        with patch.object(service, "linux_turnover"):
+            for reason, damage in [
+                ("incomplete long", lambda s: s["windows"].pop()),
+                ("occupancy", lambda s: s["windows"][-1].update(verified_after=9999)),
+                ("reader set", lambda s: s["windows"][-1]["clients"][3].update(peer=4)),
+                ("peer 3", lambda s: s["windows"][-1]["clients"][3].update(batches_per_second=[100, 0, 100, 100])),
+                ("peer 12", lambda s: s["windows"][-1]["turnover"]["batches_per_second"].pop()),
+                ("shutdown", lambda s: s.update(idle_closed=9998)),
+                ("restart", lambda s: s.update(reopened_items=12)),
+            ]:
+                stage = {"connections": 10_000, "windows": []}
+                self.long_receipt(None, stage, None)
+                damage(stage)
+                with self.subTest(reason=reason), self.assertRaisesRegex(AssertionError, reason):
+                    service.long_turnover(None, stage, None)
+
     @patch.object(service.sys, "platform", "linux")
     def test_linux_preflight_blocks_insufficient_turnover_room_before_opening(self):
         for ports, tracking in ((22799, None), (28232, 22799)):

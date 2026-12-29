@@ -405,7 +405,7 @@ def run_worker(config):
     from crank_lang.frontend.frontend import Fault
     from crank_lang.frontend.modules import ModuleLoader
     from crank_lang.ir.ir import lower
-    from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, _worker_peak_rss
+    from tools.bench.edit_support import _emitted_bundle_sha256, _worker_peak_rss
 
     root, bundles = Path(config["tree"]), Path(config["bundles"])
     entry = root / "main.crk"

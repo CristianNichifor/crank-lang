@@ -1,0 +1,20 @@
+import "core:io"
+
+fn deadline(system: ref Host) -> task.Error!task.Cancel {
+    mut token = task.never_cancelled()
+    try task_scope timer = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(timer, time.monotonic(system), time.from_millis(250))
+        let cancel = task.cancel_token(timer)
+        token = cancel
+    }
+    return token
+}
+
+fn main(system: Host) -> i32 {
+    let token = deadline(ref system) catch return 1
+    io.write_stream_cancellable(system.stdout, view("x"), token) catch |why| {
+        if why == io.TransferError.DeadlineExceeded { return 42 }
+        return 2
+    }
+    return 3
+}

@@ -55,6 +55,34 @@ def _scalar_export(node):
         for param in attrs["params"])
 
 
+def _entry_interface(nodes):
+    """C symbols and value layouts fully visible to the entry checker.
+
+    The checker validates the actual signatures after expansion of aliases
+    and adaptation of a leading Host. Only admit layouts that cannot need
+    pointer erasure or an imported C declaration.
+    """
+    from crank_lang.frontend.c_interop import c_scalar
+
+    records = {}
+    exported = False
+    for node in nodes:
+        marks = _FOREIGN.intersection(node.attrs)
+        if node.kind == "fn" and marks == {"c_export"}:
+            exported = True
+        elif node.kind == "type" and marks == {"c_layout"} and not node.attrs.get("c_opaque"):
+            records[node.value] = node
+        else:
+            return False
+    if not exported: return False
+    for record in records.values():
+        for field in record.children:
+            ty = field.attrs["type"]
+            while ty.name == "array" and ty.elem is not None: ty = ty.elem
+            if not c_scalar(ty) and (ty.args or ty.elem is not None or ty.name not in records): return False
+    return True
+
+
 def _names_word(word, source):
     # The plain scan is far cheaper than the expression, and nearly every source ends there.
     return word in source and re.search(rf"\b{word}\b", source) is not None
@@ -72,6 +100,7 @@ class ModuleStore:
     unit_type = ModuleUnit
     # Fixed for the store lifetime because unchanged files skip parsing.
     scalar_exports = False
+    entry_exports = False
     # Optional source of private syntax trees. A hit also replays the
     # parser's task marker for this file. Imports are always resolved anew.
     parse_cache = None
@@ -217,12 +246,15 @@ class ModuleStore:
                 # A deadline in one module changes the lowering of task helpers in every module.
                 from crank_lang.frontend.task_forms import _sets_deadline
                 if _sets_deadline(program): raise WholeProgram("task deadline")
-            for node in program.children:
-                if _FOREIGN.isdisjoint(node.attrs): continue
+            interface = [node for node in program.children if not _FOREIGN.isdisjoint(node.attrs)]
+            if interface:
                 # Only the entry can see all admitted C symbols. The permission
                 # walk starts at main and tests, so it cannot cover C callers.
-                if not (self.scalar_exports and path == self.entry and self.permissions is None
-                        and _scalar_export(node)):
+                if path != self.entry or self.permissions is not None:
+                    raise WholeProgram("C interface")
+                if self.entry_exports:
+                    if not _entry_interface(interface): raise WholeProgram("C interface")
+                elif not self.scalar_exports or not all(map(_scalar_export, interface)):
                     raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         return self._follow(path, spellings, loader)

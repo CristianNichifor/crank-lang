@@ -81,10 +81,12 @@ class Kept:
         starts = list(ir.binding_starts.items())
         last = max(ir.binding_info, default=-1) + 1
         self.ends = {name: (start, starts[at + 1][1] if at + 1 < len(starts) else last) for at, (name, start) in enumerate(starts)}
-        # A program with a task marks these types (task_loans.mark_shareable); a module without one did not.
+        # A marker impl can be visible on a later copy of a record.
+        # Carry it to the first copy chosen by the join.
         self.marks = {}
-        for name, mark in task_marks(checker, ir.records):
-            if not ir.records[name].attrs.get(mark): self.marks.setdefault(name, {})[mark] = True
+        if getattr(checker, "trait_methods", {}).get(""):
+            for name, mark in task_marks(checker, ir.records):
+                self.marks.setdefault(name, {})[mark] = True
         # A copy of a type that is no declaration has the module of its first user, which is another one in each module.
         self.copied = {}
         for name, record in ir.records.items():
@@ -353,15 +355,14 @@ def join(store):
     # The compiler writes IO for each program, with the streams that the program has: the fullest one is the program's.
     io = max((held.ir.contexts["IO"] for held in kept if "IO" in held.ir.contexts), key=lambda context: len(context.children), default=None)
     if io is not None: records["IO"] = contexts["IO"] = io
-    if any(module.tasks for module in modules):
-        # The kept type stays as it is: the program gets a copy with the mark.
-        for held in kept:
-            for name, marks in held.marks.items():
-                record = records[name]
-                if any(not record.attrs.get(mark) for mark in marks):
-                    marked = Node(record.kind, record.token, record.value, record.children, {**record.attrs, **marks})
-                    records[name] = marked
-                    if contexts.get(name) is record: contexts[name] = marked
+    # The kept type stays as it is: the program gets a copy with the mark.
+    for held in kept:
+        for name, marks in held.marks.items():
+            record = records[name]
+            if any(not record.attrs.get(mark) for mark in marks):
+                marked = Node(record.kind, record.token, record.value, record.children, {**record.attrs, **marks})
+                records[name] = marked
+                if contexts.get(name) is record: contexts[name] = marked
     for held in kept:
         unit = held.ir
         environments.update(unit.closure_environments)

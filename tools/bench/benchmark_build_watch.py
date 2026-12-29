@@ -26,6 +26,7 @@ from tools.bench.benchmark_scalability import generate_workload, mutate  # noqa:
 FORMAT = "crank.build-watch.v1"
 ARTIFACTS = ("module.c", "module.h", "module.json", "module.layouts.json")
 ARMS = ("fresh", "incremental")
+MISSING_INPUT = "watch-missing-input.o"
 
 
 @dataclass(frozen=True)
@@ -71,13 +72,17 @@ class Arm:
         self.ran = perf_counter_ns()
         self.diagnostics = errors
 
-    def reject(self, number, changed, *, item_line=None):
-        """A failed save must diagnose the edit without touching the publication."""
-        before = published_digests(self.output)
+    def _failed_round(self, number, changed):
         replies = []
         with patch.object(self.watch, "publish", lambda *args: replies.append(args)):
             self.watch.round(number, {str(changed)})
         [(_, _, _, status, output, errors)] = replies
+        return status, output, errors
+
+    def reject(self, number, changed, *, item_line=None):
+        """A failed save must diagnose the edit without touching the publication."""
+        before = published_digests(self.output)
+        status, output, errors = self._failed_round(number, changed)
         if item_line is not None:
             # Documentation is checked after lowering, so the module arm
             # must reach E821 without falling back to the fresh compiler.
@@ -86,12 +91,41 @@ class Arm:
                 raise ValueError(f"expected a checked documentation diagnostic, got {status}: {errors}")
         elif status != 1 or "E108" not in errors or self.watch.used_incremental:
             raise ValueError(f"expected a fresh argument-count diagnostic, got {status}: {errors}")
+        self._check_preserved(before)
+        return status, output, errors
+
+    def reject_link(self, number, changed):
+        """Fail the real link after compiling an otherwise valid edit."""
+        before = published_digests(self.output)
+        missing = changed.resolve().with_name(MISSING_INPUT)
+        if missing.exists():
+            raise ValueError(f"expected missing linker input: {missing}")
+        link = backend._link_reusing
+        failed = False
+
+        def missing_input(command, *args, **kwargs):
+            nonlocal failed
+            # Forward the path directly to ld so the driver cannot reject
+            # the input before the linker runs. Keep ordinary link caching.
+            try:
+                return link([*command, "-Xlinker", str(missing)], *args, **kwargs)
+            except subprocess.CalledProcessError as error:
+                failed = missing.name in (error.stderr or "")
+                raise
+
+        with patch.object(backend, "_link_reusing", missing_input):
+            status, output, errors = self._failed_round(number, changed)
+        if not failed or status != 1 or output or missing.name not in errors or self.watch.used_incremental != self.incremental:
+            raise ValueError(f"expected a missing linker input diagnostic, got {status}: {errors}")
+        self._check_preserved(before)
+        return status, output, errors
+
+    def _check_preserved(self, before):
         if published_digests(self.output) != before:
             raise ValueError("failed save changed the published artifacts or native object receipt")
         process = subprocess.run([self.executable], capture_output=True, timeout=30)
         if (process.returncode, process.stdout, process.stderr) != (0, self.process.stdout, b""):
             raise ValueError("failed save lost the runnable program")
-        return status, output, errors
 
     def sample(self, number, edit=None, *, saved=()):
         build_artifacts = backend._build_artifacts
@@ -131,10 +165,12 @@ class Arm:
 
 
 def published_digests(output):
-    """Include sidecars and both receipts, excluding private object files."""
-    names = [path.name for path in output.iterdir() if path.is_file()]
-    names.append(".native-cache/build.json")
-    return {name: digest_file(output / name) for name in names}
+    """Include sidecars, object and link receipts, excluding private object files."""
+    files = {path for path in output.iterdir() if path.is_file()}
+    cache = output / ".native-cache"
+    files.add(cache / "build.json")
+    files.update(cache.glob("*.json"))
+    return {str(path.relative_to(output)): digest_file(path) for path in files}
 
 
 def checked_facts(output, source, runtime):
@@ -151,7 +187,7 @@ def checked_facts(output, source, runtime):
 
 
 def verify_recovery(folder, work):
-    """Separate from the timed workload. A caller temporarily sees an incompatible dependency."""
+    """Compare interface, item documentation and link recovery outside the timed workload."""
     entry = work.source
     leaf = entry.with_name("worker0.crk")
     original = {path: path.read_bytes() for path in (entry, leaf)}
@@ -203,9 +239,20 @@ def verify_recovery(folder, work):
     leaf.write_bytes(broken.replace(b"[Missing]", b"[score_0]"))
     os.utime(leaf, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     pair(5, "item_repaired", work.expected + 7, (leaf,))
+    # The next save changes the answer. A failed link must leave the
+    # previous answer runnable, then the identical source must succeed.
+    if repair.count(b"score_0(7)") != 1:
+        raise ValueError("expected one repaired worker call")
+    entry.write_bytes(repair.replace(b"score_0(7)", b"score_0(8)"))
+    rejected = [arm.reject_link(6, entry) for arm in arms.values()]
+    if rejected[0] != rejected[1]:
+        raise ValueError("watch diagnostics or status differ for the failed link")
+    evidence["link_rejected"] = {"status": rejected[0][0], "diagnostic": MISSING_INPUT,
+                                 "publication_preserved": True}
+    pair(7, "link_repaired", work.expected + 8, (entry,))
     for path, data in original.items():
         path.write_bytes(data)
-    pair(6, "reverted", work.expected, original)
+    pair(8, "reverted", work.expected, original)
     if evidence["initial"]["inputs"] != evidence["reverted"]["inputs"]:
         raise ValueError("reverted source and runtime receipts differ from the original")
     for name in ARMS:
@@ -274,7 +321,7 @@ def main():
     parser.add_argument("--modules", type=positive, default=5)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--verify-recovery", action="store_true",
-                        help="also check native receipts and recovery after an interface edit outside timing")
+                        help="also check native receipts and recovery after interface, documentation and linker failures outside timing")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("incremental native watch requires Linux")
@@ -287,7 +334,7 @@ def main():
     print(f"{report['source_lines']} lines, {report['worker_modules']} workers, "
           f"{report['parity_comparisons']} matching build pairs")
     if args.verify_recovery:
-        print("Untimed checks passed for build receipts, stale caller E108, repair, broken item link E821 and reversal")
+        print("Untimed checks passed for build receipts, stale caller E108, broken item link E821, link failure, repair and reversal")
     for arm in ARMS:
         rows = [sample[arm] for sample in report["samples"]]
         for field in ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms"):

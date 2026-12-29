@@ -23,7 +23,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.bench import benchmark_scalability as scaling
-from tools.bench import benchmark_semantic_session as bench
+from tools.bench import edit_support as bench
 
 _SHA256 = hashlib.sha256  # The recorder below replaces hashlib.sha256 while a stream is captured.
 

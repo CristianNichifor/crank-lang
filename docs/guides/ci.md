@@ -532,6 +532,29 @@ Each of eight windows must show 10,000 HTTP replies in both
 marks the tier unavailable and fails the run. The separate `scale` option
 measures the echo fixture, which does not exercise the HTTP application.
 
+#### Longer HTTP turnover on hosted Linux
+
+Dispatch this mode alone against a branch or tag containing the workflow.
+It runs on a separate GitHub-hosted Ubuntu job. Leave `sustained`, `scale`
+and `capacity` off.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f long_turnover=true
+```
+
+The smaller HTTP stages keep their eight windows. Inspect `long_turnover`
+in the service artifact for 32 four-second windows on the same 10,000
+connections with rotating slots. This gives 128 seconds of paced reads,
+separated by occupancy checks. The replacement worker uses a 10 ms tick
+to keep the same 12,800 replacement opportunities and 22,800-port budget.
+Use `sustained` separately to test the faster 2.5 ms replacement pace.
+
+Require a verified batch from every reader and the replacement worker
+in every second, 10,000 replies at both edges of every window, all 9,988
+rotating slots replaced, 9,999 idle sockets closed and 13 values read
+after restart. Compare reader gaps and replacement progress separately.
+The 18-minute HTTP timeout allows for checks and shutdown between stages.
+
 ## macOS and Windows
 
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build

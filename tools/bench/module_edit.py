@@ -13,15 +13,21 @@ from crank_lang.backends.c.emission_fragments import CEmission
 from crank_lang.incremental import module_c, program_join
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram
 from crank_lang.ir.ir import ProgramIR
-from tools.bench.benchmark_semantic_session import compile_fresh_stable
+from tools.bench.edit_support import compile_fresh_stable
 
 
 class _ScalarExportStore(ModuleStore):
     scalar_exports = True
 
 
-def _stage(previous, entry, *, scalar_exports=False):
-    store_type = _ScalarExportStore if scalar_exports else ModuleStore
+class _EntryExportStore(ModuleStore):
+    entry_exports = True
+
+
+def _stage(previous, entry, *, scalar_exports=False, entry_exports=False):
+    if entry_exports: store_type = _EntryExportStore
+    elif scalar_exports: store_type = _ScalarExportStore
+    else: store_type = ModuleStore
     if type(previous) is not store_type or previous.entry != entry or previous.crowded():
         return module_c.keep(store_type(entry))
     # check_modules resets request-local state. Copy the persistent containers
@@ -65,13 +71,17 @@ def _compilation(ir, emission):
 
 
 class ModuleEditSession:
-    """Optionally join entry-only scalar C exports for lowering and hosted C.
+    """Optionally join entry-only C exports for lowering and hosted C.
 
-    Exported programs always regenerate their C bodies. Only module checking
-    and lowering are reused for these requests.
+    scalar_exports keeps the original scalar-only comparison. entry_exports
+    also supports slices, value records and void or fallible results.
+    Exported programs always regenerate their C bodies.
     """
-    def __init__(self, *, scalar_exports=False):
+    def __init__(self, *, scalar_exports=False, entry_exports=False):
+        if scalar_exports and entry_exports:
+            raise ValueError("Choose either scalar_exports or entry_exports")
         self._scalar_exports = scalar_exports
+        self._entry_exports = entry_exports
         self._store = None
         self._generation = 0
         self._module_succeeded = False
@@ -114,8 +124,9 @@ class ModuleEditSession:
         self._module_succeeded = False
         stats = self.stats = {"fallback": None, "checked": 0, "reused": 0}
         entry = Path(entry).resolve()
-        scalar_exports = self._scalar_exports and (result_kind == "lower" or profile == "hosted")
-        store = _stage(previous, entry, scalar_exports=scalar_exports)
+        supported = result_kind == "lower" or profile == "hosted"
+        store = _stage(previous, entry, scalar_exports=supported and self._scalar_exports,
+                       entry_exports=supported and self._entry_exports)
         try:
             program_join.check_program(store)
             result = self._from_modules(store, profile, result_kind)

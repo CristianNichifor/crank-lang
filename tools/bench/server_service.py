@@ -28,6 +28,7 @@ LINUX_REPLACE_NS = 2_500_000
 PIPELINE = 32
 WINDOW_SECONDS = 4
 SUSTAINED_WINDOWS = 8
+LONG_WINDOWS = 32
 SLOW_REPLIES = 256
 SLOW_BODY = b'"' + b"q" * 64000 + b'"'
 TICK_NS = 10_000_000
@@ -494,6 +495,26 @@ def linux_turnover(program, scenario, checkpoint):
     extended_turnover(program, scenario, checkpoint)
 
 
+def long_turnover(program, scenario, checkpoint):
+    """Require a complete receipt for every persistent reader through the restart."""
+    linux_turnover(program, scenario, checkpoint)
+    if len(scenario["windows"]) != LONG_WINDOWS:
+        raise AssertionError("incomplete long turnover run")
+    for number, window in enumerate(scenario["windows"], 1):
+        if (window["number"] != number or window["status"] != "passed"
+                or window["verified_before"] != LINUX_SLOTS or window["verified_after"] != LINUX_SLOTS):
+            raise AssertionError(f"incomplete occupancy in window {number}")
+        readers = window["clients"]
+        if len(readers) != CLIENTS or {row["peer"] for row in readers} != set(range(CLIENTS)):
+            raise AssertionError(f"incomplete reader set in window {number}")
+        for row in [*readers, window["turnover"]]:
+            counts = row["batches_per_second"]
+            if len(counts) != WINDOW_SECONDS or min(counts) < 1:
+                raise AssertionError(f"missing progress for peer {row['peer']} in window {number}")
+    if scenario["idle_closed"] != LINUX_SLOTS - 1 or scenario["reopened_items"] != CLIENTS + 1:
+        raise AssertionError("incomplete shutdown or restart verification")
+
+
 def exercise(program, trial):
     from tests.test_http_service import put
 
@@ -527,12 +548,19 @@ def reopen(program, folder, report, windows=0):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--sustained", action="store_true", help="repeat pressure and turnover windows")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sustained", action="store_true", help="repeat pressure and turnover windows")
+    mode.add_argument("--long-turnover", action="store_true", help="32 HTTP windows at 10,000 slots on Linux")
     args = parser.parse_args(argv)
     if os.environ.get("GITHUB_ACTIONS") != "true":
         parser.error("service measurements run only in GitHub Actions")
 
-    scenario = {"expected_windows": SUSTAINED_WINDOWS if args.sustained else 1, "windows": [],
+    if args.long_turnover and (sys.platform != "linux" or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+                               or os.environ.get("CRANK_SERVICE_RUNNER") != "github-hosted"):
+        parser.error("long turnover requires a manual run on GitHub-hosted Linux")
+
+    repeat = args.sustained or args.long_turnover
+    scenario = {"expected_windows": SUSTAINED_WINDOWS if repeat else 1, "windows": [],
                 "status": "pending", "slow_replies": SLOW_REPLIES, "connections": CLIENTS + 1}
     report = {"schema": "crank.server-service.v2", "backpressure": scenario, "status": "running", "trials": [],
               "window_seconds": WINDOW_SECONDS, "tick_ns": TICK_NS, "expected_trials": TRIALS,
@@ -540,11 +568,18 @@ def main(argv=None):
     rotation = report["turnover"] = {"status": "pending", "connections": TURNOVER_SLOTS,
                                      "expected_windows": scenario["expected_windows"], "windows": []}
     stages = [(backpressure, scenario), (turnover, rotation)]
-    if args.sustained:
+    if repeat:
         report["extended_turnover"] = {"status": "pending", "connections": EXTENDED_SLOTS,
                                        "expected_windows": SUSTAINED_WINDOWS, "windows": []}
         stages.append((extended_turnover, report["extended_turnover"]))
-        if sys.platform == "linux":
+        if args.long_turnover:
+            # Four times as many windows at a quarter of the replacement rate
+            # keeps the same port budget without depending on port reuse.
+            report["long_turnover"] = {"status": "pending", "connections": LINUX_SLOTS,
+                                       "replacement_tick_ns": TICK_NS,
+                                       "expected_windows": LONG_WINDOWS, "windows": []}
+            stages.append((long_turnover, report["long_turnover"]))
+        elif sys.platform == "linux":
             report["linux_turnover"] = {"status": "pending", "connections": LINUX_SLOTS,
                                         "replacement_tick_ns": LINUX_REPLACE_NS,
                                         "expected_windows": SUSTAINED_WINDOWS, "windows": []}

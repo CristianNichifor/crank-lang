@@ -216,6 +216,46 @@ class RoundTests(unittest.TestCase):
         self.assertEqual((symbols, debug), self.native_maps(self.folder / "fresh"))
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_executable_export_edit_failure_and_recovery(self):
+        fixture = ROOT / "tests" / "fixtures" / "session_aggregates"
+        for path in fixture.glob("*.crk"):
+            shutil.copyfile(path, self.folder / path.name)
+        original = self.entry.read_text()
+        edited = original.replace("return value + 1", "return value + 2")
+        self.assertNotEqual(edited, original)
+        options = ("--scalar", "--build-facts")
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+
+        def result(folder):
+            run = subprocess.run([folder / PROGRAM], capture_output=True, timeout=60)
+            return run.returncode, run.stdout, run.stderr
+
+        def build(number, text, valid=True):
+            self.entry.write_text(text)
+            watch.round(number, {str(self.entry)} if number > 1 else set())
+            report = watch.rounds[-1]
+            self.assertEqual((report.status, report.incremental), (0, True) if valid else (1, False), report.errors)
+            if valid:
+                facts = json.loads((self.out / "build.json").read_text())
+                self.assertEqual(facts["inputs"]["main.crk"], digest_file(self.entry))
+                self.assertEqual(facts["outputs"][PROGRAM], digest_file(self.out / PROGRAM))
+            else:
+                self.assertIn("E101", report.errors)
+            return result(self.out)
+
+        initial = build(1, original)
+        updated = build(2, edited)
+        self.assertNotEqual(initial, updated)
+        before = {name: digest_file(self.out / name) for name in (PROGRAM, "module.h", "build.json")}
+        self.assertEqual(build(3, edited.replace("return value + 2", "return missing"), False), updated)
+        self.assertEqual(before, {name: digest_file(self.out / name) for name in before})
+        self.assertEqual(build(4, original), initial)
+        self.compare(*options)
+        fresh = self.folder / "fresh"
+        self.assertEqual(result(fresh), initial)
+        self.assertEqual((self.out / "module.hpp").read_bytes(), (fresh / "module.hpp").read_bytes())
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_incremental_native_object_reuse_matches_a_fresh_build(self):
         lib = self.folder / "lib.crk"
         options = ("--scalar", "--build-facts")

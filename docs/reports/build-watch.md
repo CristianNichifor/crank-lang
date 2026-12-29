@@ -42,8 +42,11 @@ adds seven to the expected output. Breaking a documentation link in that
 worker must produce E821 at the same location in both arms. The incremental
 arm must still use module lowering. The test verifies the previous publication
 again and repairs only the link while preserving file size and timestamp.
-Reverting both files restores the initial
-output and the original C, header, manifest and layouts.
+A further valid source edit reaches the native linker. Both watch instances
+pass it a missing object and must retain the previous executable, generated
+files and all native JSON receipts. Retrying without the missing object
+must publish the edited result with identical source bytes.
+Reverting both files restores the initial output and the original C, header, manifest and layouts.
 
 Each successful round checks `build.json` against the generated sources,
 runtime headers observed during the build and actual output files. This

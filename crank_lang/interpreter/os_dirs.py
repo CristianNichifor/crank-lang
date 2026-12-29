@@ -102,6 +102,58 @@ def read_pipe_input(limit):
     return data
 
 
+def stdout_pipe(stream):
+    """Recognize the live CLI's Linux pipe without changing its flags."""
+    import io
+    try:
+        return (isinstance(stream, (io.BufferedWriter, io.FileIO)) and stream.fileno() == 1
+                and stat.S_ISFIFO(file_stat(1).st_mode))
+    except (OSError, ValueError):
+        return False
+
+
+def write_pipe_output(data, deadline=None, clock=None):
+    """Wait for space on the CLI's exclusive stdout pipe without replaying a prefix."""
+    if deadline is None:
+        if write(1, data) != 0:
+            raise OSError("output write failed")
+        return 0
+    if not data:
+        return 0
+
+    import select
+    poller = select.poll()
+    poller.register(1, select.POLLOUT)
+    remaining = memoryview(data)
+    while (left := deadline - clock()) > 0:
+        try:
+            events = poller.poll(min(0x7fffffff, (left + 999999) // 1000000))
+        except InterruptedError:
+            continue
+        if not events:
+            continue
+        flags = events[0][1]
+        if flags & (select.POLLNVAL | select.POLLERR | select.POLLHUP):
+            return FAILED
+        if not flags & select.POLLOUT:
+            continue
+        if clock() >= deadline:
+            return -2
+        # The sole writer can use one PIPE_BUF after write readiness. A
+        # larger blocking write could wait for another round of draining.
+        part = remaining[:select.PIPE_BUF]
+        try:
+            count = os.write(1, part)
+        except (InterruptedError, BlockingIOError):
+            continue
+        if not 0 < count <= len(part):
+            return FAILED
+        remaining = remaining[count:]
+        if not remaining:
+            return 0
+    return -2
+
+
 def _read_until(deadline, clock, read, *args):
     """Retry only reported interruptions. Completed reads keep their result."""
     while clock() < deadline:

@@ -5727,6 +5727,13 @@ descends from the `Host` token like `stdio`.
   or short write reports `DeadlineExceeded`. An accepted prefix remains
   written. The check cannot interrupt a syscall or replace the result of
   a completed write or a write failure.
+- In live Linux interpreter runs, `io.write_stream_cancellable` on a
+  standard output pipe or FIFO can end a wait for space at the token's
+  monotonic deadline. The caller must exclude all other writers and keep
+  the pipe capacity stable. The interpreter checks readiness before each
+  write of at most `PIPE_BUF` bytes. A written prefix stays written on
+  failure. The deadline cannot interrupt a syscall in progress. This
+  wait applies to stdout in `crank run` without `--json`.
 - With `crank build --target native --file-read-deadlines` on hosted
   Linux and macOS, a monotonic scope deadline can also end a wait for
   input on an exclusively read FIFO. The caller must exclude competing

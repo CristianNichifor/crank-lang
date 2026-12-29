@@ -79,13 +79,16 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
     output = []
     chunks = []
     output_bytes = 0
-    def publish(data):
+    pipe_writer = None
+    def publish(data, deadline=None, clock=None):
         # A peer can wait for this message before it supplies more input.
         # Keep JSON and embedded evaluations buffered, and never replay a
         # prefix already sent to a live stream.
         if not live_stdio:
             chunks.append(data)
             return
+        if pipe_writer is not None:
+            return pipe_writer(data, deadline, clock)
         view = memoryview(data)
         while view:
             written = sys.stdout.buffer.write(view)
@@ -101,12 +104,12 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
             raise Fault("R001", "Output limit exceeded (64 KiB)", ast.token)
         if not live_stdio: output.append(line)
         publish(encoded)
-    def emit_bytes(data):
+    def emit_bytes(data, deadline=None, clock=None):
         nonlocal output_bytes
         output_bytes += len(data)
         if output_bytes > 65536: raise Fault("R001","Output limit exceeded (64 KiB)",ast.token)
         if not live_stdio: output.append(data.decode("utf-8", errors="replace"))
-        publish(data)
+        return publish(data, deadline, clock)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
               "issues": [d.issue() for d in diagnostics],
               "warnings": render_warnings(checker, source, name),
@@ -152,6 +155,13 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     if sys.platform == "linux" and sys.stdin is sys.__stdin__ and input_reader == sys.stdin.buffer.read:
                         from crank_lang.interpreter import os_dirs
                         os_dirs.attach_stdin_pipe(vm, sys.stdin.buffer)
+                    if sys.platform == "linux" and sys.stdout is sys.__stdout__:
+                        from crank_lang.interpreter import os_dirs
+                        if os_dirs.stdout_pipe(getattr(sys.stdout, "buffer", None)):
+                            # One unbuffered path preserves order across print,
+                            # ordinary writes and deadline-aware writes.
+                            pipe_writer = os_dirs.write_pipe_output
+                            vm.timed_output = emit_bytes
                 vm.program_args = [os.fsencode(argument) for argument in program_args]
                 value = vm.run()
                 if isinstance(value, Result):
