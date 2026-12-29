@@ -5293,16 +5293,18 @@ void crank_run_guarded(void (*test)(void)) {
             else:
                 network = self.runtime_text("c_network_runtime.h")
                 header += "\n" + network.replace('#include "c_network_windows.h"', self.runtime_text("c_network_windows.h"))
+        timed_file = getattr(self, "uses_files", False) and search.has("uni_file_read_cancel(")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
-                if self.file_read_deadlines or search.has("uni_file_read_at_cancel("):
-                    header = ("#if defined(__linux__) && !defined(__wasm__) && !defined(_GNU_SOURCE)\n"
-                              "#define _GNU_SOURCE 1\n#endif\n" + header)
-                    header += "\n" + self.runtime_text("c_nowait_read.h")
+            if timed_file or self.file_read_deadlines or (getattr(self, "reads_at", False)
+                                                         and search.has("uni_file_read_at_cancel(")):
+                header = ("#if defined(__linux__) && !defined(__wasm__) && !defined(_GNU_SOURCE)\n"
+                          "#define _GNU_SOURCE 1\n#endif\n" + header)
+                header += "\n" + self.runtime_text("c_nowait_read.h")
             if getattr(self, "reads_at", False) or getattr(self, "uses_file_time", False):
                 header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n"
             if getattr(self, "uses_file_time", False):
@@ -5310,7 +5312,6 @@ void crank_run_guarded(void (*test)(void)) {
             header += "\n" + self.runtime_text("c_files_runtime.h")
         # Token-aware streams need Linux host declarations even without
         # the file runtime or any file grant.
-        timed_file = getattr(self, "uses_files", False) and search.has("uni_file_read_cancel(")
         timed_stdin = search.has("uni_stdin_read_cancel(")
         timed_stdout = search.has("uni_stream_write_cancel(")
         if (timed_file or timed_stdin or timed_stdout) and not getattr(self, "uses_files", False):

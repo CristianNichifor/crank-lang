@@ -157,8 +157,8 @@ static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, 
     } else if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
     if (capacity > 0x40000000u) capacity = 0x40000000u;
 #ifdef UNI_FILE_NOWAIT
-    if (at && capacity && deadline && !wake) {
-        int got = uni_nowait_read_at(file, into, capacity, offset, deadline, 1);
+    if (capacity && deadline && !wake && S_ISREG(status.st_mode)) {
+        int got = uni_nowait_read(file, into, capacity, at ? offset : (off_t)-1, deadline, 1);
         if (got == UNI_NOWAIT_EXPIRED) return UNI_CANCEL_READ_DEADLINE;
         if (got != UNI_NOWAIT_FALLBACK) return got;
     }
@@ -246,6 +246,10 @@ static inline int uni_token_stream_read(uni_i32 file, uni_u8 *data, uni_u64 capa
     }
     uint32_t amount = capacity > 0x40000000u ? 0x40000000u : (uint32_t)capacity;
     if (regular_file && S_ISREG(status.st_mode)) {
+#ifdef UNI_FILE_NOWAIT
+        int got = uni_nowait_read(file, data, amount, (off_t)-1, &deadline, 1);
+        if (got != UNI_NOWAIT_FALLBACK) return got;
+#endif
         /* fstat and each interrupted attempt can consume the remaining time.
            Keep a completed result even if the syscall crossed the deadline. */
         for (;;) {
