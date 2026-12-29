@@ -123,7 +123,9 @@ refuses that as well, the message says that the change may be there or not: the 
 - `check` finds damage in pages in use. Pages that were replaced are not read.
 - A program that is killed leaves `FILE.lock` behind: delete it by hand when no writer is running.
   A killed `compact` also leaves `FILE.new`, an unfinished copy. No command reads it, and the next
-  `compact` writes it anew.
+  `compact` replaces its name with a newly created file after recovering the store.
+  If recovery fails, the previous copy stays untouched. A hard link at `FILE.new`
+  is removed without writing through it.
 - `compact` syncs the trees before writing the last checkpoint. It then syncs and closes the
   new file before renaming it over `FILE`. A failure through the rename leaves the original
   in place. The command reports the first error and tries to remove `FILE.new`.

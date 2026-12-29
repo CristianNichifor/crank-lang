@@ -256,10 +256,7 @@ fn change(host: ref core_host.Host, at: ref path.Path, asked: ref options.Option
     match borrow asked.command {
         options.Command.Compact {
             let made = try beside(mut heap, asked.file, ".new")
-            let file = write_compact(host, at, made) catch |why| {
-                dir.delete_file(host.files, made) catch {}
-                fail why
-            }
+            let file = try write_compact(host, at, made)
             return try dir.publish_file(host.files, made, at, move file, dir.Publication.SyncParentIfSupported)
         }
         options.Command.Change(options.Change.Put { table: _, key: _, value: _ }) { try make(host, at) }

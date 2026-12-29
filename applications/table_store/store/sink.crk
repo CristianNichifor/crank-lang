@@ -23,12 +23,23 @@ pub type Sink {
     change: u64,
 }
 
-// Opens a file to write after its last byte, and makes it when it is not there. close or
-// discard ends it.
-pub fn open(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path) -> failure.Error!Sink {
+// A stopped compaction can leave its stage behind. Remove only its name:
+// truncating it could also change the open store or another file.
+fn writer(folder: ref host.DirectoryAccess, at: ref path.Path, fresh: bool) -> failure.Error!host.FileAccess {
+    if !fresh { return try dir.append(folder, at) }
+    let file = dir.create_new(folder, at) catch |why| {
+        if why != fs.Error.AlreadyExists { fail why }
+        try dir.delete_file(folder, at)
+        return try dir.create_new(folder, at)
+    }
+    return move file
+}
+
+// Allocate before opening so success transfers ownership of the stage to the caller.
+pub fn open(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, fresh: bool) -> failure.Error!Sink {
     let tables = try buffer.fill(mut space, 1, checksum.new_tables())
     let held = try buffer.reserve(u8, mut space, HELD)
-    let file = try dir.append(folder, at)
+    let file = try writer(folder, at, fresh)
     return Sink { file: move file, tables: move tables, held: move held, next: 0, base: 0, change: 0 }
 }
 
