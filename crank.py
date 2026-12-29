@@ -757,7 +757,8 @@ def command_parser(only=None):
                    help="Stay and build the native program again whenever a file that it was made from changes, until Ctrl-C. "
                         "The last program stays in place until the next one is complete")
     s.add_argument("--watch-compiler", choices=["fresh", "incremental"],
-                   help="With --watch, choose the fresh compiler (default) or reuse checked modules experimentally")
+                   help="With --watch, choose the fresh compiler (default) or reuse checked modules experimentally. "
+                        "On Linux, incremental also supports --native-artifact shared for hosted libraries")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"],
                    help="Default: both, and native with --watch; "
                         "windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
@@ -1079,10 +1080,10 @@ def run_command(folders, words=None, stored=None):
         if args.watch:
             from crank_lang.tooling import build_watch
             if stored is None:
-                if reason := build_watch.refusal(args): p.error(reason)
+                if reason := build_watch.refusal(args, incremental=watch_compiler == "incremental"): p.error(reason)
                 return build_watch.watch(main, words, incremental=watch_compiler == "incremental")
             args.target = "native"
-            args.native_artifact = "exe"
+            if args.native_artifact is None: args.native_artifact = "exe"
         else:
             if watch_compiler is not None: p.error("--watch-compiler requires --watch")
             if args.target is None: args.target = "both"

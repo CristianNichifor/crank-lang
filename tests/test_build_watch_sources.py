@@ -118,6 +118,45 @@ class BuildWatchSources(unittest.TestCase):
         self.assertIsNone(self.watch.store)
         self.assertFalse(self.watch.used_incremental)
 
+    def test_shared_library_keeps_an_export_only_entry_between_edits(self):
+        self.args.native_artifact = "shared"
+        with self.watch.files:
+            self.assertIsNotNone(self.lower(exports=True))
+        store = self.watch.store
+        self.assertTrue(store.entry_exports)
+        self.dep.write_bytes(b"edited")
+        self.watch.files.forget([str(self.dep)])
+        with self.watch.files:
+            edited = self.lower(exports=True)
+        self.assertIs(self.watch.store, store)
+        self.assertTrue(self.watch.used_incremental)
+        self.assertEqual(edited.source_inputs[str(self.dep)], "edited")
+
+    def test_changing_provider_policy_replaces_the_store_before_discovery(self):
+        for inputs in ([], [str(self.root / "work.o")], []):
+            prior = self.watch.store
+            self.args.foreign_object = inputs
+            with self.watch.files:
+                self.assertIsNotNone(self.lower(exports=True, executable=True))
+            self.assertIsNot(self.watch.store, prior)
+            self.assertTrue(self.watch.store.entry_exports)
+            self.assertEqual(self.watch.store.scalar_imports, bool(inputs))
+
+    def test_shared_watch_rechecks_project_defaults_after_each_save(self):
+        self.args.native_artifact = "shared"
+        with self.watch.files:
+            self.assertIsNotNone(self.lower(exports=True))
+        for profile, limit in (("bounded", 65536), ("freestanding", None), ("hosted", 65536)):
+            self.args.profile, self.args.memory_limit = profile, limit
+            with self.subTest(profile=profile), self.watch.files:
+                with self.assertRaisesRegex(ValueError, "hosted profile"):
+                    self.watch.note_inputs(self.args)
+                self.assertFalse(self.watch.used_incremental)
+        self.args.profile, self.args.memory_limit = "hosted", None
+        with self.watch.files:
+            self.assertIsNotNone(self.lower(exports=True))
+        self.assertTrue(self.watch.used_incremental)
+
     def test_fallback_observes_every_input_before_ordinary_compilation(self):
         for failure, exports in ((WholeProgram("import"), False), (OSError("read"), False), (None, True)):
             with self.subTest(failure=failure, exports=exports):

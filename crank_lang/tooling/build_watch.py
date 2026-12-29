@@ -1,4 +1,4 @@
-"""crank build --watch: build the native program, wait until a file that it was made from changes, and build again.
+"""crank build --watch: build a native program or shared library, wait until a file that it was made from changes, and build again.
 
 The watch is that of crank check --watch (check_watch.py): each round runs the command on the same words.
 The fresh compiler checks and lowers the whole program. The optional incremental compiler keeps checked
@@ -25,10 +25,16 @@ from crank_lang.tooling import check_watch
 from crank_lang.tooling.check_watch import Files, UNKNOWN_STAMP, Watch, captured, content, output_closed, publish_text, stamp, stay
 
 
-def refusal(args):
-    """Why --watch cannot take these options, or None. It makes one thing, a hosted native program, over and over."""
+def refusal(args, *, incremental=False):
+    """Why --watch cannot take these options, or None."""
     if args.target not in (None, "native"): return f"--watch builds a native program: leave out --target {args.target}"
-    if args.native_artifact not in (None, "exe"): return f"--watch builds a native program: leave out --native-artifact {args.native_artifact}"
+    if args.native_artifact == "shared":
+        if not incremental or sys.platform != "linux":
+            return "--watch requires Linux and --watch-compiler incremental for libraries, or leave out --native-artifact shared"
+        if args.profile not in (None, "hosted") or args.memory_limit is not None:
+            return "--watch builds hosted shared libraries only: leave out the profile and memory limit"
+    elif args.native_artifact not in (None, "exe"):
+        return f"--watch builds a native program: leave out --native-artifact {args.native_artifact}"
     if args.emit: return "--watch builds a native program: leave out --emit c"
     if (args.wasm_backend != "clang" or args.wasi or args.wasi_socket or args.component or args.dwarf or args.line_table or args.reuse_direct
             or args.wasm_memory_pages is not None or args.wasm_fuse_try_push is not None):
@@ -149,6 +155,8 @@ class Rounds(Watch):
         self.incremental = incremental
         self.used_incremental = False
         self.foreign_inputs = False
+        self.shared = False
+        self.shared_outputs = {}  # paths and stamps from the last successful publication
         self.library_paths = {}  # driver filename -> last selected path, even across a failed lookup
         self.headers = {}  # foreign headers -> what they include, as last known
 
@@ -158,6 +166,10 @@ class Rounds(Watch):
         """The files beside the sources that this build reads. Called at the start of each round."""
         self.used_incremental = False
         self.files.any_save = False
+        self.shared = getattr(args, "native_artifact", None) == "shared"
+        # Project defaults can change between saves, after CLI validation.
+        if self.shared and (args.profile != "hosted" or args.memory_limit is not None):
+            raise ValueError("--watch builds shared libraries only under the hosted profile without a memory limit")
         inputs = (*args.foreign_object, *args.foreign_bitcode, *args.foreign_header, *self._included(args.foreign_header))
         self.foreign_inputs = bool(inputs or args.link_library)
         # Match the backend's spelling. In link/../file, .. applies to the
@@ -172,7 +184,6 @@ class Rounds(Watch):
         # either lowering path, before any artifact is staged.
         if (sys.platform != "linux" or args.profile != "hosted" or args.memory_limit is not None
                 or args.library_name is not None or args.strict_unsafe or args.verify_ir
-                or args.foreign_object or args.foreign_bitcode or args.foreign_header or args.link_library
                 or args.borrowed_dispatch or args.parallel_file_reads or args.parallel_file_writes
                 or args.parallel_io or args.file_read_deadlines or args.no_trap or compiler_jobs != 1):
             self.store = None
@@ -180,22 +191,25 @@ class Rounds(Watch):
 
         from crank_lang.incremental import module_c, program_join
         from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+        from crank_lang.tooling.watch_linked import accepts_linked, linked_imports
 
         entry = Path(args.file).resolve()
+        imports = linked_imports(args)
         store = self.store
-        if store is None or store.entry != entry or store.crowded():
+        if store is None or store.entry != entry or store.scalar_imports != imports or store.crowded():
             store = ModuleStore(entry)
-            # Fix the interface policy before any cached reads. The module
-            # checker admits supported C layouts and exports only in the
-            # entry. The joined result must still provide an executable.
+            # Choose the entry interface before any cached reads. The
+            # store reuses parsed declarations under this policy.
             store.entry_exports = True
+            store.scalar_imports = imports
             self.store = module_c.keep(program_join.keep(store, include_tests=False))
         self.files.pending = []
         digests = {}
         try:
             checked = program_join.check_program(store)
+            if not accepts_linked(args, store): raise WholeProgram("C interface")
             ir = program_join.lowered_program(store)
-            if ir is not None and ir.exports and "main" not in ir.functions: ir = None
+            if not self.shared and ir is not None and ir.exports and "main" not in ir.functions: ir = None
             if ir is not None: digests = store.digests
         except (WholeProgram, OSError, UnicodeError):
             ir = None
@@ -213,7 +227,7 @@ class Rounds(Watch):
         return ir
 
     def changed_during_round(self, *, read=False):
-        # Foreign inputs force ordinary lowering. An equal stamp can still
+        # Even when lowering falls back, an equal stamp can still
         # hide a replacement between staging a link input and publication.
         return self.files.changed(read=read or self.used_incremental or self.foreign_inputs,
                                   verify=self.files.runtime | self.files.manifests, during=True)
@@ -248,6 +262,11 @@ class Rounds(Watch):
         if moved := self.changed_during_round():
             self.files.rejected = moved
             raise ValueError("A file changed while the program was compiled")
+        if self.shared:
+            from crank_lang.tooling.watch_shared import install
+            installed = install(staged, output, self.shared_outputs)
+            self.shared_outputs = {path: stamp(path) for path in installed}
+            return installed
         # The program first: when it cannot be replaced, everything else stays that of the last build too.
         for path in sorted(staged, key=lambda path: path.name != host_target().program_name):
             try: path.replace(output / path.name)
