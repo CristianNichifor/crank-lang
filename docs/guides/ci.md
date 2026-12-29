@@ -19,6 +19,15 @@ The account appears to run at most 20 jobs at once. The three kernel jobs
 therefore wait for a short Wasmtime job, so that the unit jobs do not queue
 behind them.
 
+On 29 December 2026, six [nightly generator jobs](https://github.com/CristianNichifor/crank-lang/actions/runs/52491338261)
+and all five [Windows jobs](https://github.com/CristianNichifor/crank-lang/actions/runs/52496673145)
+were running when [one x64 unit job](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142245/job/162414323592)
+entered the queue. It waited 8 minutes 31 seconds. The overlap alone cannot
+explain the full wait. Scheduled runs now start at most four of the seven
+40-minute generator groups and three of the five Windows jobs at once.
+This can lengthen the nightly runs. Manual dispatch keeps both full matrices
+available in parallel. Pull requests still use one focused Windows job.
+
 - **Units:** all 48 shards independently perform full unittest discovery, then
   run the tests `divide` in `scripts/ci_units.py` gives them. It works by the
   times in `scripts/unit_times.json`. A module stays on one shard, since every

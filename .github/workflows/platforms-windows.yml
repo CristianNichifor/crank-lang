@@ -16,6 +16,8 @@ jobs:
     name: ${{ matrix.part }}${{ matrix.part == 'units' && format(' {0}/4', matrix.shard) || '' }} (windows-latest)
     strategy:
       fail-fast: false
+      # Leave room for pull requests when the nightly workflows overlap.
+      max-parallel: ${{ github.event_name == 'schedule' && 3 || 5 }}
       # The whole unit suite outruns the 60-minute limit on Windows and then
       # leaves no report, so it runs as four shards of test files.
       matrix:
