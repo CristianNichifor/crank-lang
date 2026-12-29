@@ -4,6 +4,7 @@ import errno
 import os
 import stat
 import sys
+import time
 
 try:
     import fcntl
@@ -218,6 +219,73 @@ def read_cancel(handle, capacity, token, clock):
     return None
 
 
+def _nowait_available():
+    # Linux 5.9 and 5.10 can report spurious EOF with RWF_NOWAIT (preadv2(2)).
+    if not all(hasattr(os, name) for name in ("preadv", "RWF_NOWAIT", "posix_fadvise", "POSIX_FADV_WILLNEED")):
+        return False
+    try:
+        major, minor, *_ = os.uname().release.split(".")
+        return (int(major), int(minor)) >= (5, 11)
+    except (OSError, ValueError):
+        return False
+
+
+def _read_at_nowait(handle, capacity, position, deadline, clock):
+    """Try a Linux regular file without parking on a cache miss.
+
+    Keep all requests on the original descriptor and offset. A hint can
+    start readahead but cannot guarantee progress. Metadata and advisory
+    calls themselves can still block. NotImplemented requests plain pread.
+    """
+    if clock() >= deadline:
+        return None
+    if not _nowait_available():
+        return NotImplemented
+    try:
+        info = _read_until(deadline, clock, os.fstat, handle)
+    except OSError:
+        return NotImplemented
+    if info is None:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return NotImplemented
+    if clock() >= deadline:
+        return None
+    data = bytearray(capacity)
+    hinted = False
+    while clock() < deadline:
+        try:
+            count = os.preadv(handle, [data], position, os.RWF_NOWAIT)
+            return memoryview(data)[:count]
+        except InterruptedError:
+            continue
+        except OSError as error:
+            if error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL, errno.EPERM):
+                return NotImplemented
+            if error.errno != errno.EAGAIN:
+                raise
+        if clock() >= deadline:
+            return None
+        if not hinted:
+            hinted = True
+            while clock() < deadline:
+                try:
+                    os.posix_fadvise(handle, position, min(capacity, 65536), os.POSIX_FADV_WILLNEED)
+                    break
+                except InterruptedError:
+                    continue
+                except OSError:
+                    return NotImplemented
+        left = deadline - clock()
+        if left <= 0:
+            return None
+        try:
+            time.sleep(min(left, 1000000) / 1000000000)
+        except InterruptedError:
+            continue
+    return None
+
+
 def read_at(handle, capacity, position, *, token=0, clock=None):
     """Read at a fixed offset. None denotes expiry before a read attempt."""
     if handle < 0:
@@ -228,6 +296,11 @@ def read_at(handle, capacity, position, *, token=0, clock=None):
     deadline = token // 2 - 2 if token >= 5 and token & 1 else None
     if hasattr(os, "pread"):
         if deadline is not None:
+            # A simulated clock need not advance during real sleeps.
+            if sys.platform == "linux" and capacity and clock is time.monotonic_ns:
+                result = _read_at_nowait(handle, capacity, position, deadline, clock)
+                if result is not NotImplemented:
+                    return result
             return _read_until(deadline, clock, os.pread, handle, capacity, position)
         return os.pread(handle, capacity, position)
     if os.name != "nt":
