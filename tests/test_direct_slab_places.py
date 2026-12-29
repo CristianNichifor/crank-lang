@@ -1,6 +1,7 @@
 """Slab elements read in place, niche literals stored as one word, fused slab pushes."""
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +71,34 @@ export fn both() -> usize { return (run() catch 0) + (overflow() catch 77) }
 EXPECTED = 31 + 31 * 1000 + 11 * 100000 + 1 * 10000000
 
 
+class PushFieldTests(unittest.TestCase):
+    def stage(self, fields):
+        emitter = object.__new__(MemoryEmitter)
+        emitter.locals, emitter.param_count = [], 0
+        emitter.expr = lambda node: node.word
+        emitter.niche_word = lambda node: memory.const(-1, 'i32')
+        return emitter.capture_push_fields([
+            (SimpleNamespace(attrs={'resolved': memory.Ty(name)}, word=word), offset,
+             memory.Ty('u32' if name == 'Child' else name)) for offset, name, word in fields])
+
+    def test_adjacent_constant_fields_need_one_store_and_no_locals(self):
+        zero = memory.const(0, 'i32')
+        code, stores = self.stage([(0, 'Child', None), (4, 'Child', None),
+                                   (8, 'i32', zero), (12, 'u32', zero)])
+        self.assertEqual(code, b'')
+        self.assertEqual(stores, [(memory.const(-1, 'i64'), 0, memory.Ty('u64')),
+                                  (memory.const(0, 'i64'), 8, memory.Ty('u64'))])
+
+    def test_only_matching_adjacent_words_fold_and_dynamic_fields_keep_order(self):
+        zero, first, second = memory.const(0, 'i32'), memory.local_get(8), memory.local_get(9)
+        code, stores = self.stage([(0, 'Child', None), (4, 'i32', zero), (12, 'i32', zero),
+                                   (8, 'i32', first), (16, 'u8', zero), (17, 'u8', second)])
+        self.assertEqual(code, first + memory.local_set(0) + zero + memory.local_set(1)
+                         + second + memory.local_set(2))
+        self.assertEqual([offset for _, offset, _ in stores], [0, 4, 12, 8, 16, 17])
+        self.assertEqual([word for word, _, _ in stores[3:]], [memory.local_get(i) for i in range(3)])
+
+
 class SlabPlaceTests(unittest.TestCase):
     compile = helpers.ArenaDomainTests.compile
     compare = helpers.ArenaDomainTests.compare
@@ -103,30 +132,35 @@ class SlabPlaceTests(unittest.TestCase):
         self.assertEqual(counts['build']['frame_bytes'], 0)
         self.assertGreater(counts['detach']['frame_bytes'], 0)
 
-    def tree_loads(self, name):
+    def tree_ops(self, name):
         ir = self.compile(TREE)
         generate = MemoryEmitter.generate
-        loads = []
+        ops = []
 
         def counted(emitter):
             code = generate(emitter)
             if emitter.fn.value == name:
-                loads.extend(op for op, _, _ in decode(code) if op == OP["i32.load"][0])
+                ops.extend(op for op, _, _ in decode(code))
             return code
 
         with tempfile.TemporaryDirectory() as temporary, patch.object(MemoryEmitter, 'generate', counted):
             build_direct(ir, temporary)
-        return len(loads)
+        return ops
 
     def test_push_address_survives_recursive_calls(self):
         # The push loads the slab data pointer. Both child stores reuse
         # its computed address, even after the recursive pushes.
-        self.assertEqual(self.tree_loads('build'), 1)
+        ops = self.tree_ops('build')
+        self.assertEqual(ops.count(OP["i32.load"][0]), 1)
+        # One wide store for the two empty children and one for the length.
+        # Only the later child assignments need separate narrow stores.
+        self.assertEqual(ops.count(OP["i64.store"][0]), 2)
+        self.assertEqual(ops.count(OP["i32.store"][0]), 2)
 
     def test_by_value_match_loads_each_niche_scrutinee_once(self):
         # One load of the slab data pointer and one for each child. Reading a
         # payload in either match arm does not reload the scrutinee.
-        self.assertEqual(self.tree_loads('check'), 3)
+        self.assertEqual(self.tree_ops('check').count(OP["i32.load"][0]), 3)
 
     def test_reassigned_id_and_fresh_loop_bindings(self):
         self.compare('''import "base:mem"
