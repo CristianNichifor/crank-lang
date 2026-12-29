@@ -40,3 +40,61 @@ class DigestIndexTests(unittest.TestCase):
             contents.digest(self.functions["new"])
         self.assertEqual((self.functions.walks, self.held.digests.walks), (0, 1))
         self.assertEqual(self.held.digests, {id(self.fn): self.entry})
+
+
+class RecordDigestTests(unittest.TestCase):
+    @staticmethod
+    def record(name, **attrs):
+        from crank_lang.frontend.frontend import Node, Token
+        return Node("record", Token("name", name, 0, 0, 1, 1), name, attrs=attrs)
+
+    def capture(self, records, prior=None, *, close=()):
+        ir = SimpleNamespace(records=records, closure_environments={}, must_consume=(), must_close=close,
+                             module_names={}, made_names={}, foreign_functions={}, native_providers={}, exports={})
+        backend = SimpleNamespace(ir=ir, audit_ir=False, trap_reports=False, release_reports=False,
+                                  debug_lines=False, no_trap=False, memory_limit=None, provider_enabled=False,
+                                  task_file_pair_experiment=False)
+        held = module_c.KeptC()
+        if prior is not None: held.records = prior
+        recorder = module_c._Recorder(backend, held, None)
+        with patch.object(module_c, "_declaration_content", wraps=module_c._declaration_content) as walk:
+            facts = recorder._program_facts()
+        return facts, recorder.records, [call.args[0].value for call in walk.call_args_list]
+
+    def test_only_replaced_records_are_walked_even_with_equal_content(self):
+        a, b = self.record("A"), self.record("B")
+        facts, held, walks = self.capture({"A": a, "B": b})
+        self.assertIsNotNone(facts)
+        self.assertEqual(walks, ["A", "B"])
+        other = self.record("B")
+        replay, newer, walks = self.capture({"A": a, "B": other}, held)
+        self.assertEqual(walks, ["B"])
+        self.assertEqual(facts, replay)
+        self.assertIs(held["B"][0](), b)
+        self.assertIs(newer["B"][0](), other)
+        changed = self.record("B", shareable=True)
+        edited, _, walks = self.capture({"A": a, "B": changed}, newer)
+        self.assertEqual(walks, ["B"])
+        self.assertNotEqual(facts, edited)
+        self.assertEqual(edited, self.capture({"A": a, "B": changed})[0])
+
+    def test_reuse_still_tracks_order_removals_and_program_facts(self):
+        a, b = self.record("A"), self.record("B")
+        facts, held, _ = self.capture({"A": a, "B": b})
+        for records, close in [({"B": b, "A": a}, ()), ({"A": a}, ()), ({"A": a, "B": b}, ("A",))]:
+            changed, current, walks = self.capture(records, held, close=close)
+            self.assertEqual(walks, [])
+            self.assertEqual(list(current), list(records))
+            self.assertNotEqual(facts, changed)
+
+    def test_expired_records_and_uncacheable_declarations(self):
+        import gc
+        _, held, _ = self.capture({"A": self.record("A")})
+        gc.collect()
+        self.assertIsNone(held["A"][0]())
+        cycle = self.record("A")
+        cycle.children.append(cycle)
+        facts, current, walks = self.capture({"A": cycle}, held)
+        self.assertEqual(walks, ["A"])
+        self.assertIsNone(facts)
+        self.assertEqual(current, {})

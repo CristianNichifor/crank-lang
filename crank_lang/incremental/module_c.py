@@ -14,7 +14,9 @@ What a kept module adds is the identity of its functions. A module that was not 
 function objects, which nothing writes into (program_join). So such a function is its own key: its content
 is not walked to find it again, and neither are the walks that emitted_c keeps by content (the survey of the
 setup, regions, linkage facts). A function that the emitter made for one request (a copy without an unused
-arena) has no identity that lasts, and is known by its content as in a CEmissionSession.
+arena) has no identity that lasts, and is known by its content as in a CEmissionSession. Unchanged
+record declarations also keep their digests by identity. The ordered names and digests of all records
+remain part of every fragment's environment.
 
 emitted_c compares the symbols, the external functions, the passed parameters and the declarations of the
 whole program, so one function more emits every text again, and it keeps no text of a function that names a
@@ -32,6 +34,7 @@ from functools import cached_property
 import zlib
 from sys import getsizeof
 from itertools import count
+from weakref import ref
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emission_fragments import CEmission, _MarkerFacts, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
@@ -51,7 +54,7 @@ _UNKNOWN = object()  # a content that was not walked yet
 
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "emitted")
+    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "emitted")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
@@ -59,6 +62,7 @@ class KeptC:
         # beside the fragment, valid for the C names of `named`: the text itself is held once.
         self.named, self.names, self.support = None, {}, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
+        self.records = {}  # name -> (weak reference to the record, digest of its lowered declaration)
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
 
@@ -251,6 +255,7 @@ class _Recorder(_FragmentRecorder):
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
         self.support = ()
+        self.previous_records, self.records = held.records, {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
 
     def keep_support(self, runtime, definitions):
@@ -287,11 +292,22 @@ class _Recorder(_FragmentRecorder):
             REASONS["a mode that keeps no text"] += 1
             return None
         if "facts" in FORGET: return ()
-        records = _content((
-            tuple((name, _declaration_content(record)) for name, record in ir.records.items()),
-            ir.closure_environments, sorted(ir.must_consume), sorted(ir.must_close),
-            ir.module_names, ir.made_names))
-        return records and (records[0],)
+        # program_join keeps a lowered declaration immutable. Task marks and
+        # re-lowering produce new nodes, even for an unchanged name. Weak
+        # references let intervening IR-only edits retire the old records.
+        declarations = []
+        for name, record in ir.records.items():
+            entry = self.previous_records.get(name)
+            if entry is None or entry[0]() is not record:
+                content = _content(_declaration_content(record))
+                if content is None: return None
+                entry = ref(record), content[0]
+            self.records[name] = entry
+            declarations.append((name, entry[1]))
+        # Compare declaration order and all program-wide facts on every edit.
+        facts = _content((declarations, ir.closure_environments, sorted(ir.must_consume),
+                          sorted(ir.must_close), ir.module_names, ir.made_names))
+        return facts and (facts[0],)
 
     def set_environment(self, environment):
         super().set_environment(environment)
@@ -492,6 +508,7 @@ class Emission:
                 remaining -= size
                 kept.support[text] = names
         kept.environment, kept.facts = recorder.environment, contents.staged
+        kept.records = recorder.records
         # Only functions of this program stay after an edit.
         kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
         kept.emitted = tuple(recorder.emitted_functions)
