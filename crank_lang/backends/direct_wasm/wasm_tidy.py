@@ -11,7 +11,7 @@ can run is removed or moved:
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
-- widening byte, halfword and word loads and temporary locals in widened sums;
+- conversions after byte, halfword and word loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
@@ -44,6 +44,9 @@ _I32_MUL, _I64_MUL = 0x6c, 0x7e
 _I64_ADD, _I64_LT_U = 0x7c, 0x54
 # i32.load, i32.load8_u and i32.load16_u to their zero-extending i64 forms.
 _WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
+# i64.load8_s/u, load16_s/u and load32_s/u followed by i32.wrap_i64.
+# A full i64.load must still access all eight bytes, even at the end of memory.
+_WRAPPED_LOAD = {0x30: 0x2c, 0x31: 0x2d, 0x32: 0x2e, 0x33: 0x2f, 0x34: 0x28, 0x35: 0x28}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
 _I32_ADD, _I32_SUB, _I32_OR = 0x6a, 0x6b, 0x72
 _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
@@ -317,6 +320,11 @@ def _fold(instructions):
                 out[-1] = [LOCAL_SET, local, bytes((LOCAL_SET,)) + raw[1:]]
                 continue
         elif op == _WRAP:
+            if before in _WRAPPED_LOAD:
+                # A byte used as a table index only needs its low word.
+                narrow = _WRAPPED_LOAD[before]
+                out[-1] = [narrow, None, bytes((narrow,)) + raw[1:]]
+                continue
             if before == _EXTEND_S or before == _EXTEND_U:
                 out.pop()
                 continue
