@@ -1769,15 +1769,12 @@ class FunctionEmitter:
         # Only a miss can advance the cursor. A hit falls out of the
         # loop with its mask intact, so the back edge needs no negation.
         code += OP["i64.eqz"] + OP["if"] + BLOCK_VOID
-        # Advance to the next word or clamp to the final in-bounds word.
-        # Overlap covers only bytes already known to miss. Test the old
-        # cursor before advancing so the final word runs exactly once.
-        code += local_get(at) + local_get(last) + OP["i64.ne"]
-        code += step(8) + local_get(last) + local_get(at) + local_get(last)
-        code += OP["i64.le_u"] + OP["select"] + local_set(at) + OP["br_if"] + uleb(1)
-        code += OP["end"] + OP["end"]
-        # On the last miss at == last and ctz(0) == 64, so the same
-        # calculation that locates a hit returns last + 8 == length.
+        code += step(8) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(1)
+        code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(3)
+        # One to seven bytes remain. The final word overlaps only bytes we
+        # already searched without a hit. It ends exactly at the slice end,
+        # so a miss in that word takes the equality exit above.
+        code += local_get(last) + local_set(at) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
         code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
         code += OP["else"]
         # Guard the first scalar load once. Thereafter at < length, so a

@@ -34,15 +34,6 @@ class ByteSearchTests(unittest.TestCase):
             self.assertNotIn(OP["i64.eqz"] + OP["i32.eqz"], ops)
             self.assertLess(ops.index(OP["i64.ctz"]), ops.index(OP["else"]))
 
-    def test_word_miss_clamps_to_the_last_word_with_one_back_edge(self):
-        for zero in (False, True):
-            for code, _ in bodies(zero_start=zero):
-                ops = bytes(op for op, _, _ in decode(code))
-                loop = ops.split(OP["loop"], 1)[1].split(OP["i64.ctz"], 1)[0]
-                self.assertEqual(loop.count(OP["br_if"]), 1)
-                self.assertNotIn(OP["br"], loop)
-                self.assertIn(OP["i64.le_u"] + OP["select"] + OP["local.set"] + OP["br_if"], loop)
-
     def test_literal_zero_skips_only_the_start_guard(self):
         for (dynamic, _), (zero, _) in zip(bodies(), bodies(zero_start=True)):
             def ops(code):
