@@ -432,7 +432,17 @@ latency but cannot satisfy an interval's progress check. Compare the
 pooled p99 with the worst peer p99 to spot a slow client hidden by peers
 that complete more batches. The `worst_by_depth` summary identifies the
 completed windows with the weakest progress, highest peer p99 and highest
-pooled p99 (`max_window_p99_us`). After shutdown a fresh process
+pooled p99 (`max_window_p99_us`).
+
+A peer can finish one batch early in one second and another late in the
+next. Both seconds pass the progress check despite a gap of nearly two
+seconds. Each client reports its longest interval without a completed
+batch in `max_gap`, including time from the start and up to the end of
+the window. The interval starts at `offset_us` from the window start and
+lasts `us` microseconds. The summaries identify the peer and window for
+the longest gap by depth. This includes client scheduling and pacing.
+
+After shutdown a fresh process
 must read every original value, the large value, every queued marker
 and the final PUT. Check for 15 reopened items with one window or 22
 with eight windows, and verify that every expected window passed.
