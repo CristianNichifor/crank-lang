@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.frontend.lockfile import bytes_digest, read_lock
+from crank_lang.frontend.lockfile import bytes_digest, compiler_identity, lock_command, read_lock
 from crank_lang.tooling import registry
 
 CRANK = Path(__file__).resolve().parents[1] / "crank"
@@ -131,6 +131,30 @@ class RegistryPreviewTests(unittest.TestCase):
         self.source.write_bytes(b"// replaced\n")
         self.publish("1.0.0")
         self.preview(error="differs from crank.lock")
+
+    def test_restore_after_compiler_change_preserves_lock_until_explicit_refresh(self):
+        self.apply_plan(self.preview())
+        original = self.lock.read_bytes()
+        stale = original.replace(compiler_identity().encode(), b"old compiler")
+        self.lock.write_bytes(stale)
+        # Reusing a present cache cannot claim a current compiler pin.
+        self.preview(error="compiler pin changed")
+        shutil.rmtree(self.cache.parent)
+        messages = []
+        self.assertEqual(lock_command(self.app, check=True, out=messages.append), 2)
+        self.assertIn("crank add math", messages[-1])
+        self.publish("1.1.0")
+        self.preview("--update", error="compiler pin changed")
+        plan = self.preview("--diff")
+        self.assertEqual((plan["cache"], plan["diff"], plan["changes"]), ("restore", "", []))
+        self.assertIn("crank lock --check", plan["diagnostics"][0])
+        self.assertFalse(plan["lock"]["changed"])
+        self.apply_plan(plan)
+        self.assertEqual(self.lock.read_bytes(), stale)
+        self.assertEqual(lock_command(self.app, check=True, out=messages.append), 1)
+        self.assertEqual(lock_command(self.app, out=messages.append), 0)
+        self.assertEqual(self.lock.read_bytes(), original)
+        self.assertEqual(lock_command(self.app, check=True, out=messages.append), 0)
 
     def test_refuses_unverified_release_and_damaged_cache(self):
         self.apply_plan(self.preview())
