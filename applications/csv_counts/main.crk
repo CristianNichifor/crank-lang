@@ -47,7 +47,7 @@ type Row { start: usize, end: usize, count: u64 }
 type Width {
     checked: bool, merge: bool, column: u32, duplicate: u32, header: []u8,
     ranked: bool, limit: u32, delimiter: u8,
-    expected: u64, record: u64, fields: u64, failed_row: usize, confirmed: usize,
+    expected: u64, record: u64, fields: u64, error_byte: u64, failed_row: usize, confirmed: usize,
 }
 
 fn options(args: []u8) -> Failure!Width {
@@ -109,7 +109,7 @@ fn options(args: []u8) -> Failure!Width {
         expected = 2
     }
     if delimiter == 0 { delimiter = ',' }
-    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0, failed_row: 0, confirmed: 0 }
+    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0, error_byte: 0, failed_row: 0, confirmed: 0 }
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
@@ -189,18 +189,31 @@ fn read_column(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: 
         if tail.end == 0 { return }
     }
     mut selector = try csv.select_delimited_column(width.column, width.delimiter)
+    // Count raw bytes only at block and record boundaries. An embedded
+    // newline in a quoted field does not reset the record position.
+    mut prior: u64 = 0
     while true {
+        mut start = tail.start
         for i in tail.start..tail.end {
-            let event = try csv.feed_column(mut selector, block[i], mut field[0..])
+            let event = csv.feed_column(mut selector, block[i], mut field[0..]) catch |why| {
+                width.error_byte = int.saturating_add(prior, (i - start + 1) as u64)
+                fail why
+            }
             if event.ready {
                 try accept_column(mut width, mut counts, field, event)
+                start = i + 1
+                prior = 0
             }
         }
+        prior = int.saturating_add(prior, (tail.end - start) as u64)
         let n = try io_source.read_once(mut input, mut block[0..])
         if n == 0 { break }
         tail = Tail { start: 0, end: n }
     }
-    let final = try csv.finish_column(mut selector)
+    let final = csv.finish_column(mut selector) catch |why| {
+        width.error_byte = int.saturating_add(prior, 1)
+        fail why
+    }
     try accept_column(mut width, mut counts, field, final)
 }
 
@@ -378,7 +391,7 @@ fn explain(comptime T: Type, output: mut T, why: Failure, width: Width) -> Failu
                 if width.column != 0 { field = width.column as u64 }
             } else if width.column == 0 { field = width.fields + 1 }
             else if why == Failure.FieldTooLong { field = width.column as u64 }
-            if field == 0 { try format.write(mut out, "record {}: ", width.record) }
+            if field == 0 { try format.write(mut out, "record {} byte {}: ", width.record, width.error_byte) }
             else { try format.write(mut out, "record {} field {}: ", width.record, field) }
             try format.text(mut out, error_message(why))
         }
