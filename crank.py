@@ -58,7 +58,7 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False, owned=False):
+             memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False, owned=False, selection_shadow=None):
     """owned: compiled comes from _compile_path_owned, and the caller reads no tree of it afterwards."""
     from crank_lang.frontend.frontend import compile_source, Fault, error_messages, reject_foreign_features
     start = time.perf_counter()
@@ -213,6 +213,9 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                 output.append(summary(len(selected) - len(failed), len(selected)) if selected
                               else f"no tests: {name} declares no test blocks")
                 result["ok"] = not failed
+                if selection_shadow is not None:
+                    from crank_lang.tooling.selection_shadow import record
+                    record(selection_shadow, typed, name, selected, failed, memory_limit=memory_limit, steps=steps)
                 if coverage:
                     # The lines of the selected tests only: --filter narrows what counts as run.
                     result["coverage"] = line_coverage.report(sites, name)
@@ -698,6 +701,8 @@ def command_parser(only=None):
             s.add_argument("--compiled-timeout-ms", type=int, metavar="MS",
                            help="Wait 1 to 2147483647 ms for each native or Wasm test result, including host startup "
                                 "(default 15000 ms, excludes compilation and doc example main functions)")
+            s.add_argument("--selection-shadow", type=Path, metavar="REPORT",
+                           help="Record predicted affected tests in JSON while running every interpreter test")
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT; with --docs, the examples whose FILE:LINE does")
             s.add_argument("--native-coverage", action="store_true",
                            help="Instrument emitted native statement lines in user modules (--backend native)")
@@ -1084,6 +1089,9 @@ def run_command(folders, words=None, stored=None):
         p.error("--contracts-only cannot be combined with --check or --compare")
     if args.command == "check" and args.budgets and (args.watch or args.cache != "off"):
         p.error("--budgets requires a fresh check without --watch or --cache on/verify")
+    if args.command == "test" and args.selection_shadow is not None:
+        if args.backend != "interpreter" or args.filter is not None or args.docs or args.coverage or args.native_coverage:
+            p.error("--selection-shadow requires an unfiltered interpreter test without --docs or coverage")
     if args.command == "explain":
         from crank_lang.tooling.diagnostic_explanations import explain
         return explain(args.code, as_json=args.json)
@@ -1666,7 +1674,8 @@ def run_command(folders, words=None, stored=None):
             return also_doc_examples(args, 1 if failed or status else 0)
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
-                          coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json, owned=owned)
+                          coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json, owned=owned,
+                          selection_shadow=getattr(args, "selection_shadow", None))
         doc_sources = [(sources, target)]
         budget_views = []
         if args.command == "check" and result["ok"] and target is None and checker.target_files:

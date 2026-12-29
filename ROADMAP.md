@@ -67,6 +67,13 @@ suite checks [generated functions](docs/guides/codegen-budgets.md) separately.
 [Input reduction](docs/guides/fuzz-inputs.md) preserves the original failing
 input for replay.
 
+[Test selection](docs/guides/test-selection.md) records predicted changes
+while executing every interpreter test. Check the missed failures before
+considering any automatic skips. The [effect policy tool](docs/guides/effect-policy.md)
+reports possible effects without changing language rules. A
+[Zstandard filter](examples/native-c-zstd/README.md) exercises the native C
+interface with borrowed slices and bounded buffers.
+
 ## Next work
 
 1. Measure editor opening and collection pauses on the formatter, build
@@ -125,7 +132,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 ### Performance work
 
-1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
+1. Measure [native task scaling](docs/guides/task-scaling.md) separately for
+   small scopes and CPU-heavy work. Compare the sequential control with
+   one, two, four and eight participants on each host. Continue profiling
+   workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
 2. Keep the 200 ms compiler edit and 1% cold overhead targets open.
    In [#479](https://github.com/CristianNichifor/crank-lang/actions/runs/52626188463)
