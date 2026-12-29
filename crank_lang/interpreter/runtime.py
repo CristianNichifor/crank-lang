@@ -347,6 +347,7 @@ class Interpreter:
         self.input_reader = input_reader
         self.stream_reader = None
         self.timed_input = None
+        self.timed_output = None
         self.byte_writer = byte_writer
         self.network_grant = self.network_connection = None
         self.network_request = False
@@ -1515,6 +1516,10 @@ class Interpreter:
             handle, data = self.expr(args[0]), bytes(self.expr(args[1]))
             try:
                 if handle == 1 and self.byte_writer is not None:
+                    if self.timed_output is not None:
+                        token = self.expr(args[2])
+                        if token >= 5 and token & 1:
+                            return self.timed_output(data, token // 2 - 2, self.monotonic_ns)
                     self.byte_writer(data)
                 elif handle == 2:
                     sys.stderr.buffer.write(data)
