@@ -140,10 +140,11 @@ jobs:
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()
           print("### First edit before navigation in ms (base → candidate)")
-          print("Each edit runs once on a fresh server. The last three columns follow the literal edit.")
-          print("| Project | Comment diagnostics | Literal diagnostics | Open | Navigation after edit | Open + edit + navigation |")
-          print("| --- | ---: | ---: | ---: | ---: | ---: |")
-          for name, old, new in compare_first_edits(base, candidate, semantic=True):
+          print("Each edit runs once on a fresh server. Only the first column of timings covers the comment. "
+                "Definition runs first and can warm references. Single observations cannot establish timing variability.")
+          print("| Project | Comment diagnostics | Literal diagnostics | Open | Definition | References | Navigation | Open + edit + navigation |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+          for name, old, new in compare_first_edits(base, candidate, semantic=True, split=True):
               cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()

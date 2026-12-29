@@ -21,17 +21,20 @@ A second server per project gets one valid edit before any navigation.
 It reuses the same fresh answers and reports timings under before_navigation.
 With --semantic-edit a third server gets a single literal change before
 navigation. Its answers must match fresh analysis of the changed source
-and preserve the original definition and reference spans.
+and preserve the original definition and reference spans. Both edit-first
+sessions record each JSON-RPC round trip and their combined duration.
+Definition runs first and may warm references. Each session runs once, so
+these observations cannot estimate run-to-run variability.
 Definition, references and all diagnostics must match fresh analysis at every
 step, including after closing an invalid buffer. The navigation requests and
-oracle checks are outside the timed interval. A parity failure exits nonzero.
+oracle checks are outside the diagnostic interval. A parity failure exits nonzero.
 """
 from __future__ import annotations
 
 import argparse
 import io
 import json
-from math import ceil
+from math import ceil, isclose, isfinite
 from pathlib import Path
 from queue import Empty, Queue
 import shutil
@@ -234,13 +237,16 @@ def fresh_answers(initialize, documents, navigation):
     return active_diagnostics(published), answers
 
 
-def require_parity(client, navigation, expected, label):
+def require_parity(client, navigation, expected, label, *, requests_ms=None):
     diagnostics, answers = expected
     navigation_seconds = 0.0
     for method in NAVIGATION:
         start = time.perf_counter()
         response = client.request(method, navigation)
-        navigation_seconds += time.perf_counter() - start
+        elapsed = time.perf_counter() - start
+        navigation_seconds += elapsed
+        if requests_ms is not None:
+            requests_ms[method] = round(elapsed * 1000, 3)
         if "error" in response:
             raise AssertionError(f"{label}: {method} failed: {response['error']}")
         if response["result"] != answers[method]:
@@ -311,13 +317,19 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
         opened = start_project(client, initialize, entry, imported)
         uri = imported["textDocument"]["uri"]
         edit = time_change(client, uri, 2, moved)
-        queries = require_parity(client, navigation, expected, f"{uri} edit before navigation")
+        requests_ms = {}
+        queries = require_parity(client, navigation, expected, f"{uri} edit before navigation",
+                                 requests_ms=requests_ms)
         exit_code = client.close()
     finally:
         client.stop()
     if exit_code:
         raise AssertionError(f"{uri}: language server exited with {exit_code}")
-    return {**opened, "edit_ms": round(edit * 1000, 3), "navigation_ms": round(queries * 1000, 3),
+    return {**opened, "samples": 1, "navigation_order": list(requests_ms),
+            "edit_ms": round(edit * 1000, 3),
+            "definition_ms": requests_ms["textDocument/definition"],
+            "references_ms": requests_ms["textDocument/references"],
+            "navigation_ms": round(queries * 1000, 3),
             "parity": "passed", "server_exit": exit_code}
 
 
@@ -474,14 +486,22 @@ def compare_startup(base, candidate):
         yield name, *totals
 
 
-def _cold_timings(name, cold, label):
+def _cold_timings(name, cold, label, *, split=False):
     if cold["parity"] != "passed" or cold["server_exit"] != 0:
         raise ValueError(f"{name}: incomplete {label} before navigation")
     opened, edit, queries = cold["open_ms"], cold["edit_ms"], cold["navigation_ms"]
-    return edit, opened, queries, opened + edit + queries
+    parts = ()
+    if split:
+        parts = cold.get("definition_ms"), cold.get("references_ms")
+        # Each part and the total were rounded separately to 0.001 ms.
+        if (cold.get("samples") != 1 or cold.get("navigation_order") != list(NAVIGATION)
+                or any(value is None or not isfinite(value) or value < 0 for value in parts)
+                or not isclose(sum(parts), queries, rel_tol=0, abs_tol=0.0010001)):
+            raise ValueError(f"{name}: inconsistent {label} navigation timings")
+    return edit, opened, *parts, queries, opened + edit + queries
 
 
-def compare_first_edits(base, candidate, *, semantic=False):
+def compare_first_edits(base, candidate, *, semantic=False, split=False):
     """Compare the comment after and before navigation, or two cold edits."""
     for name, kind, before, after in compare_projects(base, candidate):
         if kind != "valid":
@@ -489,9 +509,9 @@ def compare_first_edits(base, candidate, *, semantic=False):
         rows = []
         for replay, (warm, _, _) in ((base, before), (candidate, after)):
             project = replay["projects"][name]
-            comment = _cold_timings(name, project["before_navigation"], "edit")
+            comment = _cold_timings(name, project["before_navigation"], "edit", split=split and not semantic)
             if semantic:
-                literal = _cold_timings(name, project["semantic_before_navigation"], "semantic edit")
+                literal = _cold_timings(name, project["semantic_before_navigation"], "semantic edit", split=split)
                 rows.append((comment[0], *literal))
             else:
                 rows.append((warm, *comment))
