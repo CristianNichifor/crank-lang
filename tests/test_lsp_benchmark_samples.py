@@ -80,13 +80,15 @@ class EditorSampleTests(unittest.TestCase):
             with (self.subTest(project=project),
                   patch.object(bench, "fresh_answers", return_value=answers) as fresh,
                   patch.object(bench, "edit_before_navigation") as measure):
-                bench.semantic_edit(project, {}, "entry", original, "query", answers, 30)
+                results = bench.semantic_edit(project, {}, "entry", original, "query", answers, 30)
                 old, new = bench.SEMANTIC_EDITS[project]
                 changed = text.replace(old, new)
                 self.assertNotEqual(text, changed)
                 self.assertEqual(len(text), len(changed))
                 fresh.assert_called_once_with({}, ("entry", open_document(filename, changed)), "query")
-                measure.assert_called_once_with({}, "entry", original, changed, "query", answers, 30)
+                args = {}, "entry", original, changed, "query", answers, 30
+                self.assertEqual(measure.call_args_list, [call(*args), call(*args, references_first=True)])
+                self.assertEqual(set(results), {"semantic_before_navigation", "semantic_references_first"})
                 self.assertEqual(original["textDocument"]["text"], text)
 
     def test_semantic_probe_refuses_stale_anchors_and_changed_locations(self):
@@ -142,6 +144,15 @@ class EditorSampleTests(unittest.TestCase):
         literal.update(definition_ms=5, references_ms=74.999)
         self.assertEqual(list(compare_first_edits(report, candidate, semantic=True, split=True)),
                          [("app", (30, 110, 140, 10, 40, 50, 300), (10, 70, 140, 5, 74.999, 80, 290))])
+        for item in (project, moved):
+            capture = item["semantic_before_navigation"]
+            item["semantic_references_first"] = dict(capture, navigation_order=capture["navigation_order"][::-1])
+        reverse = dict(semantic=True, split=True, references_first=True)
+        self.assertEqual(list(compare_first_edits(report, candidate, **reverse)),
+                         list(compare_first_edits(report, candidate, semantic=True, split=True)))
+        with patch.dict(moved["semantic_references_first"], navigation_order=literal["navigation_order"]):
+            with self.assertRaisesRegex(ValueError, "navigation timings"):
+                list(compare_first_edits(report, candidate, **reverse))
         with patch.dict(literal, navigation_order=list(reversed(literal["navigation_order"]))):
             with self.assertRaisesRegex(ValueError, "navigation timings"):
                 list(compare_first_edits(report, candidate, semantic=True, split=True))
