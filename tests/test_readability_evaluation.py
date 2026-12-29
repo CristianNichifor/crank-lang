@@ -429,6 +429,48 @@ class HumanEvaluationTests(unittest.TestCase):
         self.assertEqual(evaluate.rank(sheets, 2)["contributors"], 4)
         self.assertEqual(evaluate.rank(sheets[1::2], 2, paired=True)["status"], "insufficient")
 
+    def test_paired_coverage_has_only_matched_counts_even_below_threshold(self):
+        sheets = []
+        for n in range(4):
+            current = self.ranking_sheet(f"current-{n}", {"lookup-edit": dict(
+                first_correct_patch="1", explanation_before_feedback="yes", owner="correct")},
+                slot=1 if n % 2 == 0 else 3)
+            library = self.ranking_sheet(f"library-{n}", {"lookup-edit": dict(
+                first_correct_patch="none" if n < 3 else "", explanation_before_feedback="yes",
+                owner=("incorrect", "na", "unknown", "correct")[n])},
+                paired=current, slot=2 if n % 2 == 0 else 4)
+            if n == 3:
+                evaluate.record(library, "lookup-edit", "skipped", "", [])
+            sheets.extend((library, current))
+        sheets.append(self.ranking_sheet("extra", {"lookup-edit": dict(first_correct_patch="1")}))
+        with redirect_stdout(io.StringIO()) as out:
+            evaluate.main(["paired-coverage", "--consented", *map(str, sheets)])
+        expected = {task: dict.fromkeys(evaluate.RATES, 0) for task in evaluate.ORDERS["workflows"]}
+        expected["lookup-edit"].update(completion=3, first_patch=3, owner=1)
+        self.assertEqual(json.loads(out.getvalue()), expected)
+        self.assertEqual(evaluate.paired_coverage(sheets[::-1]), expected)
+        for group in evaluate.rank(sheets, paired=True)["variants"].values():
+            self.assertEqual(set(group["rankings"]), {"completion", "first_patch"})
+            for measure, entries in group["rankings"].items():
+                self.assertEqual(entries[0]["observed"], expected["lookup-edit"][measure])
+
+    def test_paired_coverage_requires_consent_and_validates_even_blank_sheets(self):
+        first = self.ranking_sheet("first", {})
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            evaluate.main(["paired-coverage", str(first)])
+        self.assertEqual(evaluate.paired_coverage([]), {})
+        self.assertEqual(evaluate.rank([], paired=True)["status"], "insufficient")
+        self.assertFalse(any(value for counts in evaluate.paired_coverage([first]).values()
+                             for value in counts.values()))
+        with self.assertRaisesRegex(ValueError, "duplicate participant"):
+            evaluate.paired_coverage([first, first])
+        with self.assertRaisesRegex(ValueError, "separately"):
+            evaluate.paired_coverage([first, self.packet("original")])
+        second = self.ranking_sheet("second", {}, slot=2, paired=first)
+        second.write_bytes(second.read_bytes().replace(b"trial_lime", b"trial_sage"))
+        with self.assertRaisesRegex(ValueError, "paired task order or identifiers differ"):
+            evaluate.paired_coverage([first, second])
+
     def test_rank_requires_consent_and_valid_distinct_sheets(self):
         sheet = self.ranking_sheet("private", {"field-edit": dict(first_correct_patch="1")})
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

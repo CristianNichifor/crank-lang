@@ -800,9 +800,11 @@ handle and releases that handle even on expiry. EOF, successful reads and
 hard errors keep their results. Regular file calls can still block past
 the deadline.
 
-On hosted native Linux, ordinary `fs.read_at_cancellable` rechecks a
-live deadline before each positioned read attempt. Interrupted calls
-retry at the original offset. This cannot interrupt a blocked call.
+On hosted native Linux, ordinary `fs.read_cancellable` on a regular
+file and `fs.read_at_cancellable` recheck a live deadline before each
+read attempt, including retries after interruption. Positioned reads
+retry at the original offset. A completed read keeps its result. The
+deadline cannot interrupt a blocked call.
 An active task file slot retains its own wake and deadline protocol.
 
 On native Linux and in the interpreter, `fs.write_cancellable` also checks

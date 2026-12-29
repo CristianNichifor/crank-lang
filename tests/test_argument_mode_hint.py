@@ -13,6 +13,52 @@ class ArgumentModeHintTests(unittest.TestCase):
             path.write_text(source)
             return compile_path(path)[2]
 
+    def test_trait_arity_counts_written_arguments_and_names_the_method(self):
+        source = """trait Add {
+    fn add(self: ref Self, amount: i32) -> i32
+    fn other(self: ref Self, amount: i32) -> i32 { return Add.add(self, amount) }
+}
+type Cell(comptime T: Type) { x: T }
+impl(comptime T: Type) Add for Cell(T) {
+    fn add(self: ref Self, n: i32) -> i32 { return n }
+}
+"""
+        for method, setup, line in (
+                ("add", "fn main() { let x = Cell(i32) { x: 1 }", 2),
+                ("other", "fn main() { let x = Cell(i32) { x: 1 }", 3),
+                ("add", "fn show(comptime T: Type, x: ref T) where T: Add {", 2),
+                ("add", "fn show(x: ref dyn Add) {", 2)):
+            for args, count in (("x", 1), ("x, 2, 3", 3)):
+                with self.subTest(setup=setup, method=method, args=args):
+                    body = setup + f" print(Add.{method}({args})) }}"
+                    issue, = self.diagnostics(source + body)
+                    self.assertEqual(issue.code, "E108")
+                    self.assertEqual(issue.message, f"Add.{method} expects 2 arguments, found {count}")
+                    self.assertEqual(issue.notes[0][1].line, line)
+                    self.assertIn("self, amount", issue.notes[0][0])
+                    self.assertEqual([t.text for _, t in issue.notes[1:]], ["3"] if count == 3 else [])
+
+    def test_trait_call_preserves_a_receiver_error(self):
+        source = """trait Add { fn add(self: ref Self, amount: i32) -> i32 }
+impl Add for i32 { fn add(self: ref Self, amount: i32) -> i32 { return self + amount } }
+fn number(value: i32) -> i32 { return value }
+fn main() { print(Add.add(number())) }
+"""
+        issue, = self.diagnostics(source)
+        self.assertEqual(issue.message, "number expects 1 argument, found 0")
+        self.assertEqual(issue.notes[0][1].line, 3)
+
+    def test_associated_function_keeps_the_explicit_type_operand(self):
+        source = """trait Create { fn create(seed: i32) -> i32 { return seed } }
+impl Create for i32 {}
+fn main() { print(Create.create(i32, 1, 2)) }
+"""
+        issue, = self.diagnostics(source)
+        self.assertEqual(issue.message, "Create.create expects 2 arguments, found 3")
+        self.assertIn("Self, seed", issue.notes[0][0])
+        self.assertEqual(issue.notes[1][1].text, "2")
+        self.assertFalse(self.diagnostics(source.replace("i32, 1, 2", "i32, 1")))
+
     def test_positioned_read(self):
         source = """import "core:fs"
 fn main(system: Host) -> fs.Error!void {

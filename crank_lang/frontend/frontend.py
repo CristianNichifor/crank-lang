@@ -5563,7 +5563,15 @@ class Checker(ViewTypes):
             return check_lowered(self, n)
         if k == "call":
             from crank_lang.frontend.error_handlers import builtin_result
-            result = builtin_result(self, n, self.call(n))
+            written = n.children
+            callee = written[0]
+            try:
+                result = self.call(n)
+            except Fault as error:
+                if callee.kind == "member" and error.diagnostic.code in {"E101", "E108", "E111", "E130"}:
+                    self.trait_argument_count_error(callee, written[1:], n, error.diagnostic)
+                raise
+            result = builtin_result(self, n, result)
             if n.kind != "call": self.rewritten = True
             if self.unsafe_depth and n.kind == "call" and len(n.children) > 2:
                 from crank_lang.frontend.unsafe_advice import arguments
@@ -7210,17 +7218,39 @@ class Checker(ViewTypes):
         self.expect_type(Ty("slice", Ty("u8")), self.expr(place), place)
         self.mutable(place)
         return Ty("i32")
+
+    def trait_argument_count_error(self, callee, args, call, diagnostic):
+        """Recover the written signature after dispatch inserted type arguments.
+        A missing receiver-method operand can make an inserted type look like a
+        value to generic inference. Only translate errors at this call itself.
+        """
+        if diagnostic.token is not call.token and diagnostic.token is not callee.token: return
+        if not call.children or call.children[0] is callee or callee.children[0].kind != "name": return
+        tag = (callee.children[0].value, callee.value)
+        declaration = self.trait_dispatch.get(tag)
+        if declaration is None: return
+        params = declaration.attrs["params"]
+        # Associated functions take an explicit Self. Receiver calls infer it.
+        if not declaration.attrs.get("trait_associated"):
+            params = params[1:]
+        if len(args) != len(params):
+            self.report_argument_count(self.function_display(".".join(tag)), declaration, params, args, call)
+
     def argument_count_error(self, fn, args, call):
         """Show the two call forms only when the caller can omit comptime arguments."""
         params = fn.attrs["params"]
         # Trait dispatch can insert hidden type operands before checking the call.
         if fn.attrs.get("trait_dispatch") or fn.attrs.get("trait_impl"):
             self.fail("E108", f"{fn.value} expects {len(params)} arguments, found {len(args)}", call)
-        name = self.function_display(fn.value)
+        infer = not fn.attrs.get("foreign") and not fn.attrs.get("instance_checked")
+        self.report_argument_count(self.function_display(fn.value), fn, params, args, call, infer)
+
+    @staticmethod
+    def report_argument_count(name, fn, params, args, call, infer=False):
         expected = f"{len(params)} argument" + ("" if len(params) == 1 else "s")
         comptime = [p.value for p in params if p.attrs["comptime"]]
         hint = ""
-        if comptime and not fn.attrs.get("foreign") and not fn.attrs.get("instance_checked"):
+        if comptime and infer:
             expected += f" ({len(params) - len(comptime)} with comptime inference)"
             if len(comptime) == 1:
                 hint = f"Pass {comptime[0]} first or omit it when it can be inferred."
@@ -7232,7 +7262,7 @@ class Checker(ViewTypes):
         notes = [(declaration, fn.token)]
         if len(args) > len(params):
             notes.append(("First extra argument", args[len(params)].token))
-        raise Fault("E108", f"{name} expects {expected}, found {len(args)}", call.token, hint, notes=tuple(notes))
+        raise Fault("E108", f"{name} expects {expected}, found {len(args)}", call.token, hint, notes=tuple(notes)) from None
 
     @staticmethod
     def argument_mode_hint(fn, param, args, arg):
