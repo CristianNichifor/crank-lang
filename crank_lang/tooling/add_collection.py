@@ -213,11 +213,23 @@ def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
     return _Edit(config, before, after), _Edit(lock, previous, proposed), old.get(name), pins[name], pending, diagnostics
 
 
+def _pending_caches(pending):
+    return [dict(name=name, kind=kind, revision=value)
+            for name, (kind, value) in sorted(pending.items())]
+
+
+def _print_pending(items):
+    for item in items:
+        command = lockfile.restore_command(**item)
+        print(lockfile.plain(f"  Still missing {item['name']}. Restore with {command}"))
+
+
 def add_command(name, path, *, update=False, origin=None, restoring=False):
-    manifest, lock, _, pin, _, diagnostics = _prepare_add(name, path, update, origin, restoring=restoring)
+    manifest, lock, _, pin, pending, diagnostics = _prepare_add(name, path, update, origin, restoring=restoring)
     if manifest.changed or lock.changed:
         _publish(manifest.path, manifest.before, manifest.after, lock.path, lock.before, lock.after)
     print(f"{name} {pin['tree']}")
+    _print_pending(_pending_caches(pending))
     for message in diagnostics:
         print(message)
     return 0
@@ -240,8 +252,7 @@ def _preview_report(manifest, lock, old, pin, pending, diagnostics, *, diff=Fals
     if diagnostics:
         report["diagnostics"] = diagnostics
     if pin["origin"] and pin["origin"].startswith(("git+", "registry+")):
-        report["pending_caches"] = [dict(name=name, kind=kind, revision=value)
-                                    for name, (kind, value) in sorted(pending.items())]
+        report["pending_caches"] = _pending_caches(pending)
     if diff:
         report["diff"] = manifest.diff() + lock.diff()
     return report
@@ -280,9 +291,7 @@ def preview_command(args):
         print(f"Dry run ({result['status']}): {args.name} {result['tree']}")
         if "cache" in result:
             print(lockfile.plain(f"  {result['cache']} {result['origin']}"))
-            for item in result["pending_caches"]:
-                command = lockfile.restore_command(**item)
-                print(lockfile.plain(f"  Still missing {item['name']}. Restore with {command}"))
+            _print_pending(result["pending_caches"])
         for message in result["diagnostics"]:
             print(message)
         for key in ("manifest", "lock"):

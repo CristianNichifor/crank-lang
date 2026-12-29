@@ -187,7 +187,8 @@ class GitPreviewTests(unittest.TestCase):
         plan = self.preview()
         self.assertEqual((plan["cache"], plan["pending_caches"]), ("restore", pending))
         self.assertNotIn(REMOTE, json.dumps(plan))
-        self.install()
+        with redirect_stdout(io.StringIO()) as restored:
+            git_collection.add_git("rates", LOCAL, REV)
         self.snapshot.reset_mock()
         reuse = self.preview()
         self.assertEqual((reuse["status"], reuse["pending_caches"]), ("current", pending))
@@ -203,13 +204,22 @@ class GitPreviewTests(unittest.TestCase):
             f"  Still missing taxes. Restore with crank add taxes --git REPOSITORY --rev {NEXT}",
         ])
         self.assertNotIn(REMOTE, out.getvalue())
-        with redirect_stdout(io.StringIO()):
+        hints = out.getvalue().splitlines()[-2:]
+        with redirect_stdout(io.StringIO()) as reused:
+            git_collection.add_git("rates", LOCAL, REV)
+        for actual in (restored, reused):
+            self.assertEqual(actual.getvalue().splitlines()[1:], hints)
+        with redirect_stdout(io.StringIO()) as remaining:
             registry.add_registry("prices", store, "1.0.0")
+        self.assertEqual([line for line in remaining.getvalue().splitlines() if "Still missing" in line], hints[1:])
         plan = registry.add_registry("prices", store, "1.0.0", preview=True)
         self.assertEqual(plan["pending_caches"], pending[1:])
         self.snapshot.assert_not_called()
         (self.app.parent / ".crank-git/taxes").rename(self.app / ".crank-git/taxes")
         self.assertEqual(self.preview()["pending_caches"], [])
+        with redirect_stdout(io.StringIO()) as complete:
+            git_collection.add_git("rates", LOCAL, REV)
+        self.assertNotIn("Still missing", complete.getvalue())
 
     def test_restore_registry_first_but_refuse_a_different_commit_or_changed_sibling(self):
         store = self.lose_two_caches()
