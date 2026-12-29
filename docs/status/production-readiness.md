@@ -8,7 +8,8 @@ covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371),
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
-[#449](#ci-coverage-for-449) and [#450–451](#ci-coverage-for-450-and-451) for later changes.
+[#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451) and
+[#452–453](#ci-coverage-for-452-and-453) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -37,6 +38,33 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## CI coverage for #452 and #453
+
+[#452](https://github.com/CristianNichifor/crank-lang/pull/452) passed 44 of 45 checks.
+The Linux and macOS server tests passed. GitHub cancelled the optional
+[macOS SQLite job](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062832/job/162253712389)
+after 17 min 50 s without a runner. SQLite on macOS remains unverified for
+that revision. [#453](https://github.com/CristianNichifor/crank-lang/pull/453)
+passed all 49 checks. Windows and macOS PR coverage was focused. The
+[full host runs for #398](#ci-coverage-for-398) cover an earlier tree.
+
+In the [#453 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493960),
+diagnostics and navigation matched fresh analysis. Each cell is one observation
+in milliseconds. Navigation combines definition and references after the edit.
+
+| Project | First semantic edit on base | First semantic edit on #453 | Navigation on #453 |
+| --- | ---: | ---: | ---: |
+| Formatter | 1,601 | 136 | 958 |
+| Build tool | 1,130 | 143 | 861 |
+| KV | 599 | 83 | 571 |
+
+The [separate compiler run](https://github.com/CristianNichifor/crank-lang/actions/runs/52454493998)
+measured 18 KV edits and reversals through hosted C at 214.9–226.2 ms.
+The median of 218.4 ms exceeded 200 ms. Paired cold overhead reached 1.64%
+against a 1% review target. Peak retained Python allocations stayed within
+the 20 MB target at 17.18 MB. These measurements guide review independently
+of CI pass counts.
 
 ## CI coverage for #450 and #451
 
