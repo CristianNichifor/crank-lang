@@ -111,9 +111,10 @@ the document. Nesting deeper than 16 levels is an error at the bracket that
 passes it, so a hostile input costs a few frames. After 100 problems the check
 stops with "too many problems, giving up" at the 101st.
 
-The whole input is held in memory (at most 4 MiB), so diagnostics can quote
-the source; the cost is the input, the 16 levels of recursion, and a set of keys
-per object.
+The checker keeps up to 4 MiB of input in memory so diagnostics can quote
+the source. It reads at most one extra byte to detect an oversized document,
+even when a short read leaves only a few bytes of space. The other costs are
+the 16 levels of recursion and a set of keys per object.
 
 ## Files
 

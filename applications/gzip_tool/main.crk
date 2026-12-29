@@ -38,7 +38,7 @@ error Expanding { include Packing, include io_source.Error, include damages.Dama
 
 // Propagate read errors into the same error set as the codec before building a ReadStep.
 fn read_piece(comptime S: Type, source: mut S, into: mut []u8) -> Expanding!usize where S: io_source.Source {
-    return try io_source.Source.read(mut source, mut into)
+    return try io_source.read_once(mut source, mut into)
 }
 
 fn read_chunks(comptime S: Type, source: mut S, block: mut []u8,
@@ -323,4 +323,34 @@ fn main(system: core_host.Host) -> i32 {
         say(host.stderr, "", error_message(why)) catch {}
         return 2
     }
+}
+
+type BadRefill { calls: usize }
+
+impl io_source.Source for BadRefill {
+    fn read(self: mut BadRefill, into: mut []u8) -> io_source.Error!usize {
+        self.calls += 1
+        if self.calls == 1 {
+            into[0] = 'x'
+            return 1
+        }
+        return into.len + 1
+    }
+}
+
+test "an invalid refill stops before the codec sees another piece or EOF" {
+    mut source = BadRefill { calls: 0 }
+    mut block = [2]u8 { repeat 0 }
+    mut pieces: usize = 0
+    read_chunks(mut source, mut block, fn [mut pieces](piece) {
+            assert_equal(piece, view("x"))
+            pieces += 1
+            return io_chunks.ConsumeStep.More
+    }) catch |why| {
+        assert_equal(why, Expanding.InvalidReadCount)
+        assert_equal(source.calls, 2)
+        assert_equal(pieces, 1)
+        return
+    }
+    assert(false)
 }

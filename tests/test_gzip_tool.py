@@ -400,7 +400,9 @@ class GzipToolTests(unittest.TestCase):
                     if backend != "native" and not shutil.which("node"): self.skipTest("needs node")
                     run = crank("test", "--backend", backend, APPLICATION / name, cwd=self.root)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        # All of them take the interpreter nine minutes.
+        run = crank("test", "--backend", "interpreter", "--filter", "an invalid refill", APPLICATION / "main.crk", cwd=self.root)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        # All of checks.crk takes the interpreter nine minutes.
         run = crank("test", "--steps", "20000000", "--filter", "damage is named", APPLICATION / "checks.crk", cwd=self.root)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
