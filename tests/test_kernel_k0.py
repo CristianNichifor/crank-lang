@@ -25,7 +25,7 @@ SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz clzll constant_p ctz ctzll frame_address memchr memcpy memmove memset
     mul_overflow offsetof popcount popcountll sqrt sqrtf sub_overflow trap trunc unreachable""".split())
 # Named only behind __has_builtin, __clang__ or __wasm__.
-GUARDED_BUILTINS = frozenset("""assume elementwise_add_sat elementwise_sub_sat elementwise_sqrt reduce_and rotate
+GUARDED_BUILTINS = frozenset("""assume ia32_psadbw128 elementwise_add_sat elementwise_sub_sat elementwise_sqrt reduce_and rotate
     shufflevector wasm_memory_grow wasm_memory_size""".split())
 
 
@@ -540,7 +540,7 @@ class PortableBuiltinTests(unittest.TestCase):
     def test_every_builtin_of_the_emitted_c_is_known_to_gcc_or_guarded(self):
         named = set()
         for source in (*(ROOT / "crank_lang/backends/c").glob("*.py"), *(ROOT / "runtime/c").glob("*.h")):
-            names = set(re.findall(r"__builtin_([a-z_]*[a-z])", source.read_text()))
+            names = set(re.findall(r"__builtin_(ia32_[a-z0-9_]+|[a-z_]*[a-z])", source.read_text()))
             if source.name == "c_wasm_tasks.h":
                 names -= {"wasm_memory_atomic_wait", "wasm_memory_atomic_notify"}
             named |= names
