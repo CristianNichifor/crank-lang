@@ -19,7 +19,7 @@ import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_scalability as scaling
-from tools.bench.benchmark_semantic_session import (
+from tools.bench.edit_support import (
     _emitted_bundle_sha256, canonical_ir_sha256, compile_fresh_stable,
 )
 from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime

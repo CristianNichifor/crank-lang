@@ -55,6 +55,7 @@ sys.path.insert(0, str(ROOT))
 
 # These do not import the compiler: a worker takes it from the tree that it measures.
 from tools.bench import benchmark_edit_reuse, benchmark_scalability, edit_stress  # noqa: E402
+from tools.bench.edit_support import _emitted_bundle_sha256  # noqa: E402
 from tools.profiling import map_body_trace  # noqa: E402
 
 FORMAT = "crank.private-edits.v1"
@@ -269,7 +270,6 @@ def measure(config):
         from crank_lang.incremental import program_join
     if emitting:
         from crank_lang.incremental import module_c
-        from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256
 
     def new():
         store = ModuleStore(entry)

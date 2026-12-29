@@ -16,13 +16,10 @@ import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_scalability as scaling
-from tools.bench.benchmark_semantic_session import canonical_ir_sha256
+from tools.bench.edit_support import canonical_ir_sha256, compile_fresh
 
 from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
 from crank_lang.support.compiler_profile import CompilerProfiler
-from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import compile_path
-from crank_lang.ir.ir import lower
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = tuple(scaling.EDIT_SCENARIOS)
@@ -52,14 +49,6 @@ def _expected_cache(index):
         ({"hits": 1, "misses": 1, "size": 1}, {"hits": 1, "misses": 2, "size": 1}),
         ({"hits": 1, "misses": 2, "size": 1}, {"hits": 1, "misses": 3, "size": 1}),
     )[index]
-
-
-def _fresh(entry):
-    _, checker, diagnostics, _ = compile_path(entry)
-    if diagnostics:
-        diagnostic = diagnostics[0]
-        raise Fault(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
-    return lower(checker)
 
 
 def _write(path, value):
@@ -100,7 +89,7 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
             sources = scaling.inventory(work / "bench")
             runtime.validate()
             if not module:
-                fresh_hash = canonical_ir_sha256(_fresh(workload.source))
+                fresh_hash = canonical_ir_sha256(compile_fresh(workload.source))
                 before_cache = _cache(session)
             profile_path = profile_dir / f"{scenario}.json"
             with CompilerProfiler(profile_path):
