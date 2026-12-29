@@ -141,6 +141,18 @@ class ReferenceCaptureTests(unittest.TestCase):
         self.assertEqual(self.references(self.server, 2), expected)
         self.assertIn(str(helper), store.index.joined)
 
+    def test_relocation_keeps_file_edges_and_moves_the_target(self):
+        self.assertEqual(self.references(self.server, 2), self.references(self.fresh, 2))
+        store = self.server.reference_stores.held[str(self.checks)][0]
+        before = store.index.sound[str(self.checks)].now
+        self.assertIn(str(self.checks), before.reads[str(self.library)])
+        self.move(2)
+        self.assertEqual(self.references(self.server, 3), self.references(self.fresh, 3))
+        after = store.index.sound[str(self.checks)].now
+        self.assertIsNot(before, after)
+        self.assertIs(before.reads, after.reads)
+        self.assertNotEqual(before.files, after.files)
+
     def test_selecting_by_target_file_preserves_every_resolved_occurrence(self):
         for edit in (1, 2):
             self.move(edit)

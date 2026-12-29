@@ -6,9 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Fault, _TASK_FORMS_PARSED, lex
-from crank_lang.tooling.lsp_index import _Sink
 from crank_lang.tooling.lsp_server import SymbolIndex, name_span, spell
-from crank_lang.tooling.lsp_store import EditorParseCache, Superseded
+from crank_lang.tooling.lsp_store import EditorParseCache
 
 
 class EditSyntaxTests(unittest.TestCase):
@@ -17,27 +16,6 @@ class EditSyntaxTests(unittest.TestCase):
         self.path = Path("worker.crk")
         self.source = "pub fn answer() -> i32 { return 7 }\n"
         self.addCleanup(_TASK_FORMS_PARSED.__setitem__, 0, _TASK_FORMS_PARSED[0])
-
-    def test_repeated_targets_share_one_lookup_until_the_check_ends(self):
-        file = str(self.path)
-        token = SimpleNamespace(file=file, start=0)
-        sink = _Sink({file: self.source}, file, frozenset())
-        cancelled = False
-        with patch("crank_lang.tooling.lsp_server.name_span", wraps=name_span) as search:
-            with self.assertRaises(Superseded), sink.checking(lambda: cancelled):
-                first = sink.site(token, "answer", target=True)
-                self.assertEqual(first, (file, 7, 13))
-                self.assertIs(sink.site(token, "answer", target=True), first)
-                self.assertEqual(search.call_count, 1)
-                self.assertIsNone(sink.site(token, "missing", target=True))
-                self.assertEqual(search.call_count, 2)
-                cancelled = True
-                sink.site(token, "answer", target=True)
-        self.assertIsNone(sink._targets)
-        sink.sources = {file: "  " + self.source}
-        with sink.checking(None):
-            self.assertEqual(sink.site(token, "answer", target=True), (file, 9, 15))
-        self.assertIsNone(sink._targets)
 
     def test_preflight_has_no_discarded_clone_and_normal_reads_still_isolate(self):
         with patch("crank_lang.tooling.lsp_store.clone_ast", side_effect=AssertionError):

@@ -438,7 +438,6 @@ class SymbolIndex:
     """Checker index sink: every resolved name with its declaration site and type."""
 
     stop = None  # says whether the analysis is not needed any more
-    _targets = None  # shared declaration spans during one module check
 
     def __init__(self, sources):
         self.sources = sources
@@ -495,22 +494,14 @@ class SymbolIndex:
         """A match on text without its wildcard arm: E702."""
         self.incomplete_matches[self._file(node.token), node.token.start] = first.start, None, None
 
-    def site(self, token, name, *, target=False):
+    def site(self, token, name):
         if self.stop is not None and self.stop(): raise Superseded
         file = self._file(token)
         source = self.sources.get(file) if file else None
         if source is None:
             return None
-        # Generic copies can give a token several names. Cache only the
-        # declaration side of a use, never every occurrence in the body.
-        targets = self._targets if target else None
-        if targets is not None:
-            key = file, token.start, name
-            if key in targets: return targets[key]
         span = name_span(source, token.start, name)
-        site = None if span is None else (file, span[0], span[1])
-        if targets is not None: targets[key] = site
-        return site
+        return None if span is None else (file, span[0], span[1])
 
     def add(self, where, hover, target):
         if where is not None:
@@ -534,7 +525,7 @@ class SymbolIndex:
 
     def reference(self, token, name, declaration, ty):
         where = self.site(token, name)
-        target = None if declaration is None else self.site(declaration.token, name, target=True)
+        target = None if declaration is None else self.site(declaration.token, name)
         if declaration is not None and declaration.kind in {"type", "enum"}:
             hover = _outline(declaration)
         elif declaration is not None and ty is None:
@@ -572,7 +563,7 @@ class SymbolIndex:
             stop += 1
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
-            target = self.site(declaration.token, declaration.value, target=True)
+            target = self.site(declaration.token, declaration.value)
             span = name_span(source, colon, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
@@ -593,7 +584,7 @@ class SymbolIndex:
         stop = line_end if brace < 0 else brace
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
-            target = self.site(declaration.token, declaration.value, target=True)
+            target = self.site(declaration.token, declaration.value)
             span = name_span(source, arrow, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
@@ -630,12 +621,12 @@ class SymbolIndex:
         if value.text == name and not self._after_field_colon(file, source, value.start):
             where = (file, value.start, value.end)
             self.shorthand.add(where)
-            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name, target=True))
+            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
             return
         start = self._initializer_label(source, token.start, value.start, name)
         if start is not None:
             where = (file, start, start + len(name))
-            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name, target=True))
+            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
 
     @staticmethod
     def _initializer_label(source, start, end, name):
@@ -668,7 +659,7 @@ class SymbolIndex:
             return
         written = re.search(r"\b(" + re.escape(name) + r")\s*:\s*\Z", source[max(token.start - 4096, 0):token.start])
         start = token.start if written is None else token.start - len(written.group())
-        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self.site(field.token, name, target=True))
+        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self.site(field.token, name))
 
     def at(self, file, offset):
         best = None
@@ -973,14 +964,31 @@ class Server:
         return previous if previous.sources == loader.sources and previous.open_inputs == loader.open_inputs() else None
 
     def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
-                 scan_workspace=False, opening=False, required_source=None):
+                 scan_workspace=False, opening=False, required_source=None, scan_sources=None):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
         reuse = opening and remember and not check_ownership and self.stores.limit and not self.check_item_docs
         if reuse:
             previous = self._same_open_importer(path, texts, digests, stop)
             if previous is not None: return previous
-        loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
+        # A dependency of the open entry may spell the queried name but
+        # import an entirely different declaration. Rediscover its actual
+        # graph with the same header copies used for opening importers.
+        # Only a negative answer is useful. A real importer or a target
+        # family must always reach the checker with complete bodies.
+        preview = None
+        if scan_workspace and required_source is not None and scan_sources is not None:
+            from crank_lang.tooling.lsp_store import DiscoveryCache
+            loader = OverlayLoader(texts, DiscoveryCache(self.parse_cache, scan_sources), digests=digests, stop=stop)
+            try:
+                candidate = loader.discover(path)
+                resolved = {str(Path(p).resolve()): source for p, source in loader.sources.items()}
+                if required_source not in resolved and not loader.target_files:
+                    preview = candidate, resolved
+            except (Fault, OSError, RecursionError, ValueError):
+                pass
+        if preview is None:
+            loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
         sources = {}
         index = SymbolIndex(sources)
         index.stop = stop
@@ -988,9 +996,13 @@ class Server:
         checker = ir = open_inputs = None
         discovery_only = False
         try:
-            program = loader.discover(path)
-            if reuse: open_inputs = loader.open_inputs()
-            sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+            if preview is None:
+                program = loader.discover(path)
+                if reuse: open_inputs = loader.open_inputs()
+                sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+            else:
+                program, resolved = preview
+                sources.update(resolved)
             # A spelling match alone does not make this file an importer.
             # Discovery has read the transitive sources. Keep the ordinary
             # path for target families, which add sibling sources below.
@@ -1547,8 +1559,11 @@ class Server:
                     or any(current(dep) != old for dep, old in cached.sources.items())
                     or not same_imports(cached)
                     or not pins_hold(path, cached)):
+                preview = (references_from is not None and analysis.sources.get(path) == source
+                           and Path(declaring_file).stem not in source)
                 cached = self.scanned[path] = self._analyse(
-                    path, self.documents, remember=False, scan_workspace=True, required_source=declaring_file)
+                    path, self.documents, remember=False, scan_workspace=True, required_source=declaring_file,
+                    scan_sources=analysis.sources if preview else None)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
         return found

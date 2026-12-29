@@ -149,9 +149,9 @@ class _Sink(SymbolIndex):
     @contextmanager
     def checking(self, stop):
         """A captured sink can outlive the request that collected its spans."""
-        self.stop, self._targets = stop, {}
+        self.stop = stop
         try: yield
-        finally: self.stop = self._targets = None
+        finally: self.stop = None
 
     def own(self, program): return [node for node in program.children if not node.token.file or self._file(node.token) == self.file]
 
