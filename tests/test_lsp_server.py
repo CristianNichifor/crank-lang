@@ -1076,6 +1076,51 @@ class InProcessTests(unittest.TestCase):
             reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 3, "character": 14}})
             self.assertIn("inner", {item["label"] for item in reply["items"]})
 
+    def test_completion_resolves_incomplete_record_fields(self):
+        cases = [
+            ('import "core:bytes"\nimport "core:option"\n'
+             "fn main() { match bytes.split_once(\"a=b\", '=') { "
+             "option.Option.Some(parts) { print(parts.|) } option.Option.None {} } }",
+             ["left: []u8", "right: []u8"]),
+            ("type Pick(comptime T: Type) { value: ref T, other: i32 }\n"
+             "fn main() { let n = 4 let row = Pick(i32) { value: ref n, other: 2 } print(row.v|) }",
+             ["value: ref i32"]),
+            ('import "core:map"\nfn main() -> map.Error!void { mut heap = system_allocator() '
+             'mut totals = try map.new(u32, mut heap, 1) print(totals.|) }', []),
+            ('import "core:map"\ntype Count { number: u32 }\n'
+             'fn main() -> map.Error!void { mut heap = system_allocator() '
+             'mut totals = try map.new(Count, mut heap, 1) '
+             'let entry = mut try map.get_or_add(mut totals, "blue", Count { number: 0 }) '
+             'entry.n| += 4 }', ["number: u32"]),
+        ]
+        for marked, expected in cases:
+            with self.subTest(marked=marked), tempfile.TemporaryDirectory() as directory:
+                prefix, suffix = marked.split("|")
+                server, uri, out = self.serve_text(directory, prefix + suffix)
+                before = out.getvalue()
+                position = {"line": prefix.count("\n"), "character": len(prefix.split("\n")[-1])}
+                reply = server.completion({"textDocument": {"uri": uri}, "position": position})
+                self.assertEqual([item["detail"] for item in reply["items"]], expected)
+                self.assertEqual(out.getvalue(), before)
+                self.assertEqual(list(server.documents.values()), [prefix + suffix])
+
+    def test_hover_mutable_map_entry(self):
+        text = ('import "core:map"\nfn main() -> map.Error!void { mut heap = system_allocator() '
+                'mut totals = try map.new(u32, mut heap, 1)\n'
+                'let total = mut try map.get_or_add(mut totals, "blue", 0)\ntotal += 4\n}')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, text)
+
+            def hover(line, name):
+                position = {"line": line, "character": text.splitlines()[line].index(name)}
+                return server.hover({"textDocument": {"uri": uri}, "position": position})["contents"]["value"]
+
+            signature = hover(2, "get_or_add")
+            self.assertIn("map: mut Map(V)", signature)
+            self.assertIn("-> Error!mut V", signature)
+            self.assertIn("total: mut u32", hover(2, "total"))
+            self.assertIn("total: mut u32", hover(3, "total"))
+
     def test_completion_offers_members_of_a_qualified_import(self):
         text = 'import "core:views" as v\nfn main() -> void {\n    v.\n}\n'
         with tempfile.TemporaryDirectory() as directory:

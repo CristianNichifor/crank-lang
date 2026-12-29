@@ -222,8 +222,8 @@ def spell(ty):
     The record behind a variant's named fields (Shape@Rect) shows as Shape.Rect.
     """
     text = str(ty)
-    if "__" in text:
-        text = re.sub(r"\bm\d+__", "", text)
+    if "__" in text or "@template_" in text:
+        text = re.sub(r"\bm\d+__|@template_\d+_", "", text)
     return re.sub(r"(?<=\w)@(?=\w)", ".", text) if "@" in text else text
 
 
@@ -239,7 +239,14 @@ def _parameter_label(param):
 def _parameters_and_result(declaration):
     params = ", ".join(_parameter_label(p) for p in declaration.attrs.get("params", ()))
     result = declaration.attrs.get("return")
-    return f"({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
+    if result is None or str(result) == "void":
+        return f"({params})"
+    label = spell(result)
+    if declaration.attrs.get("mut_result"):
+        label = label.replace("ref ", "mut ", 1)
+    elif declaration.attrs.get("mut_return"):
+        label = "mut " + label
+    return f"({params}) -> {label}"
 
 
 def signature(declaration):
@@ -510,7 +517,11 @@ class SymbolIndex:
 
     def definition(self, token, name, ty):
         where = self.site(token, name)
-        self.add(where, f"{short_name(name)}: {spell(ty)}", where)
+        label = spell(ty)
+        # The definition callback has only the token and the underlying ref type.
+        if where and ty.name == "ref" and re.compile(r"\s*=\s*mut\b").match(self.sources[where[0]], where[2]):
+            label = f"mut {spell(ty.elem)}"
+        self.add(where, f"{short_name(name)}: {label}", where)
 
     def reference(self, token, name, declaration, ty):
         where = self.site(token, name)
@@ -519,6 +530,8 @@ class SymbolIndex:
             hover = _outline(declaration)
         elif declaration is not None and ty is None:
             hover = signature(declaration)
+        elif declaration is not None and declaration.attrs.get("writable_result") and ty.name == "ref":
+            hover = f"{short_name(name)}: mut {spell(ty.elem)}"
         else:
             hover = f"{short_name(name)}: {spell(ty)}"
         self.add(where, hover, target)
@@ -1630,10 +1643,39 @@ class Server:
                          if node.kind == "fn" and node.value == name), None)
         return None
 
+    def _field_members(self, path, source, start, end):
+        """Resolve the exact receiver in a disposable overlay, including a bare trailing dot."""
+        types = set()
+
+        class Receiver(SymbolIndex):
+            def reference(self, token, name, declaration, ty):
+                if token and token.start == start and self._file(token) == path and ty is not None:
+                    types.add(ty.elem if ty.name == "ref" else ty)
+
+        # A missing name prevents even parsing. Preserve all receiver offsets.
+        if not re.match(r"[A-Za-z_]", source[end:end + 1]):
+            source = source[:end] + "crank_field_probe" + source[end:]
+        self.count_garbage()
+        loader = OverlayLoader({**self.documents, path: source}, self.parse_cache, stop=self.superseded)
+        try:
+            program = loader.discover(path)
+            sink = Receiver(loader.sources)
+            sink.stop = self.superseded
+            checker, _ = loader.check(program, index_sink=sink, reached_only=True)
+        except (Fault, RecursionError):
+            return None
+        # A generic body may have several incompatible instantiations.
+        if len(types) != 1 or checker is None:
+            return None
+        record = checker.records.get(types.pop().name)
+        if record is None or record.kind != "type":
+            return None
+        return {f.value: {"label": f.value, "kind": 5,
+                          "detail": f"{f.value}: {checker.data.readable(str(f.attrs['type']))}"}
+                for f in record.children if not f.attrs.get("private") or record.token.file == path}
+
     def completion(self, params):
-        """Top-level declarations of this file, the bindings in scope at the cursor and, after
-        `alias.`, the exported declarations of the module a qualified import binds to alias.
-        """
+        """Offer in-scope bindings, qualified exports and accessible record fields."""
         path, analysis, offset, _ = self._occurrence(params)
         source = analysis.sources.get(path) or self.text_of(path)
         typed = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:offset])
@@ -1641,6 +1683,8 @@ class Server:
         qualifier = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\.$", source[:offset - len(typed)])
         if qualifier is not None:
             items = self._module_members(path, source, qualifier.group(1))
+            if items is None:
+                items = self._field_members(path, source, qualifier.start(1), qualifier.end())
             if items is None:
                 return None
             return {"isIncomplete": False,
