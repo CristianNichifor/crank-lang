@@ -101,6 +101,26 @@ class NarrowTests(unittest.TestCase):
         code = local_get(0) + WIDEN_S + local_tee(3) + call(1) + local_get(3) + WRAP + call(2)
         self.assertEqual(self.narrow(code)[0], local_get(0) + local_tee(4) + WIDEN_S + call(1) + local_get(4) + call(2))
 
+    def test_zero_high_half_survives_loop_and_wide_reads(self):
+        mask = local_get(2) + const(-1 << 32, "i64") + OP["i64.and"] + OP["i64.or"]
+        prefix = LOOP + local_get(0) + WIDEN
+        suffix = local_set(2) + local_get(1) + local_get(2) + memory_op("i64.store") + local_get(0) + br_if(0) + END
+        for initial in (b"", local_get(0) + WIDEN + local_set(2)):
+            self.assertEqual(self.narrow(initial + prefix + mask + suffix),
+                             (initial + prefix + suffix, ("i64", "i64")))
+        # A low-word consumer still gets the existing i32 rewrite.
+        code = local_get(0) + WIDEN + mask + local_set(2) + local_get(2) + WRAP
+        self.assertEqual(self.narrow(code), (local_get(0) + local_set(4) + local_get(4), ("i64", "i64", "i32")))
+
+    def test_other_writes_parameters_and_different_source_keep_the_mask(self):
+        def masked(target, source):
+            return (local_get(0) + WIDEN + local_get(source) + const(-1 << 32, "i64") + OP["i64.and"]
+                    + OP["i64.or"] + local_set(target) + local_get(target) + call(1))
+        for code in (masked(1, 1), masked(2, 1),
+                     local_get(0) + WIDEN_S + local_set(2) + masked(2, 2),
+                     LOOP + masked(2, 2) + const(-1, "i64") + local_tee(2) + call(1) + local_get(0) + br_if(0) + END):
+            self.assertEqual(self.narrow(code), (code, ("i64", "i64")))
+
     def test_other_reads_writes_and_types_keep_the_local(self):
         widened = local_get(0) + WIDEN + local_set(2)
         for code in (widened + local_get(2) + call(1),                                    # read as i64
