@@ -360,7 +360,7 @@ def named_collections(entry, seen=None, *, flags=None, pending_cache=None):
         table = {name: project / _collection_directory(name, value)
                  for name, value in section.items() if name not in overrides}
     table.update(overrides)
-    # Only an exact snapshot restore can defer other missing pinned caches.
+    # Lock inspection and exact restores can collect missing pinned caches.
     roots = _checked_collection_table(table, pending_cache=pending_cache)
     # The project root may also be a named root: it is not a second name the user chose.
     roots[PROJECT_COLLECTION] = project.resolve()

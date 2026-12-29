@@ -810,6 +810,8 @@ class DirectWasmBackend:
                 name = names[index]
                 body_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
                                       len(function.params) + len(function.locals), self.module)
+        plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
+        shift_bounds = {}
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
             # language code does.
@@ -822,7 +824,8 @@ class DirectWasmBackend:
             keep.update(self.functions[name] for name in self.float_writer_callees())
             self.inline_names = names
             inlined, unreferenced = wasm_inline.inline_calls(
-                emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None)
+                emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None,
+                shift_bounds=shift_bounds if plain else None)
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         if self.audit_ir and self.inline_calls:
@@ -831,7 +834,6 @@ class DirectWasmBackend:
                     name = names[index]
                     body_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
                                           len(function.params) + len(function.locals), self.module, dead=unreferenced)
-        plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
         repeated = repeated_functions({index: function for index, function in emitted.items()
                                        if index not in unreferenced}, self.module.table_functions()) if plain else ()
         for index, function in emitted.items():
@@ -855,7 +857,10 @@ class DirectWasmBackend:
             if plain:
                 code, held = reuse_cells(code, len(function.params) + len(locals_), self.module.function_arity)
                 locals_ += held
-                code = drop_decided_checks(code, self.module.function_arity)
+                if index in shift_bounds:
+                    code = drop_decided_checks(code, self.module.function_arity, shift_bound=shift_bounds[index])
+                else:
+                    code = drop_decided_checks(code, self.module.function_arity)
                 # A dropped check leaves its operands in locals read once.
                 code, locals_ = narrow_extended_locals(forward_temporaries(code), len(function.params), locals_)
                 code = float_offsets(join_temporaries(code))

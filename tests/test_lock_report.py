@@ -117,6 +117,36 @@ class LockReportTests(unittest.TestCase):
                 self.assertFalse(cache.parent.exists())
                 self.assertEqual(len(self.report("error", [f"rates={self.base / 'missing'}"])["diagnostics"]), 1)
 
+    def test_check_lists_all_missing_pins_before_the_first_restore(self):
+        rev = "b" * 40
+        manifest = '[collections]\ntaxes = ".crank-git/taxes"\nrates = ".crank-registry/rates"\n'
+        self.config.write_text(manifest)
+        roots = {"taxes": self.app / ".crank-git/taxes", "rates": self.app / ".crank-registry/rates"}
+        origins = {"taxes": f"git+local#{rev}", "rates": "registry+1.2.3#MIT"}
+        self.lock.write_text(lockfile.lock_text(self.app, roots, origins, staged=dict.fromkeys(roots, self.lib)))
+        messages = self.report("error")["diagnostics"]
+        self.assertIn("rates root is not a directory", messages[0])
+        self.assertEqual(messages[1:], [
+            "Restore the pinned cache with crank add rates --registry DIRECTORY --version 1.2.3",
+            f"Restore the pinned cache with crank add taxes --git REPOSITORY --rev {rev}",
+        ])
+        lines = []
+        self.assertEqual(lockfile.lock_command(self.app, check=True, out=lines.append), 2)
+        self.assertEqual(lines, messages)
+        original = self.lock.read_bytes()
+        lines.clear()
+        self.assertEqual(lockfile.lock_command(self.app, out=lines.append), 2)
+        self.assertEqual(lines, messages[:1])
+        self.assertEqual(self.lock.read_bytes(), original)
+        self.assertFalse(any(root.parent.exists() for root in roots.values()))
+
+        # A local override needs no restore. A missing local dependency blocks every restore.
+        override = self.report("error", [f"rates={self.lib}"])["diagnostics"]
+        self.assertEqual(override[1:], messages[2:])
+        self.config.write_text(manifest + 'units = "../missing"\n')
+        message, = self.report("error")["diagnostics"]
+        self.assertIn("units root is not a directory", message)
+
     def test_missing_cache_needs_a_replayable_origin_and_complete_tree_for_advice(self):
         rev = "a" * 40
         cache = self.app / ".crank-git/rates"

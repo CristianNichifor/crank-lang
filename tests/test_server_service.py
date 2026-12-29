@@ -412,10 +412,13 @@ class Turnover(unittest.TestCase):
                     "verified_replies": (count + 1) * depth}
 
         windows = [
-            {"clients": [client(0, 7), client(1, 4), client(2, 8), client(3, 10)], "turnover": client(4, 99)},
-            {"clients": [client(3, 10), client(1, 6), client(0, 7), client(2, 12)], "turnover": client(4, 99)},
+            {"number": 1, "clients": [client(0, 7), client(1, 4), client(2, 8), client(3, 10)], "turnover": client(4, 99)},
+            {"number": 2, "clients": [client(3, 10), client(1, 6), client(0, 7), client(2, 12)], "turnover": client(4, 99)},
         ]
         groups = service.reader_fairness(windows)
+        for group in groups.values():
+            for reader in group["readers"]:
+                self.assertEqual(reader.pop("min_progress"), {"window": 1, "second": 1, "batches": 1})
         self.assertEqual(groups["1"], {"windows": 2, "median_batches": 20, "readers": [
             {"peer": 1, "median_window_p99_us": 5, "batches": 10, "windows_below_median": 2, "ratio_to_median": 0.5},
             {"peer": 2, "median_window_p99_us": 20, "batches": 20, "windows_below_median": 0, "ratio_to_median": 1.0},
@@ -423,6 +426,29 @@ class Turnover(unittest.TestCase):
         ]})
         self.assertEqual(groups["32"]["readers"], [
             {"peer": 0, "median_window_p99_us": 0, "batches": 14, "windows_below_median": 0, "ratio_to_median": None}])
+
+    def test_equal_reader_totals_can_hide_different_pauses_during_rotation(self):
+        def client(peer, counts, gap):
+            return {"peer": peer, "depth": 1, "batches_per_second": counts, "batch_us": {"p99": 5},
+                    "max_gap": {"offset_us": 50, "us": gap}}
+
+        scenario = {"windows": []}
+        for number, rows, fresh in [
+            (1, [client(1, [5, 5], 30), client(2, [4, 6], 12)], client(3, [8, 7], 90)),
+            (2, [client(2, [5, 5], 16), client(1, [9, 1], 20)], client(3, [2, 9], 40)),
+        ]:
+            window = {"number": number, "clients": rows, "turnover": fresh}
+            scenario["windows"].append(window)
+            service.complete_window(scenario, window, Mock())
+        first, second = scenario["fairness_by_depth"]["1"]["readers"]
+        self.assertEqual(first["batches"], second["batches"])
+        self.assertEqual(first["min_progress"], {"window": 2, "second": 2, "batches": 1})
+        self.assertEqual(first["max_gap"], {"window": 1, "offset_us": 50, "us": 30})
+        self.assertEqual(second["min_progress"], {"window": 1, "second": 1, "batches": 4})
+        self.assertEqual(second["max_gap"], {"window": 2, "offset_us": 50, "us": 16})
+        self.assertEqual(scenario["replacement_progress"], {
+            "min_progress": {"window": 2, "second": 1, "batches": 2},
+            "max_gap": {"window": 1, "offset_us": 50, "us": 90}})
 
     def test_idle_ring_is_verified_on_both_sides_of_each_window(self):
         old = [Mock(), Mock()]
@@ -438,7 +464,8 @@ class Turnover(unittest.TestCase):
             for _ in range(window["number"]):
                 replace()
             window.update(clients=[{"peer": 1, "depth": 1, "batches_per_second": [3], "batch_us": {"p99": 1}}],
-                          turnover={"verified_replies": window["number"], "batch_us": {"p99": 30}})
+                          turnover={"verified_replies": window["number"], "batches_per_second": [window["number"]],
+                                    "batch_us": {"p99": 30}})
 
         with patch.object(service, "service", return_value=nullcontext((Mock(), peers))), \
                 patch.object(service, "exchange") as exchange, patch.object(service, "sustained", run), \

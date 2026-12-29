@@ -376,6 +376,57 @@ def trap_if(condition, trap=OP["unreachable"]):
 RAW_POINTER_ATTRS = frozenset(("raw_source", "raw_read", "raw_write", "raw_offset"))
 
 
+def private_records(index, taken, records, owns):
+    """Integer records held in the caller's own mutable frame slots."""
+    result = set()
+    for node in index.binds:
+        if (not node.attrs.get("mutable") or node.attrs.get("borrow_alias")
+                or node.attrs.get("arena_backing_storage") or "binding" not in node.attrs
+                or node.attrs["binding"] in taken):
+            continue
+        record = records.get(node.attrs.get("resolved", VOID).name)
+        if (record and record.kind == "type" and record.children
+                and all(field.attrs["type"].name in INTEGER_TYPES for field in record.children)
+                and not owns(node.attrs["resolved"])):
+            result.add(node.attrs["binding"])
+    return result
+
+
+def reads_private_record(fn, args, private, ir):
+    """Can a leaf read the last by-value operand directly from its caller?
+
+    The last operand has no later evaluation to survive. Earlier arguments
+    are shared places. The leaf has no writes, address-taking operations or
+    other calls through which it could observe the address or change the
+    record. This covers cursor readers even when the caller assigns the
+    next cursor back to the same place after the call returns.
+    """
+    if not args or len(args) != len(fn.attrs["params"]):
+        return False
+    actual = args[-1]
+    if (actual.kind != "name" or actual.attrs.get("binding") not in private
+            or fn.attrs.get("using") or not fn.children):
+        return False
+    params = fn.attrs["params"]
+    last = params[-1]
+    if (last.attrs["mutable"] or last.attrs.get("readonly") or last.attrs["type"] != actual.attrs["resolved"]
+            or any(not p.attrs.get("readonly") or p.attrs["mutable"] or a.kind != "name"
+                   or a.attrs.get("binding") in (None, actual.attrs["binding"])
+                   for p, a in zip(params[:-1], args[:-1]))):
+        return False
+    for node in nodes(fn.children):
+        if node.kind == "call":
+            name, _ = ir.call_parts(node)
+            if name != "bytes_find" or name in ir.functions:
+                return False
+        elif node.kind not in {"return", "bind", "binary", "member", "name", "literal", "slice", "record"}:
+            return False
+        if node.kind == "bind" and (node.attrs.get("borrow_alias")
+                                    or node.attrs.get("resolved", VOID).name not in INTEGER_TYPES):
+            return False
+    return True
+
+
 def cacheable_mutable_scalar(fn, binding):
     """Whether a mutable scalar parameter is only read, assigned, or lent to a call.
 
@@ -559,6 +610,7 @@ class MemoryEmitter(FunctionEmitter):
         # Both survive the shallow environment snapshot used by deferred calls.
         index = FunctionIndex(fn)
         self.address_taken = address_taken_bindings(fn, backend.ir, index=index)
+        self.private_records = private_records(index, self.address_taken, backend.ir.records, self.owns)
         # Bindings no index fact may rest on (see address_taken_bindings).
         # The persistent query only leaves places out, so nothing taken means nothing blocks.
         self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True) if self.address_taken else set()
@@ -3364,6 +3416,9 @@ class MemoryEmitter(FunctionEmitter):
                 elif (step.kind == StepKind.EVALUATE and actuals[i].kind == "variant"
                       and self.unused_variant(fn, i, actuals[i])):
                     parts[i] = const(0, "i32")
+                elif (step.kind == StepKind.EVALUATE and self.private_records and i == len(args) - 1
+                      and reads_private_record(fn, actuals, self.private_records, self.backend.ir)):
+                    parts[i] = self.place(actuals[i])
                 elif step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
                     parts[i] = self.argument(n, actuals[i], step)
                 elif step.kind == StepKind.ADAPT:

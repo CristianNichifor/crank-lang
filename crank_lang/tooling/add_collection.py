@@ -112,19 +112,11 @@ def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
     pending = {}
 
     def pending_cache(key, directory):
-        if not replay or key == name or key not in old: return False
-        pin = old[key]
-        revision = lockfile.snapshot_revision(key, pin)
+        if not replay or key == name: return False
+        revision = lockfile.missing_snapshot(project, key, directory, old)
         if not revision: return False
-        if directory != project / pin["path"]: return False
-        try:
-            directory.lstat()
-        except FileNotFoundError:
-            pending[key] = revision
-            return True
-        except OSError:
-            return False
-        return False
+        pending[key] = revision
+        return True
 
     # Restoring a missing cached root must check its declared location.
     # Substitute a stage only for that entry, keeping every other check.

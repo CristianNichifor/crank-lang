@@ -163,6 +163,30 @@ class RewriteTests(unittest.TestCase):
         self.same(prefix + guard() + tail + local_get(1), results=1)
         self.same(prefix + guard() + br(0) + END + END + local_get(1), results=1)
 
+    def test_direct_byte_guard_with_a_delimiter_or_error_exit(self):
+        from crank_lang.backends.direct_wasm.wasm_code import decode
+        from crank_lang.backends.direct_wasm.wasm_tidy import _guarded_bytes
+
+        # A failed digit test accepts LF as the separator and returns
+        # on any other byte. Only a digit reaches the accumulator.
+        mask = const(255, "i32") + OP["i32.and"]
+        test = (local_get(0) + memory_op("i32.load8_u") + local_tee(2)
+                + const(48, "i32") + OP["i32.sub"] + mask + local_tee(1)
+                + const(9, "i32") + OP["i32.gt_u"])
+        delimiter = local_get(2) + const(10, "i32") + OP["i32.ne"] + IF + RETURN + END
+        use = local_get(1) + local_set(0)
+        def loop(arm, read=use):
+            return BLOCK + LOOP + test + IF + arm + END + read + br(0) + END + END
+
+        code = loop(delimiter + br(2))
+        self.assertEqual(clean(code, params=3)[0], code.replace(mask, b""))
+        for unsafe in (loop(delimiter), loop(delimiter + br(0)),
+                       loop(local_get(2) + br_if(0) + br(2)),
+                       loop(local_get(2) + IF + br(1) + END + br(2)),
+                       loop(delimiter + br(2) + ELSE + call(0)),
+                       loop(use + br(2), read=b""), loop(br(2), read=b"") + use):
+            self.assertEqual(_guarded_bytes(decode(unsafe)), decode(unsafe))
+
     def test_short_circuit_byte_guard_requires_an_exiting_handler(self):
         from crank_lang.backends.direct_wasm.wasm_code import decode
         from crank_lang.backends.direct_wasm.wasm_tidy import _guarded_bytes

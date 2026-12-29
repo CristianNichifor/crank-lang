@@ -212,6 +212,20 @@ class CsvCountsTests(unittest.TestCase):
         self.assertEqual(expected, (0, b'key,2\r\n', b''))
         self.check_backends(data, *expected, args=['--fields', '0', '--header', 'ab"c'], steps=600000)
 
+    def test_header_syntax_position_survives_refill_and_embedded_newline(self):
+        # The closing quote is the final byte of a full block. The repeated
+        # header name must not hide a later grammar error.
+        prefix = b'key;key;' + (b'a' * 252 + b';') * 4 + b'"a\n"'
+        self.assertEqual(len(prefix), 1024)
+        args = ['--header', 'key', '--delimiter', ';']
+        self.check_backends(prefix + b'x', 1, b'',
+                            b'record 1 field 7 byte 1025: unexpected byte after a closing CSV quote\n',
+                            args=args, steps=600000)
+        self.check_native(prefix + b'\r', args,
+                          (1, b'', b'record 1 field 7 byte 1026: expected LF after CSV record CR\n'))
+        self.check_native(b'key;"' + b'a' * 255 + b'""""', args,
+                          (1, b'', b'record 1 field 2 byte 264: CSV field exceeds scratch space\n'))
+
     def test_header_validation_and_no_partial_output(self):
         for data, reason in [(b'key,' + b'x' * 257, b'CSV field'),
                              (b'key,key,"unfinished', b'unterminated'),
@@ -366,11 +380,11 @@ class CsvCountsTests(unittest.TestCase):
         cases = [
             (prefix + b'2;\xff', header, b'record 3 field 2: invalid UTF-8'),
             (prefix + b'2;ok;"bad"x', header, b'record 3 byte 11: unexpected byte after a closing CSV quote'),
-            (prefix + b'2;' + b'a' * 257, header, b'record 3 field 2: CSV field exceeds scratch space'),
-            (b'a,1\nb,"unfinished', ['--merge'], b'record 2 field 2: unterminated quoted CSV field'),
+            (prefix + b'2;' + b'a' * 257, header, b'record 3 field 2 byte 259: CSV field exceeds scratch space'),
+            (b'a,1\nb,"unfinished', ['--merge'], b'record 2 field 2 byte 14: unterminated quoted CSV field'),
             (b'a,1\n\xff,2', ['--merge'], b'record 2 field 1: invalid UTF-8'),
             (b'key,\xff', ['--header', 'key'], b'record 1 field 2: invalid UTF-8'),
-            (b'k,v\nx,y,\r', [], b'record 2 field 3: expected LF after CSV record CR'),
+            (b'k,v\nx,y,\r', [], b'record 2 field 3 byte 6: expected LF after CSV record CR'),
         ]
         for data, args, expected in cases:
             with self.subTest(data=data[:40], args=args):
@@ -407,13 +421,13 @@ class CsvCountsTests(unittest.TestCase):
         # The first chunk ends with an exactly full field after three complete records.
         data = (b'z,' + b'x' * 253 + b'\n') * 3 + b'a' * 256
         self.assertEqual(len(data), 1024)
-        self.check_backends(data + b'b', 1, b'', b'CSV field')
+        self.check_backends(data + b'b', 1, b'', b'record 4 field 1 byte 257: CSV field exceeds scratch space')
 
     def test_record_cr_at_end_of_chunk_needs_lf(self):
         data = (b'z,' + b'x' * 252 + b'\n') * 4 + b'a,b\r'
         self.assertEqual(len(data), 1024)
         self.check_backends(data + b'\n', 0, b'a,1\r\nz,4\r\n')
-        self.check_backends(data, 1, b'', b'expected LF after CSV record CR')
+        self.check_backends(data, 1, b'', b'record 5 field 2 byte 5: expected LF after CSV record CR')
 
     def check_backends(self, data, status, expected, diagnostic=None, *, args=(), steps=None):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):

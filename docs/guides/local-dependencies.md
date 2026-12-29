@@ -35,6 +35,11 @@ replace a built-in root or reuse a name for another directory.
 
 ## Restore a checkout with several missing caches
 
+Run `crank lock --check` to list the restore commands in collection name
+order. A missing local directory must be fixed first. The text and JSON
+diagnostics respect collection overrides and only suggest restores for
+missing directories that match the lock.
+
 Use the original [Git](git-dependencies.md) or [registry](local-registry.md)
 add command for each missing cache, in either order. The repository or
 registry must provide the pinned sources. Preview each command with
