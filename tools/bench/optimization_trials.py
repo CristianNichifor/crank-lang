@@ -19,8 +19,9 @@ HARNESS = (WORKFLOW, 'tools/bench/optimization_trials.py', 'tests/test_optimizat
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
 SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
-CROSS_HOST = ('group-by', 'binary-trees')
-CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_HOST)
+CROSS_PROGRAMS = ('group-by', 'binary-trees', 'hash-mix')
+CROSS_HOST = (*CROSS_PROGRAMS, 'log-summary', 'split-once')
+CROSS_PATHS = tuple(f'benchmarks/programs/{name}/main.crk' for name in CROSS_PROGRAMS)
 DIGIT_PATHS = ('examples/expression-evaluator.crk', CROSS_PATHS[0])
 KV_WINDOW = 1152 * 1024  # applications/kv/store.crk
 KV_HEADER = 16  # applications/kv/log/record.crk
@@ -73,6 +74,8 @@ EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HI
                       'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
          'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'wide-sums', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'longest-value', 'small', 'medium'),
+         'hash-mix': ('tiny', 'zero', 'empty-input', 'only-newline', 'sign', 'space',
+                      'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium'),
          'binary-trees': ('tiny', 'odd', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
                           'two-newlines', 'too-many-digits', 'too-large', 'too-small', 'small', 'medium'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
@@ -87,10 +90,11 @@ def scope_for(paths):
                  for path in paths)
     emitter = any(path.startswith('crank_lang/backends/direct_wasm/') for path in paths)
     direct = emitter or any(path in DIGIT_PATHS for path in paths)
-    cross = emitter or any(path in CROSS_PATHS or path == 'crank_lang/backends/c/backend.py' for path in paths)
+    scan = any(path in SCAN_PATHS for path in paths)
+    cross = scan or emitter or any(path in CROSS_PATHS or path == 'crank_lang/backends/c/backend.py' for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
     affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': any(path in KV_PATHS for path in paths),
-                'scan': any(path in SCAN_PATHS for path in paths),
+                'scan': scan,
                 'sort': any(path in SORT_PATHS for path in paths), 'cross': cross, 'packets': PACKET_PATH in paths}
     scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
@@ -116,7 +120,7 @@ def engines(scope):
         selected['sort'] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'cross' in scope:
         for name in CROSS_HOST:
-            selected[name] = programs.WASM
+            selected[name] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'packets' in scope:
         selected['packets'] = ('unified-release', *programs.WASM)
     return selected
@@ -338,9 +342,9 @@ def timings(workload, engine, case, dirs, tools):
     return paired_samples(seed, metric, rounds, case, tools, {arm: (dirs[arm], engine) for arm in ARMS})
 
 
-def tree_engine_pair(directory, case, tools):
+def candidate_engine_pair(workload, directory, case, tools):
     """Alternate the two already-built candidate modules on one host and one input."""
-    seed = f'{programs.SEED}/binary-trees/{case.name}/direct-over-clang'
+    seed = f'{programs.SEED}/{workload}/{case.name}/direct-over-clang'
     runners = {engine: (directory, engine) for engine in ('clang-wasm', 'direct-wasm')}
     return {'reference': 'clang-wasm', 'candidate': 'direct-wasm', 'input': case.name,
             **paired_samples(seed, 'guest_ms', 10, case, tools, runners)}
@@ -455,15 +459,19 @@ def summary(report):
                       'This table divides guest medians from separate engine series. Compare hosts separately.', '',
                       '| Program | Revision | Direct ms | Clang ms | Direct/Clang |',
                       '|---|---|---:|---:|---:|', *comparisons])
-    pair = report['workloads'].get('binary-trees', {}).get('candidate_engine_pair')
-    if pair:
-        low, high = pair['interval95']
-        lines.extend(['', '### Binary trees on the candidate revision', '',
-                      'The large input runs in alternating engine order on this host. '
+    pairs = []
+    for name in CROSS_HOST:
+        pair = report['workloads'].get(name, {}).get('candidate_engine_pair')
+        if pair:
+            low, high = pair['interval95']
+            pairs.append(f"| {name} | {pair['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
+                         f"{pair['candidate_faster_rounds']}/{len(pair['ratios'])} |")
+    if pairs:
+        lines.extend(['', '### Paired Wasm engines on the candidate revision', '',
+                      'Each large input runs in alternating engine order on this host. '
                       'The interval resamples paired guest times. Ratios below one favor Direct Wasm.', '',
-                      '| Median Direct/Clang | 95% interval | Direct faster |', '|---:|---:|---:|',
-                      f"| {pair['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
-                      f"{pair['candidate_faster_rounds']}/{len(pair['ratios'])} |"])
+                      '| Program | Median Direct/Clang | 95% interval | Direct faster |', '|---|---:|---:|---:|',
+                      *pairs])
     kv = report['workloads'].get('kv', {})
     if kv.get('peak_rss'):
         lines.extend(['', '### Native KV batch peak RSS', '',
@@ -516,7 +524,7 @@ def save_native_evidence(directory, engine, output, tools):
 
 
 def save_scan_modules(name, engine, dirs, output):
-    if name in ('log-summary', 'split-once', 'sort', 'packets', *CROSS_HOST) and engine in programs.WASM:
+    if name in ('sort', 'packets', *CROSS_HOST) and engine in programs.WASM:
         for arm, directory in dirs.items():
             dest = output / name / arm
             dest.mkdir(parents=True, exist_ok=True)
@@ -684,8 +692,8 @@ def run(base, scope, output):
                         record['window_peak_delta_kib'] = {
                             arm: statistics.median(retained['samples_kib'][arm]) - statistics.median(slid['samples_kib'][arm])
                             for arm in ARMS}
-                if name == 'binary-trees' and all(engine in keys for engine in programs.WASM):
-                    record['candidate_engine_pair'] = tree_engine_pair(dirs['candidate'], cases['large'], tools)
+                if name in CROSS_HOST and all(engine in keys for engine in programs.WASM):
+                    record['candidate_engine_pair'] = candidate_engine_pair(name, dirs['candidate'], cases['large'], tools)
         report['complete'] = True
     finally:
         programs.write_json(output / 'paired.json', report)
