@@ -1,4 +1,6 @@
 """Preserve an outer slice element across a nested iteration and owner replacement."""
+from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -33,8 +35,17 @@ NESTED = batches.Case('''fn NAME() -> Error!void {
 class NestedSliceLoops(unittest.TestCase):
     def check_output(self, backend):
         with tempfile.TemporaryDirectory() as work:
-            self.assertEqual(batches.fault(stale_views.PRELUDE, NESTED, work, (backend,)),
-                             ('safe, accepted', None))
+            verdict = batches.fault(stale_views.PRELUDE, NESTED, work, (backend,))
+            if verdict != ('safe, accepted', None):
+                # The temporary build is discarded at the end of the test.
+                source = Path(work) / 'release/module.c'
+                if backend == 'release' and source.is_file():
+                    body = re.search(r'u_function_go0_\w+\([^;\n]*\)\n\{.*?\n\}', source.read_text(), re.S)
+                    if body:
+                        start = body[0].find('for (uni_u64 u_index_')
+                        excerpt = body[0][max(0, start - 650):start + 3800]
+                        self.fail(f'{verdict}\nOuter and inner loops in native release C\n{excerpt}')
+                self.fail(str(verdict))
 
     def test_interpreter(self):
         self.check_output('interpreter')
