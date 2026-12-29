@@ -1099,6 +1099,26 @@ class MemoryEmitter(FunctionEmitter):
             self.immutable_binding_set = found
         return found
 
+    def stable_slice_member(self, node, target):
+        """A descriptor field of an immutable local record, read by value.
+
+        Its storage stays fixed for the duration of a call. A slice lends
+        its backing bytes either way. Keep snapshots for parameters, aliases,
+        nested places and owners whose cleanup can clear a field.
+        """
+        if node.kind != "member" or target.name != "slice" or node.attrs["resolved"] != target:
+            return False
+        root = node.children[0]
+        if root.kind != "name":
+            return False
+        binding = root.attrs.get("binding")
+        if binding not in self.immutable_bindings() or any(p.attrs["binding"] == binding for p in self.params):
+            return False
+        ty = root.attrs["resolved"]
+        record = self.backend.ir.records.get(ty.name)
+        return bool(record and record.kind == "type" and not self.owns(ty)
+                    and any(field.value == node.value and field.attrs["type"] == target for field in record.children))
+
     def compared_operand(self, n, settled):
         """The address equality reads for operand `n`.
 
@@ -2095,6 +2115,18 @@ class MemoryEmitter(FunctionEmitter):
             code += self.write_into(add_offset(destination, offset), operand, target)
             written.append((offset, self.layout(target).size))
         return self.zero_gaps(destination, ty, written) + code
+
+    def initialize_binding(self, address, init, ty):
+        """A fresh binding is unreachable while its initializer runs."""
+        if ty.name == "slice":
+            # A direct call returning this exact descriptor can write it here.
+            # Adapting an array or buffer must still borrow the original place.
+            built = self.call_into(address, init, ty)
+            if built is not None:
+                return built
+        elif not self.owns(ty) and init.attrs.get("resolved") == ty:
+            return self.write_into(address, init, ty)
+        return self.transfer(address, init, ty)
 
     def call_into(self, destination, n, ty):
         """Code calling `n` with `destination` as its result slot, or None."""
@@ -3416,6 +3448,9 @@ class MemoryEmitter(FunctionEmitter):
                 elif (step.kind == StepKind.EVALUATE and actuals[i].kind == "variant"
                       and self.unused_variant(fn, i, actuals[i])):
                     parts[i] = const(0, "i32")
+                elif (step.kind == StepKind.BORROW and len(args) == 1 and not fn.attrs.get("using")
+                      and self.stable_slice_member(actuals[i], step.target_type)):
+                    parts[i] = self.place(actuals[i])
                 elif (step.kind == StepKind.EVALUATE and self.private_records and i == len(args) - 1
                       and reads_private_record(fn, actuals, self.private_records, self.backend.ir)):
                     parts[i] = self.place(actuals[i])
@@ -3951,11 +3986,7 @@ class MemoryEmitter(FunctionEmitter):
             if debug_slot or track_initializer:
                 # The initializer can reserve more storage. Capture this slot now.
                 frame_offset = self.frame_size - self.layout(ty).size
-            if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
-                # A binding's new slot is not reachable from its initializer.
-                code = self.write_into(address, init, ty)
-            else:
-                code = self.transfer(address, init, ty)
+            code = self.initialize_binding(address, init, ty)
             if debug_slot and code.startswith(address):
                 from crank_lang.backends.direct_wasm.wasm_dwarf import FrameSlot
                 from crank_lang.backends.direct_wasm.wasm_code import fold_offsets

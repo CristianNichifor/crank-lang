@@ -14,8 +14,8 @@ each integer local, an interval of the unsigned values it can hold:
 - A comparison that decides a branch narrows the locals it compares on each
   side of it, and a trap guard narrows them for the code behind it.
 - Control flow that meets keeps the locals known on every path, with the
-  union of their intervals. A loop header forgets every local that the loop
-  writes, so a fact there holds on every iteration.
+  union of their intervals. A loop header forgets each local the loop writes
+  unless both its entry value and all writes have a known upper bound.
 - A write ends what was known of a local.
 - A sum that cannot wrap is at least each of its terms, which is what the
   overflow check of an unsigned add asks.
@@ -88,6 +88,7 @@ _ARITHMETIC = {base + at: (name, top, bits)
 # out[start:end]. parts holds the operands of code that only computes and is
 # None for code that must run. about is what a comparison may ask of it:
 #   ('above', names)     a sum that cannot wrap is at least these
+#   ('below', names)     subtracting a positive amount without wrap gives less
 #   ('terms', a, b)      a sum that may wrap
 #   ('compare' or 'signed', relation, a, b, top), ('not', about), ('and' or 'or', about, about)
 #   ('xor', a, b), ('signs', xor, xor)      what an overflow check is made of
@@ -177,11 +178,20 @@ def _related(state, relation, a, b):
     if first is None or second is None:
         return None
     if relation == _GT or relation == _LE:
+        a, b = b, a
         first, second, relation = second, first, _LT if relation == _GT else _GE
     if relation != _LT and relation != _GE:
         return None
     if state.get((first, second), _TOP)[0] == _BELOW:
         return int(relation == _LT)
+    # A previous element is in bounds if i <= length and i - k < i.
+    # This proof belongs to this subtraction, never to the same offset
+    # computed on another path where it might wrap.
+    about = a[_ABOUT]
+    if about is not None and about[0] == 'below':
+        original = _root(state, about[1])
+        if original == second or state.get((original, second), _TOP)[0]:
+            return int(relation == _LT)
     return int(relation == _GE) if state.get((second, first), _TOP)[0] else None
 
 
@@ -311,13 +321,26 @@ def _join(known, state):
     return joined
 
 
-def _loop_writes(instructions):
-    """{index of a loop: the locals written in it}."""
+def _loop_writes(instructions, remainders=None):
+    """Locals written in each loop, optionally bounding writes across all loops.
+
+    A value immediately stored after unsigned remainder by a positive literal
+    is below that literal. Any other loop write disqualifies the local, even
+    a write inside a nested loop, conditional arm or a different loop.
+    """
     writes, regions, loops = {}, [], []
     for at, (op, local, _) in enumerate(instructions):
         if op == LOCAL_SET or op == LOCAL_TEE:
             if loops:
                 loops[-1].add(local)
+                if remainders is not None and remainders.get(local) != M64:
+                    limit = M64
+                    operation = instructions[at - 1][0]
+                    if at >= 2 and operation in (0x70, 0x82) and instructions[at - 2][0] in (0x41, 0x42):
+                        divisor = _signed_leb(instructions[at - 2][2])
+                        if divisor > 0:
+                            limit = divisor - 1
+                    remainders[local] = max(remainders.get(local, 0), limit)
         elif 0x36 <= op <= 0x3e or op in _WRITES_MEMORY:
             if loops:
                 loops[-1].add(_MEMORY)
@@ -392,10 +415,10 @@ def _labels(raw):
     return labels
 
 
-def _walk(instructions, arity, shift_bound=None):
+def _walk(instructions, arity, shift_bound=None, remainders=None):
     """(instructions, whether a check went), or None when an instruction has
     an unknown stack effect."""
-    writes, count = _loop_writes(instructions), len(instructions)
+    writes, count = _loop_writes(instructions, remainders), len(instructions)
     out, stack, frames, changed = [], [], [], False
     # live is False behind a region no path leaves at its end: what is known
     # there is nothing, and it must not weaken a region it cannot reach.
@@ -501,6 +524,8 @@ def _walk(instructions, arity, shift_bound=None):
             elif name == 'sub':
                 if a[_NAMES] and b[_LOW] == b[_HIGH]:
                     names = moved(a, -b[_LOW] & top, top)
+                    if 0 < b[_LOW] <= a[_LOW]:
+                        about = 'below', a[_NAMES]
             elif name == 'xor':
                 about = name, a, b
             elif (name == 'or' or name == 'and') and a[_ABOUT] is not None and b[_ABOUT] is not None:
@@ -568,7 +593,9 @@ def _walk(instructions, arity, shift_bound=None):
                         memory = at
                         forget_memory()
                     else:
-                        state.pop(local, None)
+                        entry = state.pop(local, None)
+                        if entry is not None and remainders is not None and remainders[local] < M64:
+                            state[local] = 0, max(entry[1], remainders[local])
                         current[local] = (at * _LOCALS + local,)
             frames.append(_Frame(op, len(stack), immediate != 0x40, here, live))
             emit(item)
@@ -697,7 +724,9 @@ def drop_decided_checks(code, arity, *, shift_bound=None):
         instructions = decode(code)
     except Unsupported:
         return code
-    walked = _walk(instructions, arity, shift_bound)
+    # Only track remainder bounds if the code may store one directly.
+    rem = {} if any(pair in code for pair in (b'\x70\x21', b'\x70\x22', b'\x82\x21', b'\x82\x22')) else None
+    walked = _walk(instructions, arity, shift_bound, rem)
     if walked is None or not walked[1]:
         return code
     kept = _drop_dead_temporaries(walked[0])

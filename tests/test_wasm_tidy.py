@@ -396,6 +396,33 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
             self.same(load + OP["i64.extend_i32_s"], results=1)
             self.same(load + local_tee(1) + extend + local_get(1) + extend + OP["i64.add"], results=1)
 
+    def test_unsigned_shift_guard_uses_only_spare_bits_of_the_load(self):
+        for bits, width in ((32, 8), (32, 16), (64, 8), (64, 16), (64, 32)):
+            kind = f"i{bits}"
+            count = const(bits - width, kind)
+            source = local_get(0) + memory_op(f"{kind}.load{width}_u", 0, 500)
+            shift = count + OP[kind + ".shl"]
+            reverse = count + OP[kind + ".shr_u"] + local_get(1) + OP[kind + ".ne"]
+            body = source + local_tee(1) + shift + local_tee(2) + reverse + IF + TRAP + END
+            with self.subTest(bits=bits, width=width):
+                self.assertEqual(clean(body + local_get(2), params=1, results=1, locals_=(kind, kind)),
+                                 (source + shift, ()))
+                # Both the shifted and unshifted values survive for other uses.
+                tail = local_get(1) + local_get(2) + OP[kind + ".xor"]
+                self.assertEqual(clean(body + tail, params=1, results=1, locals_=(kind, kind)),
+                                 (source + local_tee(1) + shift + local_set(2) + tail, (kind, kind)))
+
+    def test_shift_guards_stay_for_unproven_round_trips(self):
+        def checked(load="i64.load32_u", count=32, back=None, result=2, read=1, reverse="i64.shr_u"):
+            return (local_get(0) + memory_op(load) + local_tee(1) + const(count, "i64") + OP["i64.shl"]
+                    + local_tee(result) + const(count if back is None else back, "i64") + OP[reverse]
+                    + local_get(read) + OP["i64.ne"] + IF + TRAP + END + local_get(result))
+
+        for code in (checked(count=33), checked(count=-1), checked(back=31), checked(load="i64.load32_s"),
+                     checked(load="i64.load"), checked(result=1), checked(read=2), checked(reverse="i64.shr_s")):
+            with self.subTest(code=code):
+                self.assertIn(IF + TRAP + END, clean(code, params=3, results=1)[0])
+
     def test_wrapped_load_keeps_access_width_signedness_and_memarg(self):
         wrap = OP["i32.wrap_i64"]
         for width, align in ((8, 0), (16, 1), (32, 2)):

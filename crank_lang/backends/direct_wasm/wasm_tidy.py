@@ -15,6 +15,7 @@ can run is removed or moved:
 - unsigned interval membership or exclusion on one local, combined into a single test;
 - byte sets on one local within a 32-value window, using an i32 mask;
 - byte masks made redundant by an unsigned range guard on a loaded byte;
+- unsigned left-shift overflow guards on zero-extended loads with enough spare bits;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
 
@@ -51,7 +52,10 @@ _WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
 _WRAPPED_LOAD = {0x30: 0x2c, 0x31: 0x2d, 0x32: 0x2e, 0x33: 0x2f, 0x34: 0x28, 0x35: 0x28}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
 _I32_ADD, _I32_SUB, _I32_AND, _I32_OR = 0x6a, 0x6b, 0x71, 0x72
-_I32_EQ, _I32_SHR_U, _I64_SHR_U = 0x46, 0x76, 0x88
+_I32_EQ, _I32_NE = 0x46, 0x47
+_I32_SHL, _I32_SHR_U, _I64_SHL, _I64_SHR_U = 0x74, 0x76, 0x86, 0x88
+# Number of leading zero bits guaranteed by each unsigned subword load.
+_SHIFT_ROOM = {0x2d: 24, 0x2f: 16, 0x31: 56, 0x33: 48, 0x35: 32}
 _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
 _I32_MIN_AS_I64 = const(-(1 << 31), 'i64')
 _I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
@@ -298,6 +302,27 @@ def _fold_byte_set(out, wide):
     return True
 
 
+def _fold_shift_guard(out):
+    """Remove only a lossless unsigned shift's round-trip overflow check.
+
+    The emitter checks (x << n) >> n != x. A zero-extending load guarantees
+    that the high n bits of x are clear when n fits the spare width. Keep
+    the load, shift and both local writes until their last reads disappear.
+    """
+    load, original, count, left, result, back, right, read, compare, branch, _ = out[-11:]
+    room = _SHIFT_ROOM.get(load[0])
+    if (room is None or original[0] != LOCAL_TEE or result[0] != LOCAL_TEE or original[1] == result[1]
+            or read[0] != LOCAL_GET or read[1] != original[1] or branch[2] != b"\x04\x40"
+            or count[2] != back[2]):
+        return False
+    expected = ((_I32_CONST, _I32_SHL, _I32_SHR_U, _I32_NE) if load[0] < 0x30
+                else (_I64_CONST, _I64_SHL, _I64_SHR_U, _I64_NE))
+    if (count[0], left[0], right[0], compare[0]) != expected or not 0 <= _signed_leb(count[2]) <= room:
+        return False
+    out[-7:] = [[LOCAL_SET, result[1], bytes((LOCAL_SET,)) + result[2][1:]]]
+    return True
+
+
 def _fold(instructions):
     """instructions with adjacent sequences replaced by shorter ones.
     A label is an instruction of its own, so none can stand between them."""
@@ -307,6 +332,9 @@ def _fold(instructions):
         op, immediate, _ = item
         if op not in _FOLDED:
             if op == END:
+                if (len(out) >= 11 and out[-1][0] == UNREACHABLE and out[-3][0] in (_I32_NE, _I64_NE)
+                        and _fold_shift_guard(out)):
+                    continue
                 if len(out) >= 9 and out[-1][2] == _ZERO[0] and _fold_interval(out):
                     continue
                 # A break or continue alone in a void if carries no values:

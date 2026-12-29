@@ -21,6 +21,7 @@ ORDERS = {name: [topic + "-" + mode for topic in suite for mode in ("edit", "rep
           for name, suite in SUITES.items()}
 TASKS = ORDERS["original"]
 QUESTIONS = ("owner", "mutation", "allocation_or_blocking", "error", "view_lifetime")
+RATES = ("completion", "first_patch", "first_check", *QUESTIONS)
 COUNTS = ("corrections", "unrelated_diagnostics", "behavior_changes", "files_changed")
 MEASURES = ("declarations", "tokens", "nesting")
 REFERENCE = ROOT.parents[2] / "docs/reference/agent-quick-reference.md"
@@ -231,9 +232,11 @@ def _observed(rows):
                any(r[k] for k in QUESTIONS) for r in rows)
 
 
-def cohort(assignments, revision, rename=None, suite="original"):
+def cohort(assignments, revision, rename=None, suite="original", coverage=False):
     """Audit one variant against assigned slots before scoring independent sheets."""
     seen, missing = set(), Counter()
+    if coverage:
+        counts = {task: dict.fromkeys((*RATES, "skipped"), 0) for task in ORDERS[suite]}
     orders = {direction: {"sheets": 0, "observed": 0} for direction in ("forward", "reverse")}
     variant = None
     skipped = timed = 0
@@ -258,8 +261,17 @@ def cohort(assignments, revision, rename=None, suite="original"):
         missing.update(report["missing"].keys())
         skipped += report["skipped"]
         timed += report["timed"]
-    return {"suite": suite, "variant": variant, "orders": orders,
-            "skipped": skipped, "timed": timed, "sheets_with_gaps_by_task": dict(missing)}
+        if coverage:
+            for row in rows:
+                task = counts[row["task"]]
+                task["skipped"] += int(row["outcome"] == "skipped")
+                for measure, _ in _observations(row):
+                    task[measure] += 1
+    summary = {"suite": suite, "variant": variant, "orders": orders,
+               "skipped": skipped, "timed": timed, "sheets_with_gaps_by_task": dict(missing)}
+    if coverage:
+        summary["coverage"] = counts
+    return summary
 
 
 def ratio(successes, observed):
@@ -283,6 +295,10 @@ def trial_summary(rows):
 
 
 def summarize(rows):
+    # A reader may decline after explaining a task. Keep the explicit skip
+    # in the trial counts, but omit that task from all other aggregates.
+    trial = trial_summary(rows) if any(r["outcome"] for r in rows) else None
+    rows = [r for r in rows if r["outcome"] != "skipped"]
     checks = [r["first_check_ok"] for r in rows if r["first_check_ok"]]
     outcomes = [r["first_correct_patch"] for r in rows if r["first_correct_patch"]]
     grades = {}
@@ -300,8 +316,8 @@ def summarize(rows):
     for key in COUNTS:
         numbers = [int(r[key]) for r in rows if r[key]]
         measures[key] = {"observed": len(numbers), "total": sum(numbers)}
-    if any(r["outcome"] for r in rows):
-        measures["trial"] = trial_summary(rows)
+    if trial is not None:
+        measures["trial"] = trial
     return {"first_check": ratio(checks.count("yes"), len(checks)),
             "completion": ratio(len(outcomes) - outcomes.count("none"), len(outcomes)),
             "first_patch": ratio(sum(value != "none" and int(value) == 1 for value in outcomes), len(outcomes)),
@@ -393,7 +409,7 @@ def rank(paths, minimum_readers=3, paired=False):
     for variant, group in variants.items():
         other = "library" if variant == "current" else "current"
         rankings = {}
-        for measure in ("completion", "first_patch", "first_check", *QUESTIONS):
+        for measure in RATES:
             entries = []
             for task in tasks:
                 cell = observations.get((variant, task, measure), {})
@@ -421,6 +437,8 @@ def main(argv=None):
     review = commands.add_parser("audit", help="check the returned human sheet for inconsistencies and gaps")
     group = commands.add_parser("cohort", help="audit independent sheets for one variant and suite")
     group.add_argument("--assignment", nargs=2, action="append", required=True, metavar=("SLOT", "DIRECTORY"))
+    group.add_argument("--coverage", action="store_true",
+                       help="count eligible readers per task and measure without reporting success rates")
     for command in (review, group):
         command.add_argument("--consented", action="store_true", required=True,
                              help="confirm permission to check the submitted evaluator sheets")
@@ -456,7 +474,7 @@ def main(argv=None):
             if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
                 raise ValueError("use a clean corpus and quick reference to pin the trial revision")
             if args.command == "cohort":
-                print(json.dumps(cohort(args.assignment, revision, args.rename, args.suite), indent=2))
+                print(json.dumps(cohort(args.assignment, revision, args.rename, args.suite, args.coverage), indent=2))
                 return
             action = {"pack": pack, "verify": verify, "audit": audit}[args.command]
             result = action(args.destination, revision, args.slot, args.rename, args.paired, args.suite)

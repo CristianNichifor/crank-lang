@@ -106,6 +106,15 @@ class CommandTests(unittest.TestCase):
         status, out, _ = self.check(measurement(static__module_bytes=2000), '--json')
         self.assertEqual((status, json.loads(out)['passed']), (1, False))
 
+    def test_size_only_regression_keeps_work_verdict(self):
+        # Exercise the two CLI verdicts without depending on which benchmark
+        # loops currently need a frame.
+        status, out, _ = self.check(measurement(static__module_bytes=1100), '--json')
+        self.assertEqual(status, 1)
+        rows = json.loads(out)['rows']
+        self.assertEqual({row['kind'] for row in rows if not row['passed']}, {'static'})
+        self.assertEqual([row['passed'] for row in rows if row['kind'] == 'dynamic'], [True])
+
     def test_ratchet_reports_an_outdated_baseline(self):
         better = measurement(dynamic__cost=4000)
         status, out, _ = self.check(better)
@@ -215,9 +224,9 @@ class ExecutionTests(unittest.TestCase):
         over = {(item['workload'], item['kind']) for item in json.loads(out)['rows'] if not item['passed']}
         self.assertIn(('json/small', 'static'), over)
         self.assertIn(('json/small', 'dynamic'), over)
-        # packets grows, but its hot loop keeps its cost: the two verdicts are separate.
+        # With the tighter packets baseline, keeping frames also exceeds the work limit.
         self.assertIn(('packets/small', 'static'), over)
-        self.assertNotIn(('packets/small', 'dynamic'), over)
+        self.assertIn(('packets/small', 'dynamic'), over)
 
     def test_wrong_output_and_unstable_counts_are_errors(self):
         source, case = budgets.fixture('program', 'read-input/small')

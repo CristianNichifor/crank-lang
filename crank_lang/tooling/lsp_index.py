@@ -536,13 +536,17 @@ class IndexStore:
         return None
 
     def _opening_helpers(self, captured):
+        sink, forms, generic, reach = captured
+        completed = self._helper_forms(sink, forms)
+        if completed is not None: return sink, completed, generic, reach
+
+    def _helper_forms(self, sink, forms):
         """Complete a dependency's captured declarations for this graph.
 
         A generated error helper has no source body. Its only binding and
         uses are the synthetic parameter at the enum token. If that token
         can map to a real occurrence, let the checker record it as usual.
         """
-        sink, forms, generic, reach = captured
         declared = {node.value for node in forms[FAULTY]}
         extra = []
         for enum in forms[FAULTY]:
@@ -555,7 +559,7 @@ class IndexStore:
                 extra.append(_outside(helper))
         # As in _Sink.forms, generic functions use their early headers.
         # Plain programs with text helpers require whole analysis below.
-        return sink, tuple(nodes + extra for nodes in forms), generic, reach
+        return tuple(nodes + extra for nodes in forms) if extra else forms
 
     def _check(self, later, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
@@ -568,12 +572,22 @@ class IndexStore:
                 # Reconstruct the previous part, then apply the same proof
                 # used after an edit of an already indexed project.
                 prior[0].sources = {**later.texts, changed: text}
-                old = {**declarations, changed: Declarations(changed, text, nodes)}
                 try:
+                    # The prior dependency was captured before the importer
+                    # added program-wide error helpers. Compare its hovers
+                    # with the same generated headers as the current graph.
+                    if self.texts and any(node.attrs.get("error_enum") for node in nodes[FAULTY]):
+                        with prior[0].checking(stop):
+                            nodes = self._helper_forms(prior[0], nodes)
+                        if nodes is None: raise NeedsWhole
+                    old = {**declarations, changed: Declarations(changed, text, nodes)}
                     held = self._part(file, module, old, stop, prior)
-                    # Included variants carry source tokens in the entry's
-                    # own declaration nodes, outside the relocated spans.
-                    if any(changed in items for items in held.part.included): raise NeedsWhole
+                    # Included variants keep source tokens on the entry's
+                    # own nodes. Preserve their lines and columns as well as
+                    # offsets by requiring identical text through every name.
+                    last = max((end for items in held.part.included
+                                for _, end, _, _ in items.get(changed, ())), default=0)
+                    if last and text[:last + 1] != later.texts[changed][:last + 1]: raise NeedsWhole
                     current = {**declarations, file: held.own}
                     moved = held.part.moved(current, (GENERIC, PLAIN))
                     return _Checked(module, moved, held.own, held.generic, held.reach)

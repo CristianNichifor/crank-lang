@@ -6976,7 +6976,12 @@ class Checker(ViewTypes):
         if self.dyn_views and fn.attrs.get("dyn_params"):
             from crank_lang.frontend.dyn_views import arguments
             arguments(self, fn, args)
-        mapping, accesses, lenders = {}, [], []
+        mapping = {}
+        # Only a pair with a mutable argument can overlap. Nested calls still
+        # check their own arguments, and every call records places for origins.
+        check_overlap = len(args) > 1 and any(p.attrs.get("mutable") for p in params)
+        if check_overlap:
+            accesses, lenders, lent = {}, [], set()
         for p, arg in pairs:
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
@@ -7060,22 +7065,25 @@ class Checker(ViewTypes):
                 self.fail("E103", "Mutable arguments require the parameter's storage type", actual,
                           "Construct an explicitly typed value before borrowing it mutably.")
             if explicit: self.mutable(actual, owning_ok=True)
-            if explicit and self.root(actual) == "context" and cap:
+            if explicit and cap and self.root(actual) == "context":
                 self.fail("E112", "A mutable context field cannot also be accessed through a using capability in the same call", arg)
-            root = self.root(actual)
-            # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
-            roots = self.shared_roots(actual)
-            lent = {access[0] for access in accesses if access[3]}
-            settled = (not explicit and not readonly and not fn.attrs.get("foreign")
-                       and self.mark_settled_read(arg, want, lent, n, lenders))
-            if explicit: lenders.append((actual, VOID if injected else want))
             path = self.argument_field_path(actual)
             if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
+            if bounds: arg.attrs["subslice_span"] = True
+            if not check_overlap: continue
+            root = self.root(actual)
+            # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
+            roots = self.shared_roots(actual)
+            settled = (not explicit and not readonly and not fn.attrs.get("foreign")
+                       and self.mark_settled_read(arg, want, lent, n, lenders))
+            if explicit:
+                lenders.append((actual, VOID if injected else want))
+                lent.update(roots)
             for r in self.report_order(actual, roots):
                 here = bounds if bounds and r == bounds[0] else None
-                for old, old_place, old_path, was_mut, span, taken in accesses:
-                    if old != r or settled or not (explicit or was_mut): continue
+                for old_place, old_path, was_mut, span, taken in accesses.get(r, ()):
+                    if settled or not (explicit or was_mut): continue
                     # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
                     if self.shown_apart(actual, old_place, r): continue
@@ -7089,9 +7097,10 @@ class Checker(ViewTypes):
                               "Make an explicit value copy before the call." if explicit and was_mut
                               else KEPT_VIEW if self.shows(actual) or not explicit and self.shows(old_place)
                               else "Bind the value with let before the call.")
-            if bounds: arg.attrs["subslice_span"] = True
             taken = None if explicit or readonly else want
-            accesses.extend((r, actual, path, explicit, bounds if bounds and r == bounds[0] else None, taken) for r in roots)
+            for r in roots:
+                span = bounds if bounds and r == bounds[0] else None
+                accesses.setdefault(r, []).append((actual, path, explicit, span, taken))
         if unbound: self.infer_result(fn, expected, mapping, unbound, sources, n)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
         constraints = fn.attrs.get("constraints", [])

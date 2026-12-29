@@ -49,8 +49,8 @@ from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.lockfile import bytes_digest, check_pinned
-from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, named_collections, resolve_import
-from crank_lang.frontend.target_files import other_files
+from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, builtin_module_name, named_collections, resolve_import
+from crank_lang.frontend.target_files import file_target, other_files
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, EditorParseCache, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1479,6 +1479,22 @@ class Server:
                     collections[folder] = None
             return collections[folder] == previous
 
+        def same_edges(target, imports, table):
+            def roots():
+                return {name: Path(root) for name, root in table}
+
+            for importer, spelling, previous in imports:
+                scope = table if ":" in spelling else importer.parent
+                key = target, scope, spelling
+                if key not in resolved:
+                    try:
+                        resolved[key] = resolve_import(importer, spelling, named=roots, target=target).resolve()
+                    except (Fault, OSError):
+                        resolved[key] = None
+                if resolved[key] != previous:
+                    return False
+            return True
+
         def same_imports(cached):
             # Source texts cannot reveal a new candidate or a retargeted symlink.
             target, imports, siblings = cached.resolution
@@ -1492,19 +1508,47 @@ class Server:
                 if current_siblings != previous:
                     return False
 
-            def roots():
-                return {name: Path(root) for name, root in cached.collections}
+            return same_edges(target, imports, cached.collections)
 
-            for importer, spelling, previous in imports:
-                scope = cached.collections if ":" in spelling else importer.parent
-                key = target, scope, spelling
-                if key not in resolved:
-                    try:
-                        resolved[key] = resolve_import(importer, spelling, named=roots, target=target).resolve()
-                    except (Fault, OSError):
-                        resolved[key] = None
-                if resolved[key] != previous:
+        # A checked dependency often spells a common name in an entirely
+        # different graph. Validate the existing edges once for this scan.
+        # Only bundled declarations can be reached by implicit imports.
+        # A positive or uncertain answer still needs normal discovery.
+        graph, graph_table = None, ()
+        excluded = set()
+
+        def unrelated(path):
+            nonlocal graph, graph_table
+            if graph is None:
+                graph = {}
+                later = getattr(analysis, "later", None)
+                if builtin_module_name(declaring_file) is not None or any(analysis.grouped.values()):
                     return False
+                store = getattr(later, "store", None)
+                if store and later.turn == store.turn and store.modules_checked:
+                    table = tuple((name, str(root)) for name, root in store.named.items())
+                    edges = [(source, spelling, target) for source, spelling, target, _ in store.imports]
+                elif analysis.open_inputs and analysis.open_inputs[0] == "native":
+                    _, edges, _, table, *_ = analysis.open_inputs
+                else:
+                    return False
+                if (any(current(dep) != old for dep, old in analysis.sources.items())
+                        or not same_edges("native", edges, table)):
+                    return False
+                for importer, _, target in edges:
+                    graph.setdefault(str(importer), set()).add(str(target))
+                graph_table = table
+            if path not in graph or not same_collections(path, graph_table):
+                return False
+            pending, seen = [path], set()
+            while pending:
+                dep = pending.pop()
+                if dep == declaring_file or dep not in analysis.sources or file_target(dep):
+                    return False
+                if dep not in seen and dep not in excluded:
+                    seen.add(dep)
+                    pending.extend(graph.get(dep, ()))
+            excluded.update(seen)
             return True
 
         overlay_digests = {}
@@ -1546,6 +1590,9 @@ class Server:
                     texts.pop(path)
                 continue
             cached = self.scanned.get(path)
+            if (references_from is not None and cached is None and path in analysis.sources
+                    and path not in stores.held and unrelated(path)):
+                continue
             # A query across two open files often precedes the first edit
             # of the dependency. Start the existing bounded store on that
             # first scan instead of checking the importer twice. Never

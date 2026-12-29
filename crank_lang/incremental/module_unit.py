@@ -31,7 +31,9 @@ _NUMBERED = re.compile(r"@\w+|m\d+__\w+")
 
 def names_in(value):
     """Every name of a declaration of some module in a tree."""
-    found, types, pending = set(), set(), [value]
+    # Hashing a Ty walks its nested types. Equal types can also mention
+    # different names in cancelled affine terms. Only skip the same object.
+    found, types, pending = set(), {}, [value]
     pop, push, extend = pending.pop, pending.append, pending.extend
     while pending:
         part = pop()
@@ -44,9 +46,15 @@ def names_in(value):
             for held in part.attrs.values():
                 # Most attributes are flags, or a type that is already known.
                 if held is None or held is True or held is False: continue
-                if held.__class__ is not Ty or held not in types: push(held)
+                if held.__class__ is not Ty or id(held) not in types: push(held)
         elif kind is Ty:
-            if part not in types: types.add(part); extend((part.name, part.elem, part.size, *part.args))
+            key = id(part)
+            if key in types: continue
+            types[key] = part
+            push(part.name)
+            if part.elem is not None: push(part.elem)
+            if part.size is not None: push(part.size)
+            if part.args: extend(part.args)
         elif kind is list or kind is tuple or kind is set or kind is frozenset: extend(part)
         elif kind is dict: extend(part); extend(part.values())
         elif kind is Affine: extend(part.symbols)
@@ -61,12 +69,15 @@ def copy_form(value):
     """A copy of a parsed declaration, for a checker to write into. No node occurs twice in one, which spares clone_ast's record of them."""
     kind = value.__class__
     if kind is Node:
-        return Node(value.kind, value.token, value.value if value.value.__class__ in _SHARED else copy_form(value.value),
-                    [copy_form(child) for child in value.children],
-                    {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()})
+        item = value.value if value.value.__class__ in _SHARED else copy_form(value.value)
+        children = [copy_form(child) for child in value.children] if value.children else []
+        attrs = {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()} if value.attrs else {}
+        return Node(value.kind, value.token, item, children, attrs)
     if kind in _SHARED: return value
-    if kind is list or kind is tuple: return kind([copy_form(held) for held in value])
-    if kind is dict: return {key: copy_form(held) for key, held in value.items()}
+    if kind is list or kind is tuple:
+        items = [held if held.__class__ in _SHARED else copy_form(held) for held in value]
+        return items if kind is list else tuple(items)
+    if kind is dict: return {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.items()}
     return deepcopy(value)
 
 
