@@ -37,6 +37,8 @@ def vectors():
     sample = bytes.fromhex('01 00 00 01 03 02 00 00 ff 04')
     yield 'sample', sample, 0, b'frames 2 bytes 2 tags 1 0 1 digest 30396\n'
     yield valid_case('empty', [])
+    yield valid_case('only frame overhead', [(1, b''), (3, b''), (1, b''), (2, b'')] * 17)
+    yield valid_case('mixed lengths and repeated tags', [(2, b''), (2, b'x' * 255), (3, b'y' * 256), (2, b'z')])
     yield valid_case('mixed', [(2, b''), (3, b'\x00\n\xff'), (1, bytes(range(256))), (3, b'')])
     yield valid_case('max payload', [(1, b'\xff' * 65535)])
     for label, bad, error in (
