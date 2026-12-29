@@ -36,6 +36,17 @@ class LogSummaryTests(unittest.TestCase):
                 with self.subTest(case=name, engine=key):
                     bench.execute(self.folder, key, case, TOOLS)
 
+    def test_ranked_names_survive_growth_and_keep_first_seen_ties(self):
+        # Exceed the initial 64 services. Insert in reverse lexical order,
+        # then revisit both sides of the growth boundary in a different order.
+        names = [b'service-%02d' % i for i in reversed(range(70))]
+        data = b''.join(b'2026-12-12T13:37:00Z INFO %s %d ok\n' % (name, i)
+                        for i, name in enumerate(names + [names[-1], names[0], names[63]]))
+        case = bench.log_case('service-growth', data)
+        for key in ENGINES:
+            with self.subTest(engine=key):
+                bench.execute(self.folder, key, case, TOOLS)
+
     def test_interpreter_matches_the_oracle(self):
         for name, case in self.cases.items():
             if len(case.data) > 2048:
