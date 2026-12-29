@@ -1,0 +1,19 @@
+name: nested slice replay
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - tests/test_nested_slice_loops.py
+permissions: { contents: read }
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: '3.14.0'
+      - run: python3 -m unittest tests.test_nested_slice_loops
