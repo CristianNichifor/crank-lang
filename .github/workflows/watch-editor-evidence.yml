@@ -60,7 +60,7 @@ jobs:
       - name: Compare editor responses to fresh analysis
         if: ${{ !cancelled() }}
         run: |
-          python tools/bench/benchmark_lsp.py --projects --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
+          python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
@@ -107,7 +107,7 @@ jobs:
           for arm, before, after in compare_saves(base, candidate):
               print(f"| {arm} | {before:.2f} | {after:.2f} |")
           PYTHON
-          python tools/bench/benchmark_lsp.py --projects --profile-formatter --samples 5 --output "$out/editor-base.json"
+          python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$out/editor-base.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
@@ -130,6 +130,14 @@ jobs:
           print("| Project | Diagnostics after navigation | Diagnostics before navigation | Open | Navigation after edit | Open + edit + navigation |")
           print("| --- | ---: | ---: | ---: | ---: | ---: |")
           for name, old, new in compare_first_edits(base, candidate):
+              cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
+              print(f"| {name} | " + " | ".join(cells) + " |")
+          print()
+          print("### First edit before navigation in ms (base → candidate)")
+          print("Each edit runs once on a fresh server. The last three columns follow the literal edit.")
+          print("| Project | Comment diagnostics | Literal diagnostics | Open | Navigation after edit | Open + edit + navigation |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for name, old, new in compare_first_edits(base, candidate, semantic=True):
               cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
               print(f"| {name} | " + " | ".join(cells) + " |")
           print()

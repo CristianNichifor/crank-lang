@@ -19,6 +19,9 @@ through diagnostics for that document, first the entry, then its import.
 open_ms covers both intervals. Navigation is timed separately.
 A second server per project gets one valid edit before any navigation.
 It reuses the same fresh answers and reports timings under before_navigation.
+With --semantic-edit a third server gets a single literal change before
+navigation. Its answers must match fresh analysis of the changed source
+and preserve the original definition and reference spans.
 Definition, references and all diagnostics must match fresh analysis at every
 step, including after closing an invalid buffer. The navigation requests and
 oracle checks are outside the timed interval. A parity failure exits nonzero.
@@ -52,6 +55,13 @@ PROJECTS = {
     "formatter": ("options.crk", "options.parse("),
     "build_tool": ("messages.crk", "messages.add("),
     "kv": ("commands.crk", "commands.from_line("),
+}
+# Equal widths keep locations stable. These literals affect a command-line
+# switch, a diagnostic and a batch command respectively.
+SEMANTIC_EDITS = {
+    "formatter": ('"--skip-invalid"', '"--skip-refused"'),
+    "build_tool": ('"a control character"', '"a control codepoint"'),
+    "kv": ('"delete "', '"remove "'),
 }
 NAVIGATION = ("textDocument/definition", "textDocument/references")
 
@@ -311,7 +321,21 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
             "parity": "passed", "server_exit": exit_code}
 
 
-def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False):
+def semantic_edit(name, initialize, entry, imported, navigation, original_answers, timeout):
+    document = imported["textDocument"]
+    old, new = SEMANTIC_EDITS[name]
+    if document["text"].count(old) != 1:
+        raise ValueError(f"{name}: expected one semantic edit anchor {old}")
+    changed = document["text"].replace(old, new)
+    # Check the edited text independently of both the measured server and
+    # the original answers. The literal must leave navigation unchanged.
+    expected = fresh_answers(initialize, (entry, open_document(document["uri"], changed)), navigation)
+    if expected[0] or expected != original_answers:
+        raise AssertionError(f"{name}: semantic edit changed diagnostics or navigation")
+    return edit_before_navigation(initialize, entry, imported, changed, navigation, expected, timeout)
+
+
+def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False, semantic=False):
     from crank_lang.tooling.lsp_server import LineIndex, uri_from_path
 
     entry, edited = workload / "main.crk", workload / edited_name
@@ -378,6 +402,9 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
         raise AssertionError(f"{workload.name}: language server exited with {exit_code}")
     cold = edit_before_navigation(initialize, entry_document, imported, moved, navigation, expected["valid"], timeout)
     extra = {}
+    if semantic:
+        extra["semantic_before_navigation"] = semantic_edit(
+            workload.name, initialize, entry_document, imported, navigation, expected["repair"], timeout)
     if profile_cold:
         from tools.bench.profile_lsp_cold import profile
         extra["cold_profile"] = profile(workload, initialize, entry_document, imported, moved,
@@ -390,14 +417,15 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
             "server_exit": exit_code}
 
 
-def measure_projects(samples, timeout, *, profile_formatter=False):
+def measure_projects(samples, timeout, *, profile_formatter=False, semantic=False):
     with tempfile.TemporaryDirectory() as directory:
         projects = {}
         for name, (edited, anchor) in PROJECTS.items():
             workload = Path(directory).resolve() / name
             shutil.copytree(ROOT / "applications" / name, workload)
             projects[name] = replay_project(workload, edited, anchor, samples, timeout,
-                                            profile_cold=profile_formatter and name == "formatter")
+                                            profile_cold=profile_formatter and name == "formatter",
+                                            semantic=semantic)
     return {"format": "crank.lsp-project-replay.v1", "rounds_per_project": samples, "projects": projects}
 
 
@@ -437,18 +465,27 @@ def compare_startup(base, candidate):
         yield name, *totals
 
 
-def compare_first_edits(base, candidate):
-    """Show the same edit with and without a preceding navigation request."""
+def _cold_timings(name, cold, label):
+    if cold["parity"] != "passed" or cold["server_exit"] != 0:
+        raise ValueError(f"{name}: incomplete {label} before navigation")
+    opened, edit, queries = cold["open_ms"], cold["edit_ms"], cold["navigation_ms"]
+    return edit, opened, queries, opened + edit + queries
+
+
+def compare_first_edits(base, candidate, *, semantic=False):
+    """Compare the comment after and before navigation, or two cold edits."""
     for name, kind, before, after in compare_projects(base, candidate):
         if kind != "valid":
             continue
         rows = []
         for replay, (warm, _, _) in ((base, before), (candidate, after)):
-            cold = replay["projects"][name]["before_navigation"]
-            if cold["parity"] != "passed" or cold["server_exit"] != 0:
-                raise ValueError(f"{name}: incomplete edit before navigation")
-            opened, edit, queries = cold["open_ms"], cold["edit_ms"], cold["navigation_ms"]
-            rows.append((warm, edit, opened, queries, opened + edit + queries))
+            project = replay["projects"][name]
+            comment = _cold_timings(name, project["before_navigation"], "edit")
+            if semantic:
+                literal = _cold_timings(name, project["semantic_before_navigation"], "semantic edit")
+                rows.append((comment[0], *literal))
+            else:
+                rows.append((warm, *comment))
         yield name, *rows
 
 
@@ -456,6 +493,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--samples", type=int, help="edit samples, or rounds per project with --projects")
     parser.add_argument("--projects", action="store_true", help="replay formatter, build_tool and kv")
+    parser.add_argument("--semantic-edit", action="store_true",
+                        help="also measure one literal edit before navigation per project with --projects")
     parser.add_argument("--profile-formatter", action="store_true",
                         help="attribute cold formatter work in a separate in-process replay with --projects")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per response for --projects")
@@ -468,7 +507,10 @@ def main():
         parser.error("--timeout must be positive")
     if args.profile_formatter and not args.projects:
         parser.error("--profile-formatter requires --projects")
-    report = (measure_projects(samples, args.timeout, profile_formatter=args.profile_formatter)
+    if args.semantic_edit and not args.projects:
+        parser.error("--semantic-edit requires --projects")
+    report = (measure_projects(samples, args.timeout, profile_formatter=args.profile_formatter,
+                               semantic=args.semantic_edit)
               if args.projects else measure(samples))
     text = json.dumps(report, indent=2)
     if args.output:
