@@ -26,24 +26,22 @@ fn group(data: []u8) -> Error!void {
     mut pos: usize = 0
     while pos < data.len {
         let start = pos
-        // Set each field's limit once. At the limit the next byte must be
-        // the separator, or EOF for the last value.
-        let key_limit = int.saturating_add(start, 16)
-        while pos < data.len and pos < key_limit and key_byte[data[pos]] { pos += 1 }
-        if pos == start or pos == data.len or data[pos] != ',' { fail Error.Failed }
+        while pos < data.len and pos - start <= 16 and key_byte[data[pos]] { pos += 1 }
+        if pos == start or pos - start > 16 or pos == data.len or data[pos] != ',' { fail Error.Failed }
         let key = data[start..pos]
         pos += 1
-        let first_digit = pos
-        let value_limit = int.saturating_add(first_digit, 10)
+        mut digits: usize = 0
         mut value: u64 = 0
-        while pos < data.len and pos < value_limit {
+        while pos < data.len {
             // Bytes below '0' wrap into 208..255. Only a digit gives 0..9.
             let digit = int.wrapping_sub(data[pos], '0')
             if digit > 9 { break }
+            if digits == 10 { fail Error.Failed }
             value = value * 10 + (digit as u64)
+            digits += 1
             pos += 1
         }
-        if pos == first_digit or value > 4294967295 { fail Error.Failed }
+        if digits == 0 or value > 4294967295 { fail Error.Failed }
         if pos < data.len {
             if data[pos] != '\n' { fail Error.Failed }
             pos += 1
