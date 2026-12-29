@@ -646,7 +646,14 @@ class CBackend(NativeBoundsFacts):
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
+        before_destruction = self.ir.functions
         self.ir, self.destruction = with_destruction_functions(self.ir)
+        if not self.arena_enabled and self.ir.functions is not before_destruction:
+            # The negative covered only the functions present before this pass.
+            # Check new definitions and replacements without revisiting survivors.
+            changed = {name: fn for name, fn in self.ir.functions.items() if before_destruction.get(name) is not fn}
+            if changed:
+                self.arena_enabled = backend_arena.uses_arena(replace(self.ir, functions=changed))
         if self._host_uses is not None and self._host_uses.ir is not self.ir:
             self._host_uses = None
         if _producer_owned and not self.arena_enabled:

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c import backend
+from crank_lang.backends.c.emission_fragments import _FunctionContents
 from crank_lang.backends.shared import backend_arena
 from crank_lang.frontend.frontend import Node, Token, Ty, VOID
 from crank_lang.ir.ir import ProgramIR
@@ -35,6 +36,7 @@ class SetupRegions(unittest.TestCase):
               patch.object(backend_arena, "_region_and_authority", observe)):
             emitter._initialize(ir, profile="hosted", _function_emission_reuse=None, _producer_owned=owned)
         self.assertEqual((emitter.region_enabled, emitter.authority_enabled), expected)
+        if any(expected): self.assertTrue(emitter.arena_enabled)
         return [fn.value for fn in walked]
 
     def test_skip_only_proven_plain_functions_of_owned_ir(self):
@@ -48,6 +50,24 @@ class SetupRegions(unittest.TestCase):
                                   "region": function("region", call="arena_from_address")})
         changed = {"plain": function("plain", call="system_allocator"), "new": function("new")}
         self.assertEqual(self.setup_walk(ir, owned=True, replacements=changed), ["plain", "region", "new"])
+
+    def test_all_plain_survey_does_not_cover_later_replacements(self):
+        ir = ProgramIR(functions={"plain": function("plain"), "other": function("other")})
+        changed = {"plain": function("plain", call="arena_from_slice"),
+                   "new": function("new", parameter="Allocator")}
+        self.assertEqual(self.setup_walk(ir, owned=True, replacements=changed), ["plain", "new"])
+
+    def test_rewritten_call_does_not_inherit_the_original_negative(self):
+        previous = None
+        for call, flags in (("ordinary", (False, False)), ("system_allocator", (False, True)),
+                            ("arena_from_address", (True, False)), ("ordinary", (False, False))):
+            contents = _FunctionContents(previous)
+            ir = ProgramIR(functions={"same": function("same", call=call)})
+            survey = backend._Survey(contents)
+            survey.add(ir.functions)
+            candidates = survey.arena_candidates(ir.functions)
+            self.assertEqual(backend_arena.uses_regions_and_authority(ir, contents, functions=candidates), flags)
+            previous = contents.staged
 
     def test_session_rechecks_a_replacement_after_skipping_a_plain_function(self):
         class Contents:
