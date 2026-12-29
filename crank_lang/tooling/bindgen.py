@@ -124,6 +124,15 @@ class Header:
                 if node.get(key, {}).get("kind") in ("RecordDecl", "EnumDecl"): yield node[key]
             yield from cls.tags(node.get("inner", []))
 
+    def _const_qualified(self, text):
+        """Follow aliases until we know the outermost object's qualifiers."""
+        _, star, suffix = text.rpartition("*")
+        words = suffix.split()
+        if "const" in words: return True
+        if star: return False
+        name = " ".join(w for w in words if w not in ("volatile", "restrict"))
+        return name in self.typedefs and self._const_qualified(self.typedefs[name]["type"]["qualType"])
+
     # C type text to a Crank type.
     def type(self, text, position, by_pointer=False):
         text = text.strip()
@@ -140,9 +149,7 @@ class Header:
             return f"[{array[2]}]{self.type(array[1] + array[3], 'field')}"
         if text.endswith("*") or re.search(r"\*\s*(const|restrict|volatile|\s)+$", text):
             pointee = re.sub(r"\*\s*(const|restrict|volatile|\s)*$", "", text).strip()
-            words = pointee.split()
-            read_only = not pointee.endswith("*") and "const" in words and not re.search(r"\*\s*$", pointee)
-            if "*" in pointee: read_only = bool(re.search(r"\*\s*const$", pointee))
+            read_only = self._const_qualified(pointee)
             return f"{'NullablePtr' if read_only else 'NullableMutPtr'}({self.type(pointee, position, by_pointer=True)})"
         words = [w for w in text.split() if w not in ("const", "volatile", "restrict")]
         text = " ".join(words)

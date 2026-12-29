@@ -458,6 +458,8 @@ def c_type_name(ty, c_records):
         pointee = ty.args[0]
         const = "" if ty.name in WRITABLE_POINTER_TYPES else "const "
         inner = C_POINTEE_TYPES.get(pointee.name) or c_type_name(pointee, c_records)
+        # For a read-only pointer slot, qualify the slot's star, not its target.
+        if const and is_c_pointer(pointee): return f"{inner} const *"
         return f"{const}{inner} *"
     if is_c_function(ty):
         signature = ty.args[0]
