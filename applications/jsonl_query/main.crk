@@ -159,9 +159,16 @@ fn matches(data: []u8, q: Query, decoded: mut []u8) -> json.Error!bool {
     }
 }
 
+error RecordError {
+    include json.Error,
+    BlankLine = "blank line, expected a JSON object",
+    NotObject = "expected a JSON object",
+    ProjectionDepth = "projected array exceeds the JSON nesting limit",
+}
+
 // Stage a whole row before writing. A missing token, even the last one,
 // discards the partial array. Pointers stay in the original argv buffer.
-fn project_array(data: []u8, paths: []u8, skip: bool, row: mut format.Writer) -> json.Error!bool {
+fn project_array(data: []u8, paths: []u8, skip: bool, row: mut format.Writer) -> RecordError!bool {
     mut first: usize = 0
     mut root = false
     for i in 0..paths.len {
@@ -186,18 +193,24 @@ fn project_array(data: []u8, paths: []u8, skip: bool, row: mut format.Writer) ->
     if skip and !root { return true }
     format.byte(mut row, ']') catch fail json.Error.NoRoom
     // Only the root can add a 65th nesting level inside the outer array.
-    if root { try json.parse(row.out[0..row.used]) }
+    if root {
+        json.parse(row.out[0..row.used]) catch |why| {
+            if why == json.Error.NestingLimit { fail RecordError.ProjectionDepth }
+            fail why
+        }
+    }
     return true
 }
 
-fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
-    if q.pointers {
-        // Pointer traversal also accepts arrays and scalars. Keep the stream
-        // object-only, preserving syntax and encoding errors on bad records.
+fn select(data: []u8, q: Query, decoded: mut []u8) -> RecordError!Selection {
+    // Lookups validate the object. For other values, preserve encoding,
+    // nesting and syntax errors before reporting the wrong record shape.
+    if data.len == 0 or data[0] != '{' {
         let record = views.trim_ascii(data)
-        if record.len == 0 or record[0] != '{' {
+        if record.len == 0 { fail RecordError.BlankLine }
+        if record[0] != '{' {
             try json.parse(data)
-            fail json.Error.InvalidSyntax
+            fail RecordError.NotObject
         }
     }
     if !try matches(data, q, mut decoded) { return Selection { matched: false, complete: false, size: 0 } }
@@ -217,14 +230,14 @@ fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
     return Selection { matched: true, complete: true, size: row.used }
 }
 
-error Staging { include json.Error, include mem.Error }
+error Staging { include RecordError, include mem.Error }
 
 // Selection has no side effects outside scratch. If a projection outgrows
 // it, retry the same line before counting it or writing any output. Every
 // column may repeat the full record, plus a separator, then ']' and LF.
 fn stage(data: []u8, q: Query, scratch: mut Buffer(u8)) -> Staging!Selection {
     return select(data, q, mut scratch) catch |why| {
-        if why != json.Error.NoRoom or q.columns == 0 { fail why }
+        if why != RecordError.NoRoom or q.columns == 0 { fail why }
         let capacity = q.columns * LINE_CAPACITY + 2
         if scratch.len >= capacity { fail why }
         try buffer.extend(mut scratch, capacity - scratch.len, 0 as u8)
@@ -407,7 +420,7 @@ test "a nonmatching record still validates its suffix" {
     let q = try query("kind\x00yes\x00result\x00")
     mut decoded = [16]u8 { repeat 0 }
     select("{\"kind\":\"no\",\"result\":]}", q, mut decoded) catch |why| {
-        assert_equal(why, json.Error.InvalidSyntax)
+        assert_equal(why, RecordError.InvalidSyntax)
         return
     }
     assert(false)
@@ -438,6 +451,25 @@ test "the same scan can send projections and diagnostics to caller storage" {
     assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\nlines=3 matched=2 emitted=2 errors=1\n"))
 }
 
+test "blank lines and non-object records stay distinct from syntax errors across refills" {
+    let q = try query("k\x00x\x00v\x00")
+    mut heap = system_allocator()
+    // The array begins at the end of one block and closes in the next.
+    let data = [16]u8 { ' ', '\t', '\r', '\n', ' ', '[', '1', ']', '\n', '[', '1', ',', ']', '\n', '{', '}' }
+    mut input = io_source.Memory { data: data[0..], used: 0 }
+    mut reader = try lines.reader(mut heap, 6)
+    mut decoded = try buffer.fill(mut heap, 6, 0 as u8)
+    mut values = [1]u8 { repeat 0 }
+    mut messages = [160]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
+    assert_equal(counts.lines, 4)
+    assert_equal(counts.errors, 3)
+    assert_equal(output.used, 0)
+    assert_equal(errors.out[0..errors.used], view("jsonl_query: line 1: blank line, expected a JSON object\njsonl_query: line 2: expected a JSON object\njsonl_query: line 3: invalid JSON syntax\n"))
+}
+
 test "pointer mode traverses escaped names, array members and raw root values" {
     let q = try query("--pointer\x00/meta/a~1b/0\x00yes\x00/rows/1/~0\x00-\x00")
     let record = view("{\"meta\":{\"a/b\":[\"y\\u0065s\"]},\"rows\":[{}, {\"~\":1.00e2}]}")
@@ -459,7 +491,7 @@ test "pointer mode requires valid paths, an explicit source and object records" 
     assert_equal(decoded[0..value.size], view("1\n"))
     let q = try query("--pointer\x00/0\x00yes\x00\x00-\x00")
     select("[\"yes\"]", q, mut decoded) catch |why| {
-        assert_equal(why, json.Error.InvalidSyntax)
+        assert_equal(why, RecordError.NotObject)
         return
     }
     assert(false)

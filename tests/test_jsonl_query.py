@@ -211,9 +211,22 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.stderr.splitlines(), [
             b"jsonl_query: line 2: invalid JSON syntax",
             b"jsonl_query: line 3: record exceeds 65535 bytes",
-            b"jsonl_query: line 4: invalid JSON syntax",
-            b"jsonl_query: line 5: invalid JSON syntax",
+            b"jsonl_query: line 4: blank line, expected a JSON object",
+            b"jsonl_query: line 5: expected a JSON object",
             b"lines=6 matched=2 emitted=2 errors=4",
+        ])
+
+    def test_blank_and_non_object_errors_keep_validation_and_error_budget(self):
+        wire = b'\t\r\n []\n null\n [1,]\n {"k":"ok","id":9}\n [\xff]\n{"k":"ok","id":4}\n'
+        result = self.invoke("--max-errors", "5", "k", "ok", "id", data=wire)
+        self.assertEqual((result.returncode, result.stdout), (1, b"9\n"))
+        self.assertEqual(result.stderr.splitlines(), [
+            b"jsonl_query: line 1: blank line, expected a JSON object",
+            b"jsonl_query: line 2: expected a JSON object",
+            b"jsonl_query: line 3: expected a JSON object",
+            b"jsonl_query: line 4: invalid JSON syntax",
+            b"jsonl_query: line 6: invalid UTF-8",
+            b"lines=6 matched=1 emitted=1 errors=5",
         ])
 
     def test_help_usage_and_missing_file(self):
@@ -300,7 +313,7 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"1.20e+03\n")
         self.assertEqual(result.stderr.splitlines(), [
-            b"jsonl_query: line 2: invalid JSON syntax",
+            b"jsonl_query: line 2: expected a JSON object",
             b"jsonl_query: line 3: invalid JSON syntax",
             b"lines=4 matched=2 emitted=1 errors=2",
         ])
@@ -339,7 +352,7 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"[1.20e+03," + row + b",null]\n")
         self.assertEqual(result.stderr.splitlines(), [
-            b"jsonl_query: line 2: invalid JSON syntax",
+            b"jsonl_query: line 2: expected a JSON object",
             b"jsonl_query: line 3: invalid JSON syntax",
             b"lines=5 matched=3 emitted=1 errors=2",
         ])
@@ -381,7 +394,7 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b'["ok",' + last + b',' + last + b',2]\n')
         self.assertEqual(result.stderr.splitlines(), [
-            b"jsonl_query: line 2: JSON nesting limit exceeded",
+            b"jsonl_query: line 2: projected array exceeds the JSON nesting limit",
             b"lines=4 matched=3 emitted=1 errors=1",
         ])
 
@@ -389,13 +402,14 @@ class JsonlQueryTests(unittest.TestCase):
         def row(levels):
             return b'{"k":"ok","v":' + b"[" * (levels - 1) + b"0" + b"]" * (levels - 1) + b"}"
 
-        wire = row(64) + b"\n" + row(63)
+        wire = b"\n".join([row(64), row(65), row(63)])
         result = self.invoke("--project", "/k", "ok", "-", "/k", "", data=wire)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b'["ok",' + row(63) + b"]\n")
         self.assertEqual(result.stderr.splitlines(), [
-            b"jsonl_query: line 1: JSON nesting limit exceeded",
-            b"lines=2 matched=1 emitted=1 errors=1",
+            b"jsonl_query: line 1: projected array exceeds the JSON nesting limit",
+            b"jsonl_query: line 2: JSON nesting limit exceeded",
+            b"lines=3 matched=1 emitted=1 errors=2",
         ])
         result = self.invoke("--project", "/k", "ok", "-", "/v", data=row(64))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -434,7 +448,7 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"1.20e+03\nnull\n")
         self.assertEqual(result.stderr.splitlines(), [
-            b"jsonl_query: line 3: invalid JSON syntax",
+            b"jsonl_query: line 3: expected a JSON object",
             b"lines=6 matched=3 emitted=2 errors=1",
         ])
 

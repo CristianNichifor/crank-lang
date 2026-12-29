@@ -132,7 +132,8 @@ array. Every pointer is checked before the input opens. All selected
 values must be present before any part of the row is written. JSON null
 counts as present. Passing `''` projects the whole record. Wrapping a
 64-level record this way exceeds the JSON nesting limit and counts as
-a record error.
+a record error. In this case the diagnostic names the projected array.
+An input that already exceeds the limit gets the ordinary JSON nesting error.
 
 ## Record handling
 
@@ -140,7 +141,10 @@ Every physical line counts, including blank lines, so a blank line is a
 record error. CRLF and a final line without LF are accepted. Each line can
 contain up to 65,535 bytes before its LF, counting any CR. The program
 reports malformed JSON, non-object records and overlong lines on stderr with
-one-based line numbers. It resumes at the following line. The line reader
+one-based line numbers. A line containing only spaces, tabs or CR counts as
+blank. A valid array or scalar reports `expected a JSON object`, while
+a malformed array such as `[1,]` reports `invalid JSON syntax`. The query
+resumes at the following line. The line reader
 uses a reusable 64 KiB buffer. JSON validation applies the nesting limit of
 `core:json`. A second reusable buffer holds the decoded filter string, then
 the complete output row including LF. It uses 64 KiB for a single value.
