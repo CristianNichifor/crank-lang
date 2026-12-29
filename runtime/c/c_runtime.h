@@ -618,7 +618,7 @@ static __attribute__((unused, noinline, cold)) void uni_trap_turn(void) {
 /* Clang 22 can discard the length exit of an inlined nested slice loop
    and keep only its break (test_nested_slice_loops). Hide the trip count
    once before entry, even for a constant length. */
-#if defined(__clang__) && __clang_major__ == 22 && !defined(__wasm__) && !defined(UNI_MSVC)
+#if defined(__clang__) && __clang_major__ == 22 && !defined(__wasm__)
 #define UNI_SLICE_END(n) __asm__ volatile("" : "+r"(n))
 #else
 #define UNI_SLICE_END(n) ((void)0)
