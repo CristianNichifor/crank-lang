@@ -143,18 +143,52 @@ def kv_evidence(report, samples, rounds, *, arm="candidate"):
     }, failures
 
 
+def _matched_workers(report, rounds):
+    arms = ("base", "candidate")
+    if (report["rounds"] != rounds or report["samples"] != KV_SAMPLES or report["profile_passes"]
+            or report.get("profile_bodies") or set(report["projects"].get("kv", {})) != set(arms)):
+        raise ValueError(f"Expected {rounds} unprofiled, paired KV rounds")
+    workers = report["projects"]["kv"]
+    for arm in arms:
+        _, failures = kv_evidence(report, KV_SAMPLES, rounds, arm=arm)
+        if failures:
+            raise ValueError(f"{arm}: " + ", ".join(failures))
+    for turn in range(rounds):
+        for position, arm in enumerate(arms[::-1] if turn % 2 else arms, 1):
+            worker = workers[arm][turn]
+            if (worker.get("round"), worker.get("position")) != (turn + 1, position):
+                raise ValueError(f"Unexpected launch order for {arm} round {turn + 1}")
+    return workers
+
+
+def describe_control(comparison, control):
+    """Report the spread of two experiments separately, without subtracting noise."""
+    paired, repeated = (_matched_workers(report, 6) for report in (comparison, control))
+    candidate = comparison["trees"]["candidate"]["commit"]
+    base = comparison["trees"]["base"]["commit"]
+    if (not candidate or not base or base == candidate or base.endswith("-dirty") or candidate.endswith("-dirty")
+            or any(control["trees"][arm]["commit"] != candidate for arm in ("base", "candidate"))):
+        raise ValueError("Expected distinct clean revisions and the candidate on both control arms")
+
+    lines = ["## KV timing control", "",
+             f"Six alternating rounds comparing `{base}` with `{candidate}`, then six comparing "
+             "the candidate with itself. Positive changes mean a slower second arm. "
+             "Ranges span observed paired changes across rounds.", "",
+             "| Request | Candidate vs base | Same revision |", "| --- | ---: | ---: |"]
+    for label in (private.COLD, private.NO_CHANGE, *private.KV_EDITS):
+        cells = []
+        for workers in (paired, repeated):
+            changes = [100 * (median(right["requests"][label]["ms"]) / median(left["requests"][label]["ms"]) - 1)
+                       for left, right in zip(workers["base"], workers["candidate"])]
+            cells.append(f"{median(changes):+.2f}% ({min(changes):+.2f}% to {max(changes):+.2f}%)")
+        lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+    return "\n".join(lines) + "\n"
+
+
 def describe_paired_kv(report):
     """Check the two counterbalanced CI rounds before interpreting their medians."""
     arms = ("base", "candidate")
-    if (report["rounds"] != 2 or report["samples"] != KV_SAMPLES or report["profile_passes"]
-            or report.get("profile_bodies") or set(report["projects"].get("kv", {})) != set(arms)):
-        raise ValueError("Expected the two unprofiled, paired KV rounds")
-    workers = report["projects"]["kv"]
-    for arm in arms:
-        _, failures = kv_evidence(report, KV_SAMPLES, 2, arm=arm)
-        if failures:
-            raise ValueError(f"{arm}: " + ", ".join(failures))
-
+    workers = _matched_workers(report, 2)
     lines = ["## Matched KV rounds", "",
              "Cold and store times are medians through hosted C. Retained bytes are the largest "
              "measurement after any edit or undo in a separate traced replay.", "",
@@ -163,10 +197,8 @@ def describe_paired_kv(report):
     cold_ratios = []
     for number, order in enumerate((arms, arms[::-1]), 1):
         cold = {}
-        for position, arm in enumerate(order, 1):
+        for arm in order:
             worker = workers[arm][number - 1]
-            if (worker.get("round"), worker.get("position")) != (number, position):
-                raise ValueError(f"Unexpected launch order for {arm} round {number}")
             cold[arm] = median(worker["requests"][private.COLD]["ms"])
             store = median(worker["requests"]["store.crk"]["ms"])
             peak, file, direction = max(
@@ -325,9 +357,14 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output-dir", type=Path)
     mode.add_argument("--paired-kv", type=Path, help="Validate the two matched CI rounds from paired.json")
+    mode.add_argument("--kv-control", nargs=2, type=Path, metavar=("COMPARISON", "CONTROL"),
+                      help="Compare six matched rounds with six candidate-only rounds")
     mode.add_argument("--profiles", type=Path, help="Validate and summarize a separate C profile JSON report")
     args = parser.parse_args()
     try:
+        if args.kv_control:
+            print(describe_control(*(json.loads(path.read_text(encoding="utf-8")) for path in args.kv_control)), end="")
+            return 0
         if args.paired_kv:
             print(describe_paired_kv(json.loads(args.paired_kv.read_text(encoding="utf-8"))), end="")
             return 0

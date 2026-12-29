@@ -1,4 +1,5 @@
 """Small report fixtures for the CI evidence runner, without compiler workers."""
+from copy import deepcopy
 import struct
 import unittest
 from unittest.mock import patch
@@ -173,6 +174,26 @@ class PairedKVEvidenceTests(unittest.TestCase):
                                           collection="off", emit_c=True)
         self.assertEqual(launches, ["old", "new", "new", "old"])
         return report
+
+    def test_control_requires_the_same_revision_and_balanced_order(self):
+        comparison = self.report()
+        comparison["rounds"] = 6
+        comparison["trees"] = {"base": {"commit": "abc"}, "candidate": {"commit": "def"}}
+        for workers in comparison["projects"]["kv"].values():
+            workers[:] = [dict(deepcopy(workers[i % 2]), round=i + 1) for i in range(6)]
+        control = deepcopy(comparison)
+        with self.assertRaisesRegex(ValueError, "both control arms"):
+            evidence.describe_control(comparison, control)
+        control["trees"]["base"]["commit"] = "def"
+        for worker in control["projects"]["kv"]["candidate"]:
+            worker["requests"]["cold"]["ms"] = [100 if worker["round"] % 2 else 200] * 3
+        text = evidence.describe_control(comparison, control)
+        self.assertIn("| cold | +3.00% (+3.00% to +3.00%) | +0.00%", text)
+        control["projects"]["kv"]["base"][4]["position"] = 2
+        with self.assertRaisesRegex(ValueError, "launch order"):
+            evidence.describe_control(comparison, control)
+        with self.assertRaisesRegex(ValueError, "2 unprofiled"):
+            evidence.describe_paired_kv(comparison)
 
     def test_orders_and_measured_target_misses_are_visible(self):
         display = evidence.describe_paired_kv(self.report())

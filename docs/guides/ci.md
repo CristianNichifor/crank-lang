@@ -742,6 +742,20 @@ attribute costs and must not be reported as benchmark timings.
 Use the default `mode=benchmark` for the paired timing protocol. Neither mode
 runs automatically on pull requests.
 
+### KV timing control
+
+For a noisy compiler comparison, select **private edit evidence** on the
+revision to investigate and enable `kv_control`. The manual run compares
+the revision with its first parent, then runs the same revision on both
+sides. Both experiments use the same runner. Each reverses launch order
+on alternate rounds and checks fresh answers before reporting a result.
+
+Compare the median and range of six paired changes per request. A similar
+spread in the same-revision run is a reason to repeat the measurement.
+The two experiments run sequentially, so subtracting one result from the
+other would assume the host load stayed constant. The ordinary PR job
+still checks two matched rounds.
+
 ### Competitor benchmarks
 
 [Benchmark competitors](../../.github/workflows/benchmark-competitors.yml)

@@ -1,6 +1,11 @@
 name: private edit evidence
 on:
   workflow_dispatch:
+    inputs:
+      kv_control:
+        description: Compare the selected revision with its parent and itself on one runner
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -25,8 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(github.event_name == 'pull_request' && '["sustained","paired"]' || '["sustained"]') }}
-    name: ${{ matrix.task == 'paired' && 'paired private edits (x64)' || 'sustained edits and KV emission (x64)' }}
+        task: ${{ fromJSON(github.event_name == 'pull_request' && '["sustained","paired"]' || inputs.kv_control && '["control"]' || '["sustained"]' ) }}
+    name: ${{ matrix.task == 'control' && 'KV timing control (x64)' || matrix.task == 'paired' && 'paired private edits (x64)' || 'sustained edits and KV emission (x64)' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -50,6 +55,21 @@ jobs:
             lscpu
             free -b
           } > "$RUNNER_TEMP/edits/host.txt"
+      - name: Compare KV edits with an identical-revision control
+        if: matrix.task == 'control'
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^
+          out="$RUNNER_TEMP/edits"
+          for arm in comparison control; do
+            base="$RUNNER_TEMP/base"
+            if [[ "$arm" == control ]]; then base="$GITHUB_WORKSPACE"; fi
+            python tools/bench/benchmark_private_edits.py --base "$base" \
+              --projects kv --collection off --emit-c --samples 3 --rounds 6 \
+              --json "$out/$arm.json" | tee "$out/$arm.md"
+          done
+          python tools/bench/private_edit_evidence.py --kv-control "$out/comparison.json" "$out/control.json" \
+            | tee "$out/control-summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare repeated edits with clean builds
         if: matrix.task == 'sustained'
         run: |
