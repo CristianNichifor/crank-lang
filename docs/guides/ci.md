@@ -953,6 +953,25 @@ Cachegrind instruction counts, compiler throughput and the Wasm fuel
 checks use their own workloads and baselines. They cannot fill a
 missing program timing or establish cross-language memory usage.
 
+### Wasm application evidence
+
+The [Wasm application workflow](../../.github/workflows/wasm-application-evidence.yml)
+runs large log-summary, group-by, config-check, KV, hash-mix, split-once
+and sort inputs through Direct Wasm and Clang Wasm. Four timed pairs
+alternate which engine goes first. A separate instrumented run counts
+executed instructions on each checked input. On pull requests the same
+profiler also runs the base binaries. Parentheses in the traffic table
+show nonzero differences (candidate minus base) for each engine. Guest
+ratios compare the two candidate engines.
+
+Read frame setup as a count of instructions from an initial stack-pointer
+read through its first write. Later stack-pointer operations have separate
+columns. Loads and stores include both program data and stack accesses.
+Only bulk copies and fills report bytes. A smaller count alone cannot
+establish a speedup or identify which optimization caused a change.
+Inspect the call graph and hot functions in `profiles.json` alongside
+the guest samples and module sizes in the artifact.
+
 ### Cachegrind instruction gate
 
 `benchmark-cachegrind.yml` builds the five benchmark programs at base and

@@ -22,9 +22,12 @@ from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from tools.bench import benchmark_programs as programs, wasm_budgets
 from tools.profiling import wasm_instruction_profile as profiler
 
-WORKLOADS = ('log-summary', 'group-by', 'config-check', 'kv')
+WORKLOADS = ('log-summary', 'group-by', 'config-check', 'kv', 'hash-mix', 'split-once', 'sort')
 ENGINES = ('direct-wasm', 'clang-wasm')
 PAIRS = 4
+DYNAMIC_COLUMNS = {'frame_setup': 'Frame setup', 'sp_get': 'SP reads', 'sp_set': 'SP writes',
+                   'call': 'Calls', 'load': 'Loads', 'store': 'Stores', 'copy_bytes': 'Bytes copied',
+                   'fill_bytes': 'Bytes filled', 'arithmetic': 'Arithmetic'}
 
 
 def large_case(workload):
@@ -168,6 +171,7 @@ def validate_profile(result):
     if (len(result['sha256']) != 64 or not result['hot_functions']
             or not isinstance(result['helpers'], list)
             or any(result['static'][k] <= 0 for k in ('module_bytes', 'code_bytes', 'instructions'))
+            or any(type(counts[k]) is not int or counts[k] < 0 for k in (*profiler.CLASSES, 'copy_bytes', 'fill_bytes'))
             or counts['total'] <= 0 or counts['total'] != sum(counts[k] for k in profiler.CLASSES)
             or not graph or sum(row['entries'] for row in graph) != counts['entries']
             or any(edge['calls'] <= 0 for row in graph for edge in row['targets'])):
@@ -237,6 +241,26 @@ def summary(report):
             for key, result in row['engines'].items():
                 lines.append(f"| {workload} | {key} | {result['base']['dynamic']['total']} | "
                              f"{result['dynamic']['total']} | {result['instruction_delta']:+d} |")
+    lines.extend(['', '### Frame, memory and arithmetic counts', '',
+                  'Counts cover the entire guest execution. Frame setup counts instructions in recognized '
+                  'prologues. SP reads and writes count subsequent stack-pointer operations. '
+                  'Loads and stores include application data. Byte counts cover memory.copy and memory.fill only.'])
+    if report['matched_base']:
+        lines.append('Parentheses show nonzero changes from the same engine on the PR base.')
+    lines.extend(['', '| Workload | Engine | ' + ' | '.join(DYNAMIC_COLUMNS.values()) + ' |',
+                  '|---|---|' + '---:|' * len(DYNAMIC_COLUMNS)])
+    for workload, row in report['workloads'].items():
+        for key, result in row['engines'].items():
+            cells = []
+            for counter in DYNAMIC_COLUMNS:
+                value = result['dynamic'][counter]
+                cell = str(value)
+                if report['matched_base']:
+                    delta = value - result['base']['dynamic'][counter]
+                    if delta:
+                        cell += f' ({delta:+d})'
+                cells.append(cell)
+            lines.append(f'| {workload} | {key} | ' + ' | '.join(cells) + ' |')
     return '\n'.join(lines) + '\n'
 
 
