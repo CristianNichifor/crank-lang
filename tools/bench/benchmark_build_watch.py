@@ -183,11 +183,16 @@ def profile_save(arm, number, *args, **kwargs):
     Tool identity runs concurrently with the dependency scan, and the
     objects scope includes both, so inclusive times must not be added.
     """
+    # The same harness runs against the prior compiler. Report the two
+    # nested phases only where dependency_identity exposes them.
+    nested = [(native_build, name) for name in ("_dependency_scan", "_header_digests")
+              if hasattr(native_build, name)]
     stages = {}
     with ExitStack() as stack:
         for module, name in (
             (native_build, "build_objects"),
             (native_build, "dependency_identity"),
+            *nested,
             (native_build, "tool_identity"),
             (native_build, "cached_object_valid"),
             (native_build, "_compile_object"),
