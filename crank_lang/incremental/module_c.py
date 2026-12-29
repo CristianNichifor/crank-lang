@@ -32,8 +32,8 @@ import zlib
 from sys import getsizeof
 from itertools import count
 
-from crank_lang.backends.c.backend import CBackend, _BodySearch
-from crank_lang.backends.c.emission_fragments import CEmission, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.emission_fragments import CEmission, _MarkerFacts, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
 from crank_lang.incremental import program_join
 from crank_lang.support.compiler_profile import active
 
@@ -364,12 +364,11 @@ class _Recorder(_FragmentRecorder):
             self.texts[pending[0]] = body.text
             kept = tuple(shared.setdefault(pair, pair) for pair in fragment.dependencies
                          if "dependencies" not in FORGET and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
-            recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network,
-                                  _BodySearch.matches(body.text))
+            recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network, _MarkerFacts())
             self.staged[pending[0]] = type(fragment)(recorded, kept, () if "types" in FORGET else fragment.types,
                                                      () if "selections" in FORGET else fragment.selections)
         if reason: REASONS[reason] += 1
-        return recorded  # this request can use the matches too
+        return recorded  # cache only the markers this request actually asks about
 
 
 class NotChecked(Exception):
