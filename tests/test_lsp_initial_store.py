@@ -152,6 +152,7 @@ class InitialStoreTests(unittest.TestCase):
         main = server.stores.held[str(self.main)][0]
         self.assertEqual(worker.rechecked, [str(self.worker)])
         self.assertEqual(list(worker.captured), [self.worker])
+        self.assertIsNotNone(main.prior_entry)
         self.assertIsNot(main.opening_parts[self.worker][1][0], worker.captured[self.worker][0])
         self.assertEqual(server.published, fresh.published)
         checked = []
@@ -165,12 +166,42 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(len(expected), 2)
         with patch.object(IndexStore, "_recheck", observe):
             self.assertEqual(self.query(server, "references"), expected)
-        self.assertEqual(checked, [("main.crk", "main.crk")])
+        self.assertEqual(checked, [])
+        self.assertIsNone(main.prior_entry)
         for file in (self.main, self.worker):
             self.assertFalse(server.analyses.unfinished(str(file)).whole)
         self.assertFalse(worker.captured)
         definition = self.query(fresh, "definition")
         self.assertEqual(definition[0]["range"]["start"]["line"], 2)
+        self.assertEqual(self.query(server, "definition"), definition)
+
+    def test_first_references_rechecks_importer_if_a_name_moves_within_its_header(self):
+        self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
+        server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)
+        # Same signature, but the unchanged prefix now ends before the name.
+        edited = self.worker.read_text().replace("fn value", "fn  value")
+        for instance in (server, fresh):
+            self.open(instance, self.main)
+            self.open(instance, self.worker)
+            instance.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": edited}]}})
+        main = server.stores.held[str(self.main)][0]
+        self.assertIsNotNone(main.prior_entry)
+        checked = []
+        original = IndexStore._recheck
+
+        def observe(index, store, path, *args):
+            checked.append(path)
+            return original(index, store, path, *args)
+
+        expected = self.query(fresh, "references")
+        with patch.object(IndexStore, "_recheck", observe):
+            self.assertEqual(self.query(server, "references"), expected)
+        self.assertEqual(checked, [self.main])
+        self.assertIsNone(main.prior_entry)
+        self.assertFalse(server.analyses.unfinished(str(self.main)).whole)
+        definition = self.query(fresh, "definition")
+        self.assertEqual(definition[0]["range"]["start"]["character"], 8)
         self.assertEqual(self.query(server, "definition"), definition)
 
     def test_first_references_after_edit_reuses_unchanged_dependencies(self):
@@ -186,6 +217,7 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(server.published, fresh.published)
         worker = server.stores.held[str(self.worker)][0]
         self.assertIsNone(worker.index)
+        self.assertIsNone(server.stores.held[str(self.main)][0].prior_entry)
         self.assertGreater(len(worker.modules), 1)
         checked = []
         original = IndexStore._recheck
