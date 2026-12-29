@@ -1,22 +1,28 @@
-"""Replace wrapping products of a counted loop's index with running sums.
+"""Reduce wrapping products and combine counted-loop increments and tests.
 
 A private constant stride becomes a running product. Start it at -stride
 and add stride immediately before each use, retaining the sum with a tee.
 Iteration k then sees k * stride modulo the operand width, also for the
 low word of an i64 index. No new locals, loads or branches are needed.
 Only spend the extra additions and tees where a projection disappears.
+
+Forward private literal operands into a balanced, straight-line loop. The
+removed initializers pay for a separate first test before the loop. Each
+next test then consumes the increment directly and branches back on success.
 """
 from collections import Counter
 
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, BR, BR_IF, BR_TABLE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE,
-    LOOP, UNREACHABLE, _signed_leb,
+    LOOP, UNREACHABLE, _height, _signed_leb,
 )
 from crank_lang.backends.shared.wasm_binary import const, local_tee
 
 
 _LOW_WORD = const(0xffffffff, 'i64')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
+# Integer add, multiply, and, or, xor. No floating-point reordering.
+_COMMUTATIVE = (0x6a, 0x6c, 0x71, 0x72, 0x73, 0x7c, 0x7e, 0x83, 0x84, 0x85)
 
 
 def _header(code, start):
@@ -42,6 +48,54 @@ def _projection(code, start, end, counter):
     if source > start and code[source][:2] == [LOCAL_GET, counter]:
         return source
     return None
+
+
+def _rotate(code, start, stop, slots, uses, edits):
+    """Retain the zero-trip exit and test the updated index at the backedge."""
+    if (not start or code[start - 1][2] != b'\x02\x40' or code[start][2] != b'\x03\x40'
+            or stop + 1 >= len(code) or code[stop + 1][0] != END):
+        return
+    index, bound, compare, exit_ = code[start + 1:start + 5]
+    tail = stop - 5
+    # i64.ge_s / i64.ge_u at entry becomes i64.lt_s / i64.lt_u at the tail.
+    if (index != code[tail] or bound[0] != LOCAL_GET or compare[0] not in (0x59, 0x5a)
+            or exit_[:2] != [BR_IF, 1]):
+        return
+    # Unlike br 0, falling through the loop does not discard extra operands.
+    # Unknown effects and additional branches also prevent rotation.
+    if _height(code, start + 5, tail) != 0:
+        return
+    # Product reduction already owns both the projection span and each
+    # product's operands, including reads of the original stride locals.
+    reserved = {at for a, (b, _) in edits.items() for at in range(a, b)}
+    saved = 0
+    for at in range(start + 5, tail):
+        if at in reserved:
+            continue
+        op, slot, _ = code[at]
+        if op == LOCAL_GET and slot in slots and uses[slot] == 2:
+            literal = slots[slot]
+            if literal in reserved:
+                continue  # Now a running product.
+            edits[literal] = (literal + 2, [])
+            edits[at] = (at + 1, [code[literal]])
+            saved += 2
+        elif (op == LOCAL_SET and at + 3 < tail and code[at + 1][0] == LOCAL_GET
+              and code[at + 2][:2] == [LOCAL_GET, slot] and code[at + 3][0] in _COMMUTATIVE
+              and reserved.isdisjoint(range(at, at + 4))):
+            # Keep the written value under the next read, reversing the
+            # two inputs of a commutative operation. No intervening writes.
+            edits[at] = (at + 1, [[LOCAL_TEE, slot, local_tee(slot)]])
+            edits[at + 2] = (at + 3, [])
+            saved += 1
+    if saved < 2:
+        return  # Keep the static instruction count from growing.
+    again = [BR_IF, 0, b'\x0d\x00']
+    edits[start] = (start + 5, [index, bound, compare, again, code[start]])
+    less = 0x53 if compare[0] == 0x59 else 0x54
+    counter = index[1]
+    edits[stop - 2] = (stop, [[LOCAL_TEE, counter, local_tee(counter)], bound,
+                              [less, None, bytes((less,))], again])
 
 
 def _loop(code, start, stop, uses, edits):
@@ -91,6 +145,13 @@ def _loop(code, start, stop, uses, edits):
             projection = None
         products[op] = (at, begin, stride)
 
+    changes = {}
+    _replace_products(code, slots, products, projection, changes)
+    _rotate(code, start, stop, slots, uses, changes)
+    edits.update(changes)
+
+
+def _replace_products(code, slots, products, projection, edits):
     if _I32_MUL not in products:
         return
     # Each tee costs one instruction. Only reduce the second product
@@ -115,7 +176,7 @@ def _loop(code, start, stop, uses, edits):
 
 
 def reduce_products(code):
-    """Only visit short, innermost loops. Leave every guard in place."""
+    """Only visit short, innermost loops. Preserve all trap guards."""
     uses = Counter(slot for op, slot, _ in code if LOCAL_GET <= op <= LOCAL_TEE)
     edits = {}
     start, depth = None, 0
