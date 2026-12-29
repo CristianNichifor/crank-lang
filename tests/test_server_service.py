@@ -169,13 +169,14 @@ class ServiceClients(unittest.TestCase):
         self.assertEqual(reader.sendall.call_count, service.CLIENTS + 1)
 
     def test_pressure_restart_checks_large_value_and_every_marker(self):
-        for wrong in (False, True):
+        for wrong in (None, "tail", "active"):
             with self.subTest(wrong=wrong):
                 reader = Mock()
                 child = Mock(returncode=0)
                 child.communicate.return_value = b"", b""
                 items = [service.value(i) for i in range(service.CLIENTS)]
-                items.extend([service.BODY, service.SLOW_BODY, b"1", b"1" if wrong else b"2"])
+                items.extend([service.BODY, service.SLOW_BODY, b"1", b"1" if wrong == "tail" else b"2",
+                              b'{"active":1}', b'{"active":1}' if wrong == "active" else b'{"active":2}'])
                 reader.recv.side_effect = [service.oracle.answer(200, item) for item in items] + [b""]
                 report = {"expected_windows": 2}
                 launches = nullcontext((child, [reader]))
@@ -186,10 +187,13 @@ class ServiceClients(unittest.TestCase):
                         self.assertNotIn("reopened_items", report)
                     else:
                         service.backpressure("program", report, Mock())
-                        self.assertEqual(report["reopened_items"], service.CLIENTS + 4)
+                        self.assertEqual(report["reopened_items"], service.CLIENTS + 6)
                 self.assertEqual(run.call_args.args[:2], launch.call_args.args[:2])
                 paths = [entry.args[0].split()[1] for entry in reader.sendall.call_args_list]
-                self.assertEqual(paths[-3:], [b"/items/large", b"/items/tail-1", b"/items/tail-2"])
+                expected = [b"/items/large", b"/items/tail-1", b"/items/tail-2"]
+                if wrong != "tail":
+                    expected.extend([b"/items/active-1", b"/items/active-2"])
+                self.assertEqual(paths[-len(expected):], expected)
 
     def test_stop_rejects_stray_bytes_and_child_failures(self):
         peer = Mock()
@@ -206,6 +210,7 @@ class ServiceClients(unittest.TestCase):
 class SlowReader(unittest.TestCase):
     def setUp(self):
         self.peer = Mock()
+        self.writer = Mock()
         self.slow = Mock()
         self.enterContext(patch.object(service, "SLOW_REPLIES", 2))
         self.enterContext(patch.object(service, "SLOW_BODY", b'"tiny"'))
@@ -214,17 +219,22 @@ class SlowReader(unittest.TestCase):
         self.present = service.oracle.answer(200, b"2")
         self.reply = service.oracle.answer(200, service.SLOW_BODY)
         self.created = service.oracle.answer(201, service.CREATED)
-        self.peer.recv.side_effect = [self.missing, self.missing, self.present]
+        self.active = service.oracle.answer(200, b'{"active":2}')
+        self.writer.recv.return_value = self.created
+        self.peer.recv.side_effect = [self.missing, self.active, self.missing, self.present]
         self.slow.recv.side_effect = [b"H", self.reply, self.reply, self.created]
         self.sustained = self.enterContext(patch.object(service, "sustained"))
 
     def run_window(self):
-        service.pressure_window([self.peer], self.slow, self.window)
+        service.pressure_window([self.peer, self.writer], self.slow, self.window)
 
     def test_tail_is_probed_on_both_sides_of_the_window_before_any_drain(self):
         def progress(peers, window):
             self.slow.recv.assert_called_once_with(1, service.socket.MSG_PEEK)
             self.assertTrue(window["pending_before"])
+            self.writer.recv.assert_called_once_with(len(self.created))
+            self.assertIn(b"PUT /items/active-2 ", self.writer.sendall.call_args.args[0])
+            self.assertNotIn("active_visible_before_drain", window)
             self.assertNotIn("pending_after", window)
 
         self.sustained.side_effect = progress
@@ -236,7 +246,26 @@ class SlowReader(unittest.TestCase):
         self.assertEqual(self.window["drained_get_bytes"], len(self.reply) * 2)
         self.assertTrue(self.window["pending_after"])
         self.assertTrue(self.window["visible_after_drain"])
-        self.assertEqual(self.peer.sendall.call_count, 3)
+        self.assertEqual(self.peer.sendall.call_count, 4)
+        self.assertIn(b"GET /items/active-2 ", self.peer.sendall.call_args_list[1].args[0])
+        self.assertTrue(self.window["active_visible_before_drain"])
+        self.assertGreaterEqual(self.window["active_put_us"], 0)
+
+    def test_refused_active_write_fails_before_the_timed_reads(self):
+        self.writer.recv.return_value = self.missing
+        with self.assertRaisesRegex(AssertionError, "incorrect HTTP response"):
+            self.run_window()
+        self.sustained.assert_not_called()
+        self.assertNotIn("active_put_us", self.window)
+        self.slow.recv.assert_called_once_with(1, service.socket.MSG_PEEK)
+
+    def test_stale_active_value_fails_before_drain(self):
+        self.peer.recv.side_effect = [self.missing, service.oracle.answer(200, b'{"active":1}')]
+        with self.assertRaisesRegex(AssertionError, "incorrect HTTP response"):
+            self.run_window()
+        self.assertIn("active_put_us", self.window)
+        self.assertNotIn("active_visible_before_drain", self.window)
+        self.slow.recv.assert_called_once_with(1, service.socket.MSG_PEEK)
 
     def test_immediate_eof_prevents_a_false_progress_result(self):
         self.slow.recv.side_effect = [b""]
@@ -245,7 +274,8 @@ class SlowReader(unittest.TestCase):
         self.sustained.assert_not_called()
 
     def test_early_commit_or_dropped_tail_fails_the_window(self):
-        for answers in ([self.present], [self.missing, self.present], [self.missing] * 3):
+        for answers in ([self.present], [self.missing, self.active, self.present],
+                        [self.missing, self.active, self.missing, self.missing]):
             self.slow.recv.side_effect = [b"H", self.reply, self.reply, self.created]
             self.peer.recv.side_effect = answers
             with self.subTest(answers=answers), self.assertRaisesRegex(AssertionError, "incorrect HTTP response"):

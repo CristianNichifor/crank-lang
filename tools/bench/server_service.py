@@ -56,6 +56,10 @@ def value(index):
     return b'{"peer":%d}' % index
 
 
+def active_value(number):
+    return b'{"active":%d}' % number
+
+
 def traffic(index, peer, start, ready):
     """A slow connection can miss its own ticks without stopping another client."""
     depth = PIPELINE if index == 0 else 1
@@ -230,7 +234,19 @@ def pressure_window(peers, slow, window):
     start = time.monotonic_ns()
     exchange(peers[0], check, missing)
     window["pending_before"] = True
+    # Keep one ordinary write outside the timed read samples. The slow
+    # connection's queued PUT must remain pending throughout both probes.
+    active = f"active-{number}"
+    payload = active_value(number)
+    request = put(active, payload)
+    created = oracle.answer(201, CREATED)
+    sent = time.monotonic_ns()
+    exchange(peers[1], request, created)
+    window["active_put_us"] = (time.monotonic_ns() - sent) / 1000
     sustained(peers, window)
+    readback = b"GET /items/%s HTTP/1.1\r\nHost: here\r\n\r\n" % active.encode()
+    exchange(peers[0], readback, oracle.answer(200, payload))
+    window["active_visible_before_drain"] = True
     exchange(peers[0], check, missing)
     window["pending_after"] = True
     drain = time.monotonic_ns()
@@ -300,6 +316,7 @@ def reopen(program, folder, report, windows=0):
     if windows:
         expected.append(("large", SLOW_BODY))
         expected.extend((f"tail-{i}", str(i).encode()) for i in range(1, windows + 1))
+        expected.extend((f"active-{i}", active_value(i)) for i in range(1, windows + 1))
     with service(program, folder, 1, "--clients", "1") as (child, (peer,)):
         for name, body in expected:
             request = b"GET /items/%s HTTP/1.1\r\nHost: here\r\n\r\n" % name.encode()
