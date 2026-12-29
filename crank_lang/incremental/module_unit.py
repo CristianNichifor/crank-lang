@@ -359,24 +359,40 @@ class ModuleUnit(ModuleLoader):
             # The compiler looks these up by itself, for the faults of builtins.
             pending += module.error_enums
             if tasks: pending += module.hosts  # for task.parallel(host) and time.monotonic(host)
+        # Reachability only grows. Wait on the first missing prerequisite,
+        # then resume the holder iterator where it stopped. Neither later
+        # discoveries nor an unresolved cycle need a scan of all methods.
+        blocked = {}
+
+        def require_holders(method, holders):
+            for held in holders:
+                if held in owner and held not in found:
+                    blocked.setdefault(held, []).append((method, holders))
+                    return
+            pending.append(method)
+
         def close():
             while pending:
                 name = pending.pop()
                 if name in found: continue
                 found.add(name)
                 if name in owner: pending.extend(owner[name].mentions.get(name, ()))
+                if blocked:
+                    for method, holders in blocked.pop(name, ()): require_holders(method, holders)
+
         close()
-        while True:
-            left = []
-            for name, (trait, holder) in waiting:
-                # A trait of base: may be meant by an operator, a loop or the end of a scope, without its name.
-                wanted = trait in found or self._shipped(trait)
-                if wanted and holder is not None: wanted = all(held in found for held in holder if held in owner)
-                if wanted: pending.append(name)
-                else: left.append((name, (trait, holder)))
-            if not pending: break
-            waiting = left
-            close()
+        shipped = {}
+        for name, (trait, holder) in waiting:
+            if name in found: continue
+            holders = iter(holder or ())
+            # A base trait can be implied by an operator, a loop or the end of a scope.
+            if trait not in found:
+                if trait not in shipped: shipped[trait] = self._shipped(trait)
+                if not shipped[trait]:
+                    blocked.setdefault(trait, []).append((name, holders))
+                    continue
+            require_holders(name, holders)
+        close()
         return {owner[name].constant_names.get(name, name) for name in found if name in owner}
 
     def _shipped(self, trait):
