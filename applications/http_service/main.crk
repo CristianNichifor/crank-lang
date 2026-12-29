@@ -61,7 +61,7 @@ fn hear(door: mut server.Server, world: mut World, event: server.Event, now: tim
     }
     // One more byte gives no more time, and an answer that can still be sent is not cut off.
     if event.expired and !event.writable and session.deadline(world.clients[slot]) == before {
-        session.expired(mut world.clients[slot], now) catch { session.lose(mut world.clients[slot]) }
+        session.expired(mut heap, mut world.clients[slot], mut world.kept, now) catch { session.lose(mut world.clients[slot]) }
     }
 }
 
