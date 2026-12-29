@@ -208,6 +208,16 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
 """
         subprocess.run([NODE, "-e", script], input=module.encode(), timeout=10, check=True)
 
+    def test_unsigned_word_load_preserves_offset_alignment_and_intervening_uses(self):
+        for align, offset in ((0, 16), (0, 20), (1, 0), (2, 500)):
+            source = local_get(0)
+            load = source + memory_op("i32.load", align, offset)
+            extend = OP["i64.extend_i32_u"]
+            wide = source + memory_op("i64.load32_u", align, offset)
+            self.assertEqual(clean(load + extend, results=1)[0], wide)
+            self.same(load + OP["i64.extend_i32_s"], results=1)
+            self.same(load + local_tee(1) + extend + local_get(1) + extend + OP["i64.add"], results=1)
+
     def test_widened_sum_keeps_only_live_temporaries_and_preserves_memarg(self):
         for width, align in ((8, 0), (16, 1)):
             load = local_get(0) + memory_op(f"i32.load{width}_u", align, 500)
@@ -233,10 +243,19 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
                                     ("after", clean(original, results=1, locals_=("i32",)))):
             index = module.declare_function(("i32", "i64"), "i64", name)
             module.define_function(index, slots, code)
+        word = local_get(0) + memory_op("i32.load", 0, 16) + OP["i64.extend_i32_u"]
+        for name, body in (("word", word), ("wide", clean(word, params=1, results=1)[0])):
+            index = module.declare_function(("i32",), "i64", name)
+            module.define_function(index, (), body)
         script = """
 const assert = require("node:assert/strict");
 const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
-new Uint8Array(e.memory.buffer)[65535] = 255;
+new Uint8Array(e.memory.buffer).fill(255, 65532);
+for (const read of [e.word, e.wide]) {
+    assert.equal(read(65516), 4294967295n);
+    assert.equal(read(65515), 4294967040n);
+    assert.throws(() => read(65517), WebAssembly.RuntimeError);
+}
 for (const sum of [e.before, e.after]) {
     assert.equal(sum(65534, 0n), 255n);
     assert.equal(sum(65534, -1n), 254n);
