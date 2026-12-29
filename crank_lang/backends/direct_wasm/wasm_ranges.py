@@ -386,7 +386,7 @@ def _labels(raw):
     return labels
 
 
-def _walk(instructions, arity):
+def _walk(instructions, arity, shift_bound=None):
     """(instructions, whether a check went), or None when an instruction has
     an unknown stack effect."""
     writes, count = _loop_writes(instructions), len(instructions)
@@ -394,6 +394,11 @@ def _walk(instructions, arity):
     # live is False behind a region no path leaves at its end: what is known
     # there is nothing, and it must not weaken a region it cannot reach.
     state, current, live, at = {}, {}, True, 0
+    if shift_bound is not None:
+        # The inliner saw every call to this private function. Keep just
+        # the count interval, with the usual invalidation on any write.
+        parameter, width = shift_bound
+        state[parameter] = 0, width - 1
     push, pop, emit = stack.append, stack.pop, out.append
     # memory is where memory may last have changed; cells were read since then.
     # sums maps the name of a value plus a constant to the two and their width.
@@ -530,7 +535,9 @@ def _walk(instructions, arity):
             if not condition[_HIGH]:
                 # The arm never runs. Its else, if any, always does.
                 other = _skip_arm(instructions, at)
-                out[start:] = _discard(out, condition)
+                # A guard can leave its condition on the stack across
+                # unrelated loads or writes. Only discard the condition.
+                out[start:condition[_END]] = _discard(out, condition)
                 changed = True
                 at = other + 1
                 if instructions[other][0] == ELSE:
@@ -677,7 +684,7 @@ def _drop_dead_temporaries(instructions):
     return [item for item in kept if item is not None]
 
 
-def drop_decided_checks(code, arity):
+def drop_decided_checks(code, arity, *, shift_bound=None):
     """code without the checks and branches its own values decide; see the
     module comment. arity(index) is what a call pops and pushes."""
     if _GUARD not in code or b'\x03\x40' not in code:
@@ -686,7 +693,7 @@ def drop_decided_checks(code, arity):
         instructions = decode(code)
     except Unsupported:
         return code
-    walked = _walk(instructions, arity)
+    walked = _walk(instructions, arity, shift_bound)
     if walked is None or not walked[1]:
         return code
     kept = _drop_dead_temporaries(walked[0])

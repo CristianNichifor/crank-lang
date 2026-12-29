@@ -56,6 +56,81 @@ def _step(kind, name, by, local=0, total=2):
             + const(0, kind) + OP[f"{kind}.lt_s"] + GUARD)
 
 
+class PrivateShiftTests(unittest.TestCase):
+    def graph(self, kind="i32", *, tail=None, caller=None, keep=(), write=b"", second=b""):
+        from crank_lang.backends.direct_wasm.wasm_inline import Function, inline_calls
+
+        # The first argument is unknown. The last is a shift count.
+        width = 32 if kind == "i32" else 64
+        guard = local_get(1) + const(width, kind) + OP[kind + ".ge_u"] + GUARD
+        shift = local_get(0) + local_get(1) + OP[kind + ".shr_u"] + DROP
+        value = local_get(0)
+        call = OP["call"] + uleb(0)
+        if caller is None:
+            caller = b"".join(value + const(n, kind) + call for n in (0, 8, 16, 24))
+            if tail is not None:
+                caller += value + tail + call
+        functions = {0: Function((kind, kind), None, [], looped(write + guard + shift + second)),
+                     1: Function((kind,), None, [], caller)}
+        bounds = {}
+        inline_calls(functions, {1, *keep}, shift_bounds=bounds)
+        code = functions[0].code
+        return bounds, drop_decided_checks(code, None, shift_bound=bounds.get(0))
+
+    def test_literal_counts_remove_only_the_proven_checks(self):
+        for kind, width in (("i32", 32), ("i64", 64)):
+            # An unrelated bounds check in the same loop must survive.
+            other = local_get(0) + const(width, kind) + OP[kind + ".ge_u"] + GUARD
+            bounds, code = self.graph(kind, tail=const(width - 1, kind), second=other)
+            self.assertEqual(bounds, {0: (1, width)})
+            self.assertEqual(code, looped(local_get(0) + local_get(1) + OP[kind + ".shr_u"] + DROP + other))
+
+    def test_a_load_between_the_shift_comparison_and_its_guard_stays(self):
+        # The comparison waits on the stack while a load sets the operand.
+        check = local_get(1) + i32(32) + op("ge_u")
+        read = local_get(0) + LOAD + local_set(2)
+        shift = local_get(2) + local_get(1) + op("shr_u") + DROP
+        code = looped(check + read + GUARD + shift)
+        after = drop_decided_checks(code, None, shift_bound=(1, 32))
+        self.assertIn(LOAD, after)
+        self.assertNotIn(GUARD, after)
+        self.assertEqual(after, looped(local_get(0) + LOAD + local_get(1) + op("shr_u") + DROP))
+
+    def test_every_call_must_pass_a_literal_in_range(self):
+        for kind, width in (("i32", 32), ("i64", 64)):
+            for arg in (const(-1, kind), const(width, kind), local_get(0),
+                        const(1, kind) + const(1, kind) + OP[kind + ".add"]):
+                with self.subTest(kind=kind, arg=arg):
+                    bounds, code = self.graph(kind, tail=arg)
+                    self.assertFalse(bounds)
+                    self.assertIn(GUARD, code)
+
+    def test_a_second_reachable_caller_can_veto_the_first(self):
+        from crank_lang.backends.direct_wasm.wasm_inline import Function, inline_calls
+
+        check = local_get(0) + i32(32) + op("ge_u") + GUARD
+        call = OP["call"] + uleb(0)
+        shift = i32(4) + local_get(0) + op("shr_u") + DROP
+        functions = {0: Function(("i32",), None, [], looped(check + shift)),
+                     1: Function((), None, [], i32(8) + call),
+                     2: Function(("i32",), None, [], local_get(0) + call)}
+        bounds = {}
+        inline_calls(functions, {1}, shift_bounds=bounds)
+        self.assertEqual(bounds, {0: (0, 32)})
+        inline_calls(functions, {1, 2}, shift_bounds=bounds)
+        self.assertFalse(bounds)
+
+    def test_external_unknown_and_reassigned_counts_keep_the_guard(self):
+        from crank_lang.backends.shared.wasm_binary import call_indirect
+        for options in (dict(keep=(0,)), dict(write=local_get(0) + local_set(1)),
+                        dict(write=local_get(0) + local_tee(1) + DROP),
+                        dict(caller=i32(1) + i32(2) + OP["call"] + uleb(0) + i32(0) + call_indirect(0))):
+            with self.subTest(options=options):
+                bounds, code = self.graph(**options)
+                self.assertFalse(bounds)
+                self.assertIn(GUARD, code)
+
+
 class RewriteTests(unittest.TestCase):
     def same(self, body):
         self.assertEqual(clean(body), body)

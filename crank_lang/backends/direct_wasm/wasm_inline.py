@@ -38,7 +38,7 @@ expansion may enclose later expansions, so it gets fresh locals.
 """
 from crank_lang.backends.shared.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
 from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, decode, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
-                       BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE)
+                       BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE, _signed_leb)
 
 MAX_LEAF_BYTES = 256
 MAX_HOT_LOOP_BYTES = 192
@@ -212,7 +212,54 @@ def _expansion(body, mapping, forwarded=None, marks=None):
     return b"".join(parts)
 
 
-def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None):
+# Cheap candidate filter only. The proof comes from the decoded calls below.
+_SHIFT_GUARDS = {"i32": (32, const(32, "i32") + OP["i32.ge_u"], range(0x74, 0x79)),
+                 "i64": (64, const(64, "i64") + OP["i64.ge_u"], range(0x86, 0x8b))}
+
+
+def _shift_bounds(functions, alive, keep, body):
+    """Private loop parameters whose values are always below the carrier width.
+
+    Only the final argument can be read directly off the end of the operand
+    sequence. A literal immediately before a call is its top operand on every
+    path reaching the call. A branch to this point would need an intervening
+    end or loop header. One unknown caller invalidates the entire proof.
+    """
+    candidates = {}
+    for index in alive:
+        fn, decoded = functions[index], body(index)
+        if decoded is None:
+            return {}
+        if index in keep or not decoded.loops or not fn.params:
+            continue
+        last = len(fn.params) - 1
+        guard = _SHIFT_GUARDS.get(fn.params[last])
+        if (guard and last not in decoded.written and guard[1] in fn.code
+                and any(op in guard[2] for op, _, _ in decoded.instructions)):
+            candidates[index] = last, guard[0]
+    if not candidates:
+        return {}
+    seen = set()
+    for index in alive:
+        caller = body(index)
+        if not any(target in candidates for target in caller.calls):
+            continue
+        previous = None
+        for item in caller.instructions:
+            op, target, _ = item
+            if op == CALL and target in candidates:
+                _, width = candidates[target]
+                if (previous is None or previous[0] != (0x41 if width == 32 else 0x42)
+                        or not 0 <= _signed_leb(previous[2]) < width):
+                    del candidates[target]
+                else:
+                    seen.add(target)
+            previous = item
+    return {index: bound for index, bound in candidates.items() if index in seen}
+
+
+def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None,
+                 *, shift_bounds=None):
     """Expand calls in place in {function index: Function}.
 
     keep holds the functions something outside functions refers to (exports,
@@ -220,7 +267,8 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
     indices outside functions are left alone. Returns (expanded, unreferenced):
     the functions expanded somewhere and those keep no longer reaches through
     calls, which the caller may drop from the module. A function in compact
-    is expanded only at a single call site, never copied into several."""
+    is expanded only at a single call site, never copied into several.
+    When requested, collect literal shift bounds on the final call graph."""
     keep = set(keep) & set(functions)
     bodies, pools, expanded = {}, {}, set()
 
@@ -361,7 +409,11 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             changed = True
         if not changed:
             break
-    unreferenced = set(functions) - reachable()
+    alive = reachable()
+    unreferenced = set(functions) - alive
+    if shift_bounds is not None:
+        shift_bounds.clear()
+        shift_bounds.update(_shift_bounds(functions, alive, keep, body))
     for index, (code, decoded) in bodies.items():
         if decoded is not None and code is functions[index].code:
             functions[index].decoded = decoded.instructions
