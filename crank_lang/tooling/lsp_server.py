@@ -438,6 +438,7 @@ class SymbolIndex:
     """Checker index sink: every resolved name with its declaration site and type."""
 
     stop = None  # says whether the analysis is not needed any more
+    _targets = None  # shared declaration spans during one module check
 
     def __init__(self, sources):
         self.sources = sources
@@ -494,14 +495,22 @@ class SymbolIndex:
         """A match on text without its wildcard arm: E702."""
         self.incomplete_matches[self._file(node.token), node.token.start] = first.start, None, None
 
-    def site(self, token, name):
+    def site(self, token, name, *, target=False):
         if self.stop is not None and self.stop(): raise Superseded
         file = self._file(token)
         source = self.sources.get(file) if file else None
         if source is None:
             return None
+        # Generic copies can give a token several names. Cache only the
+        # declaration side of a use, never every occurrence in the body.
+        targets = self._targets if target else None
+        if targets is not None:
+            key = file, token.start, name
+            if key in targets: return targets[key]
         span = name_span(source, token.start, name)
-        return None if span is None else (file, span[0], span[1])
+        site = None if span is None else (file, span[0], span[1])
+        if targets is not None: targets[key] = site
+        return site
 
     def add(self, where, hover, target):
         if where is not None:
@@ -525,7 +534,7 @@ class SymbolIndex:
 
     def reference(self, token, name, declaration, ty):
         where = self.site(token, name)
-        target = None if declaration is None else self.site(declaration.token, name)
+        target = None if declaration is None else self.site(declaration.token, name, target=True)
         if declaration is not None and declaration.kind in {"type", "enum"}:
             hover = _outline(declaration)
         elif declaration is not None and ty is None:
@@ -563,7 +572,7 @@ class SymbolIndex:
             stop += 1
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
-            target = self.site(declaration.token, declaration.value)
+            target = self.site(declaration.token, declaration.value, target=True)
             span = name_span(source, colon, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
@@ -584,7 +593,7 @@ class SymbolIndex:
         stop = line_end if brace < 0 else brace
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
-            target = self.site(declaration.token, declaration.value)
+            target = self.site(declaration.token, declaration.value, target=True)
             span = name_span(source, arrow, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
@@ -621,12 +630,12 @@ class SymbolIndex:
         if value.text == name and not self._after_field_colon(file, source, value.start):
             where = (file, value.start, value.end)
             self.shorthand.add(where)
-            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name, target=True))
             return
         start = self._initializer_label(source, token.start, value.start, name)
         if start is not None:
             where = (file, start, start + len(name))
-            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name, target=True))
 
     @staticmethod
     def _initializer_label(source, start, end, name):
@@ -659,7 +668,7 @@ class SymbolIndex:
             return
         written = re.search(r"\b(" + re.escape(name) + r")\s*:\s*\Z", source[max(token.start - 4096, 0):token.start])
         start = token.start if written is None else token.start - len(written.group())
-        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self.site(field.token, name))
+        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self.site(field.token, name, target=True))
 
     def at(self, file, offset):
         best = None
