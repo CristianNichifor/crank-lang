@@ -34,6 +34,28 @@ fn main() {
 
 
 class ModuleAllocatorCopies(TestCase):
+    def test_scalar_summary_retains_default_allocation_from_aggregate_helper(self):
+        from crank_lang.incremental.module_cache import differences
+        entry = Path(__file__).resolve().parents[1] / "benchmarks/edit-reuse/workload/main.crk"
+        report = entry.parent / "report.crk"
+        for keeping in (False, True):
+            with self.subTest(keeping=keeping):
+                store = ModuleStore(entry)
+                if keeping:
+                    program_join.keep(store)
+                    result = program_join.check_program(store)
+                else:
+                    result = store.check_modules()
+                self.assertEqual(result.diagnostics, [])
+                module = store.modules[report]
+                effects = {module.stable(name): module.facts_of(name)["allocator"]
+                           for name in module.forms if module.stable(name) in ("classify", "summarize", "weigh")}
+                self.assertTrue(effects["classify"]["allocates_from"])
+                self.assertEqual(effects["summarize"], effects["classify"])
+                self.assertFalse(effects["weigh"]["allocates_from"])
+                if keeping:
+                    self.assertEqual(list(differences(store)), [])
+
     def test_check_only_keeps_effects_through_plain_scalar_calls(self):
         with TemporaryDirectory() as folder:
             main, caller, provider = (Path(folder).resolve() / f"{name}.crk" for name in ("main", "caller", "provider"))
