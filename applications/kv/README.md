@@ -117,8 +117,14 @@ A batch reads standard input into one immutable buffer (at most 64 MiB).
 For a key set in the current batch, the index remembers the value's offset
 in that buffer. Later gets copy directly from the input even after a flush.
 This uses four bytes of padding in the 16-byte index value on x64 and
-requires no second copy of the input. Values from earlier batches still
-use positional reads. A flush never changes which value a get sees.
+requires no second copy of the input. A flush never changes which value a get sees.
+
+A batch holds the writer lock from before the scan until after the final
+sync. Appends leave the validated prefix unchanged. For keys still pointing
+to that prefix, a batch can reuse the last scan window and read only older
+records by position. This keeps at most 1,152 KiB of existing storage live
+during the batch, regardless of log size. An empty index, a standalone
+command or a repair releases the window after scanning.
 
 Batch output and pending records each flush at 64 KiB. After a successful
 write, the program empties the buffer and reuses up to 128 KiB of capacity.
@@ -189,7 +195,8 @@ The read paths differ. Blood retains the log in memory and copies values
 from it. In Crank at `2db3cdfcb`, `get` used `fs.read_at` for nonempty
 values already in the file, including those flushed earlier in the batch.
 [Crank](store.crk) can now reuse bytes from the batch input for values
-set earlier in that batch. About half the mixed commands are reads.
+set earlier in that batch and the last scan window for unchanged records.
+About half the mixed commands are reads.
 Compare system CPU time alongside peak memory for the same input size.
 System time alone cannot identify which calls cost the most, and
 Cachegrind instruction counts exclude work inside the kernel.

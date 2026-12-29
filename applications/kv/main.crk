@@ -76,7 +76,7 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     let tables = checksum.new_tables()
     mut file = try dir.open_read(host.files, at)
     defer fs.discard(move file)
-    mut store = try stores.scan(tables, mut file)
+    mut store = try stores.scan(tables, mut file, false)
     if store.damaged { fail Failure.Damaged }
     mut heap = system_allocator()
     mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
@@ -145,7 +145,12 @@ fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands
         return WriteStep.Retry
     }
     defer fs.discard(move file)
-    mut store = try stores.scan(tables, mut file)
+    mut keep_window = false
+    match borrow command {
+        commands.Command.Batch { keep_window = true }
+        _ {}
+    }
+    mut store = try stores.scan(tables, mut file, keep_window)
     if store.damaged { fail Failure.Damaged }
     if store.unfinished {
         return WriteStep.Repair(try stores.repaired(store, mut file))
@@ -280,7 +285,7 @@ test "a failed get line preserves earlier output" (system: Host) {
     try fs.write(mut writer, log)
     mut reader = try dir.open_read(system.files, at)
     defer fs.discard(move reader)
-    let opened = try stores.scan(tables, mut reader)
+    let opened = try stores.scan(tables, mut reader, false)
 
     // One 16-byte buffer fits in this arena. Earlier output and the value will
     // fill it, so only the newline requires another allocation.
@@ -313,7 +318,7 @@ test "batch gets reuse the latest input after a flush" (system: Host) {
     try fs.write(mut writer, record.MAGIC)
     mut reader = try dir.open_read(system.files, at)
     defer fs.discard(move reader)
-    mut store = try stores.scan(tables, mut reader)
+    mut store = try stores.scan(tables, mut reader, true)
     mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
     let input = view("set k old\nset k  two words \nset e ")
     mut start: usize = 0
