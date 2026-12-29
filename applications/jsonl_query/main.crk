@@ -1,5 +1,6 @@
 module applications.jsonl_query.main
 
+import "base:mem"
 import "core:format"
 import "core:fs"
 import "core:host" as system
@@ -215,6 +216,21 @@ fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
     return Selection { matched: true, complete: true, size: row.used }
 }
 
+error Staging { include json.Error, include mem.Error }
+
+// Selection has no side effects outside scratch. If a projection outgrows
+// it, retry the same line before counting it or writing any output. Every
+// column may repeat the full record, plus a separator, then ']' and LF.
+fn stage(data: []u8, q: Query, scratch: mut Buffer(u8)) -> Staging!Selection {
+    return select(data, q, mut scratch) catch |why| {
+        if why != json.Error.NoRoom or q.columns == 0 { fail why }
+        let capacity = q.columns * LINE_CAPACITY + 2
+        if scratch.len >= capacity { fail why }
+        try buffer.extend(mut scratch, capacity - scratch.len, 0 as u8)
+        return try select(data, q, mut scratch)
+    }
+}
+
 fn report(comptime T: Type, output: mut T, number: u64, message: str) -> Failure!void where T: io_sink.Sink {
     mut row = [128]u8 { repeat 0 }
     mut out = format.Writer { out: row[0..], used: 0 }
@@ -242,7 +258,7 @@ fn report_counts(comptime T: Type, output: mut T, counts: ref Counts) -> Failure
 }
 
 fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, output: mut T, errors: mut E,
-    q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts where S: lines.Source, T: io_sink.Sink, E: io_sink.Sink {
+    q: Query, reader: mut lines.Reader, decoded: mut Buffer(u8)) -> Failure!Counts where S: lines.Source, T: io_sink.Sink, E: io_sink.Sink {
     mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
     mut current = q
     while true {
@@ -257,7 +273,8 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
         counts.lines += 1
         match next {
             lines.Next.Line { start, end } {
-                let selection = select(lines.line_bytes(ref reader, start, end), current, mut decoded) catch |why| {
+                let selection = stage(lines.line_bytes(ref reader, start, end), current, mut decoded) catch |why| {
+                    if why == Staging.OutOfMemory { fail Failure.OutOfMemory }
                     counts.errors += 1
                     try report(mut errors, counts.lines, error_message(why))
                     if counts.errors == q.max_errors { return counts }
@@ -287,7 +304,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
     }
 }
 
-fn scan_file(host: mut system.Host, q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts {
+fn scan_file(host: mut system.Host, q: Query, reader: mut lines.Reader, decoded: mut Buffer(u8)) -> Failure!Counts {
     mut file = try fs.open_path(host.anywhere, q.file)
     let counts = scan(mut file, mut host.stdout, mut host.stderr, q, mut reader, mut decoded) catch |why| {
         fs.discard(move file)
@@ -324,10 +341,9 @@ fn run(host: mut system.Host) -> Failure!i32 {
 
 fn execute(host: mut system.Host, q: Query, heap: mut Allocator) -> Failure!i32 {
     mut reader = try lines.reader(mut heap, LINE_CAPACITY)
-    // Each column can repeat the entire 65535-byte record. Allow one
-    // separator per column, then the closing bracket and LF.
+    // A one-column array needs only two extra bytes even at maximum size.
     mut capacity = LINE_CAPACITY
-    if q.columns > 0 { capacity = q.columns * LINE_CAPACITY + 2 }
+    if q.columns == 1 { capacity += 2 }
     mut decoded = try buffer.fill(mut heap, capacity, 0 as u8)
     mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
     if q.file.len == 0 or q.file == view("-") {
@@ -414,7 +430,7 @@ test "the same scan can send projections and diagnostics to caller storage" {
     mut input = Records { at: 0 }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 24)
-    mut decoded = [24]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [7]u8 { repeat 0 }
     mut messages = [128]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -543,7 +559,7 @@ test "a limit stops before the next record or refill" {
     mut input = Records { at: 0 }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 16)
-    mut decoded = [16]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 16, 0 as u8)
     mut values = [2]u8 { repeat 0 }
     mut messages = [1]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -575,7 +591,7 @@ test "skip counts only complete rows across refills and preserves diagnostics" {
     mut input = Records { at: 0 }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 24)
-    mut decoded = [24]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [7]u8 { repeat 0 }
     mut messages = [128]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -615,7 +631,7 @@ test "the error limit reports the last bad line and stops before another refill"
     mut input = Records { at: 0 }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 18)
-    mut decoded = [24]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [2]u8 { repeat 0 }
     mut messages = [128]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -632,7 +648,7 @@ test "an overlong line ends recovery at the error limit while skipping" {
     mut input = Records { at: 0 }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 6)
-    mut decoded = [24]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 24, 0 as u8)
     mut values = [1]u8 { repeat 0 }
     mut messages = [160]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -674,7 +690,7 @@ test "a failed refill reports the current physical line after skipped and malfor
     mut input = BrokenInput { at: 0, partial_only: false }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 16)
-    mut decoded = [16]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 16, 0 as u8)
     mut values = [2]u8 { repeat 0 }
     mut messages = [128]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -693,7 +709,7 @@ test "a failed refill while draining a long record reports only the read failure
     mut input = BrokenInput { at: 0, partial_only: true }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 5)
-    mut decoded = [16]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 16, 0 as u8)
     mut values = [1]u8 { repeat 0 }
     mut messages = [64]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -712,7 +728,7 @@ test "a failed output row reports its physical line and stops before the next re
     mut input = BrokenInput { at: 0, partial_only: false }
     mut heap = system_allocator()
     mut reader = try lines.reader(mut heap, 16)
-    mut decoded = [16]u8 { repeat 0 }
+    mut decoded = try buffer.fill(mut heap, 16, 0 as u8)
     mut values = [1]u8 { repeat 0 }
     mut messages = [128]u8 { repeat 0 }
     mut output = io_sink.Memory { out: values[0..], used: 0 }
@@ -721,6 +737,47 @@ test "a failed output row reports its physical line and stops before the next re
         assert_equal(output.used, 0)
         assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\njsonl_query: line 3: output exceeds the memory sink capacity\n"))
         assert_equal(why, Failure.StreamReported)
+        return
+    }
+    assert(false)
+}
+
+test "projection growth retries one line and reuses the storage across errors" {
+    let q = try query("--project\x00/k\x00x\x00-\x00/v\x00/v\x00")
+    mut input = Records { at: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 24)
+    mut decoded = try buffer.fill(mut heap, 5, 0 as u8)
+    mut values = [18]u8 { repeat 0 }
+    mut messages = [64]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
+    assert_equal(output.out[0..output.used], view("[7,7]\n[null,null]\n"))
+    assert_equal(errors.out[0..errors.used], view("jsonl_query: line 2: invalid JSON syntax\n"))
+    assert_equal(counts.lines, 3)
+    assert_equal(counts.matched, 2)
+    assert_equal(counts.emitted, 2)
+    assert_equal(counts.errors, 1)
+    assert_equal(decoded.len, 2 * LINE_CAPACITY + 2)
+}
+
+test "projection growth failure stops before any row or record diagnostic" {
+    let q = try query("--project\x00/k\x00x\x00-\x00/v\x00/v\x00")
+    mut input = Records { at: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 16)
+    mut small = try arena(mut heap, 128)
+    mut decoded = try buffer.fill(mut small, 5, 0 as u8)
+    mut values = [18]u8 { repeat 0 }
+    mut messages = [64]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    scan(mut input, mut output, mut errors, q, mut reader, mut decoded) catch |why| {
+        assert_equal(why, Failure.OutOfMemory)
+        assert_equal(input.at, 16)
+        assert_equal(output.used, 0)
+        assert_equal(errors.used, 0)
         return
     }
     assert(false)

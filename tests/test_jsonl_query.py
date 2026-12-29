@@ -12,6 +12,18 @@ APP = ROOT / "applications/jsonl_query/main.crk"
 PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 
 
+class ProjectionMemoryTests(unittest.TestCase):
+    def test_short_rows_need_no_maximum_projection_allocation(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "crank"), "run", "--memory-limit", "256KiB",
+             str(APP), "--", "--project", "/k", "x", "-", *(["/v"] * 16)],
+            input=b'{"k":"x","v":7}\n', cwd=ROOT, capture_output=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"[" + b",".join([b"7"] * 16) + b"]\n")
+        self.assertIn(b"lines=1 matched=1 emitted=1 errors=0", result.stderr)
+
+
 @unittest.skipUnless(shutil.which("clang"), "needs clang")
 class JsonlQueryTests(unittest.TestCase):
     @classmethod
