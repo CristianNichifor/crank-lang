@@ -3,8 +3,8 @@
 `crank fuzz --replay` runs a trusted Crank
 program with the same stdin on the interpreter, native, Clang Wasm and Direct
 Wasm. It checks stdout byte for byte and compares exit codes or traps.
-An identical trap on all four backends counts as agreement. Stderr, trap
-messages and signals are outside the comparison.
+If all backends trap with identical stdout, the run counts as agreement.
+Trap locations help verify and shrink a disagreement once found.
 
 Run from the repository root with Python, Clang, wasm-ld and Node available.
 Use a trusted project with a `main` function. Replay checks imports and
@@ -65,7 +65,8 @@ in the report and checks the current project's permissions again.
 The tool restores the exact stdin bytes, interpreter step budget and debug or
 release mode. It runs one case without regenerating mutations. For a divergence,
 the new report sets `reproduced` when the same backends disagree with the same exit codes or
-trap statuses. `exact_match` also requires identical stdout for each backend.
+trap statuses, stdout agreement groups and any recorded `trap_site` values.
+`exact_match` also requires identical stdout for each backend.
 The command exits 0 if all four backends now agree and 1 if any divergence
 remains, even if it differs from the original finding.
 
@@ -88,8 +89,10 @@ PY
 ## Reduce a divergent input
 
 A campaign with a positive `--mutations` count automatically shrinks the
-first disagreement if all backends exit successfully and stdout differs.
-This includes the baseline. Add `--no-minimize` to skip the extra runs.
+first disagreement on a nonempty input, including the baseline. Each backend
+must return an exit code from 0 to 255 or trap at an identifiable site.
+Signals and traps without a location, including native release traps, skip
+automatic reduction. Add `--no-minimize` to skip the extra runs.
 The replay command preserves that choice. Single inputs and saved cases
 only run reduction when you request it.
 
@@ -103,14 +106,17 @@ also tries deleting the middle while keeping 1, 2, 4 or 8 bytes at each
 end. These attempts count toward the same limit. This helps isolate an
 output difference that needs both a header and a terminator.
 The original and final verification runs are separate from that limit.
-It reuses the same build. Each accepted deletion preserves the groups of
-agreeing backends and every backend's exit code or trap status. Output bytes
-may change. The original seed file stays untouched.
+It reuses the same build. Each accepted deletion preserves which backends
+agree on stdout, each exit code or trap status and each recorded trap site.
+The site identifies a source location and runtime error code. When those
+are unavailable, Wasm can use the engine's instruction frames and trap
+reason. Those offsets may change after a rebuild. Output bytes may change.
+The original seed file stays untouched.
 
 The JSON report retains the original results and `input_base64`. It adds
 `minimized_input_base64`, `minimized_input_bytes` and `reduction_trials`.
 To replay the reduced case, add `--reduced` to the `--case` command.
-This compares backend groups and statuses and omits `exact_match` because
+This checks groups, statuses and recorded sites and omits `exact_match` because
 stdout may change during reduction. For manual extraction use
 `minimized_input_base64` and choose a fresh output file. An empty string represents
 zero bytes. The reduced input can equal the original if no deletion worked.

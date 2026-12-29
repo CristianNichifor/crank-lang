@@ -823,13 +823,15 @@ for (const directory of process.argv.slice(3)) {
        offset += count;
        return count;
      }, write: bytes => { output.push(Buffer.from(bytes)); return 0; }, error: () => 0});
-  let status;
+  let status, report, frames;
   try { status = 'exit:' + Number(instance.exports[manifest.__run.symbol]()); }
   catch (error) {
     if (!(error instanceof WebAssembly.RuntimeError)) throw error;
     status = 'trap';
+    report = error.trapReport || error.message;
+    frames = error.stack?.match(/wasm-function\[\d+\]:0x[0-9a-f]+/gi);
   }
-  results.push({status, output: Buffer.concat(output).toString('base64')});
+  results.push({status, report, frames, output: Buffer.concat(output).toString('base64')});
 }
 console.log(JSON.stringify(results));
 '''
@@ -846,7 +848,7 @@ class StepLimit(Inconclusive):
         self.site = {'file': token.file, 'line': token.line, 'column': token.col}
 
 
-def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS):
+def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS, capture_sites=False):
     from crank_lang.frontend.frontend import Fault, error_messages
     from crank_lang.interpreter.runtime import Interpreter, Result
     chunks = []
@@ -866,6 +868,11 @@ def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS):
         if error.diagnostic.code == 'R001':
             raise StepLimit(error.diagnostic) from error
         status = 'trap'
+        if capture_sites and error.diagnostic.token is not None:
+            token = error.diagnostic.token
+            result = {'status': status, 'output': b''.join(chunks)}
+            record_trap_site(result, f'{token.file}:{token.line}:{token.col}: error[{error.diagnostic.code}]: ')
+            return result
     except RecursionError as error:
         raise Inconclusive('host recursion limit') from error
     return {'status': status, 'output': b''.join(chunks)}
@@ -892,12 +899,23 @@ def native_status(code, stderr, release):
     return f'exit:{code}'
 
 
-def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False, steps=DEFAULT_STEPS):
+def record_trap_site(result, report, frames=None):
+    # Compare the source check, excluding dynamic diagnostic text. Plain
+    # Wasm can instead identify the instruction and its callers in this build.
+    match = re.fullmatch(r'(.+:[1-9][0-9]*:[1-9][0-9]*: error\[R[0-9]+\]): .*', report)
+    if match:
+        result['trap_site'] = match[1]
+    elif frames and report:
+        result['trap_site'] = ' '.join(frames) + ': ' + report
+
+
+def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False, steps=DEFAULT_STEPS,
+                    capture_sites=False):
     from crank_lang.backends.c.backend import build
     from crank_lang.backends.c.native_build import host_target
     from tools.checks.conformance import command
     from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-    results = {'interpreter': interpret(typed, stdin, steps=steps)}
+    results = {'interpreter': interpret(typed, stdin, steps=steps, capture_sites=capture_sites)}
     clang = workdir / ('release' if release else 'debug')
     if not reuse_build:
         build(typed, clang, optimize=release)
@@ -905,6 +923,9 @@ def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False, st
     native = command([clang / host_target().program_name], input=stdin, timeout=30, cwd=workdir)
     results['native'] = {'status': native_status(native.returncode, native.stderr, release),
                          'output': native.stdout}
+    if capture_sites and not release and results['native']['status'] == 'trap':
+        last = native.stderr.rstrip(b'\r\n').rpartition(b'\n')[2]
+        record_trap_site(results['native'], last.decode('utf-8', errors='replace'))
     runner = workdir / 'runner.mjs'
     runner.write_text(NODE_RUNNER, encoding='utf-8')
     wasm = command(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
@@ -913,6 +934,8 @@ def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False, st
     clang_wasm, direct = json.loads(wasm.stdout)
     for name, result in (('clang-wasm', clang_wasm), ('direct-wasm', direct)):
         results[name] = {'status': result['status'], 'output': base64.b64decode(result['output'])}
+        if capture_sites and result['status'] == 'trap':
+            record_trap_site(results[name], result.get('report', ''), result.get('frames'))
     return results
 
 
@@ -1097,10 +1120,47 @@ def mutate_inputs(original, count, seed):
         yield bytes(data)
 
 
-def minimize_input(data, expected, run, *, trials=MAX_TRIALS):
+def automatic_input_reduction(results):
+    # Never turn an unlocated crash or process signal into a deletion oracle.
+    for result in results.values():
+        status = result['status']
+        if status == 'trap':
+            if not result.get('trap_site'):
+                return False
+        elif not re.fullmatch(r'exit:[0-9]{1,3}', status) or int(status[5:]) > 255:
+            return False
+    return True
+
+
+def input_details(results):
+    # Different statuses already split the divergence groups. Preserve
+    # independent stdout disagreements even across those groups.
+    outputs = {}
+    sites = {}
+    for name, result in results.items():
+        outputs.setdefault(result['output'], []).append(name)
+        if 'trap_site' in result:
+            sites[name] = result['trap_site']
+    return sorted(outputs.values()), sites
+
+
+def reproduced_input(results, expected):
+    if expected is None or signature(results) != signature(expected):
+        return False
+    outputs, sites = input_details(results)
+    expected_outputs, expected_sites = input_details(expected)
+    # Older reports do not record trap sites.
+    return outputs == expected_outputs and all(sites.get(name) == site for name, site in expected_sites.items())
+
+
+def minimize_input(data, expected, run, *, trials=MAX_TRIALS, details=None):
     """Delete byte ranges while preserving each backend's status and agreement group."""
-    return reduce_bytes(data, lambda candidate: expected is not None and signature(run(candidate)) == expected,
-                        trials, 'divergence', try_middle=True)
+    def matches(candidate):
+        current = run(candidate)
+        return (expected is not None and signature(current) == expected
+                and (details is None or input_details(current) == details))
+
+    return reduce_bytes(data, matches, trials, 'divergence', try_middle=True)
 
 
 def minimize_step_limit(typed, data, steps, site, trials):
@@ -1206,6 +1266,10 @@ def saved_case(path, reduced):
         if not isinstance(status, str) or not re.fullmatch(r'trap|exit:-?[0-9]+', status):
             raise ValueError(f'invalid saved status for {name}')
         expected[name] = {'status': status, 'output': decode(entry, 'stdout_base64')}
+        if 'trap_site' in entry:
+            if status != 'trap' or not isinstance(entry['trap_site'], str) or not entry['trap_site']:
+                raise ValueError(f'invalid saved trap site for {name}')
+            expected[name]['trap_site'] = entry['trap_site']
     groups = divergence(expected)
     if not groups or groups != report.get('groups'):
         raise ValueError('saved divergence groups do not match backend results')
@@ -1264,28 +1328,27 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         workdir = Path(temp)
 
         def rerun(candidate):
-            return execute_checked(typed, workdir, release, candidate, reuse_build=True, steps=steps)
+            return execute_checked(typed, workdir, release, candidate, reuse_build=True, steps=steps, capture_sites=True)
 
         for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
             try:
                 # The build belongs exclusively to this checked program and temporary directory.
-                results = execute_checked(typed, workdir, release, data, reuse_build=index > 0, steps=steps)
+                results = execute_checked(typed, workdir, release, data, reuse_build=index > 0,
+                                          steps=steps, capture_sites=True)
                 if mutations and divergence(results) is None:
                     report['agreed'] += 1
                     continue
-                # Only a campaign with differing stdout and successful exits
-                # gets automatic trials. Explicit --minimize has wider scope.
                 reduce_with = rerun if reduce_failure else None
-                if mutations and reduce_failure is None and all(r['status'] == 'exit:0' for r in results.values()):
+                if mutations and data and reduce_failure is None and automatic_input_reduction(results):
                     reduce_with = rerun
                     report['trial_limit'] = MAX_TRIALS
                 report.update(replay_report(path, release, data, results, reduce_with,
                                             steps=steps, trials=trials or MAX_TRIALS))
                 if case_path is not None:
-                    # A reduction preserves backend groups and statuses, but stdout may change.
-                    report['reproduced'] = expected is not None and signature(results) == signature(expected)
+                    report['reproduced'] = reproduced_input(results, expected)
                     if expected is not None and not reduced:
-                        report['exact_match'] = results == expected
+                        report['exact_match'] = report['reproduced'] and all(
+                            results[name]['output'] == result['output'] for name, result in expected.items())
             except Exception as error:
                 # Save the input even if execution stopped before all backends returned.
                 report.update(replay_error(path, error), input_bytes=len(data),
@@ -1312,9 +1375,13 @@ def replay_report(path, release, stdin, results, reduce_with=None, *, steps=DEFA
                                 'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
                          for name, result in results.items()}}
     if groups:
+        for name, result in results.items():
+            if 'trap_site' in result:
+                entry['results'][name]['trap_site'] = result['trap_site']
         entry['input_base64'] = base64.b64encode(stdin).decode('ascii')
     if groups and reduce_with:
-        save_reduction(entry, lambda: minimize_input(stdin, signature(results), reduce_with, trials=trials))
+        save_reduction(entry, lambda: minimize_input(stdin, signature(results), reduce_with,
+                                                     trials=trials, details=input_details(results)))
     return entry
 
 
@@ -1342,7 +1409,7 @@ def add_replay_options(parser, mode):
     inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
     parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
     parser.add_argument('--mutations', type=int,
-                        help='try up to 100 stdin edits and shrink output differences on successful exits')
+                        help='try up to 100 stdin edits and shrink stable output, exit and located trap differences')
     reduction = parser.add_mutually_exclusive_group()
     reduction.add_argument('--minimize', action='store_true', default=None,
                            help='reduce a divergent program or stdin, including step-limited stdin')
