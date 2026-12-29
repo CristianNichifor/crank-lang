@@ -534,6 +534,9 @@ def tidy(code, params, results, locals_, arity):
     instructions = _tidied(instructions, results, arity)
     if _BYTE_MASK in code:
         instructions = _guarded_bytes(instructions)
+    if b'\x42\x01\x7c\x21' in code and b'\x6c' in code and b'\xa7' in code:
+        from crank_lang.backends.direct_wasm.wasm_induction import reduce_products
+        instructions = reduce_products(instructions)
     return _compact_locals(instructions, params, locals_)
 
 
