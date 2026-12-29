@@ -106,10 +106,12 @@ class BuildWatchSources(unittest.TestCase):
                     watch.install([], self.root)
             self.assertEqual(set(watch.changed_during_round()), {str(self.dep)})
 
-    def test_scalar_entry_exports_require_an_executable(self):
+    def test_entry_exports_require_an_executable(self):
         with self.watch.files:
             self.assertIsNotNone(self.lower(exports=True, executable=True))
-        self.assertTrue(self.watch.store.scalar_exports)
+        self.assertTrue(self.watch.store.entry_exports)
+        self.assertFalse(self.watch.store.scalar_exports)
+        self.assertFalse(self.watch.store.scalar_imports)
         self.assertTrue(self.watch.used_incremental)
         with self.watch.files:
             self.assertIsNone(self.lower(exports=True))
