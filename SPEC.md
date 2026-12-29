@@ -3580,6 +3580,17 @@ Fixtures: `tests/fixtures/test-traps.crk`, `tests/fixtures/test-failures.crk`,
 `tests/pass/test-leaks.crk`, `tests/reject/test-try-*.crk`,
 `tests/reject/test-trap-*.crk`, `tests/test_test_runner.py`, `tests/test_imported_tests.py`.
 
+## Project budgets
+
+The optional [`[budgets]` table](docs/guides/project-budgets.md) in the entry
+project's `crank.toml` accepts nonnegative integers for `max-file-lines`,
+`max-function-lines`, `max-unsafe-blocks` and `max-retained-checks`. Unknown
+keys and invalid values are E414. Only `crank check --budgets` enforces
+the limits. A value equal to a limit passes. Source counts cover the
+project files loaded for the selected target. Retained checks count native
+element access sites by the rules of `crank bounds`. These limits do not
+change which runtime checks a program performs.
+
 ## Permissions per library
 
 The nearest `crank.toml` at or above the entry file may limit what each library
@@ -3630,7 +3641,8 @@ codec = []
 - A bad table is **E414**: an unknown permission or library, a line for `base` or
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
-  table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
+  table other than `[collections]`, `[package]`, `[workspace]`, `[build]`, `[target]`,
+  `[budgets]` and `[permissions]`, because a misspelled
   `[permission]` would limit nothing.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.

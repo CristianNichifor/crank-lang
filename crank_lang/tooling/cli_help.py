@@ -9,7 +9,7 @@ WIDTH = 80
 _NAME_COLUMN = 20
 
 GROUPS = (
-    ("Start a project", ("new", "init")),
+    ("Start a project", ("new", "init", "guide")),
     ("Daily workflow", ("check", "run", "test", "fmt", "build")),
     ("Dependencies and workspaces", ("add", "lock", "publish", "sbom", "workspace")),
     ("Understand a program", ("explain", "doc", "api", "effects", "report", "bounds", "fix")),

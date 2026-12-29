@@ -45,7 +45,12 @@ crank run
 crank test --backend all
 ```
 
-The program prints `42`. Next steps:
+The program prints `42`. Run [`crank guide`](docs/guides/offline-guide.md) for a
+short offline syntax reference. To explore a module, try
+[`crank api core:pool --contracts-only`](docs/guides/module-api.md) for public
+signatures and documentation.
+
+Next steps
 
 - [Take the language tour](docs/guides/language-tour.md): ten short steps from values to tasks.
 - [Connect your editor](docs/guides/editor-projects.md) to check changes as you type.

@@ -80,6 +80,15 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 
 ## Test and inspect
 
+Use [`crank guide`](offline-guide.md) for syntax and
+[`crank api FILE --contracts-only`](module-api.md) for the public declarations of a module.
+[`crank check FILE --json`](diagnostic-fixes.md) can include an edit for a diagnostic.
+Review the replacement against the reported source revision and check again after applying it.
+
+Use [`crank check --budgets`](project-budgets.md) to enforce project limits.
+For a regression test on a specific generated function, use a
+[code generation fixture](codegen-budgets.md).
+
 ```sh
 ./crank test examples/buffers.crk --backend all
 ./crank verify

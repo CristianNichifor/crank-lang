@@ -266,6 +266,10 @@ How to use, build, test and measure Crank.
 ### Build, targets and releases
 
 - [Compiler guide](guides/compiler-guide.md)
+- [Offline syntax guide and agent skill](guides/offline-guide.md)
+- [Suggested edits in JSON diagnostics](guides/diagnostic-fixes.md)
+- [Project limits in crank.toml](guides/project-budgets.md)
+- [Code generation budgets for regression tests](guides/codegen-budgets.md)
 - [Native cross-link preflight](guides/native-cross.md)
 - [Running a Crank byte filter on borrowed WASI streams](guides/wasi-held-streams.md)
 - [Portability evidence](guides/portability.md)
