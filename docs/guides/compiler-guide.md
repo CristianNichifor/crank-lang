@@ -185,12 +185,32 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
   documentation in the selected project files on every successful lowering
   before publishing the build. The compiler falls back to a fresh build for
   source errors and for unsupported modules or options, such as task deadlines,
-  foreign inputs, `--verify-ir` and memory limits. The IR and layout reports use
+  C input manifests, `--verify-ir` and memory limits. The IR and layout reports use
   the session's internal numbering and can differ from the reports of a fresh build.
 - `--cache`, `--reproduce-check`, `--emit c`, the freestanding profile and all
   options for Wasm are refused.
 - Windows does not replace a program that runs. The round then fails and names
   the file, and the next save after the program has ended builds it again.
+
+On hosted Linux you can also watch a shared library. Give the watcher its
+own output directory on a filesystem that supports hard links.
+
+```sh
+./crank build library.crk --watch --watch-compiler incremental --native-artifact shared --build-facts -o out
+```
+
+The watcher stages the library, bindings and requested build receipt. It
+installs the receipt last and restores the previous files if a replacement
+fails. If restoration itself fails, the diagnostic names the recovery
+directory. Wait for the round to finish before opening the new library.
+Readers can see different generations of individual files during installation,
+and a crash can interrupt it. Existing clients can keep the previously loaded
+image until they reopen it.
+
+With explicit foreign objects, bitcode, headers or link libraries, eligible
+projects can reuse checked Crank modules. The backend still validates the
+link inputs on each build. A change to a foreign input can require a new
+link even when every Crank source file is unchanged.
 
 For statement and branch coverage on the interpreter, run
 `./crank test tests/fixtures/coverage/main.crk --coverage`. To observe
