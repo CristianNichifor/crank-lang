@@ -118,7 +118,7 @@ jobs:
           import json, os
           from pathlib import Path
           from tools.bench.profile_lsp_cold import comparison
-          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians
+          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians, first_navigation_coverage
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Open through first valid edit in ms (base → candidate)")
@@ -156,6 +156,14 @@ jobs:
               old, new = [references_first_medians(name, report["projects"][name], 5) for report in (base, candidate)]
               cells = [f"{old[i]:.2f} → {new[i]:.2f}" for i in (0, 1, 3, 2, 4, 5)]
               print(f"| {name} | " + " | ".join(cells) + " |")
+          print()
+          print("### First navigation within 200 ms")
+          print("References plus definition on each fresh server. Excludes open and edit. Advisory only.")
+          print("| Project | Base within target | Candidate within target | Base slowest ms | Candidate slowest ms |")
+          print("| --- | ---: | ---: | ---: | ---: |")
+          for name in base["projects"]:
+              old, new = [first_navigation_coverage(name, report["projects"][name], 5) for report in (base, candidate)]
+              print(f"| {name} | {old[0]}/5 | {new[0]}/5 | {old[1]:.2f} | {new[1]:.2f} |")
           print()
           print("### Cold formatter breakdown in ms")
           print("Separate in-process run. The edit precedes the first definition and references requests.")

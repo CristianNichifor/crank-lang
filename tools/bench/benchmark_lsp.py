@@ -517,7 +517,7 @@ def _cold_timings(name, cold, label, *, split=False, order=NAVIGATION):
     return edit, opened, *parts, queries, opened + edit + queries
 
 
-def references_first_medians(name, project, rounds):
+def _references_first_timings(name, project, rounds):
     """Combine timings within each fresh process before computing column medians."""
     sessions = [project["semantic_references_first"], *project.get("references_first_repeats", [])]
     if len(sessions) != rounds:
@@ -526,7 +526,18 @@ def references_first_medians(name, project, rounds):
                for session in sessions]
     if any(not isfinite(value) or value < 0 for row in timings for value in row):
         raise ValueError(f"{name}: invalid references-first timing")
+    return timings
+
+
+def references_first_medians(name, project, rounds):
+    timings = _references_first_timings(name, project, rounds)
     return tuple(statistics.median(column) for column in zip(*timings))
+
+
+def first_navigation_coverage(name, project, rounds):
+    """Count complete navigation pairs within 200 ms, excluding open and edit."""
+    values = [row[4] for row in _references_first_timings(name, project, rounds)]
+    return sum(value <= 200 for value in values), max(values)
 
 
 def compare_first_edits(base, candidate, *, semantic=False, split=False, references_first=False):
