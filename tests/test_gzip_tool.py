@@ -300,8 +300,10 @@ class GzipToolTests(unittest.TestCase):
                                   env=stopping(stopper, stop), timeout=120)
 
         calls = run("count:1").stderr.count(b"call\n")
-        self.assertEqual(gzip.decompress((self.root / "out").read_bytes()), content)
+        packed = (self.root / "out").read_bytes()
+        self.assertEqual(gzip.decompress(packed), content)
         for how in ("error", "full", "broken"):
+            previous = 0
             for number in range(1, calls + 1):
                 (self.root / "out").write_bytes(b"old")
                 result = run(f"{how}:{number}")
@@ -309,8 +311,18 @@ class GzipToolTests(unittest.TestCase):
                 # The last call is the sync, which a full disk does not stop.
                 self.assertEqual(status, 0 if how == "full" and number == calls else 2, (how, number))
                 if status:
-                    why = b"file sync failed" if number == calls else b"file write failed"
-                    self.assertEqual(result.stderr, b"gzip_tool: out: " + why + b"\n")
+                    if number == calls:
+                        self.assertEqual(result.stderr, b"gzip_tool: out: file sync failed\n")
+                    elif number == 1:
+                        self.assertEqual(result.stderr, b"gzip_tool: out: file write failed\n")
+                    else:
+                        progress = re.fullmatch(rb"gzip_tool: out: (\d+) bytes confirmed: file write failed\n", result.stderr)
+                        self.assertIsNotNone(progress, result.stderr)
+                        confirmed = int(progress[1])
+                        self.assertGreater(confirmed, previous)
+                        if number == 2: self.assertEqual(confirmed, 10)  # Only the gzip header.
+                        if number == calls - 1: self.assertEqual(confirmed, len(packed) - 8)  # Missing trailer.
+                        previous = confirmed
                     self.assertEqual((self.root / "out").read_bytes(), b"old")
                 self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["in", "out"], (how, number))
 
@@ -400,7 +412,9 @@ class GzipToolTests(unittest.TestCase):
                     if backend != "native" and not shutil.which("node"): self.skipTest("needs node")
                     run = crank("test", "--backend", backend, APPLICATION / name, cwd=self.root)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        # All of them take the interpreter nine minutes.
+        run = crank("test", "--backend", "interpreter", APPLICATION / "main.crk", cwd=self.root)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        # All of checks.crk takes the interpreter nine minutes.
         run = crank("test", "--steps", "20000000", "--filter", "damage is named", APPLICATION / "checks.crk", cwd=self.root)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 

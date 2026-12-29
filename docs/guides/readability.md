@@ -229,6 +229,25 @@ blank, including when someone stopped early. Gaps do not block scoring.
 The check cannot verify a person's independence, consent or the behavior
 of a patch. An empty gap list alone gives no evidence of comprehension.
 
+### Check a group before scoring
+
+For one suite and variant, list each consented session directory with
+its planned slot. Use the same checkout and held-out name as for packing.
+
+```sh
+python3 "$tool" cohort --consented --suite workflows --rename trial_lime \
+  --assignment 1 ../workflows-a --assignment 3 ../workflows-b
+```
+
+The evaluator audits each sheet and rejects repeated anonymous IDs or
+mixed variants, even for blank sheets. The private report gives the number
+of sheets in each task order and how many would contribute to `score`.
+A recorded skip counts as an observation. It also totals skips and timed
+tasks and counts sheets with gaps per task. Use `audit` for individual gaps.
+A difference in participation between orders is worth reporting. Never
+fill in missing observations to balance the counts. Check reader independence
+separately. Different IDs alone cannot establish it.
+
 ### Aggregate consented sheets
 
 Once permission is confirmed, supply only the sheets covered by that

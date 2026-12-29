@@ -42,8 +42,9 @@ registry must provide the pinned sources. Preview each command with
 the exact manifest and lock bytes, even while other pinned caches are absent.
 
 A preview reports `current` for a verified cache even when other caches
-are missing. It lists the remaining restore commands in collection name
-order. Replace `REPOSITORY` or `DIRECTORY` with the original location.
+are missing. Both the preview and a successful `crank add` list remaining
+restore commands in collection name order. Replace `REPOSITORY` or
+`DIRECTORY` with the original location.
 In a successful Git or registry `--dry-run --json` report, `pending_caches`
 lists the other caches that would still be absent after this command.
 Each entry has a `name`, a `kind` of `git` or `registry` and a `revision`

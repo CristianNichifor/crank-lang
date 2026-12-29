@@ -161,9 +161,31 @@ def _matched_workers(report, rounds):
     return workers
 
 
+def _round_ratios(workers, label):
+    return [median(right["requests"][label]["ms"]) / median(left["requests"][label]["ms"])
+            for left, right in zip(workers["base"], workers["candidate"], strict=True)]
+
+
+def _cold_target(paired, repeated):
+    """Stress the observed range with the largest control factor in either direction."""
+    ratios = _round_ratios(paired, private.COLD)
+    controls = _round_ratios(repeated, private.COLD)
+    factor = max(max(controls), 1 / min(controls))
+    low, high = min(ratios) / factor, max(ratios) * factor
+    status = "within" if high <= 1.01 else "above" if low > 1.01 else "unresolved"
+    return (f"The 1% KV cold overhead assessment on this runner is **{status}**. "
+            f"{sum(r <= 1.01 for r in ratios)}/{len(ratios)} paired rounds were at or below 1%. "
+            f"Applying the largest same-revision timing factor ({factor:.3f}×) in both directions "
+            f"expands the observed range to {100 * (low - 1):+.2f}% through {100 * (high - 1):+.2f}%. "
+            "This sensitivity check gives no confidence level and does not gate CI.")
+
+
 def describe_control(comparison, control):
     """Report the spread of two experiments separately, without subtracting noise."""
     paired, repeated = (_matched_workers(report, 6) for report in (comparison, control))
+    for key in ("machine", "python"):
+        if not comparison.get(key) or comparison[key] != control.get(key):
+            raise ValueError(f"Expected matching {key} metadata for the KV control")
     candidate = comparison["trees"]["candidate"]["commit"]
     base = comparison["trees"]["base"]["commit"]
     if (not candidate or not base or base == candidate or base.endswith("-dirty") or candidate.endswith("-dirty")
@@ -171,6 +193,7 @@ def describe_control(comparison, control):
         raise ValueError("Expected distinct clean revisions and the candidate on both control arms")
 
     lines = ["## KV timing control", "",
+             f"Architecture `{comparison['machine']}` on Python `{comparison['python']}`. "
              f"Six alternating rounds comparing `{base}` with `{candidate}`, then six comparing "
              "the candidate with itself. Positive changes mean a slower second arm. "
              "Ranges span observed paired changes across rounds.", "",
@@ -178,10 +201,10 @@ def describe_control(comparison, control):
     for label in (private.COLD, private.NO_CHANGE, *private.KV_EDITS):
         cells = []
         for workers in (paired, repeated):
-            changes = [100 * (median(right["requests"][label]["ms"]) / median(left["requests"][label]["ms"]) - 1)
-                       for left, right in zip(workers["base"], workers["candidate"])]
+            changes = [100 * (ratio - 1) for ratio in _round_ratios(workers, label)]
             cells.append(f"{median(changes):+.2f}% ({min(changes):+.2f}% to {max(changes):+.2f}%)")
         lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+    lines += ["", _cold_target(paired, repeated)]
     for title, workers in (("Candidate vs base", paired), ("Same revision", repeated)):
         rows = paired_cpu_rows(workers)
         if rows:
@@ -236,6 +259,8 @@ def describe_paired_kv(report):
         cold_ratios.append(cold["candidate"] / cold["base"])
     lines += paired_cpu_rows(workers)
     lines += ["", f"Median paired cold change {100 * (median(cold_ratios) - 1):+.2f}%. "
+              f"The two rounds span {100 * (min(cold_ratios) - 1):+.2f}% to {100 * (max(cold_ratios) - 1):+.2f}%. "
+              "Cold overhead remains unresolved in this job. Read each six-round KV control separately. "
               f"Review targets are at most 1% cold overhead, at most {KV_TARGET_MS} ms per store edit "
               "and less than 20,000,000 retained bytes. These measurements do not set pass or fail."]
     return "\n".join(lines) + "\n"

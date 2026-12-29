@@ -200,7 +200,10 @@ def validate(row):
 
 def audit(destination, revision, slot, rename=None, paired=None, suite="original"):
     """Check a returned evaluator sheet without opening the reader's files or scoring answers."""
-    rows = read_sheet(destination / "human.csv")
+    return _audit(read_sheet(destination / "human.csv"), revision, slot, rename, paired, suite)
+
+
+def _audit(rows, revision, slot, rename, paired, suite):
     plan = _assignment(revision, slot, rename, paired, suite, rows[0]["anonymous_id"])
     if len(plan) != len(rows) or any(row[key] != str(value) for row, expected in zip(rows, plan)
                                      for key, value in expected.items()):
@@ -221,6 +224,42 @@ def audit(destination, revision, slot, rename=None, paired=None, suite="original
         if gaps:
             missing[row["task"]] = gaps
     return {"tasks": len(rows), "skipped": skipped, "timed": timed, "missing": missing}
+
+
+def _observed(rows):
+    return any(r["outcome"] or r["first_check_ok"] or r["first_correct_patch"] or
+               any(r[k] for k in QUESTIONS) for r in rows)
+
+
+def cohort(assignments, revision, rename=None, suite="original"):
+    """Audit one variant against assigned slots before scoring independent sheets."""
+    seen, missing = set(), Counter()
+    orders = {direction: {"sheets": 0, "observed": 0} for direction in ("forward", "reverse")}
+    variant = None
+    skipped = timed = 0
+    for position, (slot, directory) in enumerate(assignments, 1):
+        try:
+            if slot not in ("1", "2", "3", "4"):
+                raise ValueError("expected slot 1, 2, 3 or 4")
+            rows = read_sheet(Path(directory) / "human.csv")
+            report = _audit(rows, revision, int(slot), rename, None, suite)
+            first = rows[0]
+            if variant is not None and variant != first["variant"]:
+                raise ValueError("audit each variant separately")
+            variant = first["variant"]
+            if first["anonymous_id"] in seen:
+                raise ValueError("duplicate participant")
+            seen.add(first["anonymous_id"])
+        except (ValueError, csv.Error) as error:
+            raise ValueError(f"assignment {position}: {error}") from error
+        order = orders["forward" if slot in ("1", "2") else "reverse"]
+        order["sheets"] += 1
+        order["observed"] += int(_observed(rows))
+        missing.update(report["missing"].keys())
+        skipped += report["skipped"]
+        timed += report["timed"]
+    return {"suite": suite, "variant": variant, "orders": orders,
+            "skipped": skipped, "timed": timed, "sheets_with_gaps_by_task": dict(missing)}
 
 
 def ratio(successes, observed):
@@ -294,7 +333,7 @@ def _collect(paths):
             raise ValueError("paired task order or identifiers differ")
         seen[variant, participant] = order
         # A generated but unfilled packet does not count as a participant.
-        if not any(r["outcome"] or r["first_check_ok"] or r["first_correct_patch"] or any(r[k] for k in QUESTIONS) for r in rows):
+        if not _observed(rows):
             continue
         group = variants.setdefault(variant, {"revision": revision, "participants": 0, "rows": []})
         group["participants"] += 1
@@ -380,16 +419,20 @@ def main(argv=None):
     make = commands.add_parser("pack", help="prepare a fresh folder and blank evaluator sheet")
     inspect = commands.add_parser("verify", help="check the blank packet against the planned assignment")
     review = commands.add_parser("audit", help="check the returned human sheet for inconsistencies and gaps")
-    review.add_argument("--consented", action="store_true", required=True,
-                        help="confirm permission to check the submitted evaluator sheets")
+    group = commands.add_parser("cohort", help="audit independent sheets for one variant and suite")
+    group.add_argument("--assignment", nargs=2, action="append", required=True, metavar=("SLOT", "DIRECTORY"))
+    for command in (review, group):
+        command.add_argument("--consented", action="store_true", required=True,
+                             help="confirm permission to check the submitted evaluator sheets")
     for command in (make, inspect, review):
         command.add_argument("destination", type=Path)
         command.add_argument("--slot", type=int, choices=range(1, 5), required=True,
                              help="1 current forward, 2 library forward, 3 current reverse, 4 library reverse")
+        command.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
+    for command in (make, inspect, review, group):
         command.add_argument("--suite", choices=tuple(SUITES), default="original",
                              help="prepare a separate task suite, retaining original task numbers by default")
         command.add_argument("--rename", help="held-out trial_ name followed by lowercase letters")
-        command.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
     entry = commands.add_parser("record", help="record one observed outcome on a private evaluator sheet")
     entry.add_argument("--consented", action="store_true", required=True,
                        help="confirm permission to record this task")
@@ -408,10 +451,13 @@ def main(argv=None):
         command.add_argument("sheets", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command in ("pack", "verify", "audit"):
+        if args.command in ("pack", "verify", "audit", "cohort"):
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
                 raise ValueError("use a clean corpus and quick reference to pin the trial revision")
+            if args.command == "cohort":
+                print(json.dumps(cohort(args.assignment, revision, args.rename, args.suite), indent=2))
+                return
             action = {"pack": pack, "verify": verify, "audit": audit}[args.command]
             result = action(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
             if args.command == "audit":

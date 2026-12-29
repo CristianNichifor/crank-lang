@@ -448,8 +448,12 @@ class Origins:
                     # An exclusive result temporarily exercises its ancestor's loan.
                     if identity in self.dyn_lenders.get(holder, ()): continue
                     if identity in self.views.get(holder, ()): continue
-                    self.fail("E172", "Access overlaps a live exclusive trait view", node)
-                self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
+                    self.fail("E172", "Access overlaps a live exclusive trait view", node,
+                              "Finish using the exclusive view before accessing its lender. Deferred calls that use it keep the borrow live until block exit.",
+                              notes=self.loan_notes(roots & backing, identity))
+                self.fail("E172", "Access overlaps storage held by a live redirected slice", node,
+                          "Finish using the redirected slice before accessing its backing storage, even after the alias or loop ends.",
+                          notes=self.loan_notes(roots & backing, identity))
 
     def check_iteration_access(self, roots, node):
         if not self.enforce:

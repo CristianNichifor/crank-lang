@@ -506,14 +506,18 @@ fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(R
     }
 }
 
-fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuilder where S: io_source.Source {
+fn read_all(comptime S: Type, source: mut S, limit: usize) -> Failure!ByteBuilder where S: io_source.Source {
     mut heap = system_allocator()
     mut all = try byte_builder.new(mut heap)
     mut chunk = try buffer.fill(mut heap, CHUNK_BYTES, 0 as u8)
     while true {
-        let got = try io_source.Source.read(mut source, mut chunk)
+        // One byte beyond the limit distinguishes an exact fit from overflow.
+        let remaining = limit - byte_builder.len(mut all)
+        mut request = chunk.len
+        if remaining < request { request = remaining + 1 }
+        let got = try io_source.read_once(mut source, mut chunk[0..request])
         if got == 0 { break }
-        if byte_builder.len(mut all) + got > INPUT_LIMIT { fail Failure.TooLarge }
+        if got > remaining { fail Failure.TooLarge }
         try byte_builder.append_slice(mut all, chunk[0..got])
     }
     return move all
@@ -522,7 +526,7 @@ fn read_all(comptime S: Type, source: mut S) -> Failure!ByteBuilder where S: io_
 fn read_file(anywhere: ref core_host.AnywhereAccess, path: []u8) -> Failure!ByteBuilder {
     mut file = try fs.open_path(anywhere, path)
     defer fs.discard(move file)
-    return read_all(mut file)
+    return read_all(mut file, INPUT_LIMIT)
 }
 
 // Host arguments are NUL-terminated. Keep paths in the argument buffer.
@@ -571,7 +575,7 @@ fn run(host: mut core_host.Host) -> Failure!i32 {
             return 0
         }
         Command.Stdin {
-            let all = try read_all(mut host.stdin)
+            let all = try read_all(mut host.stdin, INPUT_LIMIT)
             return finish(mut host, move all, structured)
         }
         Command.File(start) {
@@ -694,4 +698,42 @@ test "structured diagnostic preserves the location and needs a complete record" 
     for byte in row { assert_equal(byte, 42) }
     let used = try json_row(mut row[0..expected.len], view(source), found[0])
     assert(row[0..used] == view(expected))
+}
+
+test "the input limit probes only one byte beyond an exact fit" {
+    mut exact = io_source.Memory { data: "{}", used: 0 }
+    let all = try read_all(mut exact, 2)
+    let bytes = byte_builder.into_bytes(move all)
+    assert_equal(view(bytes), view("{}"))
+    mut longer = io_source.Memory { data: "{}!tail", used: 0 }
+    let extra = read_all(mut longer, 2) catch |why| {
+        assert_equal(why, Failure.TooLarge)
+        assert_equal(longer.used, 3)
+        return
+    }
+    assert(false)
+}
+
+type InvalidCount { calls: usize }
+
+impl io_source.Source for InvalidCount {
+    fn read(self: mut InvalidCount, into: mut []u8) -> io_source.Error!usize {
+        self.calls += 1
+        if self.calls == 1 {
+            into[0] = '1'
+            return 1
+        }
+        assert_equal(into.len, 1)
+        return 2
+    }
+}
+
+test "an invalid count on the final probe is a source error" {
+    mut source = InvalidCount { calls: 0 }
+    let bytes = read_all(mut source, 1) catch |why| {
+        assert_equal(why, Failure.InvalidReadCount)
+        assert_equal(source.calls, 2)
+        return
+    }
+    assert(false)
 }

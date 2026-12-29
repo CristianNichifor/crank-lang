@@ -3,6 +3,7 @@ c_files_runtime.h and c_dir_runtime.h, statuses included (HOST-ABI.md)."""
 import errno
 import os
 import stat
+import sys
 
 try:
     import fcntl
@@ -70,6 +71,58 @@ def modified_ns(handle):
     if not stat.S_ISREG(info.st_mode) or type(nanos) is not int or not -(1 << 63) <= nanos < 1 << 63:
         return UNAVAILABLE, None
     return 0, nanos
+
+
+def read_cancel(handle, capacity, token, clock):
+    """Wait for an exclusively read Linux FIFO. None means the deadline won."""
+    if sys.platform != "linux" or token < 5 or not (token & 1):
+        return os.read(handle, capacity)
+    deadline = token // 2 - 2
+    while True:
+        if clock() >= deadline:
+            return None
+        try:
+            mode = os.fstat(handle).st_mode
+            break
+        except InterruptedError:
+            continue
+    if not stat.S_ISFIFO(mode):
+        return os.read(handle, capacity)
+
+    import array
+    import select
+    import termios
+    poller = select.poll()
+    poller.register(handle, select.POLLIN)
+    while (left := deadline - clock()) > 0:
+        try:
+            events = poller.poll(min(0x7fffffff, (left + 999999) // 1000000))
+            if not events:
+                continue
+            flags = events[0][1]
+            if flags & select.POLLNVAL:
+                raise OSError(errno.EBADF, "invalid file descriptor")
+            if clock() >= deadline:
+                return None
+            if flags & select.POLLHUP:
+                # A writer can reopen the FIFO after hangup. Do not risk
+                # blocking on the new writer when the old queue was empty.
+                queued = array.array("i", [0])
+                while True:
+                    try:
+                        fcntl.ioctl(handle, termios.FIONREAD, queued)
+                        break
+                    except InterruptedError:
+                        if clock() >= deadline:
+                            return None
+                if clock() >= deadline:
+                    return None
+                if not queued[0]:
+                    return b""
+            return os.read(handle, min(capacity, 1 << 30))
+        except InterruptedError:
+            continue
+    return None
 
 
 def read_at(handle, capacity, position):

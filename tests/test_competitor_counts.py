@@ -108,12 +108,27 @@ class CompetitorCounts(unittest.TestCase):
         for name in WORKLOADS:
             self.add_workload(name, [counts.bp.Case('medium', name.encode(), b'expected', stderr=b'')])
         launches = []
+        controls = {case.data: case for case in counts.split_controls().values()}
+        self.assertEqual(len(controls), 4)
+        self.assertEqual({len(data) for data in controls}, {69631})
+        control_launches = []
 
         def run(args, *, cwd, stdin, env, timeout, **kwargs):
             program = Path(args[-1])
             name, key = program.parent.parent.name, program.parent.name
             self.assertEqual(program, counts.bp.artifact(self.root / name, key))
-            self.assertEqual(stdin.read(), name.encode())
+            data = stdin.read()
+            if data in controls:
+                self.assertEqual(name, 'split-once')
+                self.assertEqual(timeout, 10)
+                case = controls[data]
+                control_launches.append((case.name, key))
+                if key == 'goose' and case.name == 'last-byte':
+                    raise FileNotFoundError('missing profiler')
+                ir = {'first-byte': 100, 'last-byte': 500, 'miss-33': 200, 'miss-135': 300}[case.name]
+                profile(args, {**RAW, 'Ir': ir})
+                return subprocess.CompletedProcess(args, 0, stdout=case.stdout, stderr=b'')
+            self.assertEqual(data, name.encode())
             self.assertEqual(env['GOMAXPROCS'], '1')
             self.assertEqual(timeout, 17)
             self.assertIn('--cache-sim=yes', args)
@@ -127,6 +142,11 @@ class CompetitorCounts(unittest.TestCase):
         with patch.object(counts.subprocess, 'run', side_effect=run):
             rows = counts.measure(self.root, self.manifest, 'medium', 1, require_seven=True, timeout=17)
         self.assertCountEqual(launches, [(name, key) for name in WORKLOADS for key in RELEASES])
+        self.assertCountEqual(control_launches, [(case.name, key) for case in controls.values() for key in RELEASES])
+        for case in controls.values():
+            recorded = rows['split-once']['c']['split_controls'][case.name]
+            self.assertEqual(recorded['input'], case.metadata())
+            self.assertEqual(recorded['events'][0]['Ir'], recorded['median'])
         self.assertCountEqual([call.args[0] for call in self.linkage.call_args_list],
                               [counts.bp.artifact(self.root / name, key) for name in WORKLOADS for key in RELEASES])
         self.assertCountEqual(rows, WORKLOADS)
@@ -140,11 +160,25 @@ class CompetitorCounts(unittest.TestCase):
 
         report = dict(system={}, workloads=rows, size='medium', samples=1, resource_samples=0)
         table = counts.summary(report)
+        self.assertIn('| unified-release | +400 | +300 | -100 |', table)
+        self.assertIn('| goose | — | — | -100 |', table)
+        self.assertIn('split-once/goose/last-byte Cachegrind — missing profiler', table)
         self.assertIn('| I1 misses | Data reads | Data writes | Conditional branches | Indirect branches |', table)
         self.assertCountEqual([event for keys in counts.CACHE_COLUMNS.values() for event in keys], EVENTS)
         for name in WORKLOADS:
             for release in RELEASES:
                 self.assertIn(f'| {name} | {release} | 1,000 | 30 | 9 | 7 | 10 | 400 | 200 | 50 | 10 |', table)
+
+    def test_split_controls_still_check_exact_output(self):
+        self.add_workload('split-once', [self.case])
+
+        def run(args, **kwargs):
+            profile(args)
+            return subprocess.CompletedProcess(args, 0, stdout=self.case.stdout, stderr=b'')
+
+        with patch.object(counts.subprocess, 'run', side_effect=run):
+            with self.assertRaisesRegex(ValueError, 'first-byte'):
+                counts.measure(self.root, self.manifest, 'small', 1)
 
     def test_samples_preserve_outliers(self):
         samples = iter([2, 90, 1] * len(RELEASES))

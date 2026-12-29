@@ -23,10 +23,12 @@ class ExclusiveReturnTests(unittest.TestCase):
             _, checker, diagnostics, _ = compile_path(path)
             if diagnostics:
                 self.assertEqual(diagnostics[0].code, code, diagnostics)
+                return diagnostics[0]
             else:
                 with self.assertRaises(Fault) as failed:
                     lower(checker)
                 self.assertEqual(failed.exception.diagnostic.code, code)
+                return failed.exception.diagnostic
 
     def test_only_the_mutable_parameter_can_escape(self):
         for param, body, code in (
@@ -51,6 +53,22 @@ class ExclusiveReturnTests(unittest.TestCase):
                 body = 'defer ' + read + ' ' + access if deferred else access + ' ' + read
                 with self.subTest(access=access, deferred=deferred):
                     self.reject('fn main() { ' + REBORROW + body + ' }', 'E172')
+
+    def test_conflict_marks_the_forwarded_view_and_its_deferred_use(self):
+        source = """fn main() {
+    mut n = Count { value: 1 }
+    let a: mut dyn Counter = lend(mut n)
+    let b: mut dyn Counter = forward(mut a)
+    defer Counter.add(mut b, 3)
+    Counter.add(mut a, 1)
+}
+"""
+        diagnostic = self.reject(source, 'E172')
+        self.assertIn('exclusive trait view', diagnostic.message)
+        self.assertIn('Deferred calls', diagnostic.hint)
+        self.assertEqual([(t.text, t.line - API.count('\n')) for _, t in diagnostic.notes],
+                         [('n', 2), ('b', 4), ('b', 5)])
+        self.assertIn('source order', diagnostic.notes[-1][0])
 
     def test_imported_exclusive_result(self):
         with TemporaryDirectory() as work, verification('native'):

@@ -1,7 +1,6 @@
 module applications.doc_site.main
 
 import "base:mem"
-import "core:bytes"
 import "core:dir"
 import "core:format"
 import "core:fs"
@@ -89,18 +88,15 @@ fn write(root: ref core_host.DirectoryAccess, wanted: options.Options, name: []u
     if written { work.written += 1 }
 }
 
-// Reads all pages into site and gives the names of the other files, each ended by a NUL.
-fn read_all(root: ref core_host.DirectoryAccess, wanted: options.Options, site: mut pages.Site, report: mut pages.Report, work: mut Work) -> Failure!Buffer(u8) {
+// Read pages and index every file in directory walk order.
+fn read_all(root: ref core_host.DirectoryAccess, wanted: options.Options, site: mut pages.Site, report: mut pages.Report, work: mut Work) -> Failure!void {
     mut heap = system_allocator()
-    mut others = try buffer.reserve(u8, mut heap, 256)
     mut walk = try dir.walk(mut heap, dir.Hidden.Skip)
     while true {
         match try dir.next_file(root, mut heap, mut walk) {
             dir.Found.File { file } {
                 if !names.is_page(file) {
                     try links.add_file(mut site.index, file)
-                    try buffer.append(mut others, file)
-                    try buffer.push(mut others, 0)
                     continue
                 }
                 let raw = read_file(root, file) catch |why| {
@@ -110,7 +106,7 @@ fn read_all(root: ref core_host.DirectoryAccess, wanted: options.Options, site: 
                 try pages.add_page(mut site, file, raw, mut report)
             }
             dir.Found.Unread { folder, why } { try complain(mut work, wanted.source.text, folder, error_message(why)) }
-            dir.Found.End { return move others }
+            dir.Found.End { return }
         }
     }
 }
@@ -132,13 +128,13 @@ fn build(host: ref core_host.Host, wanted: options.Options, source: ref core_hos
     }
     mut report = pages.Report { folder: try clone(mut heap, wanted.source.text), text: try buffer.reserve(u8, mut heap, 0), faults: 0 }
     mut work = Work { said: try buffer.reserve(u8, mut heap, 0), failed: 0, written: 0 }
-    let others = try read_all(source, wanted, mut site, mut report, mut work)
+    try read_all(source, wanted, mut site, mut report, mut work)
     for number in 0..site.pages.len {
         let content = try pages.write_page(site, number, mut report)
         try write(output, wanted, try html_name(site.pages[number].name), content, mut work)
     }
     if !map.contains(site.index.files, "index.md") { try write(output, wanted, "index.html", try pages.write_list(site), mut work) }
-    try copy_others(source, output, wanted, site, others, mut report, mut work)
+    try copy_others(source, output, wanted, site.index, mut report, mut work)
     try io.write_stream(host.stderr, report.text)
     try io.write_stream(host.stderr, work.said)
     try say_totals(host, site.pages.len, work.written, report.faults)
@@ -155,12 +151,13 @@ fn html_name(name: []u8) -> mem.Error!Buffer(u8) {
 }
 
 // Copies the files that are no pages, unless a page has their name.
-fn copy_others(source: ref core_host.DirectoryAccess, output: ref core_host.DirectoryAccess, wanted: options.Options, site: ref pages.Site, others: []u8, report: mut pages.Report, work: mut Work) -> Failure!void {
-    mut start: usize = 0
-    while start < others.len {
-        let name = bytes.until(others, 0, start)
-        start += name.len + 1
-        if try links.is_taken(site.index, name) {
+fn copy_others(source: ref core_host.DirectoryAccess, output: ref core_host.DirectoryAccess, wanted: options.Options, index: ref links.Index, report: mut pages.Report, work: mut Work) -> Failure!void {
+    // No files leave the index, so insertion order is still walk order.
+    let files = map.pairs(index.files)
+    for file in files {
+        if file.value { continue }
+        let name = file.key
+        if try links.is_taken(index, name) {
             try pages.add_fault(mut report, name, sources.Place { line: 0, column: 0 }, "a page becomes a file of this name", "")
             continue
         }

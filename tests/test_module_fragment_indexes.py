@@ -214,15 +214,48 @@ class FragmentIndexTests(unittest.TestCase):
         self.recorder.capture(self.body)
         self.assertEqual(self.recorder.staged["caller", "sig", 1].dependencies, (self.pair,))
 
-    def test_misses_share_indexes_and_kept_pairs(self):
+    def test_signature_misses_share_the_key_index_and_unchanged_dependencies(self):
         for signature in ("new", "another"):
             self.assertIsNone(self.recorder.lookup(self.fn, signature))
             self.assertEqual(self.recorder.reason, "its signature changed")
             self.recorder._functions.read["target"] = None
             self.recorder.capture(self.body)
             fragment = self.recorder.staged["caller", signature, 1]
-            self.assertIs(fragment.dependencies[0], self.pair)
-        self.assertEqual((self.fragments.key_walks, self.fragments.dependency_walks), (1, 1))
+            self.assertIs(fragment.dependencies, self.fragments["caller", "sig", 1].dependencies)
+        self.assertEqual((self.fragments.key_walks, self.fragments.dependency_walks), (1, 0))
+
+    def test_recapture_replaces_changed_answers_and_skips_unrelated_dependencies(self):
+        class CountedDependencies(tuple):
+            walks = 0
+
+            def __iter__(self):
+                self.walks += 1
+                return super().__iter__()
+
+        unrelated = CountedDependencies((("other", 9),))
+        self.fragments["other", "sig", 4] = _Fragment(self.body, unrelated, (), ())
+        key = "caller", "sig", 1
+        old = (self.pair, ("changed", 3), ("removed", 4))
+        self.fragments[key] = _Fragment(self.body, old, (), ())
+        self.recorder._digests.update(changed=(5, False), added=(6, False))
+        self.assertIsNone(self.recorder.lookup(self.fn, "sig"))
+        self.assertEqual(self.recorder.reason, "a function that it read changed")
+        self.recorder._functions.read.update(dict.fromkeys(("added", "changed", "target")))
+        self.recorder.capture(self.body)
+        kept = self.recorder.staged[key].dependencies
+        self.assertEqual(kept, (("added", 6), ("changed", 5), ("target", 2)))
+        self.assertIs(kept[2], self.pair)
+        self.assertIs(self.fragments[key].dependencies, old)
+        self.assertEqual((self.fragments.key_walks, self.fragments.dependency_walks, unrelated.walks), (0, 0, 0))
+
+        # A second caller reads the same newly introduced fact.
+        second = SimpleNamespace(value="second", token=self.fn.token)
+        self.recorder._digests["second"] = (7, False)
+        self.assertIsNone(self.recorder.lookup(second, "new"))
+        self.recorder._functions.read["added"] = None
+        self.recorder.capture(self.body)
+        self.assertIs(self.recorder.staged["second", "new", 7].dependencies[0], kept[0])
+        self.assertEqual(unrelated.walks, 0)
 
     def test_a_changed_environment_does_not_index_discarded_fragments(self):
         self.recorder.changed = True

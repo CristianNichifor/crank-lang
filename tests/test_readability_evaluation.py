@@ -292,6 +292,36 @@ class HumanEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fields disagree"):
             evaluate.audit(invalid.parent, "a" * 40, 1, **options)
 
+    def test_cohort_checks_order_balance_and_omits_private_fields(self):
+        forward = self.ranking_sheet("forward", {})
+        reverse = self.ranking_sheet("reverse", {"field-edit": dict(
+            first_check_ok="yes", first_correct_patch="1", explanation_before_feedback="no")}, slot=3)
+        (reverse.parent / "reader").rename(self.root / "elsewhere")
+        args = ["cohort", "--suite", "workflows", "--rename", "trial_lime",
+                "--assignment", "1", str(forward.parent), "--assignment", "3", str(reverse.parent)]
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            evaluate.main(args)
+        with patch.object(evaluate.subprocess, "check_output", return_value="a" * 40), \
+                patch.object(evaluate.subprocess, "run") as diff, redirect_stdout(io.StringIO()) as out:
+            diff.return_value.returncode = 0
+            evaluate.main([*args, "--consented"])
+        gaps = dict.fromkeys(evaluate.ORDERS["workflows"], 2)
+        gaps["field-edit"] = 1
+        self.assertEqual(json.loads(out.getvalue()), {
+            "suite": "workflows", "variant": "current", "orders": {
+                "forward": {"sheets": 1, "observed": 0}, "reverse": {"sheets": 1, "observed": 1}},
+            "timed": 0, "skipped": 0, "sheets_with_gaps_by_task": gaps})
+
+    def test_cohort_refuses_mixed_or_repeated_blank_assignments(self):
+        first = self.ranking_sheet("first", {}).parent
+        library = self.ranking_sheet("library", {}, slot=2).parent
+        wrong = self.packet("wrong", suite="workflows", rename="trial_oak").parent
+        for slot, path, reason in (("1", first, "duplicate participant"), ("3", first, "planned assignment"),
+                                   ("2", library, "each variant separately"), ("1", wrong, "planned assignment"),
+                                   ("0", first, "expected slot")):
+            with self.subTest(slot=slot, path=path), self.assertRaisesRegex(ValueError, "assignment 2: .*" + reason):
+                evaluate.cohort([("1", first), (slot, path)], "a" * 40, "trial_lime", "workflows")
+
     def test_rank_per_measure_suppression_ties_and_redaction(self):
         sheets = []
         for n in range(4):

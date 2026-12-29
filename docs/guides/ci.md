@@ -492,6 +492,19 @@ second. The replacement worker's `batch_us` includes closing through EOF,
 connecting and verifying the first GET. Compare it separately from the
 persistent readers' latencies in `by_depth`.
 
+For both pressure and turnover, inspect `fairness_by_depth` after each
+completed window. Readers are ordered by fewest batches completed inside
+the windows, breaking ties by peer number. A `ratio_to_median` of 0.5
+means that reader completed half the median total at its pipeline depth.
+The lone depth-32 reader has no comparison, so its ratio is null.
+`windows_below_median` counts windows where that reader fell below the
+median for that window. Counts exclude late completions and replacements.
+When readers hit every tick, compare `median_window_p99_us` for sustained
+latency differences. It gives each window's batch p99 equal weight and
+includes late completions. It is not a pooled p99.
+These measures include client scheduling and can miss a slowdown
+shared by every reader. They add no timing threshold to the progress check.
+
 Over eight windows the extended trial must record `distinct_replaced` of
 988, `idle_closed` of 999 and `reopened_items` of 13. Reusing the same
 place increases `verified_replacements` without increasing distinct coverage.
@@ -901,6 +914,25 @@ The combined `benchmark-competitors-<run_id>-<run_attempt>` artifact
 retains the Markdown summary and raw evidence for seven days. Each
 group, including `ports`, contains `host.txt`, `programs/validation.json`
 and `programs/report.json`. The workflow commits nothing back.
+
+The `ports` job also compares split-once instruction counts for four
+equal-size inputs on each native release. It reuses the validated
+executables and checks each result against Python. The three columns
+subtract whole-process Cachegrind Ir medians for the following inputs.
+
+- **Search** moves the separator from the first to the last byte while
+  keeping the same 32 bytes to sum.
+- **Match and checksum** replaces a final miss with a hit on each line.
+  This changes both the checksums and the counters printed at exit.
+- **Iteration** compares 2,048 lines of 33 bytes with 512 lines of
+  135 bytes. Both miss every separator. Longer lines replace three
+  line breaks per group with payload.
+
+These differences include any work the port combines into one loop.
+Read them alongside the ordinary medium case. Each extra launch has
+a ten-second limit. A dash means a required sample was unavailable.
+The `split_controls` entries in `ports/native-metrics/metrics.json`
+retain input digests, expected output and raw events.
 
 #### Separate measurements
 

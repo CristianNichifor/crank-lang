@@ -9,7 +9,7 @@ fn relay(comptime S: Type, input: mut S, output: ref host.Stream) -> io_source.E
     let before = live_allocations()
     while true {
         mut block = [5]u8 { repeat 42 }
-        let count = try io_source.Source.read(mut input, mut block[1..4])
+        let count = try io_source.read_once(mut input, mut block[1..4])
         assert(count <= 3)
         assert_equal(block[0], 42)
         for i in 1 + count..block.len { assert_equal(block[i], 42) }
@@ -35,7 +35,7 @@ fn memory(output: ref host.Stream) -> io_source.Error!void {
 }
 
 fn denied(output: mut host.Stream, into: mut []u8) {
-    let n = io_source.Source.read(mut output, mut into) catch |why| {
+    let n = io_source.read_once(mut output, mut into) catch |why| {
         assert_equal(why, io_source.Error.NoInputRight)
         return
     }

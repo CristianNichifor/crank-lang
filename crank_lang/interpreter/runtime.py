@@ -1533,7 +1533,7 @@ class Interpreter:
                 deadline = cancel // 2 - 2
                 return os_dirs.write(handle, data, expired=lambda: self.monotonic_ns() >= deadline)
             return os_dirs.write(handle, data)
-        if name in HOST_CANCELLABLE_IO:
+        if name in HOST_CANCELLABLE_IO and name != "host_file_read_cancel":
             name, args = HOST_CANCELLABLE_IO[name], args[:-1]
         if name == "system_allocator": return SystemAllocator()
         if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
@@ -1645,14 +1645,19 @@ class Interpreter:
         if name == "host_file_sync":
             from crank_lang.interpreter import os_dirs
             return os_dirs.sync(self.expr(args[0]))
-        if name in {"host_file_read", "host_file_read_at"}:
+        if name in {"host_file_read", "host_file_read_at", "host_file_read_cancel"}:
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try:
-                if name == "host_file_read": raw = os.read(handle, len(into)) if len(into) else b""
-                else:
+                if name == "host_file_read_at":
                     from crank_lang.interpreter import os_dirs
                     raw = os_dirs.read_at(handle, len(into), self.expr(args[2]))
+                elif name == "host_file_read_cancel" and len(into):
+                    from crank_lang.interpreter import os_dirs
+                    raw = os_dirs.read_cancel(handle, len(into), self.expr(args[2]), self.monotonic_ns)
+                    if raw is None: return -2
+                else:
+                    raw = os.read(handle, len(into)) if len(into) else b""
             except (OSError, OverflowError): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)

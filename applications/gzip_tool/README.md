@@ -59,10 +59,18 @@ be lost on power failure. Standard output may already contain the bytes before a
 
 Compression and expansion read files or standard input through
 `core:io_source.Source`. Both reuse a 64 KiB buffer with `core:io_chunks`.
-Each output chunk goes through `core:io_sink.write_all`
+On each refill, [`io_source.read_once`](../../docs/reference/io-source.md)
+rejects a count larger than the buffer before the codec sees that chunk.
+Each output chunk goes through [`io_sink.write_all_counted`](../../docs/reference/io-sink.md)
 to a borrowed file or standard output. The tool still owns the file and
 syncs and closes it before renaming it. A write failure stops the codec
 immediately, so a later damaged member cannot replace the I/O diagnostic.
+If any output bytes were confirmed for the current input before a write
+failed, the diagnostic includes their count. A failed call can have written
+additional bytes. For a named destination the count describes the temporary
+file, which the tool tries to remove. For example, a failed write just after
+a successful gzip header yields `gzip_tool: out: 10 bytes confirmed: file write failed`.
+
 `list` and `test` continue with the next file after a damaged or unreadable
 input. If a listing or diagnostic write fails, the tool stops before opening
 the next input and exits with status 2.

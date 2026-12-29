@@ -149,9 +149,24 @@ class SiteCase(unittest.TestCase):
         self.assertEqual(status, 1 if said else 0)
         return site
 
+    def assert_asset_order(self):
+        # Grow the 64-entry index between collisions. A generated page wins
+        # even if its HTML asset came first in the walk.
+        assets = {f"images/{i}.bin": bytes([i, 0, 255]) for i in range(65)}
+        collisions = ["a.html", "index.html", "z/end.html"]
+        self.write({**assets, **dict.fromkeys(collisions, b"ignored"), "a.md": b"# A", "z/end.md": b"# End"})
+        expected = "".join(f"in/{name}: a page becomes a file of this name\n" for name in collisions)
+        self.assertEqual(self.run_site("in", "out"), (1, "2 pages, 68 files written, 3 faults\n", expected))
+        self.assertEqual({name: self.read(name) for name in assets}, assets)
+        for name in collisions:
+            self.assertNotEqual(self.read(name), b"ignored")
+        self.assertEqual(self.run_site("in", "out"), (1, "2 pages, 0 files written, 3 faults\n", expected))
+
 
 @unittest.skipUnless(shutil.which("clang"), "needs clang")
 class DocSiteTests(SiteCase):
+    def test_asset_order_after_index_growth(self): self.assert_asset_order()
+
     def test_the_docs_of_this_repository(self):
         pages = {path.relative_to(ROOT / "docs").as_posix(): path.read_bytes() for path in (ROOT / "docs").rglob("*.md")}
         self.assertGreater(len(pages), 200)
@@ -283,6 +298,8 @@ class DocSiteWasmTests(SiteCase):
     options = ("--release", "--target", "wasm", "--wasm-backend", "direct", "--wasi")
 
     def command(self): return wasi_command(self.built / "module.wasm", folder=self.folder)
+
+    def test_asset_order_after_index_growth(self): self.assert_asset_order()
 
     def test_random_and_damaged_pages(self): self.assert_agrees(random_site(4, 200), ["file.txt"], "https://x.test/")
 
