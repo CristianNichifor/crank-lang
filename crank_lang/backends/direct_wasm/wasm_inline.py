@@ -7,7 +7,10 @@ Three kinds of callee are expanded:
 - a leaf: at most MAX_LEAF_BYTES of code holding no call and no loop;
 - a hot loop leaf: at most MAX_HOT_LOOP_BYTES of code holding no call, expanded
   only where the call sits inside a loop, or the caller calls itself or is
-  called inside a loop, including one further private, single-site call;
+  called inside a loop, including one further private, single-site call.
+  A private loop leaf with one site can move up to three times that many
+  bytes into a repeatedly entered caller. This leaves just one copy and
+  keeps an entry point for tier-up even after expansion;
 - a function with exactly one call site that no export or wrapper reaches,
   whatever its size, as long as it holds no loop. Expanding it moves code
   rather than copying it, and the function becomes unreferenced.
@@ -251,8 +254,14 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
     for _ in range(MAX_ROUNDS):
         alive = reachable()
         sites = dict.fromkeys(alive, 0)
+        complete = True
         for index in alive:
-            for callee in body(index).calls if body(index) else ():
+            caller = body(index)
+            if caller is None:
+                # An undecoded body can hide another site and prevent removal.
+                complete = False
+                continue
+            for callee in caller.calls:
                 if callee in sites:
                     sites[callee] += 1
         chosen = {}
@@ -264,8 +273,11 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 continue
             if decoded.loops:
                 # Hot only: see the module docstring.
-                if not decoded.calls and decoded.size <= hot_limit:
+                if decoded.calls: continue
+                if decoded.size <= hot_limit:
                     chosen[index] = (decoded, "hot")
+                elif complete and sites[index] == 1 and index not in keep and decoded.size <= 3 * hot_limit:
+                    chosen[index] = (decoded, "move")
             elif sites[index] == 1 and index not in keep:
                 chosen[index] = (decoded, False)
             elif not decoded.calls and decoded.size <= limit:
@@ -305,7 +317,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                         line = source
                 if op == CALL and immediate in chosen and immediate != index:
                     callee, leaf = chosen[immediate]
-                    if leaf == "hot" and not (reentered or LOOP in kinds):
+                    if not reentered and (leaf == "move" or (leaf == "hot" and LOOP not in kinds)):
                         parts.append(instructions[position])
                         continue
                     site = call_sites.get(position)

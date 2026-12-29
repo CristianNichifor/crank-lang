@@ -161,6 +161,35 @@ class InlineLeavesUnit(unittest.TestCase):
         self.assertEqual(parser_calls(call(1) + const(0, "i32") + call_indirect(0), hot), [0, 0])
         self.assertEqual(parser_calls(call(4), hot, extra=call(1)), [0, 0])
 
+    def test_larger_loop_moves_only_into_a_repeated_caller_with_one_known_site(self):
+        def loop(code):
+            return OP["loop"] + b"\x40" + code + OP["end"]
+
+        def scan(size, *, keep=(), extra=b"", hot_limit=192, hidden=False):
+            # A record handler called in a loop delegates to a parser with
+            # its own loop. The parser calls the scanner once per record.
+            call = OP["call"]
+            code = [loop(OP["nop"] * (size - 3)), loop(b"") + call + uleb(0),
+                    loop(b"") + call + uleb(1), loop(call + uleb(2)) + extra]
+            functions = {index: Function((), None, [], raw) for index, raw in enumerate(code)}
+            if hidden:
+                # The indirect call prevents decoding this entire caller,
+                # including its own direct call to the scanner.
+                code = call + uleb(0) + const(0, "i32") + call_indirect(0)
+                functions[4] = Function((), None, [], code)
+                keep = (*keep, 4)
+            expanded, dead = inline_calls(functions, {3, *keep}, hot_limit=hot_limit)
+            return 0 in expanded, 0 in dead, calls(functions[1].code)
+
+        self.assertEqual(scan(230), (True, True, []))
+        self.assertEqual(scan(576), (True, True, []))
+        retained = (False, False, [0])
+        self.assertEqual(scan(577), retained)
+        self.assertEqual(scan(230, hot_limit=64), retained)
+        self.assertEqual(scan(230, keep=(0,)), retained)
+        self.assertEqual(scan(230, hidden=True), retained)
+        self.assertEqual(scan(230, extra=OP["call"] + uleb(0)), retained)
+
     def test_loops_calls_and_large_functions_stay_calls(self):
         loop = Function((), None, [], OP["loop"] + b"\x40" + OP["end"])
         calling = Function((), None, [], OP["call"] + uleb(0))
