@@ -1,7 +1,7 @@
 """Scheduling at the edit-to-navigation boundary, without a clock or project."""
 from io import BytesIO
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from crank_lang.tooling import lsp_server as lsp
 
@@ -56,7 +56,54 @@ class NavigationCollection(unittest.TestCase):
         self.collect.assert_not_called()
         self.inbox.put({"method": CHANGE})
         self.assertEqual(self.answer()["method"], CHANGE)
-        self.collect.assert_called_once_with()
+        self.collect.assert_called_once_with(0)
+        self.assertEqual(self.server.uncollected, lsp._COLLECT_AFTER + 1)
+
+    def navigation_then_undo(self):
+        for number, method in enumerate((REFERENCES, DEFINITION, CHANGE)):
+            self.inbox.put({"method": method, "id": number})
+        for number in range(3):
+            self.assertEqual(self.answer()["id"], number)
+
+    def test_busy_edit_cycles_keep_the_full_collection_limit(self):
+        for debt in range(lsp._COLLECT_AFTER, lsp._COLLECT_LATEST, lsp._COLLECT_AFTER):
+            self.navigation_then_undo()
+            self.assertEqual(self.server.uncollected, debt)
+            self.assertEqual(self.server.young_at, debt)
+            self.assertEqual(self.collect.call_args_list, [call(0)] * (debt // lsp._COLLECT_AFTER))
+            for _ in range(lsp._COLLECT_AFTER):
+                self.server.count_garbage()
+        self.assertEqual(self.server.uncollected, lsp._COLLECT_LATEST)
+        self.navigation_then_undo()
+        self.collect.assert_called_with()
+        self.assertEqual((self.server.uncollected, self.server.young_at), (0, 0))
+
+    def test_undo_then_quiet_collects_promotions_before_idle_work(self):
+        self.navigation_then_undo()
+        self.server.count_garbage()
+        self.collect.assert_called_once_with(0)
+        with patch.object(self.inbox, "quiet", return_value=True), \
+                patch.object(self.server, "finish_analyses",
+                             side_effect=lambda _: self.collect.assert_called_with()):
+            lsp._idle(self.server, self.inbox)
+        self.assertEqual(self.collect.call_args_list, [call(0), call()])
+        self.assertEqual(self.server.uncollected, 0)
+
+    def test_close_clears_promotions_with_more_requests_queued(self):
+        self.navigation_then_undo()
+        self.inbox.put({"method": "textDocument/didClose"})
+        self.inbox.put({"method": "shutdown", "id": 3})
+        self.assertEqual(self.answer()["method"], "textDocument/didClose")
+        self.collect.assert_called_once_with(0)
+        self.assertEqual(self.answer()["method"], "shutdown")
+        self.assertEqual(self.collect.call_args_list, [call(0), call()])
+        self.assertEqual(self.server.young_at, 0)
+
+    def test_stream_end_collects_even_after_an_undo_without_close(self):
+        self.navigation_then_undo()
+        self.inbox.put(None)
+        self.assertEqual(lsp.run(self.server, self.inbox), 1)
+        self.assertEqual(self.collect.call_args_list, [call(0), call()])
 
     def test_duplicate_lookup_cannot_renew_the_pair(self):
         for number in range(2):
