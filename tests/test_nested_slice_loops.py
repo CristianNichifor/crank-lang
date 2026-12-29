@@ -1,7 +1,9 @@
 """Preserve an outer slice element across a nested iteration and owner replacement."""
 from pathlib import Path
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -32,6 +34,34 @@ NESTED = batches.Case('''fn NAME() -> Error!void {
 ''', '51\n51\n51\n61\n' * 3)
 
 
+def release_details(source):
+    """Compare the same C in CI only, without touching the actual release executable."""
+    text = source.read_text()
+    details = []
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        from crank_lang.backends.c.native_build import host_target
+        target = host_target()
+        exe = source.parent / ('probe-' + target.program_name)
+        for options in (['-O3'], ['-O2'], ['-O3', '-fno-unroll-loops'], ['-O3', '-fno-inline'],
+                        ['-O3', '-fno-strict-aliasing'], ['-O0']):
+            command = ['clang', '-std=c11', *options, '-gline-tables-only', '-ffp-contract=off', '-fno-fast-math',
+                       '-w', str(source), *target.link_options(), *target.math_library(), '-o', str(exe)]
+            try:
+                build = subprocess.run(command, capture_output=True, timeout=30)
+                if build.returncode:
+                    result = f'compile {build.returncode} {build.stderr[:400]!r}'
+                else:
+                    run = subprocess.run([exe], capture_output=True, timeout=5)
+                    result = f'exit {run.returncode} stdout {run.stdout[:240]!r} stderr {run.stderr[:240]!r}'
+            except (OSError, subprocess.SubprocessError) as error:
+                result = str(error)
+            details.append(f'{" ".join(options)} {result}')
+    for name in ('go0', 'ml', 'names', 'mk', 'namesof', 'datb'):
+        body = re.search(rf'u_function_{name}_\w+\([^;\n]*\)\n\{{.*?\n\}}', text, re.S)
+        details.append(body[0] if body else f'No C body found for {name}')
+    return '\n'.join(details)
+
+
 class NestedSliceLoops(unittest.TestCase):
     def check_output(self, backend):
         with tempfile.TemporaryDirectory() as work:
@@ -40,11 +70,7 @@ class NestedSliceLoops(unittest.TestCase):
                 # The temporary build is discarded at the end of the test.
                 source = Path(work) / 'release/module.c'
                 if backend == 'release' and source.is_file():
-                    body = re.search(r'u_function_go0_\w+\([^;\n]*\)\n\{.*?\n\}', source.read_text(), re.S)
-                    if body:
-                        start = body[0].find('for (uni_u64 u_index_')
-                        excerpt = body[0][max(0, start - 650):start + 3800]
-                        self.fail(f'{verdict}\nOuter and inner loops in native release C\n{excerpt}')
+                    self.fail(f'{verdict}\n{release_details(source)}')
                 self.fail(str(verdict))
 
     def test_interpreter(self):
