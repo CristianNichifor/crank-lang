@@ -19,7 +19,7 @@ error Failure {
     include path.Error,
     include metadata.Error,
     include sqlite.Error,
-    Usage = "usage: doc_site_index refresh SOURCE DATABASE | doc_site_index list DATABASE",
+    Usage = "usage: doc_site_index refresh SOURCE DATABASE | doc_site_index check SOURCE DATABASE | doc_site_index list DATABASE [FOLDER]",
     WrongIndex = "database is not a doc_site index of this version",
     SourceUnread = "could not read the index source",
 }
@@ -92,9 +92,11 @@ fn report_source_error(stream: ref core_host.Stream, name: []u8, message: str) -
     try io.write_stream(stream, line)
 }
 
-fn walk_pages(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stderr: ref core_host.Stream) -> Failure!void {
+fn walk_pages(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stderr: ref core_host.Stream, save: bool) -> Failure!void {
+    // Only the temporary table changes during a read-only check.
+    try sqlite.execute(ref db, "CREATE TEMP TABLE seen (path BLOB PRIMARY KEY, unchanged INTEGER NOT NULL) WITHOUT ROWID")
     mut heap = system_allocator()
-    mut seen = try sqlite.prepare(ref db, "INSERT INTO temp.seen VALUES (?1) RETURNING EXISTS (SELECT 1 FROM pages WHERE path = ?1 AND source = ?2)")
+    mut seen = try sqlite.prepare(ref db, "INSERT INTO temp.seen VALUES (?1, EXISTS (SELECT 1 FROM pages WHERE path = ?1 AND source = ?2)) RETURNING unchanged")
     mut walker = try dir.walk(mut heap, dir.Hidden.Skip)
     while true {
         match try dir.next_file(root, mut heap, mut walker) {
@@ -104,7 +106,8 @@ fn walk_pages(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stde
                     try report_source_error(stderr, file, error_message(why))
                     fail Failure.SourceUnread
                 }
-                if !(try mark_seen(mut seen, file, raw)) { try save_page(ref db, file, raw) }
+                let unchanged = try mark_seen(mut seen, file, raw)
+                if save and !unchanged { try save_page(ref db, file, raw) }
             }
             dir.Found.Unread { folder, why } {
                 try report_source_error(stderr, folder, error_message(why))
@@ -117,8 +120,7 @@ fn walk_pages(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stde
 
 fn update(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stderr: ref core_host.Stream) -> Failure!void {
     try ensure_index(ref db)
-    try sqlite.execute(ref db, "CREATE TEMP TABLE seen (path BLOB PRIMARY KEY) WITHOUT ROWID")
-    try walk_pages(ref db, root, stderr)
+    try walk_pages(ref db, root, stderr, true)
     try sqlite.execute(ref db, "DELETE FROM pages WHERE path NOT IN (SELECT path FROM temp.seen)")
     try sqlite.execute(ref db, "COMMIT")
 }
@@ -147,11 +149,57 @@ fn refresh(host: ref core_host.Host, source: []u8, database: []u8) -> Failure!vo
     }
 }
 
-fn list(host: ref core_host.Host, database: []u8) -> Failure!void {
+// Finish walking before writing any differences. An unreadable subtree
+// must never look like a collection of removed pages.
+fn check_pages(host: ref core_host.Host, source: []u8, database: []u8) -> Failure!bool {
+    mut heap = system_allocator()
+    let root = try dir.open_path(host.anywhere, source)
+    defer dir.discard(move root)
+    let db = try open_database(mut heap, database, false)
+    try sqlite.execute(ref db, "BEGIN")
+    if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
+    try walk_pages(ref db, ref root, host.stderr, false)
+    mut rows = try sqlite.prepare(ref db, "SELECT seen.path, CAST(CASE WHEN pages.path IS NULL THEN 'added' ELSE 'changed' END AS BLOB) FROM temp.seen LEFT JOIN pages USING(path) WHERE NOT unchanged UNION ALL SELECT path, CAST('removed' AS BLOB) FROM pages WHERE path NOT IN (SELECT path FROM temp.seen) ORDER BY 1")
+    mut name = try buffer.reserve(u8, mut heap, 128)
+    mut line = try buffer.reserve(u8, mut heap, 256)
+    mut stale = false
+    while try sqlite.step(mut rows) {
+        stale = true
+        buffer.truncate(mut name, 0)
+        try sqlite.column_blob(rows, 0, mut name)
+        buffer.truncate(mut line, 0)
+        try buffer.append(mut line, "{\"path\":")
+        try metadata.append_string(mut line, name)
+        try buffer.append(mut line, ",\"status\":\"")
+        try sqlite.column_blob(rows, 1, mut line)
+        try buffer.append(mut line, "\"}\n")
+        try io.write_stream(host.stdout, line)
+    }
+    try sqlite.execute(ref db, "COMMIT")
+    return stale
+}
+
+fn listing(db: ref sqlite.Database, folder: []u8) -> Failure!sqlite.Statement {
+    if folder.len == 0 { return try sqlite.prepare(ref db, "SELECT metadata FROM pages ORDER BY path") }
+    mut heap = system_allocator()
+    let prefix = try path.parse(mut heap, folder)
+    // BLOB keys sort by byte. The byte after '/' is '0', so these
+    // bounds select exactly the descendants in primary key order.
+    mut bound = try buffer.reserve(u8, mut heap, folder.len + 1)
+    try buffer.append(mut bound, path.as_bytes(prefix))
+    try buffer.push(mut bound, '/')
+    mut rows = try sqlite.prepare(ref db, "SELECT metadata FROM pages WHERE path >= ?1 AND path < ?2 ORDER BY path")
+    try sqlite.bind_blob(mut rows, 1, bound)
+    bound[folder.len] = '0'
+    try sqlite.bind_blob(mut rows, 2, bound)
+    return move rows
+}
+
+fn list(host: ref core_host.Host, database: []u8, folder: []u8) -> Failure!void {
     mut heap = system_allocator()
     let db = try open_database(mut heap, database, false)
     if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
-    mut rows = try sqlite.prepare(ref db, "SELECT metadata FROM pages ORDER BY path")
+    mut rows = try listing(ref db, folder)
     mut line = try buffer.reserve(u8, mut heap, 256)
     while try sqlite.step(mut rows) {
         buffer.truncate(mut line, 0)
@@ -161,29 +209,35 @@ fn list(host: ref core_host.Host, database: []u8) -> Failure!void {
     }
 }
 
-fn run(host: ref core_host.Host, arguments: []u8) -> Failure!void {
+fn run(host: ref core_host.Host, arguments: []u8) -> Failure!i32 {
     let command = bytes.until(arguments, 0, 0)
     let first = bytes.until(arguments, 0, command.len + 1)
     if first.len == 0 { fail Failure.Usage }
     let next = command.len + first.len + 2
     match command {
-        "refresh" {
+        "refresh", "check" {
             let database = bytes.until(arguments, 0, next)
             if database.len == 0 or next + database.len + 1 != arguments.len { fail Failure.Usage }
-            try refresh(ref host, first, database)
+            if command == "check" {
+                if try check_pages(ref host, first, database) { return 1 }
+            } else {
+                try refresh(ref host, first, database)
+            }
         }
         "list" {
-            if next != arguments.len { fail Failure.Usage }
-            try list(ref host, first)
+            let folder = bytes.until(arguments, 0, next)
+            if next != arguments.len and (folder.len == 0 or next + folder.len + 1 != arguments.len) { fail Failure.Usage }
+            try list(ref host, first, folder)
         }
         _ { fail Failure.Usage }
     }
+    return 0
 }
 
 fn main(host: core_host.Host) -> Failure!i32 {
     mut heap = system_allocator()
     let arguments = try os.args(host, mut heap)
-    run(ref host, arguments) catch |why| {
+    return run(ref host, arguments) catch |why| {
         if why != Failure.SourceUnread {
             try io.write_stream(host.stderr, "doc_site_index: ")
             try io.write_stream(host.stderr, view(error_message(why)))
@@ -191,5 +245,4 @@ fn main(host: core_host.Host) -> Failure!i32 {
         }
         return 2
     }
-    return 0
 }

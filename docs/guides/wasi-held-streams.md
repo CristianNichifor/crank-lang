@@ -189,6 +189,12 @@ from the same store and keep its owner alive throughout the transfer.
 The adapter borrows it for each component call, including after backpressure.
 The Crank transform receives only bytes.
 
+With `drain_on_cancel=True`, a blocked confirmation also yields
+`would-block` from `steps`. Resume the same iterator to confirm the
+accepted prefix under the original deadline. Only the output is borrowed
+during confirmation. The synchronous `transfer` method handles retries
+internally.
+
 When a poll reports cancellation alongside a timeout or stream readiness,
 cancellation wins. The terminal status is `cancelled`. A partial input frame
 produces no reply. On output, the accepted prefix still counts even if the

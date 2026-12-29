@@ -138,6 +138,65 @@ class DocSiteIndexTests(unittest.TestCase):
         self.refresh()
         self.assert_matches({})
 
+    def test_list_folder_returns_only_descendants_in_path_order_from_the_snapshot(self):
+        pages = {name: b"# Heading" for name in (
+            "guide.md", "guide0/near.md", "guide-old/old.md", "guide/z.md",
+            "guide/ref%_/one.md", "guide/refXX/two.md", "guide/ref%_/sub/three.md",
+        )}
+        for name, content in pages.items():
+            self.write(name, content)
+        self.refresh()
+        before = self.db.read_bytes()
+        shutil.rmtree(self.source)
+        for folder in ("guide", "guide/ref%_", "Guide", "missing", "guide/z.md"):
+            with self.subTest(folder=folder):
+                result = self.run_index("list", self.db, folder)
+                expected = model({k: v for k, v in pages.items() if k.startswith(folder + "/")})
+                self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], expected)
+                self.assertEqual(result.stderr, "")
+        self.assert_matches(pages)
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_list_rejects_malformed_folders_and_extra_arguments(self):
+        self.refresh()
+        for args in (("",), (".",), ("../docs",), ("/docs",), ("a//b",), ("docs/",), ("docs", "extra")):
+            with self.subTest(args=args):
+                result = self.run_index("list", self.db, *args, code=2)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("doc_site_index: "))
+
+    def test_check_reports_byte_changes_in_path_order_without_refreshing(self):
+        self.write("a.md", b"# A\nold body")
+        self.write("b.md", b"# B")
+        self.write("same.md", b"")
+        self.refresh()
+        before = self.db.read_bytes()
+        self.assertEqual(self.run_index("check", self.source, self.db).stdout, "")
+        # These edits leave the title, headings, file size and timestamp unchanged.
+        original = (self.source / "a.md").stat()
+        self.write("a.md", b"# A\nnew body")
+        os.utime(self.source / "a.md", ns=(original.st_atime_ns, original.st_mtime_ns))
+        (self.source / "b.md").unlink()
+        added = "nested/é.md" if WINDOWS else 'nested/"é.md'
+        self.write(added, b"")
+        self.write(".hidden.md", b"")
+        self.write("asset.txt", b"")
+        result = self.run_index("check", self.source, self.db, code=1)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+            {"path": "a.md", "status": "changed"},
+            {"path": "b.md", "status": "removed"},
+            {"path": added, "status": "added"},
+        ])
+        self.assertEqual(self.db.read_bytes(), before)
+        self.refresh()
+        self.assertEqual(self.run_index("check", self.source, self.db).stdout, "")
+
+    def test_check_does_not_create_a_missing_index(self):
+        result = self.run_index("check", self.source, self.db, code=2)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.db.exists())
+
     def test_failed_refresh_leaves_the_previous_index_readable(self):
         self.write("a.md", b"# Before\n")
         self.write("old.md", b"# Kept\n")
@@ -153,11 +212,15 @@ class DocSiteIndexTests(unittest.TestCase):
             self.write(invalid, b"# Locked page\n")
             with (self.source / invalid).open("r+b") as locked:
                 msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
+                checked = self.run_index("check", self.source, self.db, code=2)
                 self.assertTrue(self.refresh(code=2).stderr.startswith("doc_site_index: z-locked.md: "))
         else:
             invalid = "z\ninvalid.md"
             self.write(invalid, b"# Invalid path segment\n")
+            checked = self.run_index("check", self.source, self.db, code=2)
             self.assertEqual(self.refresh(code=2).stderr, "doc_site_index: z?invalid.md: invalid path segment\n")
+        self.assertEqual(checked.stdout, "")
+        self.assertTrue(checked.stderr.startswith("doc_site_index: z"))
         self.assertEqual(self.contents(), before)
         (self.source / invalid).unlink()
         self.refresh()
@@ -200,6 +263,7 @@ class DocSiteIndexTests(unittest.TestCase):
         before = self.db.read_bytes()
         self.assertIn("database is not a doc_site index", self.refresh(code=2).stderr)
         self.assertIn("database is not a doc_site index", self.run_index("list", self.db, code=2).stderr)
+        self.assertIn("database is not a doc_site index", self.run_index("check", self.source, self.db, code=2).stderr)
         self.assertEqual(self.db.read_bytes(), before)
 
 

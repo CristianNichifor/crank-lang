@@ -56,6 +56,15 @@ class GitPreviewTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             git_collection.add_git("rates", url, rev, update=update)
 
+    def test_file_blocking_the_cache_is_reported_before_snapshot(self):
+        cache = self.cached.parent.parent
+        cache.write_bytes(b"keep")
+        self.preview(error=".crank-git must be a directory")
+        with self.assertRaisesRegex(ValueError, "must be a directory"):
+            self.install()
+        self.snapshot.assert_not_called()
+        self.assertEqual(cache.read_bytes(), b"keep")
+
     def test_preview_commit_and_update_match_published_bytes(self):
         first = self.preview()
         self.assertEqual(first["cache"], "install")

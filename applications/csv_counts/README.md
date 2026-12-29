@@ -18,6 +18,29 @@ north,2
 "south ""bay""",1
 ```
 
+## Read other delimiters
+
+Use `--delimiter CHAR` once to change the input separator from a comma
+to a tab or any printable ASCII character except a double quote. Pass
+the character itself. CSV quoting and doubled quotes still work.
+
+```sh
+printf 'id;city\n1;east,city\n2;"west;bay"\n3;east,city\n' |
+    outputs/csv_counts/program --delimiter ';' --header city
+printf '1\teast\n2\twest\n' | outputs/csv_counts/program --delimiter "$(printf '\t')" --column 2
+```
+
+The first command prints
+
+```text
+"east,city",2
+west;bay,1
+```
+
+Reports always use commas. Use plain `--merge` on these reports.
+Pass `--merge --delimiter CHAR` to import counts from another tool
+that uses a different separator.
+
 ## Choose a column
 
 The first field is the default key. Use `--column N` to group by field N,

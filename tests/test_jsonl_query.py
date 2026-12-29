@@ -81,6 +81,41 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"7\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
 
+    def test_skip_pages_complete_rows_in_all_modes(self):
+        wire = (b'{"k":"y","v":1}\n{"k":"x"}\n?\n{"k":"x","v":null}\n'
+                b'{"k":"x","v":1.20e+03}\ninvalid\n')
+        path = self.folder / "paged query.jsonl"
+        path.write_bytes(wire)
+        for args in (("k", "x", "v"), ("--pointer", "/k", "x", "/v", "-"),
+                     ("--scalar", "/k", r'"\u0078"', "/v", path),
+                     ("--project", "/k", "x", "-", *(["/v"] * 16))):
+            with self.subTest(args=args):
+                result = self.invoke("--skip", "01", "--limit", "1", *args,
+                                     data=b"ignored" if path in args else wire)
+                row = b"1.20e+03"
+                if args[0] == "--project":
+                    row = b"[" + b",".join([row] * 16) + b"]"
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, row + b"\n", b"jsonl_query: line 3: invalid JSON syntax\n"
+                                                  b"lines=5 matched=3 emitted=1 errors=1\n"))
+
+    def test_skip_without_limit_and_beyond_eof(self):
+        wire = b'{"k":"x","v":1}\n{"k":"x","v":2}'
+        for skip, output in (("0", b"1\n2\n"), ("1", b"2\n"), ("18446744073709551615", b"")):
+            with self.subTest(skip=skip):
+                result = self.invoke("--skip", skip, "k", "x", "v", data=wire)
+                self.assertEqual((result.returncode, result.stdout), (0, output))
+                self.assertEqual(result.stderr, b"lines=2 matched=2 emitted=%d errors=0\n"
+                                 % len(output.splitlines()))
+
+    def test_skip_validation_precedes_file_open(self):
+        self.assertIn(b"--skip N", self.invoke("--help").stdout)
+        for value in ("", "-1", "+1", "1.5", " 1", "1 ", "18446744073709551616"):
+            with self.subTest(value=value):
+                result = self.invoke("--skip", value, "k", "x", "v", "missing.jsonl")
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"usage: jsonl_query", result.stderr)
+
     def test_stream_across_buffer_refills_matches_decoded_json(self):
         records = [{"kind": "café" if index % 3 else "other",
                     "data": [index, {"message": "a\nb" * (index % 11)}]}

@@ -200,3 +200,36 @@ test "a service that stops answers what has begun and lets the others go" {
     try session.taken(mut heap, mut half, mut all, mut kept, count, now)
     assert(session.lingers(half))
 }
+
+test "a full budget refuses a waiting body without inviting it first" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    budget.count(mut kept, 0, limits.WAITING)
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "PUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", now)
+    assert_equal(session.to_send(client)[0..12], "HTTP/1.1 503")
+    assert(!session.wants_to_read(client))
+    let count = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, mut kept, count, now)
+    assert(session.lingers(client))
+    assert_equal(budget.used(kept), limits.WAITING)
+    assert_equal(items.count(all), 0)
+}
+
+test "a full budget keeps earlier replies before refusing the next request" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    budget.count(mut kept, 0, limits.WAITING)
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, mut kept,
+        "GET /health HTTP/1.1\r\nHost: h\r\n\r\nPUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", now)
+    let first = view("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}")
+    assert_equal(session.to_send(client)[0..first.len], first)
+    try session.taken(mut heap, mut client, mut all, mut kept, first.len, now)
+    assert_equal(session.to_send(client)[0..12], "HTTP/1.1 503")
+    assert(!session.wants_to_read(client))
+}

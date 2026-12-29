@@ -431,6 +431,30 @@ class ServerContract(unittest.TestCase):
                 self.assertEqual(ask(second, b"next"), b"next")
             stopped(self, child, timeout=WAKE_TIMEOUT)
 
+    def test_partial_writes_drain_before_eof_with_one_event_per_turn(self):
+        # The runtime sends at most 64 KiB at a time. Even with unlimited
+        # socket space the newline needs a third write. Leave the first
+        # answer unread while another peer uses the only event slot.
+        size = 2 * 65536
+        with served("lines", 60000, 1, places=2) as (child, port), connect(port) as other:
+            other.settimeout(WAKE_TIMEOUT)
+            with connect(port) as slow:
+                slow.settimeout(WAKE_TIMEOUT)
+                before = turns(slow)
+                slow.sendall(b"big %d\ntail\n" % size)
+                slow.shutdown(socket.SHUT_WR)
+                self.assertEqual(slow.recv(1), b"b")
+                self.assertEqual(ask(other, b"still here"), b"still here")
+                # A reset after the last byte must not count as orderly EOF.
+                remaining = b"".join(iter(lambda: slow.recv(65536), b""))
+                self.assertEqual(remaining, b"b" * (size - 1) + b"\ntail\n")
+                # Three sends on the first peer, one echo and this query.
+                self.assertGreaterEqual(turns(other) - before, 5)
+            with connect(port) as next_peer:
+                self.assertEqual(ask(next_peer, b"reused"), b"reused")
+            other.close()
+            stopped(self, child, timeout=WAKE_TIMEOUT)
+
     def test_largest_table_with_three_live_peers(self):
         """Check the maximum allocation and grant. Only the scale trial fills every slot."""
         places = 1_000_000 if LINUX else 10_000

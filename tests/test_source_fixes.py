@@ -108,6 +108,10 @@ fn point(x: i32, y: i32) -> Point { return Point { x, y } }
 fn turned(x: i32, y: i32) -> Point { return Point { x: y, y: x } }
 """)
 
+    def test_grouped_field_shorthand(self):
+        before = "type Row { x: i32 }\n\nfn row(x: i32) -> Row { return Row { x: ((x)) } }\n"
+        self.rewrites("field-shorthand", before, before.replace("x: ((x))", "x"))
+
     def test_final_return(self):
         self.rewrites("final-return", """error Error { Negative = "negative" }
 fn check(n: i32) -> Error!void {
@@ -274,6 +278,10 @@ fn twice(comptime T: Type, left: T) -> Pair(T) { return Pair(T) { left, right: l
 
 
 class ValueAndLoopRules(FixCase):
+    def test_grouped_byte_string_with_trailing_comma(self):
+        before = 'fn main() {\n    let name: []u8 = view(("WARN"),)\n    print(name.len)\n}\n'
+        self.rewrites("byte-strings", before, before.replace('view(("WARN"),)', '"WARN"'))
+
     def test_byte_strings(self):
         self.rewrites("byte-strings", """fn known(level: []u8) -> bool { return level == view("INFO") or level == view("WARN") }
 

@@ -9,7 +9,7 @@ import "markdown:source" as sources
 
 pub error Error { include headings.Error, include json.Error }
 
-fn append_string(out: mut Buffer(u8), value: []u8) -> Error!void {
+pub fn append_string(out: mut Buffer(u8), value: []u8) -> Error!void {
     let start = out.len
     let size = try json.string_size(value, int.max_value(usize))
     try buffer.extend(mut out, size, 0)

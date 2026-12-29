@@ -65,6 +65,14 @@ class RegistryPreviewTests(unittest.TestCase):
         self.assertEqual(report["lock"]["after"], bytes_digest(self.lock.read_bytes()))
         self.assertEqual(pin["path"], ".crank-registry/math")
 
+    def test_preview_refuses_files_at_either_cache_directory(self):
+        self.cache.parent.write_bytes(b"keep")
+        self.preview(error=".crank-registry must be a directory")
+        self.cache.parent.unlink()
+        self.cache.parent.mkdir()
+        self.cache.write_bytes(b"keep")
+        self.preview(error=".crank-registry/math must be a directory")
+
     def test_select_reuse_and_explicit_replacement(self):
         plan = self.preview()
         self.assertEqual((plan["status"], plan["cache"], plan["origin"]),

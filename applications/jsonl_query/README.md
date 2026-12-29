@@ -35,11 +35,13 @@ emits nothing. The projected value keeps its original spelling, including
 quotes around strings. An absent filter field or a filter field of any other
 JSON type never matches. Use `--help` for the command syntax.
 
-## Stop after the first results
+## Page through results
 
-Prefix any query with `--limit N` to stop after writing N complete rows.
-Use a positive decimal integer up to 18446744073709551615, without a sign.
-With only three or four arguments, `--limit` stays a literal filter field.
+Prefix any query with `--skip N` to discard the first N complete rows
+or `--limit N` to stop after writing N rows. Use either option once or
+combine them in either order. Both take unsigned decimal integers up to
+18446744073709551615. Only `--skip` accepts zero. With three or four
+arguments left, either flag stays a literal filter field.
 
 ```sh
 printf '%s\n' '{"kind":"ok"}' '{"kind":"ok","id":7}' '{"kind":"ok","id":9}' |
@@ -51,6 +53,12 @@ A missing projection consumes no output slot. In `--project` mode one
 array counts as one row. The reader can buffer bytes from later records,
 but the query stops parsing and requesting input as soon as the last row
 is written. Errors before that point still affect the exit status.
+
+To get the next page, run the same input again with `--skip 1 --limit 1`.
+This prints `9` and reports `lines=3 matched=3 emitted=1 errors=0`.
+Skipped rows count as matches. Only written rows count toward `emitted`.
+The command scans from the beginning and reports malformed records even
+while skipping. It keeps no list of skipped rows.
 
 ## Select nested values
 

@@ -517,9 +517,9 @@ Additions to the design above:
 | --- | --- |
 | `view-arguments` | Remove a redundant `view(items)` wrapper for a named array passed to a known read-only slice parameter. Preview with `crank fix view-arguments --diff`. |
 | `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
-| `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
+| `field-shorthand` | `Entry { level: level }` or `Entry { level: (level) }` to `Entry { level }` |
 | `final-return` | the bare `return` that ends a `E!void` function goes |
-| `byte-strings` | `view("INFO")` to `"INFO"` where `[]u8` is expected |
+| `byte-strings` | `view("INFO")` or `view(("INFO"),)` to `"INFO"` where `[]u8` is expected |
 | `repeat` | an array literal of three or more equal literals to `{ repeat v }` |
 | `range-loops` | `mut i = a` directly before `while i < b { ... i += 1 }` to `for i in a..b { ... }` |
 | `syntax` | all of the above, in this order |
