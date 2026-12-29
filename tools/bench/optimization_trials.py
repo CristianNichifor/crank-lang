@@ -26,8 +26,9 @@ KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applica
             'applications/kv/log/record.crk', 'applications/kv/log/checksum.crk')
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
               'applications/log_summary/main.crk', 'benchmarks/programs/split-once/main.crk')
+PACKET_PATH = 'examples/packet-report.crk'
 NATIVE_REFERENCES = ('nbody', 'split-once')
-GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan', 'sort', 'cross')
+GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan', 'sort', 'cross', 'packets')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
 KV_ERRORS = {
@@ -51,6 +52,8 @@ SORT_FAILURES = {
 HIGH_BLANKS = {f'high-{name}': value | 128 for name, value in
                [('tab', 9), ('lf', 10), ('cr', 13), ('space', 32)]}
 EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HIGH_BLANKS, 'small', 'medium'),
+         'packets': ('empty', 'zero-length', 'max-length', 'short-header', 'unknown-tag', 'partial-payload',
+                     'missing-checksum', 'bad-checksum', 'small', 'medium'),
          'sort': ('empty', 'one', 'bounds', 'no-final-newline', 'leading-zeros', 'blank-line', 'too-large',
                   'too-many-digits', 'carriage-return', 'sign', 'space', 'letter', *INVALID_DIGITS,
                   *SORT_FAILURES, 'small', 'medium'),
@@ -84,7 +87,7 @@ def scope_for(paths):
     nbody = any(path in NBODY_PATHS for path in paths)
     affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': any(path in KV_PATHS for path in paths),
                 'scan': any(path in SCAN_PATHS for path in paths),
-                'sort': any(path in SORT_PATHS for path in paths), 'cross': cross}
+                'sort': any(path in SORT_PATHS for path in paths), 'cross': cross, 'packets': PACKET_PATH in paths}
     scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
         raise ValueError('no application trial matches the change')
@@ -110,6 +113,8 @@ def engines(scope):
     if scope == 'all' or 'cross' in scope:
         for name in CROSS_HOST:
             selected[name] = programs.WASM
+    if scope == 'all' or 'packets' in scope:
+        selected['packets'] = ('unified-release', *programs.WASM)
     return selected
 
 
