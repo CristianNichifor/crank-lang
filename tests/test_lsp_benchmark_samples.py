@@ -98,3 +98,56 @@ class EditorSampleTests(unittest.TestCase):
                        dict(repair={"edits_ms": [1]})):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 list(compare_projects(report, dict(report, projects={"app": dict(project, **change)})))
+
+
+class ColdFormatterTests(unittest.TestCase):
+    def replay(self, diagnostics, references):
+        from pathlib import Path
+        from tools.bench import profile_lsp_cold as cold
+
+        root = Path("formatter")
+        server = Mock()
+        imported = open_document("file:///options.crk", "original")
+
+        def change(method, params):
+            self.assertEqual(method, "textDocument/didChange")
+            self.assertEqual(params["contentChanges"], [{"text": "moved"}])
+            server.measure.assert_not_called()
+            for name in ("options.crk", "main.crk"):
+                server._update_diagnostics(root / name, {})
+            return {"total_ms": 8}
+
+        server.notify.side_effect = change
+        server.measure.side_effect = [([1], {"total_ms": 1}), (references, {"total_ms": 2})]
+        with (patch.object(cold, "NavigationServer", return_value=server),
+              patch.object(cold, "perf_counter_ns", side_effect=[0, 1000000, 2000000, 7000000]),
+              patch.object(cold, "read_message", side_effect=[*diagnostics, None])):
+            return cold.profile(root, {}, open_document("file:///main.crk", ""), imported, "moved", {},
+                                ({}, dict(zip(cold.NAVIGATION, ([1], [1, 2])))))
+
+    def test_edit_precedes_navigation_and_matches_fresh_answers(self):
+        clean = [{"method": "textDocument/publishDiagnostics",
+                  "params": {"uri": "file:///options.crk", "diagnostics": []}}]
+        report = self.replay(clean, [1, 2])
+        self.assertEqual(report["edit"]["entry_ms"], {"options.crk": 1, "main.crk": 5})
+        self.assertEqual(report["references"]["total_ms"], 2)
+        with self.assertRaisesRegex(AssertionError, "diagnostics differ"):
+            self.replay([], [1, 2])
+        with self.assertRaisesRegex(AssertionError, "references differs"):
+            self.replay(clean, [1])
+
+    def test_breakdown_preserves_totals_without_double_counting_nested_work(self):
+        from tools.bench.profile_lsp_cold import comparison
+
+        def replay(main):
+            query = {"analysis": {"outside_workspace": {"ms": 10}, "workspace": {"ms": 20}},
+                     "module_analysis": {"ms": 30, "phase_ms": {"check": 15}},
+                     "workspace_scan_ms": 4, "lookup_ms": 5, "index_recheck_ms": 8}
+            report = {"edit": {"total_ms": 11, "entry_ms": {"main.crk": main, "options.crk": 1}},
+                      "definition": query, "references": query}
+            return {"projects": {"formatter": {"cold_profile": report}}}
+
+        rows = {k: (a, b) for k, a, b in comparison(replay(7), replay(5))}
+        self.assertEqual(rows["Edit — other"], (3, 5))
+        self.assertEqual(rows["References — importer store"], (30, 30))
+        self.assertEqual(sum(a for a, _ in rows.values()), 11 + 2 * 69)

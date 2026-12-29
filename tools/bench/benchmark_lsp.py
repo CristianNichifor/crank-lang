@@ -311,7 +311,7 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
             "parity": "passed", "server_exit": exit_code}
 
 
-def replay_project(workload, edited_name, anchor, samples, timeout):
+def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False):
     from crank_lang.tooling.lsp_server import LineIndex, uri_from_path
 
     entry, edited = workload / "main.crk", workload / edited_name
@@ -377,7 +377,12 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
     if exit_code:
         raise AssertionError(f"{workload.name}: language server exited with {exit_code}")
     cold = edit_before_navigation(initialize, entry_document, imported, moved, navigation, expected["valid"], timeout)
-    return {"edited_file": edited_name, "parity": "passed", "before_navigation": cold,
+    extra = {}
+    if profile_cold:
+        from tools.bench.profile_lsp_cold import profile
+        extra["cold_profile"] = profile(workload, initialize, entry_document, imported, moved,
+                                        navigation, expected["valid"])
+    return {"edited_file": edited_name, "parity": "passed", "before_navigation": cold, **extra,
             **opened, "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
             "navigation": {kind: timing_summary(values, series="requests_ms")
@@ -385,13 +390,14 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
             "server_exit": exit_code}
 
 
-def measure_projects(samples, timeout):
+def measure_projects(samples, timeout, *, profile_formatter=False):
     with tempfile.TemporaryDirectory() as directory:
         projects = {}
         for name, (edited, anchor) in PROJECTS.items():
             workload = Path(directory).resolve() / name
             shutil.copytree(ROOT / "applications" / name, workload)
-            projects[name] = replay_project(workload, edited, anchor, samples, timeout)
+            projects[name] = replay_project(workload, edited, anchor, samples, timeout,
+                                            profile_cold=profile_formatter and name == "formatter")
     return {"format": "crank.lsp-project-replay.v1", "rounds_per_project": samples, "projects": projects}
 
 
@@ -450,6 +456,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--samples", type=int, help="edit samples, or rounds per project with --projects")
     parser.add_argument("--projects", action="store_true", help="replay formatter, build_tool and kv")
+    parser.add_argument("--profile-formatter", action="store_true",
+                        help="attribute cold formatter work in a separate in-process replay with --projects")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per response for --projects")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -458,7 +466,10 @@ def main():
         parser.error("--samples must be positive")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    report = measure_projects(samples, args.timeout) if args.projects else measure(samples)
+    if args.profile_formatter and not args.projects:
+        parser.error("--profile-formatter requires --projects")
+    report = (measure_projects(samples, args.timeout, profile_formatter=args.profile_formatter)
+              if args.projects else measure(samples))
     text = json.dumps(report, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
