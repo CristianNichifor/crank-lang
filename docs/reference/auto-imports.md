@@ -7,8 +7,10 @@ in a signature such as `fn f() -> io.Error!void` may appear on the
 declaration keyword.
 
 The server checks the canonical bundled module name and top-level files
-in the project and configured [collections](collections.md). If more
-than one root supplies the name, choose a module explicitly. Write nested
+in the project and configured [collections](collections.md). A new plain
+module such as `scores.crk` counts while its buffer is open, even before
+the first save. Save it before checking the project from the command line.
+If more than one root supplies the name, choose a module explicitly. Write nested
 paths and selective imports by hand. If the file already imports a module
 with an alias, use that alias.
 

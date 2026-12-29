@@ -61,6 +61,25 @@ class ImportFixes(unittest.TestCase):
         self.assertEqual(self.main.read_text(), "")
         self.assertFalse(module.read_text().startswith("pub"))
 
+    def test_new_unsaved_module_appears_and_disappears_with_its_buffer(self):
+        module = self.root / "scores.crk"
+        params = self.request("fn main() { print(scores.total()) }")
+        self.assertEqual(auto_import_actions(self.server, params), [])
+        document = {"uri": module.as_uri(), "version": 1, "text": "pub fn total() -> i32 { return 1 }"}
+        self.server.handle({"method": "textDocument/didOpen", "params": {"textDocument": document}})
+        action, = auto_import_actions(self.server, params)
+        self.assertEqual(action["title"], 'import "project:scores"')
+        self.assertFalse(module.exists())
+        self.server.handle({"method": "textDocument/didClose", "params": {"textDocument": {"uri": module.as_uri()}}})
+        self.assertEqual(auto_import_actions(self.server, params), [])
+
+    def test_new_unsaved_module_makes_bundled_import_ambiguous(self):
+        source = 'fn main() { print(bytes.starts_with(view("ab"), view("a"))) }'
+        params = self.request(source)
+        self.assertEqual(auto_import_actions(self.server, params)[0]["title"], 'import "core:bytes"')
+        self.server.documents[str(self.root / "bytes.crk")] = ""
+        self.assertEqual(auto_import_actions(self.server, params), [])
+
     def test_named_roots_and_ambiguity(self):
         (self.root / "other").mkdir()
         (self.root / "crank.toml").write_text('[collections]\nextra = "other"\n')
