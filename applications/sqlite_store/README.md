@@ -71,7 +71,10 @@ The same key and value limits apply after decoding. An empty value is valid.
 
 CSV input errors identify the record and field, counting from 1. A quoted
 newline stays in its record. A missing value field points to field 2 and
-an extra comma after the value points to field 3.
+an extra comma after the value points to field 3. Quoting errors and a
+missing LF after a record CR identify the field being read. For example,
+an open quote in the second value at EOF reports
+`record 2, field 2: unterminated quoted CSV field`.
 
 Each record updates just its key in the selected table. The last occurrence
 of a repeated key wins. The command streams input through one prepared

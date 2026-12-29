@@ -451,8 +451,15 @@ class SqliteStoreTests(unittest.TestCase):
             self.assert_csv_error(run, app, 1, 1, BAD_KEY)
         self.agree(("dump",), original)
         for field, reason, cases in (
-            (1, BAD_CSV, (b'"unfinished', b'"a"x,v', b'a"b,v', b"a\r")),
-            (2, BAD_CSV, (b"\n", b"one", b'""\r\n', b'a,"unfinished', b'a,"b"x', b'a,b"c', b"a,b\r")),
+            (1, b"unterminated quoted CSV field", (b'"unfinished',)),
+            (2, b"unterminated quoted CSV field", (b'a,"unfinished', b'a,"b\r\nunfinished')),
+            (1, b"unexpected byte after a closing CSV quote", (b'"a"x,v',)),
+            (2, b"unexpected byte after a closing CSV quote", (b'a,"b"x',)),
+            (1, b"quote inside an unquoted CSV field", (b'a"b,v',)),
+            (2, b"quote inside an unquoted CSV field", (b'a,b"c',)),
+            (1, b"expected LF after CSV record CR", (b"a\r",)),
+            (2, b"expected LF after CSV record CR", (b"a,b\r", b"a,b\rx")),
+            (2, BAD_CSV, (b"\n", b"one", b'""\r\n')),
             (3, BAD_CSV, (b"a,b,c\n", b"a,b,", b'"a,b","c""d",e', b'a,"b\nc",extra')),
             (1, BAD_KEY, (b",v", b"bad\0key,v", b"x\x7f,v", b'"a\tb",v', b'"a\r\nb",v')),
             (2, BAD_VALUE, (b'a,"b\nc"', b'a,"b\r\nc"\r\n')),

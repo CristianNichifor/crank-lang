@@ -70,7 +70,10 @@ input makes no changes to the rows.
 
 CSV input errors identify the record and field, counting from 1. A quoted
 newline stays in its record. A missing value field points to field 2 and
-an extra comma after the value points to field 3.
+an extra comma after the value points to field 3. Quoting errors and a
+missing LF after a record CR identify the field being read. For example,
+an open quote in the second value at EOF reports
+`record 2, field 2: unterminated quoted CSV field`.
 
 ```sh
 printf 'pear,green\napple,"red, sour"\n' | outputs/table_store/program shop.db import-csv fruit

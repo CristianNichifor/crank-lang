@@ -27,8 +27,10 @@ def cases():
     yield "missing value", b"a", 2, BAD_CSV
     yield "third empty field", b"a,b,\n", 2, BAD_CSV
     yield "stop after accepted row", b"a,b\nc,d,e\nf,g", 2, b"a\tb\n" + BAD_CSV
-    yield "syntax before width", b'k,"unfinished', 2, BAD_CSV
-    yield "missing LF", b"k,v\r", 2, BAD_CSV
+    yield "syntax before width", b'k,"unfinished', 2, b"unterminated quoted CSV field"
+    yield "missing LF", b"k,v\r", 2, b"expected LF after CSV record CR"
+    yield "unquoted key", b'a"b,v', 2, b"quote inside an unquoted CSV field"
+    yield "after quoted value", b'k,"a\r\nb"x', 2, b"unexpected byte after a closing CSV quote"
     yield "missing column before key validation", b'""\n', 2, BAD_CSV
     yield "empty key before malformed value", b',"unfinished', 2, BAD_KEY
     yield "tab in key", b'"a\tb",ok', 2, BAD_KEY

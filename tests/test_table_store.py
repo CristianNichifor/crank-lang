@@ -111,7 +111,7 @@ class TableStoreTests(Store, unittest.TestCase):
         before = self.file.read_bytes()
         many = b"keep,after\n" + b"".join(b"key%d,%s\n" % (n, b"v" * 500) for n in range(4000))
         result = self.run_store("import-csv", "t", given=many + b'last,"unfinished', options=("--memory", "1"))
-        self.assertEqual(result, (2, b"", "record 4002, field 2: expected a CSV record with exactly two fields"))
+        self.assertEqual(result, (2, b"", "record 4002, field 2: unterminated quoted CSV field"))
         self.assertTrue(self.file.read_bytes() == before)
         self.assertEqual(self.right("dump"), b"put\tt\tkeep\tbefore\n")
         self.right("import-csv", "t", given=b"keep,retry")
