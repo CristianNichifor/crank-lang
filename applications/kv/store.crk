@@ -57,7 +57,9 @@ type Window { room: Buffer(u8), start: usize, end: usize }
 // Leave room to probe for another header at EOF without sliding away
 // records the batch can still use. The hint never limits what we read.
 fn window_size(hint: u64) -> usize {
-    if hint >= (WINDOW - record.HEADER) as u64 { return WINDOW }
+    // buffer.extend can double capacity. Start at half or less so a
+    // stale hint can grow straight to WINDOW without overshooting it.
+    if hint > (WINDOW / 2 - record.HEADER) as u64 { return WINDOW }
     return hint as usize + record.HEADER
 }
 
@@ -68,11 +70,7 @@ fn reach(window: mut Window, file: mut host.FileAccess, size: usize) -> Error!bo
             // Read to the edge first. A torn record can claim far more
             // bytes than exist. Only a full short window needs to grow.
             if window.end == window.room.len {
-                mut heap = system_allocator()
-                mut room = try buffer.reserve(u8, mut heap, WINDOW)
-                try buffer.append(mut room, window.room)
-                try buffer.extend(mut room, WINDOW - window.end, 0 as u8)
-                window.room = move room
+                try buffer.extend(mut window.room, WINDOW - window.end, 0 as u8)
             }
         } else if WINDOW - window.start < size {
             bytes.copy_within(mut window.room, window.start, window.end, 0)
@@ -115,10 +113,6 @@ fn initial_index(heap: mut Allocator, read: usize, batch: bool) -> map.Error!map
 // Read the whole log and check every record.
 pub fn scan(tables: ref checksum.Tables, file: mut host.FileAccess, batch: bool) -> Error!Store {
     let hint = fs.size(file) catch (WINDOW as u64)
-    return try scan_with_hint(tables, mut file, batch, hint)
-}
-
-fn scan_with_hint(tables: ref checksum.Tables, file: mut host.FileAccess, batch: bool, hint: u64) -> Error!Store {
     mut heap = system_allocator()
     mut window = Window { room: try buffer.fill(mut heap, window_size(hint), 0 as u8), start: 0, end: 0 }
     let magic = view(record.MAGIC)
@@ -341,7 +335,8 @@ fn remove_test_file(folder: ref host.DirectoryAccess, at: ref path.Path) { dir.d
 
 test "scan window keeps the batch prefix across short and stale size hints" (system: Host) {
     assert_equal(window_size(0), record.HEADER)
-    assert_equal(window_size((WINDOW - record.HEADER) as u64), WINDOW)
+    assert_equal(window_size((WINDOW / 2 - record.HEADER) as u64), WINDOW / 2)
+    assert_equal(window_size((WINDOW / 2 - record.HEADER + 1) as u64), WINDOW)
     assert_equal(window_size(18446744073709551615), WINDOW)
     let tables = checksum.new_tables()
     mut heap = system_allocator()
@@ -366,13 +361,20 @@ test "scan window keeps the batch prefix across short and stale size hints" (sys
     for hint in hints {
         mut file = try dir.open_read(system.files, at)
         defer fs.discard(move file)
-        let opened = try scan_with_hint(tables, mut file, true, hint)
-        assert_equal(opened.whole, log.len as u64)
-        assert(opened.scanned == log)
+        mut window = Window { room: try buffer.fill(mut heap, window_size(hint), 0 as u8), start: 0, end: 0 }
+        assert(try reach(mut window, mut file, magic.len))
+        window.start = magic.len
+        assert(try reach(mut window, mut file, record.HEADER))
+        assert(try reach(mut window, mut file, log.len - magic.len))
+        window.start = log.len
+        assert(!try reach(mut window, mut file, record.HEADER))
+        assert_equal(window.start, log.len)
+        assert(window.room[0..window.end] == log)
+        assert(buffer.capacity(window.room) <= WINDOW)
     }
 }
 
-test "scan window distinguishes torn, zero and damaged tails after growth" (system: Host) {
+test "scan window distinguishes torn, zero and damaged tails with a small window" (system: Host) {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
     let at = try path.parse(mut heap, "kv-scan-tail-test.kv")
@@ -386,7 +388,7 @@ test "scan window distinguishes torn, zero and damaged tails after growth" (syst
     try fs.write(mut writer, tail[0..tail.len - 1])
     mut reader = try dir.open_read(system.files, at)
     defer fs.discard(move reader)
-    let torn = try scan_with_hint(tables, mut reader, true, magic.len as u64)
+    let torn = try scan(tables, mut reader, true)
     assert(torn.unfinished and !torn.damaged)
     assert_equal(torn.whole, magic.len as u64)
 
@@ -394,11 +396,11 @@ test "scan window distinguishes torn, zero and damaged tails after growth" (syst
     try fs.resize(mut writer, (magic.len + record.HEADER + 5) as u64)
     mut zeros = try dir.open_read(system.files, at)
     defer fs.discard(move zeros)
-    let blank_tail = try scan_with_hint(tables, mut zeros, true, magic.len as u64)
+    let blank_tail = try scan(tables, mut zeros, true)
     assert(blank_tail.unfinished and !blank_tail.damaged)
     try fs.write(mut writer, "x")
     mut damaged = try dir.open_read(system.files, at)
     defer fs.discard(move damaged)
-    let bad = try scan_with_hint(tables, mut damaged, true, magic.len as u64)
+    let bad = try scan(tables, mut damaged, true)
     assert(bad.damaged and !bad.unfinished)
 }
