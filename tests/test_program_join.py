@@ -3,6 +3,7 @@ import gc
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -255,6 +256,65 @@ class RequestBoundaryTests(unittest.TestCase):
             busy = [program_join.collect_after_request(store, idle=False) for _ in range(2 * program_join.COLLECT_AFTER)]
         self.assertEqual(busy, ([False] * (program_join.COLLECT_AFTER - 1) + [True]) * 2)
         self.assertEqual(collect.call_count, 3)
+
+
+class JoinWorkTests(unittest.TestCase):
+    class Counted(dict):
+        walks = 0
+
+        def items(self):
+            self.walks += 1
+            return super().items()
+
+        def values(self):
+            self.walks += 1
+            return super().values()
+
+    def unit(self):
+        ir = program_join.ProgramIR(functions=self.Counted(), records=self.Counted())
+        ir.binding_starts = {}
+        ir.program = Node("program", None)
+        ir.source_folder = ir.source_collections = None
+        return ir
+
+    def test_classification_also_finds_copies_and_arena_facts(self):
+        ir = self.unit()
+        spans = {(line, 1, line): line for line in (1, 2)}
+        provider = SimpleNamespace(kept=SimpleNamespace(spans=spans))
+        store = SimpleNamespace(entry="main", texts={"dep": ""}, modules={"dep": provider})
+
+        def token(line): return SimpleNamespace(file="dep", line=line, col=1, start=line)
+
+        ir.functions["import"] = Node("fn", token(3), attrs={"allocator_effects": ()})
+        ir.imported["import"] = True
+        ir.functions["helper"] = Node("fn", token(4), attrs={"compiler_helper": True})
+        ir.functions["copy"] = Node("fn", token(1), attrs={"specialization_identity": "copy"})
+        ir.records["@data_T"] = Node("type", token(2), attrs={"module_id": 1})
+        ir.records["int.X"] = Node("type", token(5))
+        held = program_join.Kept(ir, 1, False, None, "unit", store)
+        self.assertEqual((ir.functions.walks, ir.records.walks), (1, 1))
+        self.assertIs(held.needs_provenance, True)
+        self.assertEqual(held.places, {"dep": spans})
+        self.assertEqual(held.copied, {"@data_T": 1})
+        self.assertIsNone(program_join.Kept(ir, 1, True, None, "unit", store).needs_provenance)
+
+    def test_join_reads_each_record_table_once_and_keeps_first_owner_and_order(self):
+        self.enterContext(patch.dict(program_join.COUNTS))
+        store = SimpleNamespace(entry="main", modules_checked=True, modules={}, numbers={"dep": 1, "main": 0},
+                                names=lambda: ("", "dep"), permissions=None, keep_lowered=program_join.Keeping())
+        store.keep_lowered.provenance = False
+        for path, names in (("dep", ("@data_T", "First", "int.A")), ("main", ("First", "int.B", "Last", "@data_T"))):
+            ir = self.unit()
+            ir.records.update({name: Node("type", SimpleNamespace(file=path)) for name in names})
+            held = program_join.Kept(ir, store.numbers[path], False, None, path, store)
+            ir.records.walks = 0
+            store.modules[path] = SimpleNamespace(kept=held, path=path, reach=("dep",), lowered=ir, tasks=False)
+            store.keep_lowered.under[path] = (False, None)
+        joined = program_join.join(store)
+        self.assertEqual(list(joined.records), ["First", "Last", "@data_T", "int.A", "int.B"])
+        for name in ("First", "@data_T"):
+            self.assertIs(joined.records[name], store.modules["dep"].lowered.records[name])
+        for module in store.modules.values(): self.assertEqual(module.lowered.records.walks, 1)
 
 
 class ControlTests(unittest.TestCase):

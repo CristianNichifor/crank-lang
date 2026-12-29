@@ -58,20 +58,25 @@ class Kept:
     """What join() reads of one module. Made once, when the module is lowered."""
     __slots__ = ("ir", "own", "made", "tests", "instances", "needs_provenance", "ends", "marks", "copied", "places", "spans")
 
-    def __init__(self, ir, number, provenance, checker):
+    def __init__(self, ir, number, provenance, checker, path, store):
         self.ir = ir
         self.own, self.made, self.tests, self.instances = [], [], [], {}
         imported, tests = ir.imported, {test.value for test in ir.tests}
+        # Collect copy positions during classification. Imported declarations
+        # can witness the arena pass, but their bodies belong to another unit.
+        copies = []
+        # A forced arena pass marks every function. Defer that unit's own
+        # answer to _needed(), which can stop after its first witness.
+        self.needs_provenance = None if provenance else False
         for name, function in ir.functions.items():
             attrs = function.attrs
-            if name in imported: continue  # checked in its own module: only facts here
+            if self.needs_provenance is False and "allocator_effects" in attrs: self.needs_provenance = True
+            if name in imported: continue
+            if "compiler_helper" not in attrs: copies.append(function.token)
             if "specialization_identity" in attrs: self.instances[name] = function
             elif "test_name" in attrs or name in tests or name.startswith("__test_"): self.tests.append(name)
             elif attrs.get("module_id") == number and "compiler_helper" not in attrs: self.own.append(name)
             else: self.made.append(name)
-        # Without the program's answer the pass ran if this module needs it, and then it marked every function.
-        # Under the pass the answer costs a walk, which check_program() asks for only while no module is known to need it.
-        self.needs_provenance = None if provenance else any("allocator_effects" in function.attrs for function in ir.functions.values())
         # The bindings of a function follow each other, so each one ends where the next one starts.
         starts = list(ir.binding_starts.items())
         last = max(ir.binding_info, default=-1) + 1
@@ -81,7 +86,12 @@ class Kept:
         for name, mark in task_marks(checker, ir.records):
             if not ir.records[name].attrs.get(mark): self.marks.setdefault(name, {})[mark] = True
         # A copy of a type that is no declaration has the module of its first user, which is another one in each module.
-        self.copied = {name: record.attrs.get("module_id") for name, record in ir.records.items() if name.startswith("@data_")}
+        self.copied = {}
+        for name, record in ir.records.items():
+            if name.startswith("@data_"):
+                self.copied[name] = record.attrs.get("module_id")
+                copies.append(record.token)
+        self.places = _places(copies, path, store)
 
 
 class Keeping:
@@ -134,11 +144,10 @@ class Keeping:
         spans = self.spans.pop(module.path, None) or _spans(unit.program, unit.store.sources[module.path])
         try: module.check(unit, permissions)
         finally: generic_data.CONTENT_NAMES[0], arena_provenance.ALWAYS[0] = names, always
-        module.kept = Kept(module.lowered, unit.number, self.provenance, module.checker)
+        module.kept = Kept(module.lowered, unit.number, self.provenance, module.checker, module.path, unit.store)
         module.kept.spans = spans
         del module.checker
         self.under[module.path] = self.provenance, self.made_at and self.made_at[:5]
-        module.kept.places = _places(module.lowered, module.path, unit.store)
         COUNTS["lowered"] += 1
         # The answer is known as soon as one module needs the pass: nothing after it is lowered twice.
         if module.kept.needs_provenance and not self.provenance: raise _Again
@@ -163,17 +172,17 @@ def _spans(program, source):
             for token, after in zip(tokens, [*tokens[1:], None])}
 
 
-def _places(ir, path, store):
+def _places(copies, path, store):
     """file -> the declarations in it that a module holds copies of, as _spans() has them; None for all of its text.
 
     A copy of a generic function or type has the places of its declaration, which is in another file.
     The interface of that module holds no places, so this module is lowered again when that text changes."""
     places = {}
-    files, own = {str(file): file for file in store.texts}, (str(path), str(store.entry))
-    copies = [function.token for name, function in ir.functions.items() if name not in ir.imported and "compiler_helper" not in function.attrs]
-    copies += [record.token for name, record in ir.records.items() if name.startswith("@data_")]
+    files, own = None, (str(path), str(store.entry))
     for token in copies:
-        if token.file in own or token.file not in files: continue
+        if token.file in own: continue
+        if files is None: files = {str(file): file for file in store.texts}
+        if token.file not in files: continue
         file, place = files[token.file], (token.line, token.col, token.start)
         declared = store.modules[file].kept.spans if file in store.modules else {}
         # A copy that starts at no declaration: then any other text of that file moves it.
@@ -334,12 +343,13 @@ def join(store):
     records, contexts, environments = ir.records, ir.contexts, ir.closure_environments
     consume, close, tasks, arenas, moving = set(), set(), set(), set(), set()
     # A declared type comes from its own module, which is the first to hold it; then the copies of generic types.
-    for copies in (False, True):
-        for held in kept:
-            for name, record in held.ir.records.items():
-                if name.startswith(("@data_", "int.")) is copies and name not in records: records[name] = record
+    copies = {}
     for held in kept:
+        for name, record in held.ir.records.items():
+            target = copies if name.startswith(("@data_", "int.")) else records
+            target.setdefault(name, record)
         for name, context in held.ir.contexts.items(): contexts.setdefault(name, context)
+    records.update(copies)
     # The compiler writes IO for each program, with the streams that the program has: the fullest one is the program's.
     io = max((held.ir.contexts["IO"] for held in kept if "IO" in held.ir.contexts), key=lambda context: len(context.children), default=None)
     if io is not None: records["IO"] = contexts["IO"] = io
