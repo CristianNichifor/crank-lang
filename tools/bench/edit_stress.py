@@ -11,6 +11,8 @@ at a time:
 * ``session`` and ``session+bundle`` keep one session for the whole schedule.
 * ``module`` keeps a module store and records actual module reuse and fallback.
 * ``cold`` starts a process for one state and makes one legacy session request.
+* ``--scalar-exports`` adds a scalar C export to the entry for every arm and
+  enables module support for it. The saved schedule retains both choices.
 * ``--verify-module-compile`` also replays the schedule once with the inspectable
   module compiler and verifies joined IR against clean lowering. This separate
   worker contributes no timing or memory samples to the comparison.
@@ -25,6 +27,7 @@ process; it excludes process start, native compilation and linking.
     python3 tools/bench/edit_stress.py --output-dir outputs/edit-stress --seed 1 --steps 80
     python3 tools/bench/edit_stress.py --output-dir outputs/again --replay outputs/edit-stress/schedule.json
     python3 tools/bench/edit_stress.py --output-dir outputs/diamond --diamond
+    python3 tools/bench/edit_stress.py --output-dir outputs/exports --scalar-exports --verify-module-compile
 
 The fixed diamond schedule includes inspectable module verification. It
 renames a public field with a same-size, same-time edit, repairs each caller
@@ -346,6 +349,23 @@ def plan(seed, steps):
     return {"format": FORMAT, "seed": seed, "steps": records[:steps]}
 
 
+def with_scalar_export(schedule):
+    """Add the same public ABI to all arms, including after entry rewrites."""
+    if schedule.get("scalar_exports"):
+        return schedule  # A replay already contains the full edited sources.
+    export = '\nexport extern "C" fn stress_scalar_adjust(value: i32) -> i32 { return value + 1 }\n'
+    steps = []
+    for step in schedule["steps"]:
+        files = step["files"].copy()
+        if files.get("main.crk") is not None:
+            files["main.crk"] += export
+        steps.append({**step, "files": files})
+    if not steps or steps[0]["files"].get("main.crk") is None:
+        raise ValueError("--scalar-exports needs an initial main.crk")
+    steps[0]["require_module"] = True
+    return {**schedule, "steps": steps, "scalar_exports": True}
+
+
 def write_step(root, step):
     """Apply one step as an editor could: in place, by rename, or with old times."""
     for name, text in step["files"].items():
@@ -394,7 +414,7 @@ def run_worker(config):
     module = arm in (MODULE, MODULE_COMPILE)
     if module:
         from tools.bench.module_edit import ModuleEditSession
-        session = ModuleEditSession()
+        session = ModuleEditSession(scalar_exports=True) if config.get("scalar_exports") else ModuleEditSession()
     elif arm in LEGACY_ARMS:
         from crank_lang.backends.c.emitted_c import CEmissionSession
         session = CEmissionSession(reuse_unchanged_bundle=LEGACY_ARMS[arm])
@@ -492,7 +512,7 @@ def run_worker(config):
     return result
 
 
-def _launch(destination, label, arm, steps, *, only_last=False, plant_stale=None):
+def _launch(destination, label, arm, steps, *, only_last=False, plant_stale=None, scalar_exports=False):
     tree = destination / "tree" / "workload"  # Bundles hold source paths, so all share one.
     shutil.rmtree(tree, ignore_errors=True)
     tree.mkdir(parents=True)
@@ -502,7 +522,8 @@ def _launch(destination, label, arm, steps, *, only_last=False, plant_stale=None
     config, result = work / f"{label}.config.json", work / f"{label}.result.json"
     config.write_text(json.dumps({
         "tree": str(tree), "bundles": str(destination / "bundles"), "arm": arm, "steps": steps,
-        "only_last": only_last, "plant_stale": plant_stale, "result": str(result)}))
+        "only_last": only_last, "plant_stale": plant_stale, "result": str(result),
+        "scalar_exports": scalar_exports}))
     started = time.perf_counter_ns()
     subprocess.run([sys.executable, "-I", "-S",
                     str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
@@ -706,7 +727,7 @@ def _check_compile_replay(destination, planned, reference, emitted, worker):
 
 
 def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_stale=None,
-        verify_module_compile=False, diamond=False):
+        verify_module_compile=False, diamond=False, scalar_exports=False):
     destination = Path(destination).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Output directory must be absent or empty: {destination}")
@@ -719,6 +740,11 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
     diamond = schedule.get("workload") == "diamond"
     if schedule.get("format") != FORMAT:
         raise ValueError(f"Not an edit-stress schedule: {replay}")
+    if type(schedule.get("scalar_exports", False)) is not bool:
+        raise ValueError("Invalid scalar_exports schedule flag")
+    if scalar_exports:
+        schedule = with_scalar_export(schedule)
+    scalar_exports = schedule.get("scalar_exports", False)
     destination.mkdir(parents=True, exist_ok=True)
     encoded = json.dumps(schedule, sort_keys=True) + "\n"
     (destination / "schedule.json").write_text(encoded)
@@ -734,7 +760,7 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         # Rounds alternate the arm order so no arm always runs on a warmer host.
         for arm in (tuple(workers) if index % 2 == 0 else tuple(reversed(workers))):
             workers[arm].append(_launch(destination, f"{arm}-{index}", arm, planned,
-                                        plant_stale=plant_stale))
+                                        plant_stale=plant_stale, scalar_exports=scalar_exports and arm == MODULE))
         if reference is None:
             reference = workers[FRESH][0]["records"]
             failures += check_reference(planned, reference)
@@ -766,7 +792,8 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
                           "peak_kib": worker["peak_kib"]})
     verification = None
     if verify_module_compile or diamond:
-        verification = _launch(destination, MODULE_COMPILE, MODULE_COMPILE, planned, plant_stale=plant_stale)
+        verification = _launch(destination, MODULE_COMPILE, MODULE_COMPILE, planned,
+                               plant_stale=plant_stale, scalar_exports=scalar_exports)
         differences, coverage = _check_compile_replay(
             destination, planned, reference, workers[MODULE][0]["records"], verification)
         failures.extend(differences)
@@ -792,7 +819,7 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         "platform": sys.platform, "workload_sha256": reuse.WORKLOAD_SHA256,
         "schedule_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
         "seed": schedule["seed"], "steps": len(planned), "rounds": rounds,
-        "plant_stale": plant_stale, "outcomes": outcomes,
+        "plant_stale": plant_stale, "outcomes": outcomes, "scalar_exports": scalar_exports,
         "distinct_bundles": len({record["bundle"] for record in reference if "bundle" in record}),
         "codes": sorted({record["diagnostic"]["code"] for record in reference
                          if "diagnostic" in record}),
@@ -804,11 +831,12 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         "memory": {arm: _memory(group) for arm, group in workers.items()},
         "cold_processes": cold_rows,
         "failures": [{"name": planned[failure["step"]]["name"], **failure} for failure in failures]}
-    if diamond:
-        report["workload"] = "diamond"
+    if diamond or scalar_exports:
         inventory = {name: hashlib.sha256(_encoded(text)).hexdigest() for name, text in planned[0]["files"].items()}
         encoded_inventory = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
         report["workload_sha256"] = hashlib.sha256(encoded_inventory).hexdigest()
+    if diamond:
+        report["workload"] = "diamond"
         reached = {step["name"] for step in planned}
         report["not_covered"] = [step["name"] for step in diamond_plan()["steps"] if step["name"] not in reached]
     if verification:
@@ -846,7 +874,8 @@ def describe(report):
               "| --- | ---: | ---: | ---: |"]
     lines += [f"| {kind} | {row['ok']} | {row['fault']} | {row['error']} |"
               for kind, row in report["outcomes"].items()]
-    lines += ["", "## Module reuse", "",
+    mode = "enabled" if report.get("scalar_exports") else "disabled"
+    lines += ["", "## Module reuse", "", f"Entry scalar C exports are {mode} for module workers.", "",
               "| Round | Checked modules | Reused modules | Requests with reuse | Fallbacks |",
               "| ---: | ---: | ---: | ---: | --- |"]
     for index, row in enumerate(report["module_reuse"], 1):
@@ -897,6 +926,8 @@ def main(argv=None):
     schedule.add_argument("--replay", type=Path, help="a schedule.json; it replaces --seed and --steps")
     schedule.add_argument("--diamond", action="store_true",
                           help="fixed shared-record migration and reversal, including inspectable module checks")
+    parser.add_argument("--scalar-exports", action="store_true",
+                        help="add a scalar C export to the entry and enable it for module workers")
     parser.add_argument("--verify-module-compile", action="store_true",
                         help="also check inspectable module compilation and clean lowering once per schedule")
     parser.add_argument("--plant-stale", type=int, metavar="STEP",
@@ -912,7 +943,8 @@ def main(argv=None):
                      "and --cold must not be negative")
     report = run(args.output_dir, seed=args.seed, steps=args.steps, rounds=args.rounds,
                  cold=args.cold, replay=args.replay, plant_stale=args.plant_stale,
-                 verify_module_compile=args.verify_module_compile, diamond=args.diamond)
+                 verify_module_compile=args.verify_module_compile, diamond=args.diamond,
+                 scalar_exports=args.scalar_exports)
     print(describe(report))
     return 1 if report["failures"] else 0
 
