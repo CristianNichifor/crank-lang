@@ -22,12 +22,22 @@ fn compare(left: mut host.FileAccess, right: mut host.FileAccess, confirmed: mut
     mut second = [BLOCK]u8 { repeat 0 }
     while true {
         let n = try fill_cancellable(mut left, mut first, cancel)
-        let m = try fill_cancellable(mut right, mut second, cancel)
-        try task.check(cancel)
-        let same = common_prefix(first[0..n], second[0..m])
-        confirmed += same as u64
-        if same != n or same != m { return false }
-        if same < BLOCK { return true }
+        // Stop at a mismatch even if the right writer stays open. After
+        // left EOF just one extra byte is enough to prove a longer file.
+        mut held: usize = 0
+        while held < BLOCK {
+            mut limit = BLOCK - held
+            if n < BLOCK { limit = n - held + 1 }
+            let m = try fs.read_cancellable(mut right, mut second[0..limit], cancel)
+            try task.check(cancel)
+            let same = common_prefix(first[held..n], second[0..m])
+            held += same
+            if same != m or m == 0 {
+                confirmed += held as u64
+                return m == 0 and held == n
+            }
+        }
+        confirmed += held as u64
     }
 }
 

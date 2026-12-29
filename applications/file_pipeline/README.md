@@ -109,17 +109,18 @@ read. The command exits with status 2, leaves stdout empty and writes
 `deadline exceeded, verified bytes 0` to stderr.
 
 One sequential task uses a single deadline from after both opens through
-the last block. It fills the left buffer before the right one. The
-[shared reader](blocks.crk) checks the token before every read, including
-retries after short reads. The task checks again before comparing each
-pair of buffers. On native Linux, `fs.read_cancellable` also limits the
+the last block. It fills the left block first, then compares each right
+fragment as it arrives. A different byte decides the result even if the
+right writer stays open. After left EOF, the task reads at most one byte
+beyond the matching prefix. It still needs right EOF to confirm equality.
+It checks the token before each read and before comparing each fragment. On native Linux, `fs.read_cancellable` also limits the
 wait for input on an open FIFO with an exclusive reader. An idle writer
 can stay connected while the comparison times out. This wait leaves the
 descriptor flags unchanged. A competing reader can take ready bytes before
 the read, and a regular file read can still block past the deadline.
 Opening and closing files can also block outside this budget.
 
-Only compared bytes count toward the verified prefix. For example, if
+Only complete matching blocks count toward the verified prefix on timeout. For example, if
 the first 8192 bytes matched and the next right read expires, both file
 positions can be ahead of 8192. The diagnostic still reports 8192. Both
 handles are closed once, with any earlier read or task failure taking
