@@ -120,11 +120,28 @@ This uses four bytes of padding in the 16-byte index value on x64 and
 requires no second copy of the input. A flush never changes which value a get sees.
 
 A batch holds the writer lock from before the scan until after the final
-sync. Appends leave the validated prefix unchanged. For keys still pointing
-to that prefix, a batch can reuse the last scan window and read only older
-records by position. This keeps at most 1,152 KiB of existing storage live
-during the batch, regardless of log size. An empty index, a standalone
-command or a repair releases the window after scanning.
+sync. Appends leave the validated prefix unchanged. For a key found in the
+index, `get` uses the latest `set` in the batch first. Otherwise it copies
+the value from the final scan window if the record is still there, falling
+back to a positional read for earlier records. A deletion removes the
+index entry, so it cannot expose an older value. After repair the writer
+reopens and scans the replacement before reading batch commands.
+
+The window keeps up to 1,152 KiB of existing storage live alongside the
+batch input. An empty index, a standalone command or a repair releases
+the window after scanning. If the scan slides the buffer to check for
+another header at EOF, it can also finish with no records in the window.
+
+The [batch index](store.crk) starts with room for roughly one key per
+64 bytes in the first read, rounded up to a power of two between 64 and
+16,384 entries. It can grow beyond that. If the larger initial reservation
+fails, the program retries with 64 entries. Long values or many versions
+of one key can make this estimate high. With 32-byte entries and two
+8-byte slots per entry on x64, reserving 16,384 entries instead of 64
+requests an extra 765 KiB. Together with a full retained window, that
+can account for 1,917 KiB of extra capacity in a sparse log. Resident
+memory depends on which pages the process uses and how the allocator
+handles them.
 
 Batch output and pending records each flush at 64 KiB. After a successful
 write, the program empties the buffer and reuses up to 128 KiB of capacity.
@@ -139,6 +156,29 @@ Files end by `defer fs.discard`, because `FileAccess` is `MustConsume`. The lock
 hold a `ref` when this was written, and `drop` gets nothing but the value. A record may hold one now
 (`tests/pass/reference-fields.crk`; `tests/reject/capability-drop-guard.crk` is a guard that is still
 refused), so a guard is possible; the program was not changed.
+
+## Batch measurements
+
+[PR #454 paired trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52458853058)
+compared the changes against `8cf241804` on one Linux x64 runner. The
+medium batch started with 10,000 keys and ran 100,000 commands. Its
+initial log fit in the scan window. Separate whole-process traces counted
+14,089 `pread64` calls on the base and 2 on the candidate. Both made
+8 `read` calls, 113 writes and one `fsync`. These counts include process
+startup. The large batch started with 100,000 keys and ran a million
+commands, with more of the initial log outside the window.
+
+| Mixed batch | Native median ms, base → candidate | Native peak RSS KiB, base → candidate | Clang Wasm time ratio | Direct Wasm time ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Medium | 17.077 → 12.750 | 6,272 → 6,664 | 0.563 | 0.666 |
+| Large | 219.481 → 214.045 | 43,248 → 44,124 | 0.948 | 0.990 |
+
+Native peak RSS rose by 392 KiB and 876 KiB respectively. Wasm ratios
+are medians of paired candidate/base guest times. The 95% interval for
+large Direct Wasm was 0.949–1.010, leaving the direction uncertain.
+The trial measures the combined revision, including index sizing.
+See the [measurement guide](../../docs/guides/bench-measurement.md#paired-kv-command-trials)
+for the timing, memory and instruction checks.
 
 ## Against C
 

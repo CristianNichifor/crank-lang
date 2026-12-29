@@ -96,12 +96,14 @@ reports executed instructions on the medium input.
 
 ### Paired KV command trials
 
-A change to `applications/kv/commands.crk` selects the small and large
-mixed batches (2,000 and 1,000,000 commands). The separate Cachegrind
-workflow already compares the medium native input. For each size the
-paired workflow alternates the order of the base and candidate builds
-across 20 native process-time pairs and 10 guest-time pairs for each of
-Clang Wasm and Direct Wasm.
+Changes to the KV commands, main program, store, record or checksum
+module select small, medium and large mixed batches (2,000, 100,000
+and 1,000,000 commands). The [paired workflow](../../.github/workflows/paired-optimization.yml)
+alternates base and candidate across 20 native process-time pairs and
+10 guest-time pairs for each of Clang Wasm and Direct Wasm. Compare
+the median of the per-pair ratios with its 95% bootstrap interval.
+A ratio below one favors the candidate. Dividing the two time medians
+can give a different number.
 
 Every launch starts with the same store for that size in a fresh directory.
 Store setup and verification fall outside the clock. Each invocation checks
@@ -109,6 +111,26 @@ status, both output streams and the final files against the common model.
 The trial also exercises missing keys, malformed commands, empty input and
 a final command without a newline. The JSON records input and file digests,
 stdout byte counts and digests, sample order and times.
+
+Read the [KV results](../../applications/kv/README.md#batch-measurements)
+alongside three independent checks.
+
+- **File operations.** Separate native traces count calls for the medium
+  batch and two compactions. Compare positional reads with writes, syncs
+  and renames. The adjacent and disordered logs compact to the same bytes,
+  but only adjacent live records can share one positional read.
+- **Memory.** The Linux runner measures whole-process peak resident memory
+  in three alternating pairs after timing. Compare medium and large
+  separately. The additional `window-retained` and `window-slid` cases
+  exercise a log with one live key and the same batch. One extra byte in a
+  superseded value leaves less than a header of free space at EOF, so the
+  scanner slides its buffer. The reported difference is retained minus
+  slid within each revision. Both cases can reserve the same oversized
+  index, so this difference cannot measure the cost of the index hint.
+- **Instructions.** The [separate Cachegrind run for #454](https://github.com/CristianNichifor/crank-lang/actions/runs/52458853154)
+  checks medium native user-space instructions. Fewer kernel calls can
+  reduce elapsed time even when user-space work stays similar. Both
+  instruction gates below still apply.
 
 ## Running it
 
