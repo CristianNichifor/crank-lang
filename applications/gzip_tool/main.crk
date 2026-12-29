@@ -226,9 +226,27 @@ fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Optio
     mut text = try clone(mut heap, path.last(to))
     try buffer.append(mut text, ".part")
     let part = try path.parse(mut heap, text)
-    // Never one that is there: it may be a file of the user.
-    mut target = try dir.create_new(root, part)
-    let result = to_target(host.anywhere, mut host.stdin, host.stderr, from, mut target, wanted)
+    if from == "-" {
+        mut target = try dir.create_new(root, part)
+        let result = from_source(host.stderr, mut host.stdin, mut target, wanted, from)
+        return try finish(root, part, name, move target, result)
+    }
+    // A missing input may name the stage, even through a different spelling.
+    // Open it first so compression cannot read its own output.
+    mut source = fs.open_path(host.anywhere, from) catch |why| {
+        try say(host.stderr, from, error_message(why))
+        return 2
+    }
+    mut target = dir.create_new(root, part) catch |why| {
+        fs.discard(move source)
+        fail why
+    }
+    let result = from_source(host.stderr, mut source, mut target, wanted, from)
+    fs.discard(move source)
+    return try finish(root, part, name, move target, result)
+}
+
+fn finish(root: ref core_host.DirectoryAccess, part: ref path.Path, name: ref path.Path, target: core_host.FileAccess, result: Failure!i32) -> Failure!i32 {
     let code = result catch 2
     if code != 0 {
         fs.discard(move target)
