@@ -508,6 +508,28 @@ class SqliteStoreTests(unittest.TestCase):
         self.assertEqual((saved.returncode, saved.stdout, saved.stderr), (0, b"", b""))
         self.check_store()
 
+    def test_import_preserves_the_constraint_error_when_sqlite_already_rolled_back(self):
+        path = self.directory / "sqlite_store.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(SCHEMA)
+            db.execute("""
+                CREATE TRIGGER undo_csv BEFORE INSERT ON entries WHEN NEW.key = x'626164'
+                BEGIN SELECT RAISE(ROLLBACK, 'rejected'); END
+            """)
+        before = self.invoke(SQLITE.name, "import-csv", "fruit", data=b"key,before\n")
+        self.assertEqual((before.returncode, before.stdout, before.stderr), (0, b"", b""))
+        # SQLite ends this transaction itself. A second ROLLBACK would mask code 19.
+        bad = self.invoke(SQLITE.name, "import-csv", "fruit", data=b"key,after\nnew,value\nbad,last\n")
+        self.assertEqual((bad.returncode, bad.stdout, bad.stderr),
+                         (2, b"", b"sqlite_store: SQLite operation failed (code 19)\n"))
+        saved = self.invoke(SQLITE.name, "dump")
+        self.assertEqual((saved.returncode, saved.stdout, saved.stderr), (0, b"put\tfruit\tkey\tbefore\n", b""))
+        retry = self.invoke(SQLITE.name, "import-csv", "fruit", data=b"key,retry\n")
+        self.assertEqual((retry.returncode, retry.stdout, retry.stderr), (0, b"", b""))
+        actual = self.invoke(SQLITE.name, "get", "fruit", "key")
+        self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, b"retry\n", b""))
+        self.check_store()
+
     def test_malformed_batch_leaves_no_changes(self):
         self.agree(("put", "fruit", "key", "before"))
         self.agree(("batch",), status=2, data=b"put\tfruit\tkey\tafter\nput\tfruit\n")
