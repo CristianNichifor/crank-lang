@@ -7,6 +7,8 @@ import "core:format"
 import "core:format_digits"
 import "core:host" as core_host
 import "core:io"
+import "core:io_sink"
+import "core:io_source"
 import "core:map"
 import "core:parse"
 import "core:priority_queue"
@@ -21,7 +23,8 @@ error Failure {
     include csv.Error,
     include core_host.Error,
     include format.Error,
-    include io.Error,
+    include io_sink.Error,
+    include io_source.Error,
     include map.Error,
     include priority_queue.Error,
     include mem.PopError,
@@ -32,7 +35,7 @@ error Failure {
     HeaderTooWide = "record 1: more than 4294967295 header fields",
     MissingColumn = "selected column missing",
     WrongWidth = "wrong number of CSV fields",
-    InvalidCount = "expected a positive u64 count",
+    InvalidMergeCount = "expected a positive u64 count",
     TooManyGroups = "more than 1024 distinct keys",
     CountOverflow = "group count exceeds u64",
 }
@@ -44,7 +47,7 @@ type Row { start: usize, end: usize, count: u64 }
 type Width {
     checked: bool, merge: bool, column: u32, duplicate: u32, header: []u8,
     ranked: bool, limit: u32, delimiter: u8,
-    expected: u64, record: u64, fields: u64,
+    expected: u64, record: u64, fields: u64, failed_row: usize,
 }
 
 fn options(args: []u8) -> Failure!Width {
@@ -106,7 +109,7 @@ fn options(args: []u8) -> Failure!Width {
         expected = 2
     }
     if delimiter == 0 { delimiter = ',' }
-    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0 }
+    return Width { checked, merge, column, duplicate: 0, header, ranked, limit, delimiter, expected, record: 1, fields: 0, failed_row: 0 }
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
@@ -157,10 +160,10 @@ fn header_field(width: mut Width, field: []u8, last: bool) -> Failure!void {
 // The selector consumes this suffix before requesting another block.
 type Tail { start: usize, end: usize }
 
-fn read_header(input: ref core_host.Stream, width: mut Width, block: mut []u8, field: mut []u8) -> Failure!Tail {
+fn read_header(comptime S: Type, input: mut S, width: mut Width, block: mut []u8, field: mut []u8) -> Failure!Tail where S: io_source.Source {
     mut reader = try csv.delimited(width.delimiter)
     while true {
-        let n = try io.read(input, mut block)
+        let n = try io_source.Source.read(mut input, mut block)
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field)
@@ -177,12 +180,12 @@ fn read_header(input: ref core_host.Stream, width: mut Width, block: mut []u8, f
 }
 
 // Both explicit selectors skip storage for other data fields.
-fn read_column(input: ref core_host.Stream, counts: mut map.Map(u64), width: mut Width) -> Failure!void {
+fn read_column(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: mut Width) -> Failure!void where S: io_source.Source {
     mut block = [1024]u8 { repeat 0 }
     mut field = [FIELD]u8 { repeat 0 }
     mut tail = Tail { start: 0, end: 0 }
     if width.header.len != 0 {
-        tail = try read_header(input, mut width, mut block, mut field)
+        tail = try read_header(mut input, mut width, mut block, mut field)
         if tail.end == 0 { return }
     }
     mut selector = try csv.select_delimited_column(width.column, width.delimiter)
@@ -193,7 +196,7 @@ fn read_column(input: ref core_host.Stream, counts: mut map.Map(u64), width: mut
                 try accept_column(mut width, mut counts, field, event)
             }
         }
-        let n = try io.read(input, mut block[0..])
+        let n = try io_source.Source.read(mut input, mut block[0..])
         if n == 0 { break }
         tail = Tail { start: 0, end: n }
     }
@@ -211,9 +214,9 @@ fn accept(width: mut Width, counts: mut map.Map(u64), key: mut Key, field: []u8,
             for i in 0..field.len { key.data[i] = field[i] }
             key.size = field.len
         } else if last {
-            if field.len == 0 or field[0] < '0' or field[0] > '9' { fail Failure.InvalidCount }
-            let amount = parse.value(u64, field) catch fail Failure.InvalidCount
-            if amount == 0 { fail Failure.InvalidCount }
+            if field.len == 0 or field[0] < '0' or field[0] > '9' { fail Failure.InvalidMergeCount }
+            let amount = parse.value(u64, field) catch fail Failure.InvalidMergeCount
+            if amount == 0 { fail Failure.InvalidMergeCount }
             try add(mut counts, key.data[0..key.size], amount)
         }
     } else if width.fields == 1 {
@@ -225,13 +228,13 @@ fn accept(width: mut Width, counts: mut map.Map(u64), key: mut Key, field: []u8,
     }
 }
 
-fn read_counts(input: ref core_host.Stream, counts: mut map.Map(u64), width: mut Width) -> Failure!void {
+fn read_counts(comptime S: Type, input: mut S, counts: mut map.Map(u64), width: mut Width) -> Failure!void where S: io_source.Source {
     mut block = [1024]u8 { repeat 0 }
     mut field = [FIELD]u8 { repeat 0 }
     mut reader = try csv.delimited(width.delimiter)
     mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
     while true {
-        let n = try io.read(input, mut block[0..])
+        let n = try io_source.Source.read(mut input, mut block[0..])
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field[0..])
@@ -286,11 +289,12 @@ fn save(rows: mut Buffer(Row), names: mut Buffer(u8), name: []u8, count: u64) ->
     try buffer.push(mut rows, Row { start, end: names.len, count })
 }
 
-fn run(input: ref core_host.Stream, output: ref core_host.Stream, width: mut Width) -> Failure!void {
+fn run(comptime S: Type, comptime T: Type, input: mut S, output: mut T, width: mut Width) -> Failure!void
+where S: io_source.Source, T: io_sink.Sink {
     mut heap = system_allocator()
     mut counts = try map.new(u64, mut heap, GROUPS)
-    if width.column == 0 and width.header.len == 0 { try read_counts(input, mut counts, mut width) }
-    else { try read_column(input, mut counts, mut width) }
+    if width.column == 0 and width.header.len == 0 { try read_counts(mut input, mut counts, mut width) }
+    else { try read_column(mut input, mut counts, mut width) }
     let groups = map.len(counts)
     mut limit = groups
     if width.ranked and (width.limit as usize) < groups { limit = width.limit as usize }
@@ -326,14 +330,22 @@ fn run(input: ref core_host.Stream, output: ref core_host.Stream, width: mut Wid
         if partial { index = limit - 1 - i }
         let row = rows[index]
         let length = try encode(mut line[0..], names[row.start..row.end], row.count)
-        try io.write_stream(output, line[0..length])
+        io_sink.write_all(mut output, line[0..length]) catch |why| {
+            width.failed_row = i + 1
+            fail why
+        }
     }
 }
 
-fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!void {
+fn explain(comptime T: Type, output: mut T, why: Failure, width: Width) -> Failure!void where T: io_sink.Sink {
     mut line = [128]u8 { repeat 0 }
     mut out = format.Writer { out: line[0..], used: 0 }
+    if width.failed_row != 0 { try format.write(mut out, "output row {}: ", width.failed_row) }
     match why {
+        Failure.InputFailed, Failure.NoInputRight, Failure.ReadFailed, Failure.NoReadRight {
+            try format.write(mut out, "record {}: ", width.record)
+            try format.text(mut out, error_message(why))
+        }
         Failure.WrongWidth {
             mut shared = width.expected
             if width.fields < shared { shared = width.fields }
@@ -345,7 +357,7 @@ fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!
         Failure.DuplicateHeader {
             try format.write(mut out, "record 1 field {}: duplicate selected header (first at field {})", width.duplicate, width.column)
         }
-        Failure.InvalidCount {
+        Failure.InvalidMergeCount {
             try format.write(mut out, "record {} field 2: expected a positive u64 count", width.record)
         }
         Failure.UnexpectedQuote, Failure.AfterQuote, Failure.MissingQuote, Failure.MissingLF,
@@ -368,10 +380,11 @@ fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!
     }
     try format.byte(mut out, '\n')
     let size = out.used
-    try io.write_stream(output, line[0..size])
+    try io_sink.write_all(mut output, line[0..size])
 }
 
-fn main(host: core_host.Host) -> Failure!i32 {
+fn main(system: core_host.Host) -> Failure!i32 {
+    mut host = move system
     mut heap = system_allocator()
     let args = try os.args(host, mut heap)
     mut width = options(args) catch |why| {
@@ -379,8 +392,8 @@ fn main(host: core_host.Host) -> Failure!i32 {
         try io.write_stream(host.stderr, "\n")
         return 2
     }
-    run(host.stdin, host.stdout, mut width) catch |why| {
-        try explain(host.stderr, why, width)
+    run(mut host.stdin, mut host.stdout, mut width) catch |why| {
+        try explain(mut host.stderr, why, width)
         return 1
     }
     return 0
@@ -548,4 +561,63 @@ test "top retains a late winner and the smallest key at an unsigned boundary" {
     assert_equal(second.key.data[0..second.key.size], view("a"))
     let first = try priority_queue.pop(mut best)
     assert_equal(first.key.data[0..first.key.size], view("last"))
+}
+
+type BrokenInput { at: usize }
+
+impl io_source.Source for BrokenInput {
+    fn read(self: mut BrokenInput, into: mut []u8) -> io_source.Error!usize {
+        let data = view("id,key\r\n1,\"a\nb\"\r\n2,unfinished")
+        if self.at == data.len { fail io_source.Error.InputFailed }
+        into[0] = data[self.at]
+        self.at += 1
+        return 1
+    }
+}
+
+test "failed CSV input reports the logical record without treating a partial field as EOF" {
+    mut width = try options("--header\x00key\x00")
+    mut input = BrokenInput { at: 0 }
+    mut values = [32]u8 { repeat 0 }
+    mut messages = [64]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    run(mut input, mut output, mut width) catch |why| {
+        assert_equal(why, Failure.InputFailed)
+        try explain(mut errors, why, width)
+        assert_equal(output.used, 0)
+        assert_equal(errors.out[0..errors.used], view("record 3: input read failed\n"))
+        return
+    }
+    assert(false)
+}
+
+type BrokenOutput { data: [7]u8, used: usize, calls: usize }
+
+impl io_sink.Sink for BrokenOutput {
+    fn write(self: mut BrokenOutput, data: []u8) -> io_sink.Error!usize {
+        self.calls += 1
+        if self.used == self.data.len { fail io_sink.Error.OutputFailed }
+        self.data[self.used] = data[0]
+        self.used += 1
+        return 1
+    }
+}
+
+test "failed CSV output stops inside the second ranked row after short writes" {
+    mut width = try options("--top\x003\x00")
+    let data = [8]u8 { 'z', '\n', 'b', '\n', 'a', '\n', 'a', '\n' }
+    mut input = io_source.Memory { data: data[0..], used: 0 }
+    mut output = BrokenOutput { data: [7]u8 { repeat 0 }, used: 0, calls: 0 }
+    mut messages = [64]u8 { repeat 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    run(mut input, mut output, mut width) catch |why| {
+        assert_equal(why, Failure.OutputFailed)
+        try explain(mut errors, why, width)
+        assert_equal(output.calls, 8)
+        assert_equal(view(output.data), view("a,2\r\nb,"))
+        assert_equal(errors.out[0..errors.used], view("output row 2: output write failed\n"))
+        return
+    }
+    assert(false)
 }

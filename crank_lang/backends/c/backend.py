@@ -2644,6 +2644,52 @@ class CBackend(NativeBoundsFacts):
     repeated_indexes = frozenset()
     wrapping_add = 0
     SUM_BITS = {row.name: row.bits for row in INTEGER_TYPES.values() if not row.signed}
+    def wrapping_byte_sum(self, loop):
+        """A single local wrapping reduction over an immutable slice of bytes."""
+        body = loop.attrs["body"]
+        if (not self._native_simd or self.debug_lines or loop.attrs.get("borrow_alias")
+                or loop.attrs["mutable"] or len(body) != 1
+                or body[0].kind != "assign" or body[0].value != "=" or body[0].attrs.get("task_wait")):
+            return None
+        target, call = body[0].children
+        if (target.kind != "name" or target.value == loop.value
+                or self.ty(target).name not in {"u32", "u64"}
+                or call.kind != "call" or call.attrs.get("indirect") or len(call.children) != 3
+                or call.children[0].value != "int.wrapping_add"
+                or self.ty(loop.children[0]) != Ty("slice", Ty("u8"))):
+            return None
+        left, right = call.children[1:]
+        if left.kind == "cast": left, right = right, left
+        if (left.kind != "name" or left.value != target.value
+                or left.attrs["binding"] != target.attrs["binding"]
+                or right.kind != "cast" or self.ty(right) != self.ty(target) or len(right.children) != 1):
+            return None
+        byte = right.children[0]
+        if (byte.kind != "name" or byte.value != loop.value or byte.attrs["binding"] != loop.attrs["binding"]
+                or self.ty(byte) != Ty("u8")):
+            return None
+        local = self.env.get(target.value, "")
+        return local if re.fullmatch(r"u_\w+_\d+", local) else None
+
+    def byte_sum_prefix(self, total, value, length, index):
+        # PSADBW against zero sums unsigned bytes. Its low half is at most
+        # 8 * 255. Adding each partial sum modulo the destination width gives
+        # exactly the scalar reduction, even when the initial total is nonzero.
+        self._native_vectors_emitted = True
+        vector, chunk = self.fresh("vector"), self.fresh("chunk")
+        self.line(f"uni_u64 {index}=0;")
+        self.lines.append("#if defined(__SSE2__) && defined(__has_builtin)")
+        self.lines.append("#if __has_builtin(__builtin_ia32_psadbw128)")
+        self.line(f"typedef char {vector} __attribute__((vector_size(16)));")
+        self.line(f"for (; {index} < ({length} & ~(uni_u64)7); {index} += 8) {{")
+        self.indent += 1
+        self.line(f"{vector} {chunk} = {{0}};")
+        self.line(f"__builtin_memcpy(&{chunk}, ({value}).data + {index}, 8);")
+        self.line(f"{total} += (uni_u64)__builtin_ia32_psadbw128({chunk}, ({vector}){{0}})[0];")
+        self.indent -= 1
+        self.line("}")
+        self.lines.extend(("#endif", "#endif"))
+
     def magnitude_sum(self, loop, value):
         """The 32-bit local whose loop only does `sum += element`, else None.
 
@@ -4543,11 +4589,22 @@ class CBackend(NativeBoundsFacts):
             if alias:
                 value = self.capture_place(value, ty, "collection", readonly=not n.attrs["mutable"])
             length = self.length(value, ty)
-            if alias:
+            protect_end = False
+            if self.loops and ty.name == "slice":
+                from crank_lang.semantics.arena_provenance import walk
+                protect_end = any(node.kind == "break" for stmt in n.attrs["body"] for node in walk(stmt))
+            if alias or protect_end:
                 length = self.temporary(Ty("usize"), length)
+            if protect_end:
+                self.line(f"UNI_SLICE_END({length});")
             def loop():
                 i = self.fresh("index")
-                self.line(f"for (uni_u64 {i}=0; {self.below(i, length)}; ++{i}) {{"); self.indent += 1
+                total = self.wrapping_byte_sum(n)
+                initial = f"uni_u64 {i}=0"
+                if total is not None:
+                    self.byte_sum_prefix(total, value, length, i)
+                    initial = ""
+                self.line(f"for ({initial}; {self.below(i, length)}; ++{i}) {{"); self.indent += 1
                 element = f"{raw}[{i}]" if raw is not None else f"({value}).data[{i}]"
                 if alias:
                     element = self.capture_place(element, ty.elem, n.value, readonly=not n.attrs["mutable"])

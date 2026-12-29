@@ -301,11 +301,15 @@ def rename(root, old, new):
     return beneath(root, old, lambda source, name: beneath(root, new, lambda *target: act(source, name, *target)))
 
 
-def write(handle, data):
+def write(handle, data, *, expired=None):
     """Continue short writes from the first byte still outstanding."""
     remaining = memoryview(data)
     while remaining:
+        # A completed write or a hard failure retains its result. Only
+        # an outstanding suffix may yield the transfer deadline status.
         try:
+            if expired is not None and expired():
+                return -2
             count = os.write(handle, remaining[:1 << 30])
         except InterruptedError:
             continue

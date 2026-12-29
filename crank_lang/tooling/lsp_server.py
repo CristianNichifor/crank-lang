@@ -879,6 +879,7 @@ class Server:
         self.navigated_import = None  # most recent cross-document references request
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
+        self.collection_due = False  # one queued lookup may answer first if it needs no further analysis
         self.encoding = "utf-16"
         self.check_item_docs = False
         self.related_information = False
@@ -902,12 +903,15 @@ class Server:
                 self.last_good[path] = analysis
         return analysis
 
+    def collect(self):
+        self.collection_due, self.uncollected = False, 0
+        gc.collect()
+
     def count_garbage(self):
         """A session collects between its messages (run), but one that analyses a whole workspace may not wait for that."""
+        if self.collection_due or (self.uncollected >= _COLLECT_LATEST and not gc.isenabled()):
+            self.collect()
         self.uncollected += 1
-        if self.uncollected > _COLLECT_LATEST and not gc.isenabled():
-            self.uncollected = 1
-            gc.collect()
 
     def _finish(self, later):
         """The Analysis of the texts that a store checked.
@@ -2495,15 +2499,24 @@ def run(server, inbox):
 def _idle(server, inbox):
     """Finish what the next request may need, until a message arrives that makes it useless."""
     inbox.current = None
+    if server.collection_due: server.collect()
     # A client may be waiting for diagnostics before asking for a single
     # definition. Give it the existing quiet interval to send that request
     # before starting a full index. Incoming messages wake quiet immediately.
     if not inbox.messages and inbox.quiet(_REST):
         server.finish_analyses(lambda: bool(inbox.messages))
-    # A busy session still collects at the same bound between messages.
+    # A references scan can cross the collection bound just before a
+    # follow-up lookup that only reads its index. Let one such request
+    # through, collecting before its first analysis or upon the next idle
+    # boundary. Never delay collection for pending edits or a workspace scan.
     if server.uncollected >= _COLLECT_AFTER or server.uncollected and not inbox.messages:
-        server.uncollected = 0
-        gc.collect()
+        message = inbox.messages[0] if inbox.messages else None
+        if (not server.unchecked and isinstance(message, dict) and "cancelled" not in message
+                and message.get("method") in ("textDocument/definition", "textDocument/prepareRename",
+                                               "textDocument/documentHighlight")):
+            server.collection_due = True
+        else:
+            server.collect()
 
 
 def _run(server, inbox):

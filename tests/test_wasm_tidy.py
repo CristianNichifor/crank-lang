@@ -75,6 +75,24 @@ class RewriteTests(unittest.TestCase):
         self.same(call(2) + offset + DROP, arity=lambda index: (0, 1))
         self.same(local_get(0) + const(0, "i32") + OP["i32.div_u"] + DROP)
 
+    def test_consecutive_i32_offsets_wrap_and_preserve_accesses(self):
+        def add(offset):
+            return const(offset, "i32") + OP["i32.add"]
+
+        base = local_get(0)
+        access = memory_op("i32.load", 0, 7)
+        for left, right, total in ((232, 8, 240), (63, 1, 64), (0x7fffffff, 1, -0x80000000),
+                                   (-0x80000000, -1, 0x7fffffff), (-1, 1, 0)):
+            code = base + add(left) + add(right) + access
+            expected = base + (add(total) if total else b"") + access
+            self.assertEqual(clean(code, results=1)[0], expected)
+        self.assertEqual(clean(base + add(8) + add(16) + add(24), results=1)[0], base + add(48))
+        # A load can trap and an intervening write observes the first sum.
+        self.same(base + add(8) + access + add(16), results=1)
+        self.same(base + add(8) + local_tee(1) + add(16) + local_get(1) + OP["i32.add"], results=1)
+        self.assertEqual(clean(call(2) + add(8) + add(16), results=1, arity=lambda _: (0, 1))[0],
+                         call(2) + add(24))
+
     def test_untargeted_blocks_go_and_branches_are_renumbered(self):
         code = BLOCK + BLOCK + local_get(0) + br_if(1) + call(1) + END + call(2) + END
         self.assertEqual(clean(code)[0], BLOCK + local_get(0) + br_if(0) + call(1) + call(2) + END)

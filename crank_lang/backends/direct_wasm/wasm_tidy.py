@@ -7,7 +7,7 @@ can run is removed or moved:
   the end or else that closes their region;
 - a block no branch targets, and a branch or return to the point that follows;
 - a void if that does nothing except branch to an enclosing label;
-- adjacent constant conversions, tests against zero, additions of zero,
+- adjacent constant conversions, tests against zero, additions of zero or consecutive offsets,
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
@@ -281,6 +281,15 @@ def _fold(instructions):
             out.append(item)
             continue
         before, local, raw = out[-1]
+        if (op == _I32_ADD and before == _I32_CONST and len(out) >= 3
+                and out[-2][0] == _I32_ADD and out[-3][0] == _I32_CONST):
+            # Nested fields add two offsets to the same base. Both adds
+            # wrap modulo 2**32, unlike a memory instruction's offset.
+            offset = (_signed_leb(out[-3][2]) + _signed_leb(raw)) & 0xffffffff
+            del out[-3:]
+            if offset:
+                out.extend(([_I32_CONST, None, const(offset, 'i32')], item))
+            continue
         if op == _I32_OR and len(out) >= 6:
             if before == _I32_GT_U and _fold_interval(out, outside=True):
                 continue

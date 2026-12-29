@@ -71,8 +71,9 @@ checks and a Windows ARM64 native teams probe.
 | [#460](https://github.com/CristianNichifor/crank-lang/pull/460) (`b8a9425d9`) | 46/46 | [Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142245), [Windows x64](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142177) and [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52497142187). No macOS PR job ran. |
 
 The [scheduled Windows suite](https://github.com/CristianNichifor/crank-lang/actions/runs/52496673145)
-used #459. At 10:40 UTC on 29 December 2026 the corpus and three unit shards
-had passed, with unit shard 1 still running. Neither #459 nor #460 has a
+used #459. The corpus and three unit shards passed. The hosted runner for
+[unit shard 1](https://github.com/CristianNichifor/crank-lang/actions/runs/52496673145/job/162407950564)
+lost contact before publishing its report. Neither #459 nor #460 has a
 complete three-host comparison.
 
 ## Evidence through #458

@@ -108,3 +108,20 @@ python3 -m unittest tests.test_http_service
 ```
 
 `oracle.py` is a model that shares nothing with the program.
+
+## Progress while a reply waits
+
+The [loopback trial](../../docs/guides/ci.md#progress-beside-a-slow-reader)
+checks every active connection during each second of backpressure. Its first
+batch must see the acknowledged write and its second must still get 404 for
+the write queued behind the slow reader's replies. Each check replaces one
+GET in the usual batch. Both batches must finish within that second. Their
+times contribute to the read latency samples.
+
+In the service report, each client's `visibility_us` records when each
+batch finished, in microseconds from the start of its second. This includes
+pacing and scheduling. A late reply stays in its original second and fails
+the check. The summaries by pipeline depth identify the last client to
+finish each check in `latest_active_us` and `latest_tail_us`. After the
+drain the queued write must be readable too. A new process then verifies
+both values for every window.

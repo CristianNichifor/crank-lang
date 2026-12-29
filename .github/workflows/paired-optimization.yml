@@ -21,6 +21,7 @@ on:
       - applications/kv/store.crk
       - applications/kv/log/record.crk
       - applications/kv/log/checksum.crk
+      - tests/test_c_byte_sum.py
       - runtime/c/c_runtime.h
       - core/bytes.crk
       - examples/word-count.crk

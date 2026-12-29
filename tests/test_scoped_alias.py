@@ -292,6 +292,45 @@ fn main() -> Error!void {
         self.rejected('fn main() { mut o = Outer {mid: Mid {inner: Inner {v: 1}, w: 0}, z: 0} let a = mut o.mid '
                       'if true { let b = mut a.inner defer print(a.w) } }\n')
 
+    def test_nested_alias_conflict_points_to_the_active_alias_after_its_last_use(self):
+        source = """fn main() -> Error!void {
+    mut records = try rows()
+    let record = mut records[0]
+    let count = mut record.n
+    count += 1
+    print(record.n)
+}
+"""
+        with self.assertRaises(Fault) as caught:
+            self.compile(source)
+        diagnostic = caught.exception.diagnostic
+        self.assertEqual(diagnostic.code, "E172")
+        self.assertIn("scoped mutable alias", diagnostic.message)
+        self.assertEqual(diagnostic.token.text, "record")
+        self.assertEqual([token.text for _, token in diagnostic.notes], ["records", "count"])
+        self.assertIn("Use count", diagnostic.hint)
+        self.assertIn("after the block ends", diagnostic.hint)
+        self.assertEqual(self.run_main(source.replace("print(record.n)", "print(count)")), (["2"], 0))
+
+    def test_redirected_slice_iteration_names_the_element_and_marks_the_loop(self):
+        source = """fn visit(data: mut [2]u8, chunk: mut []u8) {
+    chunk = data
+    for mut byte in chunk {
+        print(data[0])
+    }
+}
+fn main() {}
+"""
+        with self.assertRaises(Fault) as caught:
+            self.compile(source)
+        diagnostic = caught.exception.diagnostic
+        self.assertEqual(diagnostic.code, "E172")
+        self.assertIn("exclusive iteration", diagnostic.message)
+        self.assertEqual(diagnostic.token.text, "data")
+        self.assertEqual([token.text for _, token in diagnostic.notes], ["data", "for"])
+        self.assertIn("Use byte", diagnostic.hint)
+        self.compile(source.replace("print(data[0])", "print(byte)"))
+
     def test_storage_root_is_frozen_while_an_element_alias_lives(self):
         # Even a disjoint element (rs[1]) is reached through the locked root.
         for statement in ['try buffer.push(mut rs, try row(3))', 'let p = try buffer.pop(mut rs)',

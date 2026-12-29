@@ -60,12 +60,22 @@ def active_value(number):
     return b'{"active":%d}' % number
 
 
-def traffic(index, peer, start, ready):
+def traffic(index, peer, start, ready, number=None):
     """A slow connection can miss its own ticks without stopping another client."""
     depth = PIPELINE if index == 0 else 1
     request = (GET % index) * depth
     expected = oracle.answer(200, value(index)) * depth
     counts = [0] * WINDOW_SECONDS
+    if number is not None:
+        # Replace one GET in each of the first two batches of every
+        # second. A pipeline still has depth 32, a single read depth 1.
+        checks = {}
+        for name, answer in (("active", oracle.answer(200, active_value(number))),
+                             ("tail", oracle.answer(404, oracle.said("no such item")))):
+            read = f"GET /items/{name}-{number} HTTP/1.1\r\nHost: here\r\n\r\n".encode()
+            checks[name] = (read + (GET % index) * (depth - 1),
+                            answer + oracle.answer(200, value(index)) * (depth - 1))
+        visibility = [{} for _ in counts]
     samples = []
     ready.wait(timeout=10)
     origin = start[0]
@@ -80,8 +90,23 @@ def traffic(index, peer, start, ready):
             now = time.monotonic_ns()
         if now >= end:
             break
-        exchange(peer, request, expected)
+        probe = None
+        if number is not None:
+            second = (now - origin) // SECOND
+            seen = visibility[second]
+            if "tail" not in seen:
+                probe = "active" if "active" not in seen else "tail"
+        if probe:
+            try:
+                exchange(peer, *checks[probe])
+            except (AssertionError, OSError) as exc:
+                raise AssertionError(f"peer {index} second {second + 1} {probe} check failed: {exc}") from exc
+        else:
+            exchange(peer, request, expected)
         finished = time.monotonic_ns()
+        if probe:
+            # Keep a late result in its starting interval for diagnosis.
+            seen[probe] = (finished - origin - second * SECOND) / 1000
         samples.append(finished - now)
         if finished < end:
             counts[(finished - origin) // SECOND] += 1
@@ -98,6 +123,8 @@ def traffic(index, peer, start, ready):
            "max_gap": {"offset_us": (gap_start - origin) / 1000, "us": longest / 1000},
            "verified_replies": len(samples) * depth,
            "batch_us": percentiles(samples) if samples else None}
+    if number is not None:
+        row["visibility_us"] = visibility
     return row, samples
 
 
@@ -116,6 +143,11 @@ def extremes_by_depth(windows):
                 minimum = group.get("min_progress")
                 if minimum is None or count < minimum["batches"]:
                     group["min_progress"] = {**origin, "second": second, "batches": count}
+            for second, seen in enumerate(row.get("visibility_us", []), 1):
+                for name, offset in seen.items():
+                    key = f"latest_{name}_us"
+                    if key not in group or offset > group[key]["us"]:
+                        group[key] = {**origin, "second": second, "us": offset}
             gap = row.get("max_gap")
             if gap and ("max_gap" not in group or gap["us"] > group["max_gap"]["us"]):
                 group["max_gap"] = {**origin, **gap}
@@ -140,7 +172,8 @@ def sustained(peers, trial):
     start = []
     ready = threading.Barrier(len(peers), action=lambda: start.append(time.monotonic_ns()))
     with ThreadPoolExecutor(max_workers=len(peers)) as pool:
-        futures = [pool.submit(traffic, i, peer, start, ready) for i, peer in enumerate(peers)]
+        futures = [pool.submit(traffic, i, peer, start, ready, trial.get("number"))
+                   for i, peer in enumerate(peers)]
         rows, pooled = [], {}
         for future in futures:
             row, samples = future.result()
@@ -158,6 +191,10 @@ def sustained(peers, trial):
     for row in rows:
         if not all(row["batches_per_second"]):
             raise AssertionError(f"no progress in a one-second interval for peer {row['peer']}")
+        for second, seen in enumerate(row.get("visibility_us", []), 1):
+            for name in ("active", "tail"):
+                if name not in seen or seen[name] >= SECOND // 1000:
+                    raise AssertionError(f"peer {row['peer']} second {second} missed {name} check")
 
 
 def eof(peer):

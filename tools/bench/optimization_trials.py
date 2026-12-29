@@ -28,7 +28,7 @@ KV_WINDOW_CASES = ('window-retained', 'window-slid')
 KV_FAULTS = ('minor_page_faults', 'major_page_faults')
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk',
             'applications/kv/log/record.crk', 'applications/kv/log/checksum.crk')
-SCAN_PATHS = ('runtime/c/c_runtime.h', 'core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
+SCAN_PATHS = ('tests/test_c_byte_sum.py', 'runtime/c/c_runtime.h', 'core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
               'applications/log_summary/main.crk', 'benchmarks/programs/split-once/main.crk')
 PACKET_PATH = 'examples/packet-report.crk'
 NATIVE_REFERENCES = ('nbody', 'split-once')

@@ -615,6 +615,14 @@ static __attribute__((unused, noinline, cold)) void uni_trap_turn(void) {
 #else
 #define UNI_NATIVE_FAILURE_PATH() ((void)0)
 #endif
+/* Clang 22 can discard the length exit of an inlined nested slice loop
+   and keep only its break (test_nested_slice_loops). Hide the trip count
+   once before entry, even for a constant length. */
+#if defined(__clang__) && __clang_major__ == 22 && !defined(__wasm__)
+#define UNI_SLICE_END(n) __asm__ volatile("" : "+r"(n))
+#else
+#define UNI_SLICE_END(n) ((void)0)
+#endif
 /* Makes the end of a range loop a plain value. Clang looks through it to the
    expression that computed it, and when that is long it compares the index in
    every round instead of counting down. A constant end stays one. */

@@ -111,18 +111,21 @@ def add_registry(name, registry, constraint, *, update=False, preview=False, dif
     if pin:
         # Validate before cache reuse, even if --update could select a new version.
         locked, license_id = registry_revision(origin)
-    folder = Path(registry).resolve() / name
+    # A complete cache can be checked even when resolving the registry
+    # directory would block or fail. Only a restore needs it in this case.
     if pin and not update:
         if not satisfies(locked, constraint):
             raise ValueError("locked version conflicts with requirement, review and pass --update")
         version = locked
+        release = None
     else:
+        folder = Path(registry).resolve() / name
         _plain(folder, True)
         version = select_version([p.name for p in folder.iterdir() if not p.name.startswith(".")], constraint)
-    release = folder / version
+        release = folder / version
 
-    def metadata():
-        _plain(folder, True)
+    def metadata(release):
+        _plain(release.parent, True)
         _plain(release, True)
         path = release / "package.json"
         _plain(path, False)
@@ -130,7 +133,7 @@ def add_registry(name, registry, constraint, *, update=False, preview=False, dif
 
     if version != locked:
         try:
-            record = json.loads(metadata())
+            record = json.loads(metadata(release))
         except (ValueError, RecursionError):
             raise ValueError("invalid registry record") from None
         if not isinstance(record, dict):
@@ -139,8 +142,9 @@ def add_registry(name, registry, constraint, *, update=False, preview=False, dif
         origin = f"registry+{version}#{license_id}"
 
     def snapshot(repo, stage):
-        sources = release / "sources"
-        raw = metadata()
+        selected = release or Path(registry).resolve() / name / version
+        sources = selected / "sources"
+        raw = metadata(selected)
         _plain(sources, True)
         tree = _copy_sources(sources, stage, publishing=False)
         if raw != _metadata(name, version, license_id, tree):
