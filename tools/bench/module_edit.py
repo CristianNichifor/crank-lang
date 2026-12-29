@@ -13,7 +13,7 @@ from crank_lang.backends.c.emission_fragments import CEmission
 from crank_lang.incremental import module_c, program_join
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram
 from crank_lang.ir.ir import ProgramIR
-from tools.bench.benchmark_semantic_session import compile_fresh_stable
+from tools.bench.edit_support import compile_fresh_stable
 
 
 class _ScalarExportStore(ModuleStore):
