@@ -64,13 +64,12 @@ fn timestamp_end(line: []u8, from: usize) -> Error!usize {
     return from + 20
 }
 
-fn is_error(level: []u8) -> Error!bool {
-    match level {
-        "ERROR" { return true }
-        "INFO", "WARN", "DEBUG" { return false }
-        _ { fail Error.BadLevel }
-    }
-}
+// Four bytes distinguish all levels. Little-endian prefixes let us check
+// the spelling and locate the end without scanning for a separator first.
+const INFO: u32 = 0x4f464e49
+const WARN: u32 = 0x4e524157
+const ERRO: u32 = 0x4f525245
+const DEBU: u32 = 0x55424544
 
 fn name_end(line: []u8, from: usize) -> Error!usize {
     let at = bytes.visible_ascii_end(line, from)
@@ -85,8 +84,17 @@ pub fn parse_line(line: []u8) -> Error!Entry { return parse_line_from(line, skip
 pub fn parse_line_from(line: []u8, time: usize) -> Error!Entry {
     let time_end = try timestamp_end(line, time)
     let level = skip_blanks(line, time_end)
-    let level_end = field_end(line, level)
-    let failed = try is_error(line[level..level_end])
+    if line.len - level < 4 { fail Error.BadLevel }
+    let prefix = load_little_endian(line, u32, level)
+    let failed = prefix == ERRO
+    mut level_end = level + 4
+    if failed or prefix == DEBU {
+        if level_end == line.len { fail Error.BadLevel }
+        let last = line[level_end]
+        if (failed and last != 'R') or (!failed and last != 'G') { fail Error.BadLevel }
+        level_end += 1
+    } else if prefix != INFO and prefix != WARN { fail Error.BadLevel }
+    if level_end < line.len and !blank(line[level_end]) { fail Error.BadLevel }
     let service = skip_blanks(line, level_end)
     let service_end = try name_end(line, service)
     let duration = skip_blanks(line, service_end)

@@ -31,6 +31,20 @@ test "a good line gives its service, level and duration" {
     assert_equal(spaced.millis, 0)
 }
 
+test "levels need an exact token before a blank or the end of the line" {
+    let debug = try entry.parse_line("2026-12-12T13:37:00Z DEBUG\tapi 1 x")
+    let info = try entry.parse_line("2026-12-12T13:37:00Z INFO\rapi 1 x")
+    assert(!debug.failed and !info.failed)
+    assert(reason("2026-12-12T13:37:00Z ERROR") == "Error.BadService")
+    assert(reason("2026-12-12T13:37:00Z WARN") == "Error.BadService")
+    assert(reason("2026-12-12T13:37:00Z ERR") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00Z ERRO") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00Z ERROG api 1 x") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00Z DEBUR api 1 x") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00Z DEBUGX api 1 x") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00Z INFO\x00 api 1 x") == "Error.BadLevel")
+}
+
 test "each timestamp byte checks both its digit range and literal separators" {
     let time = view("9999-99-99T99:99:99Z")
     mut data = [20]u8 { repeat 0 }
