@@ -196,24 +196,72 @@ class GenericInferenceTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(code(source), expected)
 
+    def test_inference_conflict_points_to_both_arguments_or_returns(self):
+        for source, primary, first, inferred in [
+            ("""fn add(comptime T: Type, a: T, b: T) -> T { return a + b }
+fn main() {
+    let x: i64 = 1
+    let y: i32 = 2
+    print(add(x, y))
+}
+""", ("y", 5), ("x", 5), "T was inferred as i64"),
+            ("""fn apply(comptime T: Type, f: ref fn(usize) -> T) -> T { return f(4) }
+fn main() {
+    let x = apply(fn (n) {
+        if n == 0 { return false }
+        return n
+    })
+}
+""", ("return", 5), ("return", 4), "T was inferred as bool"),
+        ]:
+            with self.subTest(inferred=inferred):
+                _, _, _, diagnostics = compile_source(source)
+                conflict, = diagnostics
+                self.assertEqual(conflict.code, "E361")
+                self.assertEqual((conflict.token.text, conflict.token.line), primary)
+                (note, token), = conflict.notes
+                self.assertEqual((token.text, token.line), first)
+                self.assertIn(inferred, note)
+                if primary[0] == "return":
+                    self.assertIn("one result type", conflict.hint)
+                    self.assertIn("T = usize", conflict.hint)
+
+    def test_prior_closure_specialization_preserves_inference_notes(self):
+        source = """fn apply(comptime T: Type, cb: ref fn(i32) -> T) -> T { return cb(1) }
+fn main() {
+    let a = apply(fn (i) { return i })
+    let b = apply(fn (n) {
+        if n == 0 { return true }
+        return n
+    })
+}
+"""
+        _, _, _, diagnostics = compile_source(source)
+        conflict, = diagnostics
+        self.assertEqual((conflict.code, conflict.token.line), ("E361", 6))
+        (note, token), = conflict.notes
+        self.assertEqual((token.line, token.text), (5, "return"))
+        self.assertIn("T was inferred as bool", note)
+
     def test_conflicting_bindings_name_the_actual_sources(self):
         pair = 'type Pair(comptime A:Type, comptime B:Type){ a:A, b:B }\n'
-        for source, subject, values in [
+        for source, subject, values, origins in [
             ('fn g(comptime T:Type, x:Pair(T,T)){}\n'
              'fn f(){ g(Pair(i32,u8){a:1,b:2}) }',
-             'Argument x of g', ('Pair(i32, u8)', 'T would have to be both i32 and u8')),
+             'Argument x of g', ('Pair(i32, u8)', 'T would have to be both i32 and u8'), []),
             ('fn g(comptime T:Type, x:T)->Pair(T,T){return Pair(T,T){a:x,b:x}}\n'
              'fn f(){ let v:Pair(i32,u8)=g(1) }',
-             'The expected result of g', ('Pair(i32, u8)', 'T would have to be both i32 and u8')),
+             'The expected result of g', ('Pair(i32, u8)', 'T would have to be both i32 and u8'), []),
             ('fn g(comptime T:Type, comptime U:Type, x:T, y:U)->Pair(T,U){return Pair(T,U){a:x,b:y}}\n'
              'fn f(){ let a:i64=1 let v:Pair(i32,u8)=g(a,1) }',
-             'Argument x and the expected result of g', ('T = i64', 'T = i32')),
+             'Argument x and the expected result of g', ('T = i64', 'T = i32'), ['a']),
         ]:
             with self.subTest(subject=subject):
                 _, _, _, diagnostics = compile_source(pair + source)
                 conflict, = diagnostics
                 self.assertEqual(conflict.code, 'E361')
                 self.assertTrue(conflict.message.startswith(subject), conflict.message)
+                self.assertEqual([token.text for _, token in conflict.notes], origins)
                 for value in values:
                     self.assertIn(value, conflict.hint)
 

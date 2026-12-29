@@ -393,7 +393,8 @@ def report(checker, diagnostic):
     if diagnostic.follows and checker.diagnostics: return
     if getattr(checker, "display_names", None):
         diagnostic = type(diagnostic)(diagnostic.code, display(checker, diagnostic.message),
-                                      diagnostic.token, display(checker, diagnostic.hint))
+                                      diagnostic.token, display(checker, diagnostic.hint),
+                                      notes=tuple((display(checker, text), token) for text, token in diagnostic.notes))
         where = (diagnostic.code, diagnostic.message, diagnostic.token.file, diagnostic.token.line, diagnostic.token.col)
         if any((d.code, d.message, d.token.file, d.token.line, d.token.col) == where for d in checker.diagnostics):
             return
@@ -486,8 +487,8 @@ def _infer_types(checker, template, n, expected):
                 deferred.append((p, arg))
                 continue
             inputs = [checker.substitute(t, mapping) for t in signature.args]
-            for result in _return_types(checker, arg, inputs):
-                bind(signature.elem, result, p, arg)
+            for result, statement in _return_types(checker, arg, inputs):
+                bind(signature.elem, result, p, statement)
         if len(unbound) == before: break
         pending = deferred
     for p, arg in pairs:

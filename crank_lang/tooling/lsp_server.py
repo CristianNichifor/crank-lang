@@ -2317,6 +2317,9 @@ class Server:
         if start_store or navigated:
             from functools import partial
             from crank_lang.tooling.lsp_index import FirstEditStore, SiblingStore
+        if start_store and len(edited) == 1:
+            held = self.stores.held.get(edited[0])
+            if held and isinstance(held[0], FirstEditStore): held[0].capture_first_edit()
         if navigated:
             sibling = next((store for store, _ in self.reference_stores.held.values()
                             if Path(navigation[1]) in store.modules), None)

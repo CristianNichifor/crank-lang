@@ -5706,6 +5706,11 @@ descends from the `Host` token like `stdio`.
   Expiry before reading reports `DeadlineExceeded` without changing the
   destination. Readiness does not interrupt an ongoing system call.
   Regular files and terminals may still block past the deadline.
+- The Linux interpreter supports the same exclusive pipe and FIFO waits
+  for `fs.read_cancellable` and, with live standard input in `crank run`,
+  for `io.read_cancellable`. JSON mode and embedded input callbacks check
+  the token before dispatch. A deadline cannot interrupt retries inside
+  Python.
 - On native Linux, `fs.write_cancellable` checks a live monotonic token
   before each write attempt. Expiry before a retry after an interrupted
   or short write reports `DeadlineExceeded`. An accepted prefix remains

@@ -5241,7 +5241,7 @@ class Checker(ViewTypes):
         elif n.kind == "return":
             if getattr(self, "return_candidates", None) is not None:
                 if n.children and not _numeric_literal(n.children[0]) and "open_data" not in n.children[0].attrs:
-                    self.return_candidates.append(self.expr(n.children[0]))
+                    self.return_candidates.append((self.expr(n.children[0]), n))
                 return
             if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
             if n.children and self.current is not None and self.current.attrs.get("dyn_return"):
@@ -7251,14 +7251,22 @@ class Checker(ViewTypes):
         """G1.2-G1.5: bind comptime parameters by exact structural match; no conversion, no solving."""
         def bind(parameter, value):
             if parameter in unbound:
-                unbound.discard(parameter); mapping[parameter] = value; sources[parameter] = (source, value)
+                unbound.discard(parameter)
+                mapping[parameter] = value
+                sources[parameter] = (source, value, arg)
                 if isinstance(value, Ty): self.bind_inferred_type(fn, parameter, value, mapping, arg)
             elif parameter in sources and mapping[parameter] != value:
-                (first, first_type), first_value = sources[parameter]
+                (first, first_type), first_value, origin = sources[parameter]
                 show = lambda v: self.type_display(v) if isinstance(v, Ty) else str(v)
                 second = source[0]
-                if first == second and arg.kind == "closure":
+                hint = (f"From {first} ({show(first_type)}), {parameter} = {show(first_value)}. "
+                        f"From {second} ({show(source[1])}), {parameter} = {show(value)}.")
+                if first == second and arg.kind == "return" and origin.kind == "return" and origin is not arg:
                     evidence = f"Returns of callback {first}"
+                    hint = (f"Use one result type for all returns. The earlier return gives {parameter} = {show(first_value)} "
+                            f"and this return gives {parameter} = {show(value)}.")
+                elif first == second and origin.kind == "closure":
+                    evidence = f"Types in callback {first}"
                 elif first == second:
                     subject = "The expected result" if first == "expected result" else f"Argument {first}"
                     self.fail("E361", f"{subject} of {self.function_display(name)} requires conflicting values for comptime parameter {parameter}", arg,
@@ -7268,9 +7276,11 @@ class Checker(ViewTypes):
                     evidence = f"Argument {argument} and the expected result"
                 else:
                     evidence = f"Arguments {first} and {second}"
-                self.fail("E361", f"{evidence} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
-                          f"{first}: {show(first_type)} gives {parameter} = {show(first_value)}; "
-                          f"{source[0]}: {show(source[1])} gives {parameter} = {show(value)}.")
+                notes = ()
+                if origin.token != arg.token:
+                    notes = ((f"{parameter} was inferred as {show(first_value)} here", origin.token),)
+                raise Fault("E361", f"{evidence} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg.token,
+                            hint, notes=notes)
         if declared.elem is None and not declared.args and declared.size is None:
             if declared.name in unbound or declared.name in sources: bind(declared.name, got)
             return

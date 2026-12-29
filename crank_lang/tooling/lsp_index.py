@@ -198,6 +198,8 @@ class _ReferenceUnit(ModuleUnit):
     capture_enums = False
 
     def check(self, program, **options):
+        if self.store.capture_only is not None and self.path != self.store.capture_only:
+            return super().check(program, **options)
         # Skip enum modules without local text calls when another module
         # might need the generated helpers. A spelling is only a reason
         # to try capture. IndexStore checks the actual declarations below.
@@ -222,7 +224,12 @@ class _CaptureStore(BufferStore):
     """Temporary index parts belong to one importer check, even across interrupted requests."""
 
     unit_type = _ReferenceUnit
+    capture_only = None
     stop = None
+
+    def clear_capture(self):
+        super().clear_capture()
+        self.capture_only = None
 
     def _start(self):
         super()._start()
@@ -248,7 +255,7 @@ class _CaptureStore(BufferStore):
             answer = super().check_resident()
             return answer
         finally:
-            self.capture_sources = None
+            self.capture_sources = self.capture_only = None
             if answer is None or self.found is not None:
                 self.captured.clear()
 
@@ -283,7 +290,7 @@ class OpeningStore(_CaptureStore):
 
     def check_resident(self):
         previous, self.opening_parts = self.opening_parts, {}
-        if self.turn: self.unit_type = ModuleUnit
+        if self.turn: self.unit_type = _OpeningUnit if self.capture_only is not None else ModuleUnit
         answer = super().check_resident()
         if self.modules_checked and not self.ownership and self.found is None:
             # graph_version changes even for a private edit anywhere below
@@ -388,11 +395,18 @@ class SiblingReferenceStore(SiblingStore, ReferenceStore):
 
 
 class FirstEditStore(SiblingStore, _CaptureStore):
-    """Observe only a navigated importer's first check. Later edits stay lazy."""
+    """Observe a navigated importer's first check or an opened dependency."""
+
+    def capture_first_edit(self):
+        # The same source has different names as entry zero and as an
+        # import. Keep each check's own spans for the first navigation.
+        if self.turn != 1 or self.index is not None or self.opening_importer is None: return
+        importer = self.opening_importer()
+        if importer is not None and importer.index is None:
+            importer.capture_only = self.capture_only = self.entry
 
     def check_resident(self):
-        if self.turn:
-            self.unit_type = ModuleUnit
+        if self.turn: self.unit_type = _ReferenceUnit if self.capture_only is not None else ModuleUnit
         return super().check_resident()
 
 

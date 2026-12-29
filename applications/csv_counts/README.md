@@ -194,7 +194,11 @@ A merge overflow points to the count in field 2 that exceeded the limit.
 Embedded line breaks inside quoted fields do not advance that number.
 The diagnostic includes the field number when known. With `--column`
 or `--header`, a syntax error in a data row can occur in a skipped
-field, so the diagnostic gives just the record number for that error.
+field. In that case the diagnostic gives the record number and the one-based
+byte position within the record. Quotes, delimiters and embedded line breaks
+count toward the position. A missing closing quote or LF at EOF points one
+byte past the last input byte. For example, `a,"bad"x` with `--column 1`
+reports `record 1 byte 8: unexpected byte after a closing CSV quote`.
 
 ```sh
 printf 'a,ok\nb,"unfinished' | outputs/csv_counts/program

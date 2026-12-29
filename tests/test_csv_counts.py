@@ -365,7 +365,7 @@ class CsvCountsTests(unittest.TestCase):
         header = ['--header', 'city', '--delimiter', ';']
         cases = [
             (prefix + b'2;\xff', header, b'record 3 field 2: invalid UTF-8'),
-            (prefix + b'2;ok;"bad"x', header, b'record 3: unexpected byte after a closing CSV quote'),
+            (prefix + b'2;ok;"bad"x', header, b'record 3 byte 11: unexpected byte after a closing CSV quote'),
             (prefix + b'2;' + b'a' * 257, header, b'record 3 field 2: CSV field exceeds scratch space'),
             (b'a,1\nb,"unfinished', ['--merge'], b'record 2 field 2: unterminated quoted CSV field'),
             (b'a,1\n\xff,2', ['--merge'], b'record 2 field 1: invalid UTF-8'),
@@ -375,6 +375,19 @@ class CsvCountsTests(unittest.TestCase):
         for data, args, expected in cases:
             with self.subTest(data=data[:40], args=args):
                 self.check_native(data, args, (1, b'', expected + b'\n'))
+
+    def test_selector_syntax_positions_span_blocks_and_reset_at_record_boundaries(self):
+        args = ['--column', '1']
+        prefix = b'ok,"a\r\nb"\r\n'
+        row = b'key,"' + b'x' * 1024 + b'\n"'
+        self.check_backends(prefix + row + b'?', 1, b'',
+                            b'record 2 byte 1032: unexpected byte after a closing CSV quote\n',
+                            args=args, steps=600000)
+        for data, reason in [(b'v,"a\nb', b'unterminated quoted CSV field'),
+                             (b'v,tail\r', b'expected LF after CSV record CR')]:
+            with self.subTest(data=data):
+                location = b'record 3 byte %d: ' % (len(data) + 1)
+                self.check_native(prefix + row + b'\n' + data, args, (1, b'', location + reason + b'\n'))
 
     def test_malformed_csv_precedes_width_or_count_errors(self):
         for args in (['--fields', '2'], ['--merge'], ['--top', '0']):

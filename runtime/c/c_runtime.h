@@ -333,10 +333,12 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
 #if !defined(__wasm__) && !defined(UNI_FREESTANDING)
     if (from >= length) return length;
     const uni_u8 *hit = __builtin_memchr(data + from, byte, (__SIZE_TYPE__)(length - from));
-    uni_u64 at = hit ? (uni_u64)(hit - data) : length;
-    /* memchr looks at from up to length only; callers slice with the result. */
+    if (!hit) return length;
+    /* Only a miss returns length. A hit lies in [from, length), so an
+       inlined caller can branch on hit before computing the offset. */
+    uni_u64 at = (uni_u64)(hit - data);
     UNI_ASSUME(at >= from);
-    UNI_ASSUME(at <= length);
+    UNI_ASSUME(at < length);
     return at;
 #else
     uni_u64 at = from;
