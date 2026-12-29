@@ -84,6 +84,27 @@ class SourceIdentityTests(TemporarySource):
                 self.assertEqual(self.store.named["plan"], directory)
                 self.assertIsNotNone(self.store.lock_sha256)
 
+    def test_private_edits_reuse_import_owners_but_not_changed_edges_or_roots(self):
+        manifest = self.root / "crank.toml"
+        for folder in ("one", "two"): (self.root / folder).mkdir()
+        for name in ("left", "right"):
+            (self.root / f"{name}.crk").write_text("pub fn act() {}\n")
+
+        def request(name, folder, count):
+            manifest.write_text(f'[collections]\nlib = "{folder}"\n[permissions]\nproject = []\nlib = []\n')
+            self.entry.write_text(f"import {name}.{{act}}\nfn main() {{ act() }}\n")
+            self.store.check_modules()
+            self.assertEqual(owners.call_count, count)
+
+        with mock.patch.object(module_store, "module_owners", wraps=module_store.module_owners) as owners:
+            request("left", "one", 1)
+            (self.root / "left.crk").write_text("pub fn act() { hidden() }\nfn hidden() {}\n")
+            request("left", "one", 1)
+            self.assertEqual(self.store.rechecked, [str(self.root / "left.crk")])
+            request("right", "one", 2)
+            request("right", "two", 3)
+            request("left", "two", 4)
+
     def test_manifest_changes_the_entry_owner_without_rechecking_the_graph(self):
         from tests.test_module_store import shown, whole
 
