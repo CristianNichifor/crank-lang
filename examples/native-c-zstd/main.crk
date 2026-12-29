@@ -1,0 +1,64 @@
+// One bounded Zstandard frame on stdin and stdout. See README.md.
+import "base:mem"
+import "core:host"
+import "core:io"
+
+error Error {
+    include mem.Error,
+    include io.Error,
+    Usage = "expected no arguments to compress or -d to decompress",
+    Limit = "input exceeds the block limit",
+    Codec = "zstd operation failed",
+}
+
+const PLAIN: usize = 65536
+const FRAME: usize = 66000
+
+extern "C" fn zstd_pack(source: []u8, into: mut []u8) -> i64;
+extern "C" fn zstd_unpack(source: []u8, into: mut []u8) -> i64;
+
+fn transform(source: []u8, into: mut []u8, decode: bool) -> Error!usize {
+    mut written: i64 = 0
+    unsafe {
+        // The adapter uses both slices only during this call.
+        if decode { written = zstd_unpack(source, mut into) }
+        else { written = zstd_pack(source, mut into) }
+    }
+    if written < 0 or (written as usize) > into.len { fail Error.Codec }
+    return written as usize
+}
+
+fn run(system: ref host.Host) -> Error!void {
+    mut heap = system_allocator()
+    let args = os.args(system, mut heap) catch fail Error.Usage
+    let decode = args.len == 3 and args[0] == '-' and args[1] == 'd' and args[2] == 0
+    if args.len != 0 and !decode { fail Error.Usage }
+    mut limit = PLAIN
+    mut capacity = FRAME
+    if decode {
+        limit = FRAME
+        capacity = PLAIN
+    }
+
+    // One extra byte distinguishes a full block from an oversized input.
+    mut source = try buffer.fill(mut heap, limit + 1, 0 as u8)
+    mut used: usize = 0
+    while true {
+        let n = try io.read(system.stdin, mut source[used..])
+        if n == 0 { break }
+        used += n
+        if used > limit { fail Error.Limit }
+    }
+    mut result = try buffer.fill(mut heap, capacity, 0 as u8)
+    let written = try transform(source[0..used], mut result, decode)
+    try io.write_stream(system.stdout, result[0..written])
+}
+
+fn main(system: host.Host) -> i32 {
+    run(ref system) catch |why| {
+        io.write_stream(system.stderr, view(error_message(why))) catch { return 1 }
+        io.write_stream(system.stderr, "\n") catch { return 1 }
+        return 1
+    }
+    return 0
+}
