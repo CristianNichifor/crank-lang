@@ -161,3 +161,131 @@ test "native input scans return offsets relative to the borrowed slice" {
     assert_equal(long_256(data[1..65]), 64)
     assert_equal(long_4x128(data[1..1]), 0)
 }
+
+// Full-slice scans use the same lane order as the visible-prefix experiment.
+// Keep each 16-byte mask intact before shifting it into the grouped result.
+fn equal_bits(comptime N: usize, data: []u8, at: usize, value: u8) -> simd_slice.Error!u64 {
+    let block = try simd_slice.load(u8, N, data, at)
+    return simd_mask.bitmask(simd_mask.equal(block, simd.splat(u8, N, value))) as u64
+}
+
+fn matches_at(comptime width: usize, data: []u8, at: usize, value: u8) -> simd_slice.Error!u64 {
+    if width == 16 { return try equal_bits(16, data, at, value) }
+    if width == 32 { return try equal_bits(32, data, at, value) }
+    let a = try equal_bits(16, data, at, value)
+    let b = try equal_bits(16, data, at + 16, value)
+    let c = try equal_bits(16, data, at + 32, value)
+    let d = try equal_bits(16, data, at + 48, value)
+    return a | (b << 16) | (c << 32) | (d << 48)
+}
+
+export extern "C" fn newline_scalar(data: []u8) -> u64 {
+    mut lines: u64 = 0
+    for byte in data {
+        if byte == '\n' { lines += 1 }
+    }
+    return lines
+}
+
+fn newlines(comptime width: usize, data: []u8) -> simd_slice.Error!u64 {
+    mut lines: u64 = 0
+    mut at: usize = 0
+    while data.len - at >= width {
+        let hits = try matches_at(width, data, at, '\n')
+        lines += int.count_ones(hits) as u64
+        at += width
+    }
+    return lines + newline_scalar(data[at..])
+}
+
+export extern "C" fn newline_128(data: []u8) -> u64 {
+    return newlines(16, data) catch int.max_value(u64)
+}
+
+export extern "C" fn newline_256(data: []u8) -> u64 {
+    return newlines(32, data) catch int.max_value(u64)
+}
+
+export extern "C" fn newline_4x128(data: []u8) -> u64 {
+    return newlines(64, data) catch int.max_value(u64)
+}
+
+// Sum one-based comma offsets so a leading delimiter contributes to the
+// checksum and moving a split across a block boundary changes the answer.
+fn split_tail(data: []u8, from: usize) -> u64 {
+    mut sum: u64 = 0
+    for i in from..data.len {
+        if data[i] == ',' { sum = int.wrapping_add(sum, (i + 1) as u64) }
+    }
+    return sum
+}
+
+export extern "C" fn split_scalar(data: []u8) -> u64 { return split_tail(data, 0) }
+
+fn split_sum(comptime width: usize, data: []u8) -> simd_slice.Error!u64 {
+    mut sum: u64 = 0
+    mut at: usize = 0
+    while data.len - at >= width {
+        mut hits = try matches_at(width, data, at, ',')
+        while hits != 0 {
+            let lane = int.trailing_zeros(hits) as usize
+            sum = int.wrapping_add(sum, (at + lane + 1) as u64)
+            hits = hits & (hits - 1)
+        }
+        at += width
+    }
+    return int.wrapping_add(sum, split_tail(data, at))
+}
+
+export extern "C" fn split_128(data: []u8) -> u64 {
+    return split_sum(16, data) catch int.max_value(u64)
+}
+
+export extern "C" fn split_256(data: []u8) -> u64 {
+    return split_sum(32, data) catch int.max_value(u64)
+}
+
+export extern "C" fn split_4x128(data: []u8) -> u64 {
+    return split_sum(64, data) catch int.max_value(u64)
+}
+
+fn check_full(data: []u8, lines: u64, sum: u64) {
+    assert_equal(newline_scalar(data), lines)
+    assert_equal(newline_128(data), lines)
+    assert_equal(newline_256(data), lines)
+    assert_equal(newline_4x128(data), lines)
+    assert_equal(split_scalar(data), sum)
+    assert_equal(split_128(data), sum)
+    assert_equal(split_256(data), sum)
+    assert_equal(split_4x128(data), sum)
+}
+
+test "full scans include the first and last byte and count LF only" {
+    check_full("", 0, 0)
+    check_full(",\r\n,,\n,", 2, 17)
+    let none = [67]u8 { repeat 255 }
+    check_full(none, 0, 0)
+    let lines = [64]u8 { repeat '\n' }
+    check_full(lines, 64, 0)
+    let commas = [64]u8 { repeat ',' }
+    check_full(commas, 0, 2080)
+}
+
+test "unaligned scans cross adjacent blocks and exclude both guards" {
+    mut data = [133]u8 { repeat 'A' }
+    data[0] = ','
+    data[1] = ','
+    data[16] = ','
+    data[17] = '\n'
+    data[32] = '\n'
+    data[33] = ','
+    data[48] = ','
+    data[49] = '\n'
+    data[64] = ','
+    data[65] = ','
+    data[128] = '\n'
+    data[131] = ','
+    data[132] = '\n'
+    check_full(data[1..65], 3, 162)
+    check_full(data[1..132], 4, 358)
+}

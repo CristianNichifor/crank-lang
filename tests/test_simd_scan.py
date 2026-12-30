@@ -12,6 +12,25 @@ from unittest.mock import Mock, patch
 from tools.bench import simd_scan as scan
 
 
+def mock_records(library):
+    def newline(address, size):
+        return len(ctypes.string_at(address, size).split(b"\n")) - 1
+
+    def split(address, size):
+        parts = ctypes.string_at(address, size).split(b",")
+        offset = total = 0
+        for part in parts[:-1]:
+            offset += len(part) + 1
+            total += offset
+        return total
+
+    for name in scan.NEWLINE_EXPORTS:
+        getattr(library, name).side_effect = newline
+    for name in scan.SPLIT_EXPORTS:
+        getattr(library, name).side_effect = split
+    return library
+
+
 class NativeScanTests(unittest.TestCase):
     def test_python_oracle_and_native_exports(self):
         for count in range(136):
@@ -88,7 +107,7 @@ class NativeScanTests(unittest.TestCase):
             (command[-1] / "module.so").write_bytes(b"fixture")
 
         for flags, repeats, rounds in ((["--smoke"], 4, 6707), ([], 12, 1_005_007)):
-            library = Mock()
+            library = mock_records(Mock())
             for name in scan.EXPORTS:
                 getattr(library, name).side_effect = scan.checksum
             host = {"architecture": "x86_64", "cpu_model": "synthetic"}
@@ -103,6 +122,9 @@ class NativeScanTests(unittest.TestCase):
                 self.assertEqual(Path(load.call_args.args[0]).name, "module.so")
                 report = json.loads(output.read_text(encoding="utf-8"))
                 self.assertEqual(report["module_bytes"], 7)
+                self.assertEqual("record_preflight_cases" in report, bool(flags))
+                if flags:
+                    self.assertGreater(report["record_preflight_cases"], 750)
                 self.assertEqual(len(report["orders"]), repeats)
                 self.assertEqual(report["rounds"], rounds)
                 self.assertEqual(report["verified_sum"], scan.checksum(rounds))
@@ -174,5 +196,97 @@ class NativeScanTests(unittest.TestCase):
                 scan.main([*args, "--smoke"])
             collect.assert_not_called()
             scan.main(args)
-            collect.assert_called_once_with(False, long_buffers=True)
+            collect.assert_called_once_with(False, long_buffers=True, records=False, capture_dir=None)
             summary.assert_called_once_with({})
+
+    def test_records_check_boundaries_and_correct_outputs(self):
+        self.assertEqual(scan.record_answers(b",,x,\nx\n,"), {"newline": 2, "split": 15})
+        self.assertEqual(scan.record_answers(b"," * 100000)["split"], 5000050000)
+        source = scan.SOURCE.read_text(encoding="utf-8")
+        for name in scan.RECORD_EXPORTS:
+            self.assertIn(f'export extern "C" fn {name}(data: []u8) -> u64', source)
+        library = mock_records(Mock())
+        functions = scan.slice_exports(library, scan.RECORD_EXPORTS, ctypes.c_uint64)
+        self.assertGreater(scan.check_records(functions), 500)
+        for name in scan.RECORD_EXPORTS:
+            self.assertEqual(functions[name].argtypes, [ctypes.c_void_p, ctypes.c_size_t])
+            self.assertIs(functions[name].restype, ctypes.c_uint64)
+            sizes = {call.args[1] for call in functions[name].call_args_list}
+            self.assertEqual(sizes, set(range(66)) | {128} | ({100000} if name in scan.SPLIT_EXPORTS else set()))
+        self.assertEqual([data.index(b",") for data in scan.record_probes(b",") if len(data) == 128],
+                         list(range(128)))
+
+    def test_records_reject_boundary_error_before_timing(self):
+        library = mock_records(Mock())
+        correct = library.split_256.side_effect
+        library.split_256.side_effect = lambda addr, n: correct(addr, n) + (n == 32)
+        with patch.object(scan.time, "perf_counter_ns") as clock, self.assertRaisesRegex(ValueError, "split_256"):
+            scan.measure_records(library)
+        clock.assert_not_called()
+
+    def test_records_validate_timed_samples(self):
+        library = mock_records(Mock())
+        correct = library.newline_128.side_effect
+        calls = 0
+
+        def fail_timed(address, size):
+            nonlocal calls
+            if size == 131:
+                calls += 1
+            return correct(address, size) + (calls > 1)
+
+        library.newline_128.side_effect = fail_timed
+        with patch.object(scan, "BUFFERS", ((131, True),)), self.assertRaisesRegex(ValueError, "newline_128"):
+            scan.measure_records(library)
+        self.assertEqual(calls, 2)
+
+    def test_records_size_alignment_and_raw_passes(self):
+        library = mock_records(Mock())
+        with patch.object(scan, "BUFFERS", ((128, False), (131, True))), \
+                patch.object(scan.time, "perf_counter_ns", side_effect=iter(range(2000))):
+            report = scan.measure_records(library)
+        self.assertEqual(report["format"], "crank.simd-scan.records.v1")
+        self.assertEqual([(case["bytes"], case["address_mod_64"], case["kind"]) for case in report["cases"]],
+                         [(size, offset, kind) for size in (128, 131)
+                          for offset in (0, 1, 15, 31, 63) for kind in ("newline", "split")])
+        for case in report["cases"]:
+            names = scan.RECORD_GROUPS[case["kind"]]
+            self.assertEqual(list(case["rows"]), list(names))
+            self.assertGreater(case["verified_result"], 0)
+            for column in zip(*report["orders"][case["kind"]], strict=True):
+                self.assertCountEqual(column, 3 * names)
+            for name in names:
+                self.assertEqual(getattr(library, name).call_args_list, getattr(library, names[0]).call_args_list)
+                row = case["rows"][name]
+                self.assertEqual(row["samples_ns"], [1] * 12)
+                self.assertEqual(row["paired_speedup"], 1)
+                self.assertEqual(row["faster_than_scalar"], 0)
+        report["runner"] = {"architecture": "synthetic", "cpu_model": "synthetic"}
+        self.assertIn("| `split_256` | 131 | 63 |", scan.records_summary(report))
+
+    def test_records_workflow_and_capture(self):
+        workflow = (scan.tasks.ROOT / ".github/workflows/simd-scan.yml").read_text(encoding="utf-8")
+        self.assertIn("options+=(--records)", workflow)
+        with tempfile.TemporaryDirectory() as folder, patch.object(scan.tasks, "hosted", return_value=True), \
+                patch.object(scan.tasks, "runner", return_value={"architecture": "a", "cpu_model": "b"}), \
+                patch.object(scan.tasks, "invoke"), patch.object(scan.ctypes, "CDLL", return_value=mock_records(Mock())), \
+                patch.object(scan, "BUFFERS", ((128, False),)), \
+                patch("tools.bench.simd_scan_capture.capture") as capture:
+            directory = Path(folder)
+            summary, output = directory / "md", directory / "raw"
+            args = ["--records", "--output", str(output), "--summary", str(summary), "--capture-dir", folder]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                scan.main([*args, "--long-buffers"])
+            capture.assert_not_called()
+
+            def fake_build(command, deadline, limit):
+                command[-1].mkdir()
+                (command[-1] / "module.so").write_bytes(b"fixture")
+
+            scan.tasks.invoke.side_effect = fake_build
+            scan.main(args)
+            report = json.loads(output.read_text(encoding="utf-8"))
+            self.assertIn("Newline counts", summary.read_text(encoding="utf-8"))
+            capture.assert_called_once()
+            self.assertEqual(capture.call_args.args[1:], (directory, report["module_sha256"],
+                                                           scan.EXPORTS + scan.LONG_EXPORTS + scan.RECORD_EXPORTS))
