@@ -4,7 +4,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter, add_offset
 from crank_lang.backends.shared.wasm_binary import OP, const, local_get, memory_op
-from crank_lang.frontend.frontend import Ty
+from crank_lang.frontend.frontend import Node, Ty
 
 
 class RecordSnapshotTests(unittest.TestCase):
@@ -21,6 +21,25 @@ class RecordSnapshotTests(unittest.TestCase):
         values = {name: code for name, _, _, code in fields}
         types = [Ty(kind) for _, _, kind, _ in fields]
         return self.em.record_snapshot(self.slot, Ty("Row"), values, types)
+
+    def test_variant_tag_can_cover_padding_but_never_the_payload(self):
+        enum = Ty("Choice")
+        self.em.owns = lambda ty: False
+        for kind, width in (("u32", 4), ("u64", 8)):
+            with self.subTest(kind=kind):
+                payload = Ty(kind)
+                field = Node("variant", None, attrs={"type": payload})
+                record = Node("enum", None, "Choice", [field])
+                self.em.backend = SimpleNamespace(ir=SimpleNamespace(records={"Choice": record}))
+                layout = SimpleNamespace(size=2 * width, offset=lambda key, *rest: 0 if key == "tag" else width)
+                self.em.layout = lambda ty: layout if ty == enum else SimpleNamespace(size=4 if ty.name == "u32" else 8)
+                value = Node("literal", None, 7, attrs={"resolved": payload})
+                literal = Node("variant", None, children=[value], attrs={"resolved": enum, "tag": 1})
+                word = "i32" if width == 4 else "i64"
+                self.em.expr = lambda node: const(node.value, word)
+                store = memory_op(word + ".store")
+                expected = self.slot + const(1, word) + store + add_offset(self.slot, width) + const(7, word) + store
+                self.assertEqual(self.em.build_into(self.slot, literal, enum), expected)
 
     def test_padded_service_default_needs_only_four_word_stores(self):
         zero = const(0, "i64")

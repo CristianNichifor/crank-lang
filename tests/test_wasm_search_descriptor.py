@@ -39,6 +39,30 @@ export extern "C" fn entry(from: usize, stop: usize) -> usize {
 }
 """
 
+PAIRS = """
+type Halves { first: []u8, second: []u8 }
+fn advance(index: mut usize) -> usize {
+    let old = index
+    index += 1
+    return old
+}
+fn halve(input: []u8, start: usize) -> Halves {
+    mut at = start
+    return Halves { first: input[0..advance(mut at)], second: input[at..] }
+}
+fn trim(input: []u8) -> []u8 {
+    return input[1..]
+}
+export extern "C" fn entry(start: usize) -> usize {
+    let parts = halve("abcdef", start)
+    mut changing = parts.second[0..]
+    if changing.len > 0 { changing = trim(changing) }
+    mut value = parts.first.len * 100 + parts.second.len * 10 + changing.len
+    if changing.len > 0 { value += (changing[0] as usize) * 1000 }
+    return value
+}
+"""
+
 
 def emit(source):
     _, _, checker, diagnostics = compile_source(source)
@@ -64,8 +88,10 @@ class SearchDescriptor(unittest.TestCase):
             with patch.object(Module, "define_function", record):
                 binary = emit(SPLIT).encode()
             # Count declared descriptor field loads in the search helpers.
-            # The search word itself is an i64.load at offset zero.
-            loads = sum(body.count(memory_op("i32.load")) + body.count(memory_op("i64.load", offset=8))
+            # A pointer widened for a full-word descriptor store can use
+            # i64.load32_u. The search word itself is i64.load at offset zero.
+            loads = sum(body.count(memory_op("i32.load")) + body.count(memory_op("i64.load32_u"))
+                        + body.count(memory_op("i64.load", offset=8))
                         for body in chunks if OP["i64.ctz"] in body)
             return len(binary), loads
 
@@ -74,6 +100,42 @@ class SearchDescriptor(unittest.TestCase):
         actual, kept = descriptor_loads()
         self.assertLess(actual, size)
         self.assertGreaterEqual(loads - kept, 4)
+
+    def test_checked_subslices_use_fresh_result_slots(self):
+        subslice = memory.MemoryEmitter.subslice
+
+        def via_snapshot(emitter, node, into=None):
+            value = subslice(emitter, node)
+            return value if into is None else emitter.write(into, value, node.attrs["resolved"])
+
+        for source in (SPLIT, PAIRS):
+            with self.subTest(source=source):
+                with patch.object(memory.MemoryEmitter, "subslice", via_snapshot):
+                    baseline = emit(source).encode()
+                self.assertLess(len(emit(source).encode()), len(baseline))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_padded_option_results_with_matches_at_both_ends(self):
+        test_wasm_binary.EngineTests().run_module(emit(SPLIT), """
+assert.equal(e.entry(97), 6n);  // 'a' starts two rows
+assert.equal(e.entry(100), 3n); // 'd' ends one row
+assert.equal(e.entry(61), 4n);  // no '='
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_result_fields_keep_bound_order_and_rebinding_snapshots(self):
+        # The first end advances the second start. Shortening a copy must
+        # preserve the second field's length and leave its bytes in place.
+        test_wasm_binary.EngineTests().run_module(emit(PAIRS), """
+assert.equal(e.entry(0n), 99054n);
+assert.equal(e.entry(1n), 100143n);
+assert.equal(e.entry(4n), 410n);
+assert.equal(e.entry(5n), 500n);
+assert.throws(() => e.entry(6n), WebAssembly.RuntimeError);
+assert.throws(() => e.entry(7n), WebAssembly.RuntimeError);
+assert.throws(() => e.entry(4294967296n), WebAssembly.RuntimeError);
+assert.equal(e.entry(1n), 100143n);
+""")
 
     def test_unrelated_or_mutable_inputs_do_not_share_fields(self):
         separate = RANGE.replace("data: []u8", "data: []u8, other: []u8").replace(
