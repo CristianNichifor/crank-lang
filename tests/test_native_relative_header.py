@@ -88,7 +88,8 @@ class BuildFolderTests(unittest.TestCase):
     def build(self, output, **options):
         calls = []
 
-        def valid(object_path, receipt_path, key, name=None, known=None, folder=None):
+        def valid(object_path, receipt_path, key, name=None, known=None, folder=None, *, receipts):
+            receipts[object_path] = {"object": "digest"}
             calls.append((name, object_path, dict(known), folder))
             return True
         emitter = SimpleNamespace(native_header="int common;\n", native_modules={"m": "int x;\n"}, native_entry="")

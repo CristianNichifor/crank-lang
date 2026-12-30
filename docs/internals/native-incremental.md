@@ -12,6 +12,25 @@ still parses, checks, lowers and emits the complete source program, resolves
 system includes, validates cache contents and links the requested binaries whose
 inputs changed. This is native object reuse, not incremental frontend checking or incremental linking.
 
+## Reusing a staged Linux link
+
+A watched build stages a new program or shared library before it replaces the
+previous one. Without LTO, the linker can be skipped when a save changes the
+source but leaves every generated object and link input unchanged. The key
+uses the final names of generated objects and the output, so a fresh staging
+directory does not invalidate it. It keeps object order, the digest of each
+validated or newly compiled object, tool identities, flags and the link
+environment. The object builder passes its command, digests and reuse count
+directly to the rest of the build. The next build validates its inputs again.
+
+A hit requires a known Linux driver trace, a valid link receipt and unchanged
+linker inputs. The build copies the previous image into staging and checks
+its bytes and mode before accepting the copy. A damaged image, missing
+receipt, changed library or changed object triggers a new link. Explicit
+foreign objects, bitcode and link libraries still require linking. Source
+checks, build facts and publication still run on a hit. A failed link leaves
+the previous program in place.
+
 ## Builds with nothing to do
 
 With `--cache on`, on Linux, a successful `crank build` leaves `.crank-build.json` in its output
