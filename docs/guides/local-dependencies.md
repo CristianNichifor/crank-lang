@@ -40,6 +40,13 @@ directory or source path after `lock`. Add `--json` for the manifest,
 roots, directed edges, diagnostics and an `ok` flag. This command reads
 local manifests without fetching packages or writing a lockfile.
 
+Tools can read `problems` in the same order as the diagnostic messages.
+Each `missing`, `invalid` or `conflict` problem includes a `chain` of steps
+from the project. Each step gives the declaring `manifest`, collection
+`name` and resolved `root`. A conflict adds the competing `other_chain`.
+An invalid dependency gives its own `manifest` and `reason`. An `entry`
+problem gives the reason the trace could not start.
+
 The trace follows each named root's own `crank.toml` in breadth-first
 order, sorting names within each manifest. It visits each directory once
 and lists every edge, including cycles and repeated references to shared
