@@ -73,7 +73,9 @@ def _instance_owners(ir):
 
 
 def _reaching(edges, seeds):
-    """The seeds and every function that reaches one."""
+    """The seeds and every node that reaches one."""
+    if not seeds:
+        return set()
     callers = {}
     for name, targets in edges.items():
         for target in targets:
@@ -85,6 +87,28 @@ def _reaching(edges, seeds):
                 dirty.add(caller)
                 pending.append(caller)
     return dirty
+
+
+def _rebuild_closures(edges, build, selected):
+    """Limit the bitsets to functions reached by the summaries being rebuilt."""
+    if not build:
+        return {}
+    if len(build) == len(selected) and len(build) > 1:
+        return _transitive_closures(edges, build)
+
+    reached = {name: edges[name] for name in build}
+    pending = list(build)
+    while pending:
+        for target in edges[pending.pop()]:
+            if target not in reached:
+                reached[target] = edges[target]
+                pending.append(target)
+    if len(build) == 1:
+        # A single summary needs no per-component bitsets, even for a cycle.
+        root, = build
+        del reached[root]
+        return {root: sorted(reached)}
+    return _transitive_closures(reached, build)
 
 
 def query_function_dependencies(ir, *, select, previous=None):
@@ -193,7 +217,7 @@ def query_function_dependencies(ir, *, select, previous=None):
                            if name not in dirty and name not in foreign_callers else None)
         if summaries[name] is None:
             build.append(name)
-    closures = _transitive_closures(edges, build)
+    closures = _rebuild_closures(edges, build, selected)
     for name in build:
         info, _, layouts, facts = local[name]
         source_id, instance, signature, body, location, generic = info or (None,) * 6
@@ -261,14 +285,21 @@ class DeclarationEnvironments:
                     pending.append(target)
         return found
 
-    def of(self, key):
-        """Everything outside the body of the function with this reuse key that its checks can read."""
+    def _module(self, key):
+        """The module of an ordinary declaration, or None for a program-wide check."""
         (source_id, _), name = key[0], key[1]
         module, _, _, declared = source_id
         position = self._positions.get(module)
         if position is None or name not in (declared, f'm{position}__{declared}'):
             # A copy the compiler made of a declaration, or an impl method: its
             # body can name declarations of the module that asked for it.
+            return None
+        return module
+
+    def of(self, key):
+        """Everything outside the body of the function with this reuse key that its checks can read."""
+        module = self._module(key)
+        if module is None:
             return self._rows
         known = self._known.get(module)
         if known is None:
@@ -283,4 +314,17 @@ class DeclarationEnvironments:
         previous, keys = retained
         if previous.revision == self.revision and previous._rows == self._rows:
             return keys
-        return frozenset(key for key in keys if previous.of(key) == self.of(key))
+        if not keys or previous._positions != self._positions or previous._ambient != self._ambient:
+            return frozenset(key for key in keys if previous.of(key) == self.of(key))
+
+        # With stable positions and ambient membership, a module sees a difference
+        # exactly when it reaches a changed row or an ambient row changed. Import
+        # targets are part of the row, so the first changed edge on an old path
+        # is itself visible on the new path. One reverse walk serves all keys.
+        changed = {row[1] for before, row in zip(previous._rows, self._rows, strict=True)
+                   if before != row}
+        if not changed.isdisjoint(self._ambient):
+            return frozenset()
+        dirty = _reaching(self._edges, changed)
+        return frozenset(key for key in keys
+                         if (module := self._module(key)) is not None and module not in dirty)
