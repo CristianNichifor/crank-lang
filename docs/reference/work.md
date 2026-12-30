@@ -111,6 +111,39 @@ test "cap each claim at two inputs" {
 }
 ```
 
+### Keep a minimum grain for cheap rows
+
+If processing a few rows costs less than claiming them, a minimum grain
+can help. Combine `work.bounded_grain` with `number.max` after validating
+the limits. A minimum of 64 leaves only two claims for 70 rows, even with
+four participants. The last claim can still be shorter than the minimum.
+Measure this tradeoff on your inputs before choosing the limits.
+
+```crk test
+import "core:number"
+import "core:work"
+
+error Config { InvalidGrain = "expected 1 <= minimum <= maximum" }
+
+fn row_grain(count: u32, participants: u32, minimum: u32, maximum: u32) -> Config!u32 {
+    if minimum == 0 or minimum > maximum { fail Config.InvalidGrain }
+    return number.max(minimum, work.bounded_grain(count, participants, maximum))
+}
+
+test "choose a grain for each row count" {
+    let rows = try work.batch(70, try row_grain(70, 4, 64, 128))
+    assert_equal(work.claim(ref rows).end, 64)
+    assert_equal(work.claim(ref rows).end, 70)
+    assert_equal(try row_grain(1536, 4, 64, 128), 96)
+    assert_equal(try row_grain(65536, 4, 64, 128), 128)
+
+    let empty = try work.batch(0, try row_grain(0, 4, 64, 128))
+    assert_equal(work.claim(ref empty).end, 0)
+    assert_equal(row_grain(0, 4, 128, 64) catch 999, 999)
+    assert_equal(row_grain(0, 4, 0, 128) catch 999, 999)
+}
+```
+
 ## Lifetime and cancellation
 
 - `work.batch(count, grain)` covers `0..count` with two `u32` arguments.
