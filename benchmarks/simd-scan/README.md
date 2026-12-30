@@ -1,4 +1,4 @@
-# Visible ASCII prefix experiment
+# Visible ASCII, newline and delimiter scans
 
 Each short-scan export in [main.crk](main.crk) takes a `u64` round count and returns
 the sum of the visible prefix lengths as a `u64`. A visible byte lies
@@ -35,7 +35,7 @@ python3 benchmarks/simd-scan/check_counts.py
 ```
 
 The [count check](check_counts.py) validates 0, 7, 67 and 134 rounds
-for every export before reporting any comparisons. It subtracts the
+for every short-scan export before reporting any comparisons. It subtracts the
 67-round profile from the 134-round profile and divides by 67. Counts
 include the moving stop, loop control and checksum work. A ratio below
 one means fewer executed Wasm instructions than the word scan. Measure
@@ -100,3 +100,45 @@ All four exports returned the expected sum on both hosts.
 The existing word scan won on both hosts. Keep that implementation for
 short prefixes. The four-block control measures grouped loads and mask
 assembly. It cannot predict how native 512-bit code would perform.
+
+The [#496 measurements](../../ROADMAP.md#december-30-review-and-follow-up)
+cover both short and sustained visible-ASCII scans after checked transfer
+changes. They retain the word baseline.
+
+## Newline counts and split checksums
+
+Run the record trial separately from the visible-ASCII trials.
+
+```sh
+gh workflow run simd-scan.yml --ref dev -f records=true
+```
+
+The `newline_*` exports count LF bytes. The `split_*` exports sum the
+one-based byte positions of commas modulo 2⁶⁴. For example, `a,,b,`
+has a checksum of 10. The checksum exercises delimiter discovery without
+allocating fields. Each family compares a scalar source loop with 128,
+256 and grouped 4 × 128 implementations.
+
+Both the PR smoke run and the record trial check 903 cases against Python
+answers. They cover lengths from zero through 65, adjacent delimiters,
+empty and full masks, first and last matches, a single match at each
+position across two 64-byte groups and a checksum larger than 32 bits.
+Matching bytes immediately before and after each slice must not contribute.
+
+The manual trial repeats `north,west,,42,valid` followed by LF. The odd
+record length moves delimiters through every lane. The final two bytes of
+each input are a comma and LF. Sizes, address offsets and 12-pass ordering
+follow the long-buffer experiment. Each native call must return the expected
+answer, including timed calls. The `crank.simd-scan.records.v1` report
+includes per-family orders, verified answers, raw times, throughput and
+median paired scalar time divided by candidate time.
+
+## Inspect the measured library
+
+Each workflow run saves a separate `simd-scan-code` artifact per host.
+Match the module SHA-256 in `exports.json` with that in `simd-scan.json`.
+The capture checks the measured library's hash before collecting linked
+disassembly in `module.asm`. The JSON lists symbol sizes and static call
+sites within each exported function. Follow jumps and calls into helpers
+in the disassembly to understand the hot loop. The static counts exclude
+tail jumps and do not estimate dynamic instruction counts.
