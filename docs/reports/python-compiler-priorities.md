@@ -6,6 +6,30 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #490
+
+In the [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859542)
+for `5bde7ca48`, both revisions met 200 ms on all 15 first navigation
+samples. Each row gives medians in milliseconds over five sessions.
+
+| Project | Base open | Candidate open | Base navigation | Candidate navigation | Candidate undo edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 2,386.0 | 2,363.4 | 83.0 | 83.0 | 24.9 |
+| Build tool | 1,744.1 | 1,734.5 | 103.9 | 103.7 | 75.7 |
+| KV | 1,003.8 | 1,011.7 | 185.8 | 187.6 | 39.3 |
+
+All opening medians exceed the 500 ms goal. The build tool again missed
+75 ms for undo. A separate instrumented formatter open spent 914.0 ms
+lowering and 704.7 ms checking across 46 module checks. Arena provenance
+(216.3 ms) and origins (163.7 ms) together account for about 42% of
+lowering. Profile repeated visits in these passes and compare diagnostics
+on programs with nested records, branches and loops before judging speed.
+
+On the [imports workload](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859413)
+the compiler used 1.53% fewer instructions for Wasm emission, 0.18% more
+for checking and 0.07% more for C emission. These measure compiler work.
+Guest execution time is measured by the separate Wasm application job.
+
 ## Follow-up on #489
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575902)
