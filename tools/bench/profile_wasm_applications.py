@@ -357,10 +357,24 @@ def summary(report):
     return '\n'.join(lines) + '\n'
 
 
+def compiler_work():
+    """Report compiler counts separately from the timed guest runs."""
+    from tools.profiling import wasm_rewrite_profile
+    workloads = {}
+    for name in PARENT_WORKLOADS:
+        source = programs.source_path(name)
+        modes = workloads[name] = {}
+        for mode, traps in (('plain', False), ('trap_reports', True)):
+            modes[mode] = wasm_rewrite_profile.observe(
+                lambda: wasm_budgets.build_direct(source, trap_reports=traps))
+    return {'format': 'crank.wasm-compiler-work.v1', 'workloads': workloads}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path, required=True)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--compiler-work', action='store_true')
     modes.add_argument('--build-base', action='store_true')
     modes.add_argument('--base-modules', type=Path)
     modes.add_argument('--build-direct-parent', action='store_true')
@@ -372,6 +386,11 @@ def main():
     if ((args.build_direct_parent or args.direct_parent_modules)
             and os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'):
         parser.error('Direct parent comparison requires manual dispatch')
+    if args.compiler_work:
+        report = compiler_work()
+        out.mkdir(parents=True, exist_ok=True)
+        programs.write_json(out / 'compiler-work.json', report)
+        return
     if args.build_base or args.build_direct_parent:
         build_base(out, direct_only=args.build_direct_parent)
         return

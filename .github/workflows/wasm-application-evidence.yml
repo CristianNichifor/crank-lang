@@ -2,6 +2,10 @@ name: Wasm application evidence
 on:
   workflow_dispatch:
     inputs:
+      compiler_work:
+        description: Record Direct Wasm compiler passes with and without trap reports
+        type: boolean
+        default: false
       include_arm64:
         description: Compare the same revision on ARM64 as well as x64
         type: boolean
@@ -15,6 +19,9 @@ on:
     paths:
       - .github/workflows/wasm-application-evidence.yml
       - tools/bench/profile_wasm_applications.py
+      - tools/bench/wasm_budgets.py
+      - tools/profiling/wasm_rewrite_profile.py
+      - tests/test_wasm_rewrite_profile.py
       - tools/bench/benchmark_programs.py
       - tests/test_wasm_application_profile.py
       - crank_lang/backends/**
@@ -110,6 +117,9 @@ jobs:
           } > "$out/host.txt"
           python tools/bench/profile_wasm_applications.py --output-dir "$out" "${args[@]}"
           cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Count Direct Wasm compiler work
+        if: github.event_name == 'workflow_dispatch' && inputs.compiler_work
+        run: python tools/bench/profile_wasm_applications.py --compiler-work --output-dir "$RUNNER_TEMP/wasm-application"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

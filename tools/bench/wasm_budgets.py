@@ -128,6 +128,11 @@ def model():
 
 def build_release(source):
     """The module.wasm bytes of a Direct Wasm --release build, as crank.py makes it."""
+    return build_direct(source, trap_reports=False)
+
+
+def build_direct(source, *, trap_reports):
+    """Build the same checked source in release or hosted trap-reporting mode."""
     def compiled(implicit_modules=()):
         checker, diagnostics, _ = _compile_path_owned(source, implicit_modules, None, 'wasm')
         if diagnostics:
@@ -139,7 +144,8 @@ def build_release(source):
     if checker.printed_float_widths:
         checker = compiled((direct_wasm.FLOAT_FORMATTER_MODULE,))
     with tempfile.TemporaryDirectory() as folder:
-        direct_wasm.build(checker, folder, _owned_lowering=True, recompile=compiled, build_facts=True)
+        direct_wasm.build(checker, folder, _owned_lowering=True, recompile=compiled,
+                          build_facts=not trap_reports, trap_reports=trap_reports)
         return (Path(folder) / 'module.wasm').read_bytes()
 
 

@@ -368,6 +368,33 @@ individual optimization passes require separate measurements.
    debug coverage and measure guest byte size, executed work and elapsed
    time independently.
 
+## Counting Direct Wasm compiler work
+
+Dispatch the [Wasm application evidence workflow](../../.github/workflows/wasm-application-evidence.yml)
+with `compiler_work` enabled. After guest measurements, the workflow
+writes `compiler-work.json` in the same artifact for sort, split-once,
+log-summary and group-by. For each workload the
+[profiler](../../tools/profiling/wasm_rewrite_profile.py) emits a plain
+release module and a hosted module with trap reports. It compares each
+instrumented emission byte for byte with an ordinary emission in the same
+mode. Both start with an empty decoder cache in the same Python process.
+Other compiler caches can stay warm.
+
+The report gives totals and per-pass counts. A missing counter means zero.
+
+- `calls` and `changed` count invocations and changed bodies. The same
+  function may pass through a rewrite twice. Input and output bytes count
+  that traffic each time. `module_bytes` gives the final size.
+- `scalar_decodes` counts fresh attempts, including rejected bodies.
+  `row_hits` and `rejection_hits` count reuse of rows and refusals.
+  `handoffs` counts cache writes of already decoded rows.
+- `scalar_rows` and `structural_rows` count successful decoder output.
+  `copied_rows` counts entries copied by the mutable scalar `decode()`
+  API. It excludes a pass's own edits and temporary slices.
+- `other` includes work outside the listed rewrites, such as inlining,
+  validation and module assembly. These counters describe compiler work.
+  Use separate timing samples and hardware counters to assess speed.
+
 ## Cleanup and measurement rules
 
 - Keep shared manifest checks in `semantic_dependencies.py` and C fragment
