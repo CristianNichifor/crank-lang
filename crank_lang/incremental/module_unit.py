@@ -174,6 +174,7 @@ class CheckedModule(PlainData):
 
     def _declare(self, unit):
         """The exported declarations, and the private ones that those refer to."""
+        full_mentions, unit.full_mentions = unit.full_mentions, {}
         pending = list(unit.modules[self.path].values())
         pending += [name for name, node in self.nodes.items() if "trait_impl" in node.attrs]
         traits = dict(unit.trait_table)
@@ -194,7 +195,8 @@ class CheckedModule(PlainData):
             form = self.forms[name] = copy_form(node if compiled_by_importers(node) else without_body(node))
             # without_body shares the attributes, but a clone has its own.
             for key in ("declaration_id", "export", "export_core"): form.attrs.pop(key, None)
-            self.mentions[name] = names_in(form)
+            captured = full_mentions.get(name)
+            self.mentions[name] = captured[1] if captured and captured[0] is node else names_in(form)
             pending += self.mentions[name]
             attrs = form.attrs
             if "constant" in attrs: self.constant_names[attrs["constant"].key] = name
@@ -309,6 +311,7 @@ class ModuleUnit(ModuleLoader):
         self.number, self.files = store.number(path), store.files
         self._entry, self._named_collections = store.entry, store.named
         self.adopted, self.named, self.asked = {}, set(), []
+        self.full_mentions = {}
 
     collect_identities = False
     stage = "load"  # then "check", which returns what it "found", and "lower"
@@ -394,11 +397,32 @@ class ModuleUnit(ModuleLoader):
                 if name in module.imported: self.import_facts[name] = module.imported[name]
         return units
 
+    def _own_names(self, own):
+        """Scan bodies compiled by importers once for discovery and declaration."""
+        self.full_mentions.clear()
+        if not self.number: return names_in(own)  # No one imports the entry.
+        remaining, found = [], set()
+        for node in own:
+            # The checker has not run yet. A full function form is a copy
+            # of this declaration minus three metadata fields. Reuse its
+            # names only if those fields cannot contribute any names.
+            if (node.kind == "fn" and node.children and compiled_by_importers(node)
+                    and "declaration_id" not in node.attrs
+                    and type(node.attrs.get("export", False)) is bool
+                    and type(node.attrs.get("export_core", False)) is bool):
+                mentions = names_in(node)
+                self.full_mentions[node.value] = node, mentions
+                found.update(mentions)
+            else:
+                remaining.append(node)
+        found.update(names_in(remaining))
+        return found
+
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
         owner, waiting = {}, []
         self.tasks = tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
-        found, pending = set(), [*names_in(own)]
+        found, pending = set(), [*self._own_names(own)]
         for module in self.adopted.values():
             for name in (*module.forms, *module.constant_names): owner[name] = module
             if module.path in self.named: waiting += module.implementations.items()
