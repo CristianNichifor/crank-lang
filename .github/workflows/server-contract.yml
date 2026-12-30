@@ -167,7 +167,9 @@ jobs:
         env:
           CRANK_HTTP_OCCUPANCY: ${{ inputs.http_occupancy }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
-        run: python -m tools.bench.server_http_occupancy --output "$RUNNER_TEMP/http-occupancy/report.json"
+        run: |
+          mkdir -p "$RUNNER_TEMP/http-occupancy"
+          bash scripts/ci_server_scale.sh http
       - name: Keep HTTP occupancy and per-reader progress
         if: always() && steps.http_occupancy.outcome != 'skipped' && steps.http_occupancy.outcome != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

@@ -570,7 +570,11 @@ and runs the eligible prefix. It uses the Linux scale checks for descriptors,
 epoll watches, memory, connection tracking and ports, then rechecks live
 headroom before each group of 25,000 new connections. The listener binds to
 `127.0.0.1` and clients spread across `127.1.0.0/16` without host configuration
-changes. Only the trial's soft descriptor limit can rise within the hard limit.
+changes. The [Linux launcher](../../scripts/ci_server_scale.sh) creates an
+isolated loopback namespace and gives the HTTP trial a per-process hard limit
+of 100,200 descriptors. It drops privileges before starting Python. The
+runner's default hard limit of 65,536 prevented the [initial trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52640805969)
+from progressing past 50,000 verified connections.
 
 Inspect `report.json` in the `http-occupancy-linux` artifact. Each stage keeps
 all earlier peers open. Require `verified_before` and `verified_after` equal
