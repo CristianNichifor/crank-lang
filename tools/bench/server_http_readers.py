@@ -88,36 +88,83 @@ def summarize(window, results):
         counts = row["replies_per_second"]
         if len(counts) != http.WINDOW_SECONDS or min(counts) < 1:
             raise AssertionError(f"missing progress for HTTP peer {row['peer']}")
-        if not sum(counts) <= len(times) <= sum(counts) + 1 or len(times) != row["verified_replies"]:
+        if (not sum(counts) <= len(times) <= sum(counts) + 1 or len(times) != row["verified_replies"]
+                or len(times) > http.WINDOW_SECONDS * http.SECOND // TICK_NS):
             raise AssertionError(f"incorrect HTTP reply accounting for peer {row['peer']}")
+
+
+def resource_changes(window, process):
+    before = window[f"{process}_before"]
+    after = window[f"{process}_after"]
+    if min(before["descriptors"], after["descriptors"]) < SIZE:
+        raise AssertionError(f"{process} descriptor count below HTTP occupancy")
+    if after["cpu_seconds"] < before["cpu_seconds"]:
+        raise AssertionError(f"{process} CPU counter decreased")
+    return {"cpu_ms": round(1000 * (after["cpu_seconds"] - before["cpu_seconds"]), 3),
+            "rss_delta_bytes": after["rss_bytes"] - before["rss_bytes"],
+            "descriptor_delta": after["descriptors"] - before["descriptors"]}
+
+
+def measure_window(child, peers, window, save):
+    limits.recheck(window, len(peers))
+    occupancy.verify(peers, window, "verified_before", 0)
+    save()
+    window["server_before"] = scale.snapshot(child.pid)
+    window["driver_before"] = scale.snapshot(os.getpid())
+    results = asyncio.run(traffic(peers, window["readers"]))
+    window["server_after"] = scale.snapshot(child.pid)
+    window["driver_after"] = scale.snapshot(os.getpid())
+    summarize(window, results)
+    window["resources"] = {name: resource_changes(window, name) for name in ("server", "driver")}
+    save()
+    occupancy.verify(peers, window, "verified_after", 1)
+    if window["verified_before"] != SIZE or window["verified_after"] != SIZE:
+        raise AssertionError("incomplete HTTP occupancy verification")
+
+
+def cohort_summary(count, windows, expected):
+    """Keep window identities so a brief slowdown is visible in the report."""
+    if len(windows) != expected or any(
+            row["number"] != i or row["readers"] != count or row["status"] != "passed"
+            for i, row in enumerate(windows, 1)):
+        raise AssertionError(f"incomplete windows for {count} readers")
+    worst = max(windows, key=lambda row: row["latency_us"]["p99"])
+    weakest = min(windows, key=lambda row: row["fairness"]["minimum_to_median"])
+    summary = {"readers": count, "windows": expected,
+               "median_window_p99_us": median(row["latency_us"]["p99"] for row in windows),
+               "worst_p99": {"window": worst["number"], "us": worst["latency_us"]["p99"]},
+               "lowest_fairness": {"window": weakest["number"], **weakest["fairness"]}}
+    for field in ("verified_replies", "in_window_replies", "late_replies", "skipped_ticks"):
+        summary[field] = sum(row[field] for row in windows)
+    for name in ("server", "driver"):
+        summary[name] = {
+            "cpu_ms": round(sum(row["resources"][name]["cpu_ms"] for row in windows), 3),
+            "max_observed_rss_bytes": max(row[f"{name}_{edge}"]["rss_bytes"]
+                                          for row in windows for edge in ("before", "after")),
+        }
+    return summary
 
 
 def measure(child, port, peers, sources, stage, save):
     occupancy.populate(child, port, peers, sources, stage, save)
     stage["windows"] = []
+    stage["cohorts"] = []
+    expected = stage.get("windows_per_cohort", 1)
     for count in READERS:
-        window = {"size": SIZE, "readers": count, "status": "running"}
-        stage["windows"].append(window)
-        save()
-        try:
-            limits.recheck(window, len(peers))
-            occupancy.verify(peers, window, "verified_before", 0)
+        start = len(stage["windows"])
+        for number in range(1, expected + 1):
+            window = {"size": SIZE, "readers": count, "number": number, "status": "running"}
+            stage["windows"].append(window)
             save()
-            window["server_before"] = scale.snapshot(child.pid)
-            window["driver_before"] = scale.snapshot(os.getpid())
-            summarize(window, asyncio.run(traffic(peers, count)))
-            window["server_after"] = scale.snapshot(child.pid)
-            window["driver_after"] = scale.snapshot(os.getpid())
+            try:
+                measure_window(child, peers, window, save)
+            except Exception as exc:
+                window.update(status="unavailable" if isinstance(exc, capacity.Unavailable) else "failed",
+                              reason=str(exc))
+                raise
+            window["status"] = "passed"
             save()
-            occupancy.verify(peers, window, "verified_after", 1)
-            if window["server_after"]["descriptors"] < SIZE:
-                raise AssertionError("server descriptor count below HTTP occupancy")
-        except Exception as exc:
-            window.update(status="unavailable" if isinstance(exc, capacity.Unavailable) else "failed",
-                          reason=str(exc))
-            raise
-        window["status"] = "passed"
-        save()
+        stage["cohorts"].append(cohort_summary(count, stage["windows"][start:], expected))
     stage.update(status="passed", occupied=len(peers))
     save()
 
@@ -149,6 +196,7 @@ def run(report, save):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--windows", type=int, choices=(1, 8), default=1, help="windows per active reader cohort")
     args = parser.parse_args(argv)
     if (sys.platform != "linux" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
@@ -156,7 +204,8 @@ def main(argv=None):
             or os.environ.get("CRANK_HTTP_READERS") != "true"):
         parser.error("requires a manual HTTP reader run on GitHub-hosted Linux")
     report = {"schema": "crank.http-readers.v1", "status": "running",
-              "stages": [{"size": SIZE, "status": "pending"}], "reader_counts": READERS,
+              "stages": [{"size": SIZE, "status": "pending", "windows_per_cohort": args.windows}],
+              "reader_counts": READERS,
               "window_seconds": http.WINDOW_SECONDS, "tick_ns": TICK_NS, "pipeline": 1}
 
     def save():

@@ -589,13 +589,22 @@ verification also fails the run. Earlier completed stages remain in the report.
 
 #### More active readers at fixed HTTP occupancy
 
-Dispatch `http_readers` alone on hosted Linux. The trial requires all
-100,000 persistent sockets and runs one four-second window each with 64,
-256 and 1,024 active readers. The cohorts are evenly spaced across the
-connection list. Each larger cohort includes all the earlier readers.
+Dispatch `http_readers` on hosted Linux with the other trials off. The
+trial requires all 100,000 persistent sockets and by default runs one
+four-second window each with 64, 256 and 1,024 active readers. The
+cohorts are evenly spaced across the connection list. Each larger cohort
+includes all the earlier readers.
 
 ```sh
 gh workflow run server-contract.yml --ref BRANCH -f http_readers=true
+```
+
+Set `reader_windows=8` to repeat each cohort eight times before adding
+more readers. This gives 24 windows and 96 seconds of paced reads on
+the same service and sockets. Occupancy checks separate the windows.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_readers=true -f reader_windows=8
 ```
 
 This uses the isolated HTTP launcher and the same descriptor ceiling.
@@ -617,6 +626,19 @@ reports p50, p95, p99 and maximum from send through complete verification,
 including driver scheduling. Compare the driver and server CPU and memory
 snapshots to interpret these paced measurements. The trial does not
 estimate maximum throughput.
+
+Each window has a `number` within its cohort. Check `verified_before`
+and `verified_after` for 100,000 responses each. Use `resources` to see
+CPU time and net changes in RSS and descriptors for the server and driver
+between the two snapshots around paced reads. These exclude the full
+occupancy checks. A failed window retains earlier results and prevents
+the cohort from receiving a completed summary.
+
+Compare completed groups in `stages[0].cohorts`. `median_window_p99_us`
+gives each window equal weight. `worst_p99` and `lowest_fairness` identify
+the windows to inspect, keeping the earliest tie. The summary adds CPU
+times across windows. `max_observed_rss_bytes` is the maximum across the
+before and after snapshots and can miss peaks between them.
 
 ## macOS and Windows
 
