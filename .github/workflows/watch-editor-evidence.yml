@@ -208,6 +208,17 @@ jobs:
           for label in dict.fromkeys((*old, *new)):
               print(f"| {label} | {old.get(label, 0):.2f} | {new.get(label, 0):.2f} |")
           print()
+          print("### Formatter call graphs on open")
+          print("Function bodies supplying call edges / bodies considered, including leaves. Separate instrumented replay.")
+          print("| Revision | Document | Window | Graph | Coverage |")
+          print("| --- | --- | --- | --- | ---: |")
+          for revision, run in (("Base", base), ("Candidate", candidate)):
+              profile = run["projects"]["formatter"]["cold_profile"]
+              for opening in profile.get("stdio", {}).get("opens", []):
+                  for window in ("notification", "idle"):
+                      for graph, row in opening.get(window, {}).get("call_graphs", {}).items():
+                          print(f"| {revision} | {opening['document']} | {window} | {graph} | {row['captured']}/{row['bodies']} |")
+          print()
           print("### Editor replay in ms (base → candidate)")
           print("| Project | Edit | First diagnostics | First with navigation | Later median with navigation |")
           print("| --- | --- | ---: | ---: | ---: |")
