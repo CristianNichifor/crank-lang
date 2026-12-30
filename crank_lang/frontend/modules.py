@@ -1436,6 +1436,18 @@ class ModuleLoader:
                     if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)
                     if not (owner.kind == "name" and (owner.value in mapping or owner.value in resolved_symbols)):
+                        # For an invalid value.method() retain only an unambiguous
+                        # source spelling. Never resolve a call by this hint.
+                        if owner.kind == "name" and callee.value not in mapping:
+                            candidates = [(f"{alias}.{callee.value}", symbols[callee.value])
+                                          for alias, (_, symbols, private, _) in namespaces.items()
+                                          if callee.value not in private and symbols.get(callee.value) in self.runtime_arity]
+                            if callee.value in trait_methods:
+                                candidates.extend((f"{name}.{callee.value}", symbol)
+                                                  for name, symbol in trait_scope.items()
+                                                  if callee.value in self.trait_table[symbol])
+                            if len(candidates) == 1:
+                                n.attrs["receiver_hint"] = candidates[0]
                         callee.value = mapping.get(callee.value, callee.value)
             elif kind in _RENAMED_KINDS:
                 if kind == "record":

@@ -27,7 +27,9 @@ source dependencies. A clean check cannot establish that the edit matches
 your intent. Review changes to mutation, ownership and error propagation.
 
 Eligible editor actions cover specific cases of E103, E107, E110, E111,
-E151, E160, E170, E295 and E360. Multiple errors, ambiguous repairs, changes
+E151, E160, E170, E228, E295, E360 and E714. These include [qualified calls
+and reference field borrows](editor-projects.md#choose-a-quick-fix).
+Multiple errors, ambiguous repairs, changes
 across files and plain text hints have no edit. Target-specific sources and
 checks with explicit targets, collection overrides, unlocked imports, strict
 unsafe policy, item documentation, generic explanations or budgets are

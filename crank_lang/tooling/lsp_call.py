@@ -1,6 +1,7 @@
 """Offer checked edits to calls, local bindings and explicit ownership transfers."""
 
 from pathlib import Path
+import re
 
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import Fault, lex
@@ -74,15 +75,23 @@ def _move_site(program, token):
     return False
 
 
-def _function_edit(program, token, source):
-    """E295 on a simple receiver and a function declared in this file."""
-    name = token.text
-    if not any(node.kind == "fn" and node.value == name for node in program.children):
-        return None
+def _function_edit(program, diagnostic, source):
+    """A local function or a unique qualified call suggested by the checker."""
+    token = diagnostic.token
+    qualified = re.fullmatch(r"Write ((?:\w+\.)+)(\w+)\((mut )?(\w+)(, \.\.\.)?\)\.", diagnostic.hint or "")
+    if qualified:
+        namespace, name, mode, owner, rest = qualified.groups()
+        target = namespace + name
+    else:
+        name = target = token.text
+        mode = ""
+        if diagnostic.code != "E295" or not any(node.kind == "fn" and node.value == name for node in program.children):
+            return None
     for call in nodes_of(program):
         if call.kind != "call": continue
         member = call.children[0]
-        if member.kind != "member" or member.value != name or member.token.start != token.start:
+        site = call if diagnostic.code == "E228" else member
+        if member.kind != "member" or member.value != name or site.token.start != token.start:
             continue
         receiver = member.children[0]
         if receiver.kind != "name" or receiver.token.kind != "id": return None
@@ -91,7 +100,9 @@ def _function_edit(program, token, source):
         # inside the parentheses, and the closing delimiter in place.
         if source[start:end] != f"{receiver.value}.{name}(": return None
         comma = ", " if len(call.children) > 1 else ""
-        return start, end, f"Call {name} as a function", f"{name}({receiver.value}{comma}"
+        if qualified and (owner != receiver.value or bool(rest) != bool(comma)):
+            return None
+        return start, end, f"Call {target} as a function", f"{target}({mode or ''}{receiver.value}{comma}"
     return None
 
 
@@ -126,7 +137,7 @@ def call_actions(server, params):
     from .lsp_server import path_from_uri
 
     requested = [d for d in (params.get("context") or {}).get("diagnostics", ())
-                 if d.get("source") == "crank" and d.get("code") in ("E110", "E111", "E103", "E360", "E151", "E160", "E295")]
+                 if d.get("source") == "crank" and d.get("code") in ("E110", "E111", "E103", "E360", "E151", "E160", "E228", "E295")]
     if not requested:
         return []
     uri = params["textDocument"]["uri"]
@@ -149,6 +160,9 @@ def call_actions(server, params):
             return []
         remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
         if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
+            return []
+    elif diagnostic.code == "E228":
+        if not diagnostic.message.startswith("A trait method is called through its trait: "):
             return []
     elif diagnostic.code == "E295":
         if diagnostic.message != f"{diagnostic.token.text} is not called on a value":
@@ -201,8 +215,8 @@ def call_actions(server, params):
                 return []
             start = end = token.start
             title, replacement = "Transfer ownership with move", "move "
-        elif diagnostic.code == "E295":
-            candidate = _function_edit(program, token, source)
+        elif diagnostic.code in ("E228", "E295"):
+            candidate = _function_edit(program, diagnostic, source)
             if candidate is None:
                 return []
             start, end, title, replacement = candidate
@@ -222,11 +236,12 @@ def call_actions(server, params):
     checked = server.analyse_overlay(path, {**server.documents, path: edited})
     if checked is None or any(checked.grouped.values()):
         return []
-    if diagnostic.code == "E295":
-        resolved = checked.index.at(path, start)
-        if not resolved or not resolved[3] or resolved[3][0] != path or resolved[3] not in checked.index.functions:
-            return []
-        if any(checked.sources.get(file) != text for file, text in analysis.sources.items() if file != path):
+    if diagnostic.code in ("E228", "E295"):
+        if "." not in replacement:
+            resolved = checked.index.at(path, start)
+            if not resolved or not resolved[3] or resolved[3][0] != path or resolved[3] not in checked.index.functions:
+                return []
+        if checked.sources != {**analysis.sources, path: edited}:
             return []
     edit = {"range": server._range(lines, start, end), "newText": replacement}
     return [{"title": title, "kind": "quickfix", "diagnostics": [current],

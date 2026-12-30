@@ -1162,6 +1162,21 @@ def _type_node(ty, token, site):
     raise Fault("E220", f"{source_name(ty)} cannot be the type argument of a generic impl yet", site.token)
 
 
+def receiver_hint(n, fn):
+    """Spell the leading argument of an invalid method call from its declaration."""
+    if fn is None or fn.attrs.get("trait_associated") or fn.attrs.get("trait_module") == "base.cleanup":
+        return ""
+    target, _ = n.attrs["receiver_hint"]
+    owner = n.children[0].children[0]
+    params = [p for p in fn.attrs["params"] if not p.attrs["comptime"]]
+    if len(params) != len(n.children) or owner.token.kind != "id":
+        return ""
+    # A ref parameter borrows a plain argument. Only mut is explicit here.
+    mode = "mut " if params[0].attrs["mutable"] else ""
+    rest = ", ..." if len(params) > 1 else ""
+    return f"Write {target}({mode}{owner.token.text}{rest})."
+
+
 def resolve_call(checker, n):
     """Rewrite Trait.method(x, args) to a direct call; x.method(args) is rejected."""
     callee = n.children[0]
@@ -1179,8 +1194,11 @@ def resolve_call(checker, n):
     else:
         if method in checker.functions: return
         named = " or ".join(sorted(f"{source_name(trait)}.{method}(value)" for trait in dispatch))
+        hint = ""
+        if len(dispatch) == 1 and "receiver_hint" in n.attrs:
+            hint = receiver_hint(n, dispatch.get(n.attrs["receiver_hint"][1]))
         checker.fail("E228", f"A trait method is called through its trait: {named}", n,
-                     "value.method() is not a trait call form.")
+                     hint or "value.method() is not a trait call form.")
     dispatcher = dispatch[owner.value]
     if dispatcher.attrs.get("trait_module") == "base.cleanup" and method == "cleanup":
         checker.fail("E333", "Cleanup.cleanup is called by the compiler only; end the value by its last use or move it into a consuming function", n)
