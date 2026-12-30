@@ -1,0 +1,54 @@
+name: CrankScope wide scan
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/crankdb.yml
+      - benchmarks/bench_wide_htap.crk
+      - benchmarks/crankdb/**
+      - tools/bench/crankdb*.py
+      - tests/test_crankdb*.py
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Rows per implementation (257, 65537 or 100 million)
+        type: choice
+        default: smoke
+        options: [smoke, chunk, full]
+permissions: { contents: read }
+concurrency:
+  group: crankdb-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: '3.14.0'
+      - name: Check the kernel and oracle
+        run: |
+          ./crank fmt --check benchmarks/bench_wide_htap.crk
+          ./crank test benchmarks/bench_wide_htap.crk --backend interpreter
+          python3 -m unittest discover -s tests -p 'test_crankdb*.py'
+      - name: Compare verified native output
+        env:
+          PROFILE: ${{ inputs.profile || 'smoke' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/crankscope"
+          out="$RUNNER_TEMP/crankscope"
+          git rev-parse HEAD > "$out/host.txt"
+          lscpu >> "$out/host.txt"
+          repeats=3
+          if [[ "$PROFILE" == full ]]; then repeats=1; fi
+          python3 tools/bench/crankdb.py --profile "$PROFILE" --repeats "$repeats" > "$out/result.json"
+          cat "$out/result.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: crankscope-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crankscope/
+          if-no-files-found: error
