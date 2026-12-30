@@ -37,7 +37,8 @@ Return type, CollectionGraph:
                                       be read or breaks a rule of its table; it is not followed
     ok         bool                   no conflicts, nothing missing, nothing invalid
 
-A chain is a tuple of Step(config, name, root) from the entry's manifest to the
+The origins mapping expands chains on demand. A chain is a tuple of
+Step(config, name, root) from the entry's manifest to the
 manifest that makes the declaration: chain[-1] is the declaration itself and
 chain[:-1] is how its manifest was reached.
 
@@ -46,6 +47,7 @@ A fault in the entry's own crank.toml raises as named_collections does
 --collection flags are not applied: the graph describes the manifests on disk.
 """
 from collections import deque
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -57,6 +59,36 @@ class Step(NamedTuple):
     config: Path  # the crank.toml that declares name
     name: str
     root: Path  # resolved
+
+
+class _Origins(Mapping):
+    """Keep one parent link per binding. Expand only requested or diagnostic chains."""
+
+    def __init__(self, links):
+        self._links = links
+
+    def __iter__(self):
+        return iter(sorted(self._links))
+
+    def __len__(self):
+        return len(self._links)
+
+    def __contains__(self, name):
+        return name in self._links
+
+    def __getitem__(self, name):
+        steps = []
+        while True:
+            name, step = self._links[name]
+            steps.append(step)
+            # The table validator reserves project, so every link ends here.
+            if name == PROJECT_COLLECTION:
+                return tuple(reversed(steps))
+
+    def __eq__(self, other):
+        if isinstance(other, _Origins):
+            return self._links == other._links
+        return super().__eq__(other)
 
 
 class Conflict(NamedTuple):
@@ -83,7 +115,7 @@ class CollectionGraph(NamedTuple):
     config: Path | None
     project: Path
     roots: dict
-    origins: dict
+    origins: Mapping[str, tuple[Step, ...]]
     edges: tuple
     conflicts: tuple
     missing: tuple
@@ -95,18 +127,21 @@ class CollectionGraph(NamedTuple):
 
 
 def _table(config):
-    """({name: resolved root}, {name: resolved missing root}) of one crank.toml, or ValueError."""
+    """Return all resolved roots and the names of missing directories in one pass."""
     from crank_lang.frontend.permissions import read_config
     section = read_config(config)[1].get("collections", {})
     if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
         raise ValueError(f"{config}: [collections] must map names to directory strings")
-    table = {name: config.parent / modules._collection_directory(name, value) for name, value in section.items()}
-    gone = {}
-    while True:  # each pass drops one name, so it ends
-        try: return modules._checked_collection_table(table), gone
-        except modules.CollectionDirectoryError as error:
-            gone[error.name] = error.root
-            del table[error.name]
+    table = {name: config.parent / modules._collection_directory(name, section[name])
+             for name in sorted(section)}
+    gone = set()
+
+    def record_missing(name, root):
+        gone.add(name)
+        return True
+
+    roots = modules._checked_collection_table(table, pending_cache=record_missing)
+    return roots, gone
 
 
 def collection_graph(entry, seen=None):
@@ -119,41 +154,42 @@ def collection_graph(entry, seen=None):
     top = modules.nearest_config(entry, seen)
     project = (top.parent if top is not None else entry.absolute().parent).resolve()
     bound, edges, conflicts, missing, invalid = {}, [], [], [], []
+    origins = _Origins(bound)
     followed, clashes = {project}, set()
-    queue = deque([(top, PROJECT_COLLECTION, ())] if top is not None else [])
+    queue = deque([(top, PROJECT_COLLECTION)] if top is not None else [])
     while queue:
-        config, owner, chain = queue.popleft()
+        config, owner = queue.popleft()
         try: roots, gone = _table(config)
         except ValueError as error:
-            if not chain: raise
-            invalid.append(Invalid(config, chain, str(error)))
+            if owner == PROJECT_COLLECTION: raise
+            invalid.append(Invalid(config, origins[owner], str(error)))
             continue
-        for name in sorted({*roots, *gone}):
-            root = roots[name] if name in roots else gone[name]
-            here = (*chain, Step(config, name, root))
+        for name, root in roots.items():  # validator returns names in sorted order
             edges.append((owner, name))
+            step = Step(config, name, root)
             if name in bound:
-                if bound[name][0] != root and (name, root) not in clashes:
+                canonical = bound[name][1].root
+                if canonical != root and (name, root) not in clashes:
                     clashes.add((name, root))
-                    conflicts.append(Conflict(name, *bound[name], root, here))
+                    conflicts.append(Conflict(name, canonical, origins[name], root, (*origins[owner], step)))
                 continue
-            bound[name] = (root, here)
+            bound[name] = (owner, step)
             if name in gone:
-                missing.append(Missing(name, root, here))
+                missing.append(Missing(name, root, origins[name]))
                 continue
             if root in followed: continue
             followed.add(root)
             try: below = modules.nearest_config(root / CONFIG_FILE, seen)
             except ValueError as error:
-                invalid.append(Invalid(root / CONFIG_FILE, here, str(error)))
+                invalid.append(Invalid(root / CONFIG_FILE, origins[name], str(error)))
                 continue
             if below is not None and below.parent.resolve() == root:
-                queue.append((below, name, here))
+                queue.append((below, name))
     absent = {found.name for found in missing}
     return CollectionGraph(
         config=top, project=project,
-        roots={name: bound[name][0] for name in sorted(bound) if name not in absent},
-        origins={name: bound[name][1] for name in sorted(bound)},
+        roots={name: bound[name][1].root for name in origins if name not in absent},
+        origins=origins,
         edges=tuple(edges), conflicts=tuple(conflicts), missing=tuple(missing), invalid=tuple(invalid))
 
 
