@@ -38,8 +38,13 @@ class WasmHostComparisonTests(unittest.TestCase):
         self.assertNotIn('Missing', summary)
         self.assertIn('| sort | x64 | 6.00 | 4.00 | 1.500 | 1.500 | 1.500 | 0/4 |', summary)
         self.assertIn('| sort | arm64 | 4.00 | 2.00 | 1.500 | 0.750 | 2.500 | 1/4 |', summary)
-        for name in ('sort', 'split-once', 'log-summary'):
+        for name in ('sort', 'split-once', 'log-summary', 'group-by'):
             self.assertEqual(summary.count(f'| {name} |'), 2)
+
+    def test_group_by_rejects_mismatched_programs(self):
+        self.report['workloads']['group-by']['engines']['direct-wasm']['sha256'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'group-by: different direct-wasm module'):
+            hosts.compare([self.x64, self.artifact('aarch64', self.report)])
 
     def test_single_artifact_never_implies_both_hosts_ran(self):
         self.assertIn('Missing arm64 evidence.', hosts.compare([self.x64]))
