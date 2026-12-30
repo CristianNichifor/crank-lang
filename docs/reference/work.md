@@ -74,9 +74,27 @@ them and leave one worker busy after the others finish. Use
 `work.bounded_batch(count, participants, maximum)` to cap the adaptive size.
 The cap never raises the grain, and claims behave as they do for `work.batch`.
 
-Choose the maximum from the cost of your inputs. A smaller cap spreads
-expensive neighbors over more claims and adds atomic operations. It cannot
-split a single expensive input. A zero maximum returns `work.Error.ZeroGrain`.
+The maximum limits **indices per claim**. A worker can take several claims
+in a row, and one expensive input still runs on one worker.
+
+For example, consider 65,536 inputs and four participants. The first 1,024
+inputs cost 256 rounds each and the rest cost one round each. With no
+cancellation the batch covers 326,656 rounds.
+
+| Grain choice | Inputs per full claim | Successful claims | Rounds in the largest claim |
+| --- | ---: | ---: | ---: |
+| Adaptive | 4,096 | 16 | 265,216 (81.2%) |
+| Capped at 128 | 128 | 512 | 32,768 (10.0%) |
+| Fixed at 64 | 64 | 1,024 | 16,384 (5.0%) |
+
+With the cap, eight claims cover the expensive prefix. The
+[claim tests](../../tests/pass/work-team-results.crk) show how a single
+participant can still reserve all eight. Counting successful claims alone
+cannot tell you how many compare-exchange retries occurred or how much
+time a worker spent waiting. Compare several caps with your own input
+order. For equal-cost inputs, larger claims can reduce scheduling overhead.
+
+A zero maximum returns `work.Error.ZeroGrain`, even for zero inputs.
 For `work.result_batch`, pass the size from `work.bounded_grain`, which takes
 the same arguments. It returns zero for a zero maximum, and the batch
 constructor then reports the error.

@@ -97,6 +97,8 @@ fn invalid(count: u32, grain: u32, slots: mut []Slot) -> work.Error {
 test "invalid batch sizes leave all slots untouched" {
     mut slots = [2]Slot { work.Result(JobError, i32).Completed(22), work.Result(JobError, i32).Failed(JobError.Odd) }
     assert_equal(invalid(2, 0, mut slots), work.Error.ZeroGrain)
+    // A zero cap must fail before a slot mismatch, even on an empty range.
+    assert_equal(invalid(0, work.bounded_grain(0, 0, 0), mut slots), work.Error.ZeroGrain)
     assert_equal(invalid(1, 1, mut slots), work.Error.ResultCountMismatch)
     assert_equal(invalid(3, 1, mut slots), work.Error.ResultCountMismatch)
     match slots[0] {
@@ -107,6 +109,44 @@ test "invalid batch sizes leave all slots untouched" {
         work.Result.Failed(why) { assert_equal(why, JobError.Odd) }
         _ { assert(false) }
     }
+}
+
+test "one participant can claim the entire expensive prefix before cancellation" {
+    let jobs = try work.bounded_batch(65536, 4, 128)
+    mut next: u32 = 0
+    for i in 0..8 {
+        let chunk = work.claim(ref jobs)
+        assert_equal(chunk.start, next)
+        assert_equal(chunk.end, next + 128)
+        next = chunk.end
+    }
+    assert_equal(work.claimed(ref jobs), 1024)
+    assert(work.cancel(ref jobs))
+    for i in 0..2 {
+        assert(!work.cancel(ref jobs))
+        assert(work.cancelled(ref jobs))
+        let chunk = work.claim(ref jobs)
+        assert_equal(chunk.start, chunk.end)
+        assert_equal(work.claimed(ref jobs), 1024)
+    }
+}
+
+test "a capped full range ends with a short chunk without wrapping" {
+    let jobs = try work.bounded_batch(4294967295, 0, 1073741823)
+    mut next: u32 = 0
+    for i in 0..4 {
+        let chunk = work.claim(ref jobs)
+        assert_equal(chunk.start, next)
+        next += 1073741823
+        assert_equal(chunk.end, next)
+    }
+    let tail = work.claim(ref jobs)
+    assert_equal(tail.start, 4294967292)
+    assert_equal(tail.end, 4294967295)
+    assert(!work.cancel(ref jobs))
+    assert(!work.cancelled(ref jobs))
+    assert_equal(work.claim(ref jobs).end, 0)
+    assert_equal(work.claimed(ref jobs), 4294967295)
 }
 
 fn main(host: Host) -> Error!void {
