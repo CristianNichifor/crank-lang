@@ -150,8 +150,13 @@ class RoundTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "ELF link dependencies from the Linux driver")
     def test_comment_save_keeps_a_link_and_a_changed_body_relinks(self):
         watch = Script(self.entry, self.out, [], "--scalar", "--build-facts", incremental=True)
-        links = []
+        links, traced = [], []
         run = backend.compiler_process.run
+        select = native_build.staged_elf_linker
+
+        def observe_trace(*args):
+            traced.append(select(*args))
+            return traced[-1]
 
         def observe(command, **options):
             if "-o" in command and Path(command[command.index("-o") + 1]).name == PROGRAM:
@@ -167,14 +172,17 @@ class RoundTests(unittest.TestCase):
             return printed(self.out)
 
         with (mock.patch.object(backend.compiler_process, "run", observe),
+              mock.patch.object(native_build, "staged_elf_linker", observe_trace),
               mock.patch.object(native_build, "LINK_MARGIN", 0)):
             self.assertEqual(save(1, MAIN), ["42"])
             self.assertEqual(len(links), 1)
-            self.assertTrue((self.out / ".native-cache" / "link-program.json").is_file())
+            self.assertEqual(len(traced), 1)
+            reusable = traced[0] is not None
+            self.assertEqual((self.out / ".native-cache" / "link-program.json").is_file(), reusable)
             self.assertEqual(save(2, MAIN + "// editorial change\n"), ["42"])
-            self.assertEqual(len(links), 1)
+            self.assertEqual(len(links), 1 if reusable else 2)
             self.assertEqual(save(3, MAIN.replace("41", "40")), ["41"])
-            self.assertEqual(len(links), 2)
+            self.assertEqual(len(links), 2 if reusable else 3)
         self.compare("--scalar", "--build-facts")
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")

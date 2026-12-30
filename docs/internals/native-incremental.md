@@ -23,9 +23,12 @@ validated or newly compiled object, tool identities, flags and the link
 environment. The object builder passes its command, digests and reuse count
 directly to the rest of the build. The next build validates its inputs again.
 
-A hit requires a known Linux driver trace, a valid link receipt and unchanged
-linker inputs. The build copies the previous image into staging and checks
-its bytes and mode before accepting the copy. A damaged image, missing
+A hit requires a recognized Linux Clang trace, a valid link receipt and
+unchanged linker inputs. Staged links bypass reuse for script tools, compiler
+configuration files, explicit linker scripts and unrecognized traces. The key
+includes the digest of the linker selected in the trace. The build copies the
+previous image into staging and checks its bytes and mode before accepting
+the copy. A damaged image, missing
 receipt, changed library or changed object triggers a new link. Explicit
 foreign objects, bitcode and link libraries still require linking. Source
 checks, build facts and publication still run on a hit. A failed link leaves
