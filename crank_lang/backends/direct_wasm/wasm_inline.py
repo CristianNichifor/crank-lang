@@ -38,7 +38,7 @@ they share one pool of locals per caller and value type. A single-call-site
 expansion may enclose later expansions, so it gets fresh locals.
 """
 from crank_lang.backends.shared.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
-from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, decode, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
+from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, _instructions, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
                        BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE, _signed_leb, _stack_effect)
 
 MAX_LEAF_BYTES = 256
@@ -51,7 +51,7 @@ CALL_INDIRECT = 0x11
 class Function:
     """One defined function: parameter and local value types, result, code.
 
-    decoded holds the instructions of code once inline_calls() has read or built them."""
+    decoded holds borrowed rows or a replacement list after inline_calls()."""
     __slots__ = ("params", "result", "locals", "code", "decoded")
 
     def __init__(self, params, result, locals_, code):
@@ -70,7 +70,7 @@ def _body(function):
     instructions = function.decoded
     if instructions is None:
         try:
-            instructions = decode(function.code)
+            instructions = _instructions(function.code)
         except Unsupported:
             return None
     # A region is a block, a loop or one arm of an if. A write dominates every
@@ -307,7 +307,7 @@ def _specialize_splat(fn, instructions, byte):
             # The scalar tail also reads the byte. Reuse its unchanged
             # parameter there so ordinary dead-copy cleanup can drop the
             # snapshot. Leave any reads before the assignment untouched.
-            rows = instructions[:at] + [[0x42, None, word]] + instructions[at+4:]
+            rows = [*instructions[:at], [0x42, None, word], *instructions[at+4:]]
             if slot != param and slot >= len(fn.params):
                 source = instructions[copies[slot] - 1]
                 for pos in range(copies[slot] + 1, len(rows)):
@@ -409,7 +409,7 @@ def move_tail_equality(functions, alive, body, helper, budget):
     mapping = (left[1], fresh, length[1], fresh + 1)
     parts = [row[2] for row in rows[:-10]]
     parts.extend((right[2], load[2], local_set(fresh)))
-    for op, slot, raw in decode(code):
+    for op, slot, raw in _instructions(code):
         if op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
             raw = bytes((op, mapping[slot]))
         parts.append(raw)
@@ -566,18 +566,18 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     key = (immediate, tuple(sorted(forwarded.items())))
                     cached = shared.get(key) if leaf else None
                     # A repeated leaf site reuses the decoded expansion too:
-                    # decode() items are shared and never changed in place.
+                    # _instructions() items are shared and never changed in place.
                     if cached is None:
                         mapping = _slots(callee, function, pool if leaf else None)
-                        code = None if debug else decode(_expansion(callee, mapping, forwarded, stack=True))
+                        code = None if debug else _instructions(_expansion(callee, mapping, forwarded, stack=True))
                         if leaf:
                             shared[key] = mapping, code
                     else:
                         mapping, code = cached
                     if debug and site is not None:
-                        code = decode(debug.expand(callee, immediate, mapping, forwarded, site, _expansion))
+                        code = _instructions(debug.expand(callee, immediate, mapping, forwarded, site, _expansion))
                     elif code is None:
-                        code = decode(_expansion(callee, mapping, forwarded))
+                        code = _instructions(_expansion(callee, mapping, forwarded))
                     expanded.add(immediate)
                     done = True
                     parts += code

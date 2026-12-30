@@ -1,5 +1,8 @@
 import unittest
+from unittest import mock
 
+from crank_lang.backends.direct_wasm import direct_wasm, wasm_code, wasm_frame
+from crank_lang.backends.shared.wasm_binary import LINE_MARK, LOCATION_MARK_BIT
 from crank_lang.backends.shared.wasm_binary import OP, const, global_get, global_set, local_get, local_set, local_tee, memory_op, uleb
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 
@@ -400,6 +403,48 @@ class PromoteComputedDescriptors(unittest.TestCase):
         kept = TAKE + call + local_set(2) + local_get(2) + SINK + LEAVE
         self.assertEqual(promote_frame_cells(code, 2), (code, ()))
         self.assertEqual(promote_frame_cells(code, 2, lambda _: (0, 1)), (kept, ("i32",)))
+
+
+class FrameHandoff(unittest.TestCase):
+    def setUp(self):
+        wasm_code._DECODED.clear()
+        self.addCleanup(wasm_code._DECODED.clear)
+
+    def test_frame_rewrites_keep_line_and_location_marks_with_one_decode(self):
+        marks = const(LINE_MARK | 7, "i64") + SINK + const(LINE_MARK | LOCATION_MARK_BIT | 9, "i64") + SINK
+        code = TAKE + store(4, 7) + marks + load(4) + SINK + LEAVE
+        fresh = wasm_code._decode
+
+        def verify(stage, body, added, **options):
+            self.assertEqual(list(wasm_code._structure(body)), fresh(body), stage)
+
+        def run(debug):
+            wasm_code._DECODED.clear()
+            return direct_wasm._rewritten(code, 2, lambda _: (2, 0), debug, verify=verify)
+
+        kept = marks + const(7, "i32") + SINK
+        for debug, expected in (((), kept), ((1,), TAKE + kept + LEAVE)):
+            with self.subTest(debug=debug):
+                with mock.patch.object(wasm_frame, "_remember", return_value=None):
+                    self.assertEqual(run(debug), (expected, ()))
+                with mock.patch.object(wasm_code, "_decode", wraps=fresh) as decoded:
+                    self.assertEqual(run(debug), (expected, ()))
+                decoded.assert_called_once_with(code)
+
+    def test_promoted_and_merged_rows_are_exact_without_decoding_again(self):
+        promote = TAKE + store(0, 7) + load(0) + SINK + LEAVE
+        merge = take(0, 1, 32) + take(2, 3, 16) + local_get(2) + global_set(0) + LEAVE
+        for code, rewrite in ((promote, lambda body: promote_frame_cells(body, 128)[0]),
+                              (merge, merge_frames)):
+            with self.subTest(code=code):
+                wasm_code._DECODED.clear()
+                borrowed = wasm_code._instructions(code)
+                result = rewrite(code)
+                self.assertNotEqual(result, code)
+                self.assertEqual(list(borrowed), wasm_code._decode(code))
+                expected = wasm_code._decode(result)
+                with mock.patch.object(wasm_code, "_decode", side_effect=AssertionError("decoded again")):
+                    self.assertEqual(wasm_code.decode(result), expected)
 
 
 class MergeFrames(unittest.TestCase):

@@ -16,7 +16,7 @@ from functools import lru_cache
 
 from crank_lang.backends.shared.backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
 from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, local_tee, uleb
-from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, _signed_leb, decode
+from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, _signed_leb, _instructions
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ class Helper:
 def _template(helper):
     """helper.code as literal byte runs alternating with (opcode, local) uses."""
     parts, run = [], b""
-    for op, index, raw in decode(helper.code):
+    for op, index, raw in _instructions(helper.code):
         if op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
             if op != LOCAL_GET and index < len(helper.params):
                 raise ValueError("A numeric helper must not write its parameters")
@@ -83,7 +83,7 @@ def failures(category, *args):
 def with_reports(code, reports):
     """`code` with its failing checks replaced by the given trap codes, in order."""
     out, at = [], 0
-    for op, _, raw in decode(code):
+    for op, _, raw in _instructions(code):
         if op == UNREACHABLE:
             raw = reports[min(at, len(reports) - 1)]
             at += 1

@@ -356,13 +356,17 @@ individual optimization passes require separate measurements.
    publication and receipts. Include shared builds and foreign-only edits.
    Compare each emitted file and client result with a clean build. Keep
    same-stamp replacement, failed link and rollback tests.
-4. **Direct Wasm compiler work.** Measure `_rewritten` in
-   `backends/direct_wasm/direct_wasm.py` by pass and count decoded
-   instruction copies in `wasm_code.py`. Try immutable decoded sequences
-   for read-only consumers first. Compare plain emission separately from
-   emission with trap reports. Target 5% fewer compiler instructions on
-   the affected workloads. Retain verifier and debug coverage and measure
-   guest byte size, executed work and elapsed time independently.
+4. **Direct Wasm compiler work.** Read-only passes now borrow scalar
+   instruction sequences. Frame forwarding, promotion and merging give
+   their edited rows to the next pass. The
+   [marked frame test](../../tests/test_wasm_frame_cells.py) needs one
+   decode across `_rewritten`, both with and without a retained debug
+   frame. SIMD and atomic bodies still use a separate structural walk.
+   Measure compiler instructions on real workloads and compare plain
+   emission separately from emission with trap reports. Target 5% fewer
+   compiler instructions on the affected workloads. Retain verifier and
+   debug coverage and measure guest byte size, executed work and elapsed
+   time independently.
 
 ## Cleanup and measurement rules
 

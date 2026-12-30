@@ -2,7 +2,7 @@
 from bisect import bisect_left
 
 from crank_lang.backends.direct_wasm.body_verify import starts
-from crank_lang.backends.direct_wasm.wasm_code import GLOBAL_SET, Unsupported, decode_structure
+from crank_lang.backends.direct_wasm.wasm_code import GLOBAL_SET, Unsupported, _structure
 from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.ir.pass_verify import failure
 
@@ -49,7 +49,7 @@ def frame(emitter, code):
     # Stop at the first write to this stack, before any body instructions.
     prologue = bytearray()
     try:
-        for op, index, raw in decode_structure(code):
+        for op, index, raw in _structure(code):
             prologue.extend(raw)
             if op == GLOBAL_SET and index == pointer:
                 break
@@ -68,7 +68,7 @@ def sites(code, lines):
         return []
     # Instruction offsets ascend, so each recorded one is found by bisection
     # and no table of every instruction is built for a handful of lines.
-    offsets = starts(decode_structure(code))
+    offsets = starts(_structure(code))
     count = len(offsets)
     found = []
     for offset, file, line in lines:

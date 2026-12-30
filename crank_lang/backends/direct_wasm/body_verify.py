@@ -5,7 +5,7 @@ from crank_lang.backends.direct_wasm.wasm_abi import value_type
 from crank_lang.backends.shared.wasm_binary import uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF,
-    LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, UNREACHABLE, Unsupported, decode, decode_structure,
+    LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, UNREACHABLE, Unsupported, _instructions, _structure,
 )
 from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.frontend.frontend import VOID
@@ -17,7 +17,7 @@ def wasm_body(stage, function, node, code, locals_count, module, *, dead=(), lin
         failure(stage, function, node, reason, target="direct-wasm")
 
     try:
-        instructions = decode_structure(code)
+        instructions = _structure(code)
     except Unsupported as error:
         invalid(f"missing instruction validation evidence ({error})")
     # Each opcode belongs to one check, and most belong to none. The module is
@@ -132,7 +132,7 @@ def wasm_mask_rewrite(function, node, before, after):
                 "rewrite changed instructions outside a proved mask guard", target="direct-wasm")
 
     try:
-        original = decode(before)
+        original = _instructions(before)
         removed = set()
         for start in range(len(original) - 5):
             window = original[start:start + 6]
