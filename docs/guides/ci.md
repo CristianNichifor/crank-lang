@@ -656,6 +656,21 @@ the measurement window. The pair verdict names the measured cause as
 causes occur, `mixed_shortfall` records that combination. Any of these
 outcomes excludes the pair from latency comparisons.
 
+For verified replies, `paced.latency_us` includes the delay before
+sending. Each sample adds the lateness of that send to its own exchange
+time before computing percentiles. An early send contributes zero
+lateness. Skipped sends have no reply sample. Among all replies at or
+above this p99 (including ties), `tail_send_delay_longer` counts those
+where more time passed waiting to send than exchanging bytes. Divide by
+`tail_replies` for the share. A long exchange can still include a late
+read by the driver.
+
+The paired report compares `paced_p99_us` and
+`paced_tail_send_delay_longer_share` when both sides measured them.
+A `paced_p99_reversal` caution means that adding send delay reversed
+the p99 ordering in at least one usable pair. The primary metric remains
+send-to-reply latency. Neither ordering establishes server saturation.
+
 This uses the isolated HTTP launcher and the same descriptor ceiling.
 It checks epoll room for the server and driver together, rechecks live
 headroom per 25,000 new connections and again before each window. One

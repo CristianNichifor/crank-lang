@@ -257,6 +257,10 @@ def observe(stage):
         run.update(send_late_p50_us=timing["late_us"]["p50"], send_late_p99_us=timing["late_us"]["p99"],
                    send_late_max_us=timing["late_us"]["p100"],
                    **{field: timing[field] for field in SCHEDULE_TICKS})
+    if "paced" in window:
+        paced = window["paced"]
+        run.update(paced_p99_us=paced["latency_us"]["p99"],
+                   paced_tail_send_delay_longer_share=round(paced["tail_send_delay_longer"] / paced["tail_replies"], 6))
     return run
 
 
@@ -325,11 +329,16 @@ def conclude(pairs, balanced):
     if usable and len(changes) not in (lower, higher):
         reasons.append("mixed_direction")
     direction = None if reasons else "sharded_lower" if lower else "sharded_higher"
+    cautions = []
+    if any(pair["driver"]["verdict"] == "driver_busy" for pair in usable):
+        cautions.append("driver_near_one_core")
+    # Keep the original send-to-reply comparison. Show when including the
+    # delay before each send would reverse its direction within a pair.
+    if any(pair["difference"].get("paced_p99_us", 0) * pair["difference"][PRIMARY] < 0 for pair in usable):
+        cautions.append("paced_p99_reversal")
     return {"metric": PRIMARY, "status": "inconclusive" if reasons else "consistent_direction",
             "reasons": reasons, "direction": direction,
-            # The load was delivered, but one busy loop adds its own delay to both sides.
-            "cautions": ["driver_near_one_core"] if any(
-                pair["driver"]["verdict"] == "driver_busy" for pair in usable) else [],
+            "cautions": cautions,
             "pair_verdicts": counts,
             "usable_pairs": [pair["pair"] for pair in usable]}
 
