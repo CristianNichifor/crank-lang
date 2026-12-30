@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       placement:
-        description: Compare clustered and evenly spaced expensive jobs
+        description: Compare expensive job placement with 40 samples per row for p95
         type: boolean
         default: false
   pull_request:
@@ -43,7 +43,7 @@ jobs:
           PLACEMENT: ${{ inputs.placement }}
         run: |
           options=()
-          if [[ "$PLACEMENT" == true ]]; then options+=(--placement); fi
+          if [[ "$PLACEMENT" == true ]]; then options+=(--placement --placement-repeats 40); fi
           python3 tools/bench/task_scaling.py "${options[@]}" --output task-scaling.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

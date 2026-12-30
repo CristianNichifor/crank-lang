@@ -40,7 +40,7 @@ Long ran 256 scopes before the bounded case was added. The smaller count keeps
 the whole sweep below its 40-million-round limit. Compare its time per scope,
 not its total time, with older runs.
 
-Each binary runs once to warm up and three times for timing per workload,
+In the default sweep, each binary runs once to warm up and three times per workload for timing,
 rotating the starting row between passes. Every invocation must succeed and print the
 exact sum computed independently in Python. Task errors propagate through
 `main`. Compilation and the reference calculation happen outside timing.
@@ -67,6 +67,21 @@ sequentially and adds their results, reducing scope count by a factor of
 sums. For each executor setting, `batch_speedup` divides the tiny median
 by the batched median. Values above one mean batching helped. The
 crossover calculation excludes batched work.
+
+### Compare CPU cost with elapsed time
+
+Each Linux row records matching `samples_ns` and `cpu_samples_ns` for timed
+invocations. The driver waits for one child at a time and takes the change
+in Linux child user plus system CPU time across that invocation. It reads
+the counters outside the elapsed time interval.
+
+`median_cpu_ns` measures CPU cost across all threads. `cpu_per_wall` is the
+median of the individual CPU time divided by elapsed time ratios. A value
+of 2 means the process used two CPUs on average in the median sample by
+that ratio. Compare this with speedup. If a shorter elapsed time costs
+more CPU, that can matter when other jobs share the machine. Startup,
+waiting, scheduling and teardown affect the ratio. It cannot tell which
+workers ran.
 
 ### Compare shared batch grains
 
@@ -123,11 +138,21 @@ evenly spaced expensive jobs, choose `placement` in the workflow dispatch
 or run the driver with `--placement` on a hosted
 Linux runner:
 
-`python3 tools/bench/task_scaling.py --placement --output task-placement.json --summary "$GITHUB_STEP_SUMMARY"`
+`python3 tools/bench/task_scaling.py --placement --placement-repeats 40 --output task-placement.json --summary "$GITHUB_STEP_SUMMARY"`
 
-This run replaces the sweep. The workflow does not pass the flag, so the
-default cases, totals and binaries stay as they are. The placement build adds
-a `shared_spread` function and the selectors `x`, `y` and `z` to the generated
+The manual placement run replaces the sweep. It takes 40 timed samples per
+row, rotating each executor into first position eight times. The six cases
+and five settings take 1,230 invocations including warmups, within the same
+eight-minute measurement budget. The driver reports `p95_ns` as the 38th
+smallest wall time of 40. Compare this with the median and inspect the raw
+samples before attributing a slow tail to scheduling. This percentile
+describes complete process invocations, including startup and shutdown.
+It cannot measure individual job latency.
+
+Without `--placement-repeats 40`, the driver uses three samples and omits
+p95. Pull requests keep the default sweep and its invocation count.
+
+The placement build adds a `shared_spread` function and the selectors `x`, `y` and `z` to the generated
 program. It measures six cases from the same five binaries: uneven fixed,
 adaptive and bounded, each followed by its spread counterpart.
 
