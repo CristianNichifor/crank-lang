@@ -453,21 +453,36 @@ class SiblingStore(BufferStore):
         self.held = {path: sibling.held[path] for path in shared}
         self.from_buffers = sibling.from_buffers.intersection(shared)
         self.tasks = sibling.tasks.intersection(shared)
-        if promoted is None:
-            self.checked_names = sibling.checked_names
         self.keeps_calls = sibling.keeps_calls
-        # Read all inputs, resolve imports and check pins as on every edit.
-        # ModuleStore discards modules on renamed identities, then checks
-        # source, target and transitive dependencies before each reuse.
-        super()._start()
-        # Promotion changes the names of the exchanged slots. Check every
-        # retained dependency against its previous name before using it.
+        # Resolve all current imports and pins first. This store has no
+        # checked names yet. Validate the borrowed slots below before any
+        # check can use their interfaces.
+        try:
+            super()._start()
+        finally:
+            # A parse fault in the new entry can interrupt discovery and
+            # leave this store resident for the next edit.
+            if not self.checked_names: self.modules.clear()
         if self.permissions != sibling.permissions or self.named != sibling.named:
             self.modules.clear()
         elif promoted is not None:
             previous = sibling.names()
             if any(self.checked_names[self.numbers[path]] != previous[self.numbers[path]] for path in shared):
                 self.modules.clear()
+        elif self.modules:
+            previous = sibling.checked_names
+            if self.checked_names[:len(previous)] != previous:
+                changed = {self.files[i] for i, name in enumerate(previous) if self.checked_names[i] != name}
+                if not changed.isdisjoint(self.sources):
+                    self.modules.clear()
+                else:
+                    # An importer that omits project:extra leaves its old
+                    # slot named "extra". Discard that interface and every
+                    # transitive user. Other slots retain their identities.
+                    for path in shared:
+                        if path in changed or not changed.isdisjoint(modules[path].reach):
+                            del modules[path]
+                            sound.pop(str(path), None)
         if self.modules and sound:
             self.index = IndexStore()
             self.index.sound = sound

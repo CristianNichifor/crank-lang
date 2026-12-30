@@ -74,9 +74,27 @@ them and leave one worker busy after the others finish. Use
 `work.bounded_batch(count, participants, maximum)` to cap the adaptive size.
 The cap never raises the grain, and claims behave as they do for `work.batch`.
 
-Choose the maximum from the cost of your inputs. A smaller cap spreads
-expensive neighbors over more claims and adds atomic operations. It cannot
-split a single expensive input. A zero maximum returns `work.Error.ZeroGrain`.
+The maximum limits **indices per claim**. A worker can take several claims
+in a row, and one expensive input still runs on one worker.
+
+For example, consider 65,536 inputs and four participants. The first 1,024
+inputs cost 256 rounds each and the rest cost one round each. With no
+cancellation the batch covers 326,656 rounds.
+
+| Grain choice | Inputs per full claim | Successful claims | Rounds in the largest claim |
+| --- | ---: | ---: | ---: |
+| Adaptive | 4,096 | 16 | 265,216 (81.2%) |
+| Capped at 128 | 128 | 512 | 32,768 (10.0%) |
+| Fixed at 64 | 64 | 1,024 | 16,384 (5.0%) |
+
+With the cap, eight claims cover the expensive prefix. The
+[claim tests](../../tests/pass/work-team-results.crk) show how a single
+participant can still reserve all eight. Counting successful claims alone
+cannot tell you how many compare-exchange retries occurred or how much
+time a worker spent waiting. Compare several caps with your own input
+order. For equal-cost inputs, larger claims can reduce scheduling overhead.
+
+A zero maximum returns `work.Error.ZeroGrain`, even for zero inputs.
 For `work.result_batch`, pass the size from `work.bounded_grain`, which takes
 the same arguments. It returns zero for a zero maximum, and the batch
 constructor then reports the error.
@@ -90,6 +108,39 @@ test "cap each claim at two inputs" {
     assert_equal(work.bounded_grain(17, 2, 8), 3)
     let jobs = try work.bounded_batch(17, 2, 2)
     assert_equal(work.claim(ref jobs).end, 2)
+}
+```
+
+### Keep a minimum grain for cheap rows
+
+If processing a few rows costs less than claiming them, a minimum grain
+can help. Combine `work.bounded_grain` with `number.max` after validating
+the limits. A minimum of 64 leaves only two claims for 70 rows, even with
+four participants. The last claim can still be shorter than the minimum.
+Measure this tradeoff on your inputs before choosing the limits.
+
+```crk test
+import "core:number"
+import "core:work"
+
+error Config { InvalidGrain = "expected 1 <= minimum <= maximum" }
+
+fn row_grain(count: u32, participants: u32, minimum: u32, maximum: u32) -> Config!u32 {
+    if minimum == 0 or minimum > maximum { fail Config.InvalidGrain }
+    return number.max(minimum, work.bounded_grain(count, participants, maximum))
+}
+
+test "choose a grain for each row count" {
+    let rows = try work.batch(70, try row_grain(70, 4, 64, 128))
+    assert_equal(work.claim(ref rows).end, 64)
+    assert_equal(work.claim(ref rows).end, 70)
+    assert_equal(try row_grain(1536, 4, 64, 128), 96)
+    assert_equal(try row_grain(65536, 4, 64, 128), 128)
+
+    let empty = try work.batch(0, try row_grain(0, 4, 64, 128))
+    assert_equal(work.claim(ref empty).end, 0)
+    assert_equal(row_grain(0, 4, 128, 64) catch 999, 999)
+    assert_equal(row_grain(0, 4, 0, 128) catch 999, 999)
 }
 ```
 

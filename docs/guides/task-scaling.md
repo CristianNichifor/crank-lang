@@ -172,6 +172,56 @@ median. Values above one mean the policy ran faster on spread work.
 each placement. The two placements use different drain functions, so compare
 their pool-eligible site counts before reading the ratio.
 
+### Compare caps before choosing one
+
+The [#490 hosted run](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859648)
+measured the following four-participant times for a cluster of expensive
+jobs at the start. Each time is the median of three process runs in ms.
+The last column compares the capped policy against itself with one participant.
+
+| Host | Adaptive | Fixed 64 | Cap 128 | Adaptive / capped | Capped 1T / 4T |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 | 2.945 | 2.281 | 2.263 | 1.30× | 0.83× |
+| ARM64 | 3.157 | 1.299 | 1.344 | 2.35× | 1.52× |
+
+In the [#491 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176173),
+cap 128 again beat adaptive at four participants, by 1.33× on x64
+and 1.93× on ARM64. On x64 the capped median was 2.070 ms versus
+1.656 ms with one participant. On ARM64 the one-participant samples
+were 2.694, 2.584 and 1.502 ms. The apparent 3.25× speedup over that
+noisy baseline needs a longer run.
+
+With 65,536 jobs, adaptive grain 4,096 puts 265,216 of 326,656 rounds
+in the first claim. A cap of 128 lowers the largest claim to 32,768
+rounds (10.03%). Moving the same expensive jobs to every 64th position
+would give every adaptive claim exactly 20,416 rounds (6.25%). Placement
+alone can change which policy is worth trying.
+
+The cap limits jobs per claim. A participant can take multiple claims,
+and even a single job can dominate elapsed time. The 512 nonempty claims
+at grain 128 versus 1,024 at grain 64 say nothing about the number of
+failed compare-and-exchange attempts. The small x64 difference between
+64 and 128 needs more samples.
+
+On a revision containing the sweep, run the manual workflow with
+`cap_sweep` enabled and `placement` disabled.
+
+```sh
+gh workflow run task-scaling.yml --ref dev -f cap_sweep=true
+```
+
+The driver option is `--cap-sweep`. It compares adaptive with maxima of
+64, 128 and 256 on uniform, clustered and evenly spaced work. Each host
+builds five binaries. Each of the 60 rows has one warmup and 40 timed
+processes, for 2,460 invocations. The regular PR run stays unchanged.
+
+In `task-scaling.json`, `cap_sweep` records the workload settings.
+For each row, `paired_speedup_vs_adaptive` is the median of the 40
+within-round ratios for that placement and executor. A value above one
+favors the cap. Check `faster_than_adaptive`, p95 and CPU cost alongside
+the median. Use the same policy with one participant to assess parallel
+speedup. A cap can beat adaptive and still lose to one participant.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from

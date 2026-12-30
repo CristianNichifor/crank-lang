@@ -40,7 +40,11 @@ SPREAD = {"spread-fixed": "x", "spread-adaptive": "y", "spread-bounded": "z"}
 PLACEMENTS = ("prefix", "spread")
 PLACEMENT_POLICIES = {"fixed": ("uneven-fixed", "spread-fixed"), "adaptive": ("uneven-adaptive", "spread-adaptive"),
                       "bounded": ("uneven-bounded", "spread-bounded")}
-# Added to the generated program only for --placement, so the default binaries keep their source.
+CAP_FUNCTIONS = {"uniform": "shared", "prefix": "shared_uneven", "spread": "shared_spread"}
+CAPS = (None, 64, 128, 256)
+CAP_CASES = {(placement, cap): chr(ord('A') + len(CAPS) * i + j)
+             for i, placement in enumerate(CAP_FUNCTIONS) for j, cap in enumerate(CAPS)}
+# Added only to the opt-in comparisons, so the default binaries keep their source.
 SPREAD_SOURCE = """// One expensive job starts every STRIDE jobs, so claims of one size get equal work.
 fn spread_rounds(index: i64) -> i64 {
     if index % STRIDE == 0 { return ROUNDS }
@@ -163,13 +167,13 @@ def expected_grain(name, count, threads):
     return min(adaptive, MAX_GRAIN) if name.endswith("bounded") else adaptive
 
 
-def program(threads, placement=False):
+def program(threads, placement=False, *, cap_sweep=False):
     # Reuse the entire benchmark up to its standalone entry point. One build
     # per executor setting keeps the matrix independent of the number of cases.
     body, marker, _ = SOURCE.read_text().partition("fn main(")
     if not marker:
         raise ValueError(f"{SOURCE} has no main")
-    if placement:
+    if placement or cap_sweep:
         stride = spread_stride(CASES["tiny"][0] * 8)
         body += SPREAD_SOURCE.replace("STRIDE", str(stride)).replace("ROUNDS", str(HEAVY_ROUNDS))
     executor = "task.parallel(host)" if threads else "task.sequential()"
@@ -182,17 +186,25 @@ def program(threads, placement=False):
     for index, (scopes, rounds, batch) in enumerate(CASES.values()):
         lines.append(f"        '{index}' {{ print(try workload(executor, {scopes}, {rounds}, {batch})) }}")
     count = CASES["tiny"][0] * 8
-    for name, selector in (SHARED | UNEVEN | (SPREAD if placement else {})).items():
-        if name.endswith("fixed"):
+
+    def arm(selector, function, fixed, cap):
+        if fixed:
             grain, plan = str(FIXED_GRAIN), f"work.batch({count}, {FIXED_GRAIN})"
         else:
-            kind = "bounded" if name.endswith("bounded") else "adaptive"
-            sizing = f"{count}, {threads or 1}" + (f", {MAX_GRAIN}" if kind == "bounded" else "")
+            kind = "bounded" if cap is not None else "adaptive"
+            sizing = f"{count}, {threads or 1}" + (f", {cap}" if cap is not None else "")
             grain, plan = f"work.{kind}_grain({sizing})", f"work.{kind}_batch({sizing})"
-        function = "shared_spread" if name in SPREAD else "shared_uneven" if name in UNEVEN else "shared"
-        lines += [f"        '{selector}' {{", f"            let jobs = try {plan}",
-                  f"            print({grain})", f"            print(try {function}(executor, ref jobs))",
-                  "        }"]
+        lines.extend([f"        '{selector}' {{", f"            let jobs = try {plan}",
+                      f"            print({grain})", f"            print(try {function}(executor, ref jobs))",
+                      "        }"])
+
+    if cap_sweep:
+        for (placement_name, cap), selector in CAP_CASES.items():
+            arm(selector, CAP_FUNCTIONS[placement_name], False, cap)
+    else:
+        for name, selector in (SHARED | UNEVEN | (SPREAD if placement else {})).items():
+            function = "shared_spread" if name in SPREAD else "shared_uneven" if name in UNEVEN else "shared"
+            arm(selector, function, name.endswith("fixed"), MAX_GRAIN if name.endswith("bounded") else None)
     lines += ["        _ { fail Error.Usage }", "    }", "}", ""]
     return body + "\n".join(lines)
 
@@ -205,15 +217,16 @@ def invoke(command, deadline, limit):
                           stdout=subprocess.PIPE).stdout
 
 
-def build(folder, deadline, placement=False):
+def build(folder, deadline, placement=False, *, cap_sweep=False):
     binaries = {}
     eligible = {}
     for threads in THREADS:
         source = folder / f"case-{threads or 'control'}.crk"
-        source.write_text(program(threads, True) if placement else program(threads))
+        source.write_text(program(threads, cap_sweep=True) if cap_sweep else
+                          program(threads, True) if placement else program(threads))
         if threads == 1:
             tasks = json.loads(invoke([*CRANK, "effects", source], deadline, 30))["tasks"]
-            for function in ("fan", "shared", "shared_uneven", *(("shared_spread",) if placement else ())):
+            for function in ("fan", "shared", "shared_uneven", *(("shared_spread",) if placement or cap_sweep else ())):
                 sites = [task for task in tasks if task["function"] == function]
                 if len(sites) != 8:
                     raise ValueError(f"expected eight task sites in {function}, got {len(sites)}")
@@ -237,23 +250,38 @@ def child_cpu_ns():
 
 
 def measure(binaries, selector, expected, scopes, deadline, grains=None, *, repeats=REPEATS):
-    samples = {n: [] for n in THREADS}
-    cpu = {n: [] for n in THREADS}
-    # Rotate first position each pass to spread out timing drift.
+    cases = {selector: (expected, grains)}
+    return measure_cases(binaries, cases, scopes, deadline, repeats)[selector]
+
+
+def measure_cases(binaries, cases, scopes, deadline, repeats):
+    """Interleave policies on each executor, preserving the same round index for ratios."""
+    selectors = list(cases)
+    samples = {key: {n: [] for n in THREADS} for key in selectors}
+    cpu = {key: {n: [] for n in THREADS} for key in selectors}
+    # Forty rounds balance all 5 executor positions and all 4 policy positions.
     for turn in range(repeats + 1):
         offset = turn % len(THREADS)
+        first = turn % len(selectors)
         for n in THREADS[offset:] + THREADS[:offset]:
-            before = child_cpu_ns()
-            start = time.perf_counter_ns()
-            output = invoke([binaries[n], selector], deadline, 15)
-            elapsed = time.perf_counter_ns() - start
-            wanted = expected if grains is None else f"{grains[n]}\n".encode() + expected
-            if output != wanted:
-                raise ValueError(f"{binaries[n]} case {selector} expected {wanted!r}, got {output[:128]!r}")
-            if turn:
-                samples[n].append(elapsed)
-                if before is not None:
-                    cpu[n].append(child_cpu_ns() - before)
+            for selector in selectors[first:] + selectors[:first]:
+                expected, grains = cases[selector]
+                before = child_cpu_ns()
+                start = time.perf_counter_ns()
+                output = invoke([binaries[n], selector], deadline, 15)
+                elapsed = time.perf_counter_ns() - start
+                wanted = expected if grains is None else f"{grains[n]}\n".encode() + expected
+                if output != wanted:
+                    raise ValueError(f"{binaries[n]} case {selector} expected {wanted!r}, got {output[:128]!r}")
+                if turn:
+                    samples[selector][n].append(elapsed)
+                    if before is not None:
+                        cpu[selector][n].append(child_cpu_ns() - before)
+    return {key: timing_rows(samples[key], cpu[key], scopes, repeats, grains)
+            for key, (_, grains) in cases.items()}
+
+
+def timing_rows(samples, cpu, scopes, repeats, grains):
     baseline = median(samples[1])
     rows = []
     for n, times in samples.items():
@@ -468,6 +496,74 @@ def collect_placement(**timing):
     return result
 
 
+def collect_cap_sweep():
+    """Five builds and 2,460 executions per host including warmups, within the usual eight minutes."""
+    deadline = time.monotonic() + 480
+    count = CASES["tiny"][0] * 8
+    expected = {"uniform": reference(count // 8, 1), "prefix": uneven_reference(count),
+                "spread": spread_reference(count)}
+    if len(set(expected.values())) != len(CAP_FUNCTIONS):
+        raise ValueError("cap sweep needs distinct checksums for all three job layouts")
+    repeats = 40
+    cases = {}
+    report = {"runner": runner(), "warmups": 1, "repeats": repeats, "cases": cases,
+              "cap_sweep": {"jobs": count, "maxima": list(CAPS), "stride": spread_stride(count),
+                            "heavy_jobs": min(count, HEAVY_JOBS), "heavy_rounds": HEAVY_ROUNDS}}
+    with tempfile.TemporaryDirectory(prefix="task-caps-") as folder:
+        binaries, pooled = build(Path(folder), deadline, cap_sweep=True)
+        adaptive = {n: expected_grain("adaptive", count, n) for n in THREADS}
+        for placement, function in CAP_FUNCTIONS.items():
+            plans = {}
+            for cap in CAPS:
+                grains = adaptive if cap is None else {n: min(g, cap) for n, g in adaptive.items()}
+                plans[CAP_CASES[placement, cap]] = expected[placement], grains
+            measured = measure_cases(binaries, plans, 1, deadline, repeats)
+            baseline = measured[CAP_CASES[placement, None]]
+            uniform = placement == "uniform"
+            total = count if uniform else uneven_total(count)
+            for cap in CAPS:
+                policy = "adaptive" if cap is None else f"cap-{cap}"
+                rows = measured[CAP_CASES[placement, cap]]
+                for row, control in zip(rows, baseline, strict=True):
+                    grain = row["grain"]
+                    largest = grain if uniform else largest_claim(placement == "spread", grain, count)
+                    ratios = [a / b for a, b in zip(control["samples_ns"], row["samples_ns"], strict=True)]
+                    row.update(claims=-(-count // grain), largest_claim_rounds=largest,
+                               largest_claim_share=largest / total, paired_speedup_vs_adaptive=median(ratios),
+                               faster_than_adaptive=sum(value > 1 for value in ratios))
+                cases[f"{placement}-{policy}"] = {
+                    "placement": placement, "maximum": cap, "scopes": 1, "tasks_per_scope": 8,
+                    "jobs": count, "total_rounds": total, "pool_eligible_sites": pooled[function],
+                    "verified_sum": int(expected[placement]), "rows": rows,
+                }
+    return report
+
+
+def cap_summary(report):
+    host, sweep = report["runner"], report["cap_sweep"]
+    lines = ["## Native task scaling, adaptive grain caps", "",
+             f"{host['cpu_model']} · {host['available_cpus']} available of {host['logical_cpus']} logical CPUs", "",
+             f"{sweep['jobs']:,} jobs per scope. Uniform uses one round per job. Prefix and spread give "
+             f"{sweep['heavy_jobs']:,} jobs {sweep['heavy_rounds']} rounds each, first or every "
+             f"{sweep['stride']} jobs. Claims count nonempty ranges. Largest is one claim's share of rounds. "
+             "A worker can take several claims.", "",
+             f"One warmup and {report['repeats']} timed processes per row. Policy order rotates each round. "
+             "Paired speedup is the median of adaptive time divided by policy time in the same round. "
+             "Above 1 favors the cap. Wins count strictly faster rounds. "
+             "Speedup vs 1T divides the same policy's one-participant median by this row's median.", "",
+             "| Case | Executor | Grain | Claims | Largest | Median ms | P95 ms | Paired speedup | Wins | Speedup vs 1T |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for name, case in report["cases"].items():
+        for row in case["rows"]:
+            label = f"parallel {row['threads']}" if row["threads"] else "sequential"
+            wins = row["faster_than_adaptive"] if case["maximum"] is not None else "—"
+            lines.append(f"| {name} | {label} | {row['grain']:,} | {row['claims']:,} | "
+                         f"{row['largest_claim_share']:.2%} | {row['median_ns'] / 1e6:.3f} | "
+                         f"{row['p95_ns'] / 1e6:.3f} | {row['paired_speedup_vs_adaptive']:.2f}× | {wins} | "
+                         f"{row['speedup_vs_one']:.2f}× |")
+    return "\n".join(lines + process_summary(report)) + "\n"
+
+
 def process_summary(report):
     """Keep earlier reports without process CPU samples readable."""
     rows = [(name, row) for name, case in report.get("cases", {}).items() for row in case["rows"]]
@@ -578,8 +674,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
-    parser.add_argument("--placement", action="store_true",
-                        help="measure only expensive jobs first versus evenly spaced, in place of the sweep")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--placement", action="store_true",
+                       help="measure only expensive jobs first versus evenly spaced, in place of the sweep")
+    modes.add_argument("--cap-sweep", action="store_true",
+                       help="compare adaptive with caps 64, 128 and 256 across three job layouts, 40 samples per row")
     parser.add_argument("--placement-repeats", type=int, choices=(3, 40),
                         help="timed invocations per placement row, use 40 for p95")
     args = parser.parse_args(argv)
@@ -588,11 +687,16 @@ def main(argv=None):
     if not hosted():
         parser.error("requires a GitHub-hosted Linux runner")
     timing = {} if args.placement_repeats is None else {"repeats": args.placement_repeats}
-    report = collect_placement(**timing) if args.placement else collect()
+    if args.cap_sweep:
+        report, render = collect_cap_sweep(), cap_summary
+    elif args.placement:
+        report, render = collect_placement(**timing), placement_summary
+    else:
+        report, render = collect(), summary
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:
-        file.write(placement_summary(report) if args.placement else summary(report))
+        file.write(render(report))
 
 
 if __name__ == "__main__":

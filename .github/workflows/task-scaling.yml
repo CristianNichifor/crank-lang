@@ -6,6 +6,10 @@ on:
         description: Compare expensive job placement with 40 samples per row for p95
         type: boolean
         default: false
+      cap_sweep:
+        description: Compare adaptive and caps 64, 128 and 256 across three layouts (leave placement unchecked)
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -41,9 +45,11 @@ jobs:
         env:
           CRANK_TASK_RUNNER: ${{ runner.environment }}
           PLACEMENT: ${{ inputs.placement }}
+          CAP_SWEEP: ${{ inputs.cap_sweep }}
         run: |
           options=()
           if [[ "$PLACEMENT" == true ]]; then options+=(--placement --placement-repeats 40); fi
+          if [[ "$CAP_SWEEP" == true ]]; then options+=(--cap-sweep); fi
           python3 tools/bench/task_scaling.py "${options[@]}" --output task-scaling.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

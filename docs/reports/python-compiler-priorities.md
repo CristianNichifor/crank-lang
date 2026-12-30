@@ -6,6 +6,34 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #491
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176073)
+compared `86cfdd6d9` with `f0d069079`. Each row shows medians in
+milliseconds over five references-first sessions.
+
+| Project | Base open | Candidate open | Base navigation | Candidate navigation | Candidate undo edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 2,800.7 | 2,640.6 | 98.6 | 94.9 | 28.3 |
+| Build tool | 2,022.3 | 1,981.2 | 121.4 | 118.1 | 87.9 |
+| KV | 1,144.1 | 1,173.1 | 212.0 | 216.4 | 44.4 |
+
+Both revisions met 200 ms on 10/15 samples. All five KV navigations
+missed on each revision. Investigate KV first-reference work independently
+of opening. Build tool undo still exceeded 75 ms. In a separate formatter
+open, checking fell from 851.7 to 769.8 ms and lowering from 1,115.3 to
+1,101.0 ms. Within lowering, arena provenance took 260.9 ms and origins
+202.0 ms on the candidate. The lower operation counts in small tests did
+not translate into large reductions for these two phases on this host.
+
+[Compiler instruction counts](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176135)
+on imports fell 0.49% for checking, 0.25% for C emission and 0.25% for
+Wasm emission. The [separate Wasm workload](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176082)
+recorded 7,999,992 fewer guest loads on sort and 1,596,692 fewer guest
+instructions on log-summary. Split-once instruction counts stayed equal.
+The median paired Direct / Clang guest time ratios were 1.209 for
+sort, 1.205 for log-summary and 1.181 for split-once.
+
 ## Follow-up on #490
 
 In the [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859542)

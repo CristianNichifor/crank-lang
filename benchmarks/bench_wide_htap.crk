@@ -1,0 +1,330 @@
+module benchmarks.bench_wide_htap
+import "base:mem"
+import "core:host"
+import "core:io"
+
+// CrankScope measures generation plus scanning. It streams one PAX page
+// at a time in row order, grouping pages into logical chunks. It does
+// not allocate the entire table or estimate I/O from the scan time.
+const COLUMNS: usize = 1500
+const PAGE_ROWS: usize = 256
+const CHUNK_ROWS: usize = 65536
+const MAX_ROWS: usize = 100000000
+const PAGE_CELLS: usize = COLUMNS * PAGE_ROWS
+
+error Error {
+    include mem.Error,
+    include io.Error,
+    InvalidCount = "expected a row count from 1 through 100000000 followed by LF",
+    InvalidLayout = "invalid PAX page layout",
+    IncompleteScan = "scan did not cover the requested table",
+}
+
+// The counters belong to the traversal. Compute expected counts separately
+// when checking the result, so returning early cannot report a complete run.
+type Report {
+    rows: usize
+    columns: usize
+    chunks: usize
+    pages: usize
+    cells: u64
+    selected: usize
+    total: u64
+    weighted: u64
+}
+
+fn empty_report() -> Report {
+    return Report {
+        rows: 0,
+        columns: 0,
+        chunks: 0,
+        pages: 0,
+        cells: 0,
+        selected: 0,
+        total: 0,
+        weighted: 0,
+    }
+}
+
+// One canonical decimal count, without a sign, spaces or leading zeroes.
+// The length check limits the parse to nine digits before arithmetic.
+fn parse_count(input: []u8) -> Error!usize {
+    if input.len < 2 or input.len > 10 { fail Error.InvalidCount }
+    if input[0] == '0' or input[input.len - 1] != 10 { fail Error.InvalidCount }
+    mut count: usize = 0
+    for byte in input[0..input.len - 1] {
+        if byte < '0' or byte > '9' { fail Error.InvalidCount }
+        count = count * 10 + ((byte - '0') as usize)
+    }
+    if count > MAX_ROWS { fail Error.InvalidCount }
+    return count
+}
+
+fn read_count(input: ref host.Stream) -> Error!usize {
+    // One byte beyond the longest valid request detects trailing input.
+    mut request = [11]u8 { repeat 0 }
+    mut used: usize = 0
+    while used < request.len {
+        let n = try io.read(ref input, mut request[used..])
+        if n == 0 { return parse_count(request[0..used]) }
+        used += n
+    }
+    fail Error.InvalidCount
+}
+
+fn take_rows(remaining: usize, capacity: usize) -> usize {
+    if remaining < capacity { return remaining }
+    return capacity
+}
+
+// In each 256-row page, the first 256 u64s belong to column zero,
+// the next 256 to column one, and so on. The physical stride does not
+// change when the last page contains fewer than 256 live rows.
+fn page_width(page: []u64, rows: usize) -> Error!usize {
+    if rows == 0 or rows > PAGE_ROWS { fail Error.InvalidLayout }
+    if page.len == 0 or page.len > PAGE_CELLS or page.len % PAGE_ROWS != 0 { fail Error.InvalidLayout }
+    return page.len / PAGE_ROWS
+}
+
+fn fill_page(page: mut []u64, first: usize, rows: usize) -> Error!void {
+    let width = try page_width(page, rows)
+    if first > MAX_ROWS - rows { fail Error.InvalidCount }
+    // Cell (r,c) = (17*r + 31*c + 7) mod 1024. The row number is
+    // global, including on the first page after a chunk boundary.
+    let origin = (first as u64) * 17 + 7
+    for c in 0..width {
+        let start = c * PAGE_ROWS
+        let seed = origin + (c as u64) * 31
+        for i in 0..rows {
+            page[start + i] = (seed + (i as u64) * 17) & 1023
+        }
+    }
+}
+
+// Form the selection vector only after generation has finished. The
+// predicate is evaluated once per row and reused across every column.
+fn select_rows(keys: []u64, matches: mut []bool) -> usize {
+    mut selected: usize = 0
+    for i in 0..keys.len {
+        let keep = keys[i] < 256
+        matches[i] = keep
+        if keep { selected += 1 }
+    }
+    return selected
+}
+
+fn scan_page(page: []u64, rows: usize, report: mut Report) -> Error!void {
+    let width = try page_width(page, rows)
+    if report.pages != 0 and report.columns != width { fail Error.InvalidLayout }
+    mut matches = [256]bool { repeat false }
+    report.selected += select_rows(page[0..rows], mut matches)
+    mut columns: usize = 0
+    for c in 0..width {
+        let start = c * PAGE_ROWS
+        let values = page[start..start + rows]
+        // Each column sum is at most 256 * 1023 for generated data.
+        // Using wrapping additions here lets native compilers vectorize
+        // the reduction. The totals across pages remain checked.
+        mut all: u64 = 0
+        mut chosen: u64 = 0
+        for i in 0..values.len {
+            let value = values[i]
+            all = int.wrapping_add(all, value)
+            if matches[i] { chosen = int.wrapping_add(chosen, value) }
+        }
+        // Weighting column sums makes column permutations observable.
+        // Even with every row selected, the largest input contributes
+        // at most 100000000 * 1023 * (1500 * 1501 / 2), which fits u64.
+        report.total += all
+        report.weighted += chosen * ((c as u64) + 1)
+        report.cells += values.len as u64
+        columns += 1
+    }
+    report.columns = columns
+    report.rows += rows
+    report.pages += 1
+}
+
+fn scan_chunk(page: mut []u64, first: usize, rows: usize, report: mut Report) -> Error!void {
+    if rows == 0 or rows > CHUNK_ROWS or first != report.rows { fail Error.InvalidLayout }
+    mut offset: usize = 0
+    while offset < rows {
+        let count = take_rows(rows - offset, PAGE_ROWS)
+        try fill_page(mut page, first + offset, count)
+        try scan_page(page, count, mut report)
+        offset += count
+    }
+    report.chunks += 1
+}
+
+fn check_report(requested: usize, report: ref Report) -> Error!void {
+    if requested == 0 or requested > MAX_ROWS { fail Error.InvalidCount }
+    if report.rows != requested or report.columns != COLUMNS { fail Error.IncompleteScan }
+    if report.pages != (requested + PAGE_ROWS - 1) / PAGE_ROWS { fail Error.IncompleteScan }
+    if report.chunks != (requested + CHUNK_ROWS - 1) / CHUNK_ROWS { fail Error.IncompleteScan }
+    if report.cells != (requested as u64) * (COLUMNS as u64) or report.selected > requested { fail Error.IncompleteScan }
+}
+
+fn scan_table(count: usize) -> Error!Report {
+    if count == 0 or count > MAX_ROWS { fail Error.InvalidCount }
+    mut heap = system_allocator()
+    // 3,072,000 bytes for the page, regardless of the requested row count.
+    mut page = try buffer(u64, mut heap, PAGE_CELLS)
+    mut report = empty_report()
+    mut first: usize = 0
+    while first < count {
+        let rows = take_rows(count - first, CHUNK_ROWS)
+        try scan_chunk(mut page, first, rows, mut report)
+        first += rows
+    }
+    try check_report(count, ref report)
+    return report
+}
+
+// Reserve stdout for verified results. An unhandled main error would print its message.
+fn main(system: host.Host) -> i32 {
+    let count = read_count(ref system.stdin) catch { return 1 }
+    let report = scan_table(count) catch { return 2 }
+    print(report.rows)
+    print(report.columns)
+    print(report.chunks)
+    print(report.pages)
+    print(report.selected)
+    print(report.total)
+    print(report.weighted)
+    return 0
+}
+
+test "canonical row counts include both endpoints" {
+    assert_equal(try parse_count("1\n"), 1)
+    assert_equal(try parse_count("65536\n"), CHUNK_ROWS)
+    assert_equal(try parse_count("100000000\n"), MAX_ROWS)
+}
+
+test "reject missing, malformed, padded and multiple requests" {
+    assert_equal(parse_count("") catch 0, 0)
+    assert_equal(parse_count("\n") catch 0, 0)
+    assert_equal(parse_count("1") catch 0, 0)
+    assert_equal(parse_count("01\n") catch 0, 0)
+    assert_equal(parse_count(" 1\n") catch 0, 0)
+    assert_equal(parse_count("1 \n") catch 0, 0)
+    assert_equal(parse_count("+1\n") catch 0, 0)
+    assert_equal(parse_count("-1\n") catch 0, 0)
+    assert_equal(parse_count("1a\n") catch 0, 0)
+    assert_equal(parse_count("1\r\n") catch 0, 0)
+    assert_equal(parse_count("1\n2\n") catch 0, 0)
+}
+
+test "reject zero and out of range requests before allocation" {
+    assert_equal(parse_count("0\n") catch 1, 1)
+    assert_equal(parse_count("100000001\n") catch 0, 0)
+    assert_equal(parse_count("999999999\n") catch 0, 0)
+    assert_equal(parse_count("1000000000\n") catch 0, 0)
+}
+
+test "partial pages preserve stride and ignore stale lanes" {
+    mut page = [512]u64 { repeat 1234 }
+    try fill_page(mut page, 14, 3)
+    assert_equal(page[0], 245)
+    assert_equal(page[1], 262)
+    assert_equal(page[2], 279)
+    assert_equal(page[3], 1234)
+    assert_equal(page[255], 1234)
+    assert_equal(page[256], 276)
+    assert_equal(page[257], 293)
+    assert_equal(page[258], 310)
+    assert_equal(page[259], 1234)
+    assert_equal(page[511], 1234)
+    mut report = empty_report()
+    try scan_page(page, 3, mut report)
+    assert_equal(report.selected, 1)
+    assert_equal(report.cells, 6)
+    assert_equal(report.total, 1665)
+    assert_equal(report.weighted, 797)
+}
+
+test "selection uses only the first column with a strict threshold" {
+    mut page = [512]u64 { repeat 0 }
+    page[0] = 255
+    page[1] = 256
+    page[256] = 900
+    page[257] = 1
+    mut report = empty_report()
+    try scan_page(page, 2, mut report)
+    assert_equal(report.selected, 1)
+    assert_equal(report.total, 1412)
+    assert_equal(report.weighted, 2055)
+}
+
+test "page reuse starts at global row 256 and leaves the previous tail untouched" {
+    mut page = [512]u64 { repeat 0 }
+    mut report = empty_report()
+    try scan_chunk(mut page, 0, 257, mut report)
+    assert_equal(page[0], 263)
+    assert_equal(page[1], 24)
+    assert_equal(page[256], 294)
+    assert_equal(page[257], 55)
+    assert_equal(report.rows, 257)
+    assert_equal(report.columns, 2)
+    assert_equal(report.cells, 514)
+    assert_equal(report.chunks, 1)
+    assert_equal(report.pages, 2)
+    assert_equal(report.selected, 75)
+    assert_equal(report.total, 251437)
+    assert_equal(report.weighted, 33495)
+}
+
+test "page layout requires integral columns and a live row range" {
+    let page = [257]u64 { repeat 0 }
+    assert_equal(page_width(page[0..256], 0) catch 0, 0)
+    assert_equal(page_width(page[0..256], 257) catch 0, 0)
+    assert_equal(page_width(page[0..0], 1) catch 1, 1)
+    assert_equal(page_width(page, 1) catch 0, 0)
+    assert_equal(try page_width(page[0..256], 256), 1)
+}
+
+test "one full-width row exercises the real allocation and scan" {
+    let report = try scan_table(1)
+    assert_equal(report.rows, 1)
+    assert_equal(report.columns, 1500)
+    assert_equal(report.pages, 1)
+    assert_equal(report.chunks, 1)
+    assert_equal(report.cells, 1500)
+    assert_equal(report.selected, 1)
+    assert_equal(report.total, 763050)
+    assert_equal(report.weighted, 574656110)
+}
+
+fn incomplete(requested: usize, report: ref Report) -> bool {
+    check_report(requested, ref report) catch |why| {
+        return why == Error.IncompleteScan
+    }
+    return false
+}
+
+test "maximum-size count gate rejects skipped work without scanning 150 billion cells" {
+    mut report = empty_report()
+    report.rows = 100000000
+    report.columns = 1500
+    report.pages = 390625
+    report.chunks = 1526
+    report.cells = 150000000000
+    try check_report(MAX_ROWS, ref report)
+    report.chunks -= 1
+    assert(incomplete(MAX_ROWS, ref report))
+    report.chunks += 1
+    report.pages -= 1
+    assert(incomplete(MAX_ROWS, ref report))
+    report.pages += 1
+    report.columns -= 1
+    assert(incomplete(MAX_ROWS, ref report))
+    report.columns += 1
+    report.cells -= 1
+    assert(incomplete(MAX_ROWS, ref report))
+    report.cells += 1
+    report.rows -= 1
+    assert(incomplete(MAX_ROWS, ref report))
+    report.rows += 1
+    report.selected = MAX_ROWS + 1
+    assert(incomplete(MAX_ROWS, ref report))
+}
