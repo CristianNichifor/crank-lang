@@ -30,16 +30,6 @@ def bodies(zero_start=False):
 
 
 class ByteSearchTests(unittest.TestCase):
-    def test_dynamic_word_load_uses_absolute_cursor_after_unsigned_guard(self):
-        for code, _ in bodies():
-            ops = bytes(op for op, _, _ in decode(code))
-            before, loop = ops.split(OP["loop"], 1)
-            self.assertIn(OP["i64.load32_u"], before)
-            _, setup = before.split(OP["i64.le_u"] + OP["i32.and"] + OP["if"])
-            self.assertEqual(setup.count(OP["i64.add"]), 2)
-            self.assertTrue(loop.startswith(OP["local.get"] + OP["i32.wrap_i64"] + OP["i64.load"]))
-            self.assertIn(OP["i64.sub"] + OP["local.get"] + OP["i64.ctz"], loop)
-
     def test_only_misses_advance_the_word_loop(self):
         for code, _ in bodies():
             ops = bytes(op for op, _, _ in decode(code))
@@ -77,9 +67,23 @@ class ByteSearchTests(unittest.TestCase):
 const assert = require("node:assert/strict");
 const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
 const view = new DataView(e.memory.buffer);
-// End after a full word and after overlapping tails at a nonzero start.
 // A nonzero padding word must never enter the wasm32 data address.
 view.setUint32(4, 0xffffffff, true);
+// Skip an earlier match and find the next one at the end of memory,
+// including every overlap between the last two words.
+for (let tail = 0; tail < 8; ++tail) {
+    const n = 3 + 16 + tail;
+    const data = new Uint8Array(view.buffer, view.byteLength - n);
+    view.setUint32(0, data.byteOffset, true);
+    view.setBigUint64(8, BigInt(n), true);
+    data.fill(0);
+    data[2] = data[n - 1] = 10;
+    for (const find of [e.original, e.tidied]) {
+        assert.equal(find(0, 10, 3n), BigInt(n - 1));
+        assert.equal(find(0, 10, 2n), 2n);
+        assert.equal(find(0, 10, 0x100000003n), BigInt(n));
+    }
+}
 for (let n = 0; n <= 65; ++n) {
     const data = new Uint8Array(view.buffer, view.byteLength - n);
     view.setUint32(0, data.byteOffset, true);
