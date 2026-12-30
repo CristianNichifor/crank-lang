@@ -92,15 +92,16 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. Check [paired opening costs](docs/reports/python-compiler-priorities.md#follow-up-on-490).
+   and KV. Check [paired opening costs](docs/reports/python-compiler-priorities.md#follow-up-on-491).
+   Check KV first navigation separately after five misses on both revisions.
    Repeat the 75 ms undo check across hosts and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
    209.4 ms against a 150 ms goal, after 162.5 ms in the prior run.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang
-   Wasm on both architectures. The [#489 x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52677713649)
-   measured Direct at 1.326×, 1.159× and 1.196× Clang guest time respectively
+   Wasm on both architectures. The [#491 x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176082)
+   measured Direct at 1.209×, 1.181× and 1.205× Clang guest time respectively
    on large inputs. Repeat on the same revision with `include_arm64`.
    Retain the small-input cost and size limits.
 4. Vary where expensive work falls to test the capped grain result.
