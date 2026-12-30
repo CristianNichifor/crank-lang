@@ -256,6 +256,7 @@ How to use, build, test and measure Crank.
 
 - [Time a native program](guides/bench.md)
 - [Benchmark measurement](guides/bench-measurement.md)
+- [Compare Direct and Clang Wasm on x64 and ARM64](guides/wasm-host-comparison.md)
 - [Profiling](guides/profiling.md)
 - [Opt-in compiler phase profiles](guides/compiler-profile.md)
 - [Measuring profile-guided builds](guides/pgo-measurement.md)

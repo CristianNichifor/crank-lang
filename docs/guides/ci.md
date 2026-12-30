@@ -1135,6 +1135,8 @@ Only bulk copies and fills report bytes. A smaller count alone cannot
 establish a speedup or identify which optimization caused a change.
 Inspect the call graph and hot functions in `profiles.json` alongside
 the guest samples and module sizes in the artifact.
+For sort, split-once and log-summary, [compare guest pairs on x64 and ARM64](wasm-host-comparison.md)
+with the optional two-host run and offline report.
 
 ### Cachegrind instruction gate
 

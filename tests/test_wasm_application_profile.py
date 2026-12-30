@@ -52,10 +52,28 @@ def recorded(case=CASE, **updates):
             'simd_model': wasm.DEFAULT_SIMD_MODEL, 'functions': functions, **updates}
 
 
+STATIC = {'module_bytes': 120, 'code_bytes': 80, 'data_bytes': 12, 'functions': 3, 'instructions': 11}
+
+
+def synthetic_measurement():
+    def build(workload, engine, dest):
+        return engine.encode(), None, 0
+
+    def instrumented(binary, data, **kwargs):
+        return recorded(KV_CASE if data == KV_CASE.data else CASE)
+
+    with (patch.object(wasm_budgets, "static_metrics", return_value=STATIC.copy()),
+          patch("builtins.print"), patch.object(profile, "large_case", side_effect=fixture),
+          patch.object(profile, 'build', side_effect=build),
+          patch.object(wasm, 'run_main', side_effect=instrumented),
+          patch.object(programs, 'execute', side_effect=timed) as run):
+        report = profile.measure()
+    return report, run.call_args_list
+
+
 class WasmApplicationProfileTests(unittest.TestCase):
     def setUp(self):
-        static = {'module_bytes': 120, 'code_bytes': 80, 'data_bytes': 12, 'functions': 3, 'instructions': 11}
-        self.enterContext(patch.object(wasm_budgets, 'static_metrics', return_value=static))
+        self.enterContext(patch.object(wasm_budgets, 'static_metrics', return_value=STATIC.copy()))
 
     def test_instrumented_execution_must_match_the_oracle_and_consume_all_input(self):
         for changed in ({'status': 1}, {'stdout': CASE.stdout.rstrip()}, {'consumed': len(CASE.data) - 1}):
@@ -139,22 +157,8 @@ class WasmApplicationProfileTests(unittest.TestCase):
         self.assertEqual((binary, stack), (b'compiled', 4))
         self.assertEqual(names, {2: 'main', 6: 'helper:scan:i32', 8: 'equality:u64'})
 
-    def measure(self):
-        def build(workload, engine, dest):
-            return engine.encode(), None, 0
-
-        def instrumented(binary, data, **kwargs):
-            return recorded(KV_CASE if data == KV_CASE.data else CASE)
-
-        with (patch("builtins.print"), patch.object(profile, "large_case", side_effect=fixture),
-              patch.object(profile, 'build', side_effect=build),
-              patch.object(wasm, 'run_main', side_effect=instrumented),
-              patch.object(programs, 'execute', side_effect=timed) as run):
-            report = profile.measure()
-        return report, run.call_args_list
-
     def test_guest_pairs_compare_the_same_input_and_alternate_order(self):
-        report, calls = self.measure()
+        report, calls = synthetic_measurement()
         profile.validate(json.loads(json.dumps(report, allow_nan=False)))
         self.assertEqual(set(report['workloads']),
                          {'log-summary', 'group-by', 'config-check', 'kv', 'hash-mix', 'split-once', 'sort'})
@@ -230,7 +234,7 @@ class WasmApplicationProfileTests(unittest.TestCase):
 
     @patch.object(profile, 'WORKLOADS', ('sort',))
     def test_traffic_changes_compare_each_engine_with_its_own_base(self):
-        report, _ = self.measure()
+        report, _ = synthetic_measurement()
         report['matched_base'] = True
         engines = report['workloads']['sort']['engines']
         for engine, change in [('direct-wasm', 1), ('clang-wasm', -1)]:
@@ -247,7 +251,7 @@ class WasmApplicationProfileTests(unittest.TestCase):
         self.assertIn('| sort | clang-wasm | 0 | 0 | 0 | 3 (+1) |', summary)
 
     def test_kv_evidence_requires_a_changed_store_in_every_sample(self):
-        report, _ = self.measure()
+        report, _ = synthetic_measurement()
         profile.validate(report)
         kv = report['workloads']['kv']
         meta = kv['input']
@@ -269,7 +273,7 @@ class WasmApplicationProfileTests(unittest.TestCase):
                     profile.validate(report)
 
     def test_incomplete_measurements_are_refused(self):
-        report, _ = self.measure()
+        report, _ = synthetic_measurement()
         profile.validate(report)
         cases = report['workloads']
         workload = cases['log-summary']
