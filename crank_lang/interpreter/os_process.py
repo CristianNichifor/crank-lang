@@ -111,7 +111,13 @@ def _bounded(child, out, err, limit, timeout, *, first=None, feed=None, data=b""
         else:
             feed.close()
 
-    while child.poll() is None or (first and first.poll() is None):
+    while True:
+        # Poll both stages each turn. The downstream program may be
+        # waiting for the upstream PID to disappear before it exits.
+        running = child.poll() is None
+        first_running = first is not None and first.poll() is None
+        if not running and not first_running:
+            break
         delay = 16
         if deadline is not None:
             left = deadline - time.monotonic()
