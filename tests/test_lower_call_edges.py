@@ -1,4 +1,5 @@
 """Call edges reused within a single lowering agree with fresh tree walks."""
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +114,33 @@ fn storage(space: mut Arena) -> i32 { return base(7) }
         self.assertEqual(len(observed), 1)
         self.assertFalse(hasattr(actual, "_summary_callees"))
         self.assertEqual(actual.dump(), expected.dump())
+
+    def test_nested_deferred_task_closure_and_foreign_calls(self):
+        from crank_lang.frontend.modules import ModuleLoader
+        from crank_lang.semantics.arena_provenance import ArenaProvenance
+        from crank_lang.semantics.origins import Origins
+
+        def observe(ir, arena, brands):
+            runtime = arena or ArenaProvenance(ir)
+            origins = Origins(ir)
+            self.assertTrue(any(ir._summary_callees.values()))
+            for name, calls in ir._summary_callees.items():
+                function = ir.functions[name]
+                self.assertEqual(calls, runtime.callees(function), name)
+                self.assertEqual(calls & origins.summaries.keys(), origins.summary_callees(function), name)
+
+        for fixture in ("pass/defer-owner.crk", "pass/task-closure-scalar-ref.crk",
+                        "pass/task-nested.crk", "native-c-interop/cleanup.crk"):
+            with self.subTest(fixture=fixture):
+                path = Path(__file__).resolve().parent / fixture
+                _, checker, diagnostics = ModuleLoader().load(path)[:3]
+                self.assertFalse(diagnostics)
+                _lower_owned_fresh(checker, _observe=observe)
+
+    def test_unobserved_lowering_never_scans_the_operand_list_for_calls(self):
+        from crank_lang.semantics.liveness import Bindings
+        with patch.object(Bindings, "_collect_calls", side_effect=AssertionError("unexpected call capture")):
+            lower(checked(self.WITH_VIEWS))
 
     def test_audit_and_failed_observer_never_retain_transient_edges(self):
         with pass_verify.verification("native"):
