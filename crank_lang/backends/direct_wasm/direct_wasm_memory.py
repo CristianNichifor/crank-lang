@@ -1209,6 +1209,26 @@ class MemoryEmitter(FunctionEmitter):
         if node.attrs.get("base_first"): return self.length(local_get(base), base_type)
         return self.index_value(node.children[2])
 
+    def byte_view_end(self, node, base, base_type):
+        """For s[i..int.wrapping_add(i, width)] keep width on its way to the add.
+
+        Only the same local may supply both starts. Both reads precede
+        evaluation of width, which may have effects. The normal range checks
+        still reject a wrapped end or an end past the backing storage.
+        """
+        _, start, end = node.children
+        if (not node.attrs.get("base_first") and start.kind == "name"
+                and end.kind == "call" and end.attrs.get("callee") == "int.wrapping_add"
+                and end.attrs["resolved"].name == "usize"
+                and isinstance(self.name_storage(start.value), int)):
+            _, first, width = end.children
+            if (first.kind == "name" and "binding" in start.attrs
+                    and first.attrs.get("binding") == start.attrs["binding"]):
+                operands = self.eager([first, width])
+                length = self.local(Ty("usize"))
+                return operands + local_tee(length) + OP["i64.add"], length
+        return self.range_end(node, base, base_type), None
+
     def byte_view(self, node):
         """(code, data, length): a u8 sequence operand as pointer and length.
 
@@ -1226,13 +1246,16 @@ class MemoryEmitter(FunctionEmitter):
             base_code = self.expr(source) if source_type.name == "slice" else self.base_place(source)
             code, base = self.capture(base_code, Ty("u32"))
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
-            part, last = self.capture(self.range_end(node, base, source_type), Ty("i64")); code += part
+            end, length = self.byte_view_end(node, base, source_type)
+            part, last = self.capture(end, Ty("i64")); code += part
             failed = self.range_trap(node)
             # Unsigned: a negative start is past every end that fits the length.
             code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
             code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
             part, data = self.capture(self.element(local_get(base), source_type, local_get(first)), Ty("u32"))
             code += part
+            if length is not None:
+                return code, local_get(data), local_get(length)
             part, length = self.capture(local_get(last) + local_get(first) + OP["i64.sub"], Ty("usize"))
             return code + part, local_get(data), local_get(length)
         code, base = self.reuse(self.expr(node), Ty("u32"))
@@ -1254,7 +1277,7 @@ class MemoryEmitter(FunctionEmitter):
             return None
         (left_code, left_data, left_length), (right_code, right_data, right_length) = first, second
         code = left_code + right_code
-        part, length = self.capture(left_length, Ty("usize")); code += part
+        part, length = self.reuse(left_length, Ty("usize")); code += part
         code += local_get(length) + right_length + OP["i64.eq"]
         code += OP["if"] + VALTYPE["i32"]
         code += left_data + right_data + local_get(length) + call(self.backend.bytes_equality())
