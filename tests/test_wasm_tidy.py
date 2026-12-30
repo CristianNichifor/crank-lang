@@ -179,7 +179,9 @@ class RewriteTests(unittest.TestCase):
             return BLOCK + LOOP + test + IF + arm + END + read + br(0) + END + END
 
         code = loop(delimiter + br(2))
-        self.assertEqual(clean(code, params=3)[0], code.replace(mask, b""))
+        adjusted = code.replace(mask, b"").replace(local_tee(2), b"")
+        adjusted = adjusted.replace(local_get(2) + const(10, "i32"), local_get(1) + const(-38, "i32"))
+        self.assertEqual(clean(code, params=3)[0], adjusted)
         for unsafe in (loop(delimiter), loop(delimiter + br(0)),
                        loop(local_get(2) + br_if(0) + br(2)),
                        loop(local_get(2) + IF + br(1) + END + br(2)),
