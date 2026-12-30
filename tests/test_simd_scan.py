@@ -119,3 +119,60 @@ class NativeScanTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             scan.main(["--output", "ignored", "--summary", "ignored"])
         collect.assert_not_called()
+
+    def test_long_runs_check_addresses_sizes_and_raw_pairs(self):
+        library = Mock()
+
+        def scan_bytes(address, size):
+            data = ctypes.string_at(address, size)
+            return next((i for i, value in enumerate(data) if not 33 <= value <= 126), size)
+
+        for name in scan.LONG_EXPORTS:
+            getattr(library, name).side_effect = scan_bytes
+            self.assertIn(f'export extern "C" fn {name}(data: []u8) -> usize', scan.SOURCE.read_text(encoding="utf-8"))
+        self.assertEqual(scan.BUFFERS, ((65536, False), (4194304, False), (4194307, True)))
+        with patch.object(scan, "BUFFERS", ((128, False), (131, True))), \
+                patch.object(scan.time, "perf_counter_ns", side_effect=iter(range(1000))):
+            report = scan.measure_long(library)
+        self.assertEqual(len(report["orders"]), 12)
+        self.assertEqual(report["format"], "crank.simd-scan.long.v1")
+        self.assertEqual([(case["address_mod_64"], case["verified_prefix"]) for case in report["cases"]],
+                         [(offset, length) for length in (128, 130) for offset in (0, 1, 15, 31, 63)])
+        for name in scan.LONG_EXPORTS:
+            function = getattr(library, name)
+            self.assertEqual(function.argtypes, [ctypes.c_void_p, ctypes.c_size_t])
+            self.assertIs(function.restype, ctypes.c_size_t)
+            self.assertEqual(function.call_args_list, library.long_word.call_args_list)
+            for case in report["cases"]:
+                row = case["rows"][name]
+                self.assertEqual(row["samples_ns"], [1] * 12)
+                self.assertEqual(row["paired_speedup"], 1)
+                self.assertEqual(row["median_gib_per_s"], case["bytes"] * 1e9 / 2**30)
+        report["runner"] = {"architecture": "synthetic", "cpu_model": "synthetic"}
+        self.assertIn("| 131 | 63 | stop | `long_256`", scan.long_summary(report))
+
+    def test_long_rejects_wrong_stop_and_wrong_timed_result(self):
+        data = (ctypes.c_ubyte * 128)()
+        functions = dict.fromkeys(scan.LONG_EXPORTS, lambda address, size: size)
+        orders = [scan.pass_order(scan.LONG_EXPORTS, 0)]
+        with patch.object(scan.time, "perf_counter_ns") as clock, self.assertRaisesRegex(ValueError, "expected 63"):
+            scan.long_case(functions, data, False, orders)
+        clock.assert_not_called()
+        functions = {name: Mock(side_effect=[63, 127, 128]) for name in scan.LONG_EXPORTS}
+        with self.assertRaisesRegex(ValueError, "expected 127"):
+            scan.long_case(functions, data, True, orders)
+
+    def test_long_requires_separate_mode(self):
+        workflow = (scan.tasks.ROOT / ".github/workflows/simd-scan.yml").read_text(encoding="utf-8")
+        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$LONG_BUFFERS" == true ]]', workflow)
+        self.assertIn("options+=(--long-buffers)", workflow)
+        with tempfile.TemporaryDirectory() as folder, patch.object(scan.tasks, "hosted", return_value=True), \
+                patch.object(scan, "collect", return_value={}) as collect, \
+                patch.object(scan, "long_summary", return_value="long") as summary:
+            args = ["--long-buffers", "--output", str(Path(folder) / "raw"), "--summary", str(Path(folder) / "md")]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                scan.main([*args, "--smoke"])
+            collect.assert_not_called()
+            scan.main(args)
+            collect.assert_called_once_with(False, long_buffers=True)
+            summary.assert_called_once_with({})
