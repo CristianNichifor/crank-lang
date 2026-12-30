@@ -41,6 +41,30 @@ All four undo misses on the EPYC occurred on build tool. The slowest
 candidate undo took 76.1 ms. The base also missed four times. No opening
 median met 500 ms. Keep tracking the build tool on slower runners.
 
+### Repeated call discovery on first open
+
+The same run's separately instrumented formatter open spent 891 ms
+lowering on x64 and 462 ms on ARM64. Arena provenance took 196 and
+99 ms within those totals, and origins took 158 and 78 ms. Those
+phases include both graph discovery and analysis. The timings alone
+do not say how much a faster graph walk can save.
+
+During specialization the compiler now records calls between functions
+whose bodies need no concrete recheck. The mutual recursion check uses
+those edges and walks every other body as before. After allocator and
+match lowering, the binding walk records runtime calls for module
+summaries. The origin analysis takes only edges to functions with
+origin summaries. Arena provenance uses the complete runtime graph.
+Verification repeats both walks independently. The compiler discards
+the runtime edges before inserting drops.
+
+In the first-open profile, compare the `recursion` and `runtime`
+counts under `notification.call_graphs` for each document. The counts
+include functions with no outgoing edges. The recursion check runs
+only for programs with several functions and no earlier recursion
+fault. A runtime capture can serve either summary pass, both or
+neither. Use paired editor requests to measure latency separately.
+
 ## Follow-up on #493
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954401)

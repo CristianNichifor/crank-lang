@@ -305,6 +305,11 @@ class ArenaProvenance:
                 self.nodes[param.attrs['binding']] = param
             self.index_scope(function.children, (function.value,))
 
+    def summary_callees(self, name):
+        captured = getattr(self.ir, '_summary_callees', None)
+        if captured is not None and name in captured: return captured[name]
+        return self.callees(self.ir.functions[name])
+
     def callees(self, function):
         """Summarized functions called from the nodes walk() reaches."""
         found, summaries, pending = set(), self.summaries, [function]
@@ -1157,7 +1162,7 @@ class ArenaProvenance:
                 fail(fn, 'Arena cannot be returned')
             for p in fn.attrs['params']:
                 if contains(p.attrs['type']) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
-            graph[name] = self.callees(fn)
+            graph[name] = self.summary_callees(name)
             for callee in graph[name]: callers[callee].add(name)
         self.converge(callers, graph, self.ir.functions)
         for name, fn in self.ir.functions.items():
@@ -1284,7 +1289,7 @@ def summaries_without_allocators(ir, names):
     while pending:
         name = pending.pop()
         if name in graph: continue
-        graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
+        graph[name] = set() if name in ir.imported else {callee for callee in analysis.summary_callees(name) if carries(ir.functions[callee])}
         for callee in graph[name]: callers[callee].add(name)
         pending += graph[name]
     if allocating:

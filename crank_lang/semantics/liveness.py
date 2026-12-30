@@ -70,6 +70,7 @@ class Bindings:
         # an answer recorded earlier may be out of date and none can be used. The
         # same holds when one of the `unresolved` names has a binding at the end.
         self.collected = None
+        self.callees = None  # optional direct calls in the current function
         self.rebound = False
         self.unresolved = []
         self.indexes = []  # with collected: the indexes and ranges that capture_bases has to look at
@@ -146,6 +147,7 @@ class Bindings:
         """
         binding_of = self.env.get
         found = set()
+        callees = self.callees
         pending = [*node.children]
         extend = pending.extend
         for item in pending:  # grows while it is read
@@ -162,6 +164,14 @@ class Bindings:
                     found.add(attrs["binding"])
                 else:
                     self.unresolved.append(item)
+            if callees is not None:
+                if "body" in attrs or "else" in attrs:
+                    # Expressions with statement lists lie outside this
+                    # operand walk. Let the summary passes walk them.
+                    callees = None
+                elif kind == "call" and "indirect" not in attrs:
+                    callee = item.children[0].value
+                    if callee in self.ir.functions: callees.add(callee)
             if kind == "call" or "fields" in attrs:
                 extend(expression_children(item))
             elif item.children:
@@ -175,6 +185,15 @@ class Bindings:
                             break
         if node.kind != "name" and node.kind != "call" and "fields" not in node.attrs:
             self.collected[id(node)] = (node, found)
+        else:
+            callees = None  # operands only, never the statement itself
+        # block() treats declarations specially and descends only into
+        # the body of a for loop. Do not retain partial edges if a future
+        # lowering adds another scope to one of these statements.
+        if callees is not None and node.kind in {"bind", "destructure", "for"}:
+            if "else" in node.attrs or node.kind != "for" and "body" in node.attrs:
+                callees = None
+        self.callees = callees
 
     def block(self, body):
         # Names of this block go to a copy, made at its first declaration.
@@ -209,6 +228,7 @@ class Bindings:
 
     def run(self):
         starts = self.starts = {}  # function -> the number of its first binding; they follow each other
+        summary = getattr(self.ir, "_summary_callees", None) if self.collected is not None else None
         for name, function in self.ir.functions.items():
             if self.first: starts[function.value] = self.first + len(self.info)
             self.env, self.function = {}, name
@@ -224,7 +244,12 @@ class Bindings:
                 self._prefix_identities[self._stable_prefix] = self._function_identity
             for index, parameter in enumerate(function.attrs["params"]):
                 self.declare(parameter, parameter.attrs["type"], "parameter", index)
+            if summary is not None and function.attrs.keys().isdisjoint(("fields", "body", "else")):
+                self.callees = set()
             self.block(function.children)
+            if self.callees is not None:
+                summary[name] = self.callees
+                self.callees = None
         self.ir.binding_info = self.info
         return self.info
 

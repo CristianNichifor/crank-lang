@@ -969,36 +969,42 @@ class Lowerer:
                     _validate_literals(fn)
         from crank_lang.semantics.liveness import analyze_liveness, insert_last_use_drops
         from crank_lang.semantics.origins import analyze_origins
-        with phase("liveness"):
-            # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
-            first = getattr(self.checker, "first_binding", 0)
-            indexes = analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
-        if audit:
-            from crank_lang.ir.ownership_verify import verify_moves
-            verify_moves(self.ir, "bound ownership replay")
-            pass_verify.task_handles(self.ir, "task binding", table=False)
-        # Task properties come from marker impls in this program. The parser
-        # latch can also be set by an unrelated, earlier compilation.
-        if getattr(self.checker, "trait_methods", {}).get(""):
-            mark_shareable(self.checker, self.ir.records)
-        with phase("origins"):
-            analyze_origins(weak_ir, _analysis_reuse=self._function_reuse)
-        with phase("brands"):
-            from crank_lang.semantics.origins import analyze_brands
-            brands = analyze_brands(self.ir)
-        if audit:
-            pass_verify.slab_proofs(self.ir)
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
-        # Request the gate's allocation finding only for the pre-drop observer.
-        # It is no longer valid once lowering resumes and rewrites the bodies.
-        if self._observe is not None: self.ir._summary_default_allocation = None
+        # The module observer needs runtime call edges after match and
+        # allocator lowering. Record them in the binding walk, recomputing
+        # them independently during verification. Neither these edges nor
+        # the allocation gate's finding survive drop insertion.
+        if self._observe is not None:
+            self.ir._summary_default_allocation = None
+            if not audit: self.ir._summary_callees = {}
         try:
+            with phase("liveness"):
+                # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
+                first = getattr(self.checker, "first_binding", 0)
+                indexes = analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
+            if audit:
+                from crank_lang.ir.ownership_verify import verify_moves
+                verify_moves(self.ir, "bound ownership replay")
+                pass_verify.task_handles(self.ir, "task binding", table=False)
+            # Task properties come from marker impls in this program. The parser
+            # latch can also be set by an unrelated, earlier compilation.
+            if getattr(self.checker, "trait_methods", {}).get(""):
+                mark_shareable(self.checker, self.ir.records)
+            with phase("origins"):
+                analyze_origins(weak_ir, _analysis_reuse=self._function_reuse)
+            with phase("brands"):
+                from crank_lang.semantics.origins import analyze_brands
+                brands = analyze_brands(self.ir)
+            if audit:
+                pass_verify.slab_proofs(self.ir)
             with phase("arena provenance"):
                 provenance = analyze_arena_provenance(self.ir)
             if self.ir.task_functions: refuse_extern(self.ir)
             if self._observe is not None: self._observe(self.ir, provenance, brands)
         finally:
-            if self._observe is not None: del self.ir._summary_default_allocation
+            if self._observe is not None:
+                del self.ir._summary_default_allocation
+                if not audit: del self.ir._summary_callees
         with phase("drop insertion"):
             if audit:
                 evidence = pass_verify.CleanupEvidence(self.ir)

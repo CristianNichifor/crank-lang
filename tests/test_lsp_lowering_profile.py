@@ -125,6 +125,33 @@ class PartProfile(unittest.TestCase):
             (f"{label} — subphase lower — other", 3), (f"{label} — subphase lower — liveness", 2),
             (f"{label} — subphase lower — ownership", 1), (f"{label} — subphase lower — origins", 1)])
 
+    def test_graph_coverage_counts_bodies_including_empty_edge_sets(self):
+        from types import SimpleNamespace
+        from crank_lang.semantics import self_recursion
+        functions = {"main": None, "leaf": None}
+        edges = {"leaf": set()}
+
+        def handle(server, message):
+            cold.BufferStore._check(None, ROOT / "main.crk")
+
+        def lower(checker):
+            self_recursion.mutual_recursion(functions, settled_calls=edges)
+            module_unit.CheckedModule._observe(None, SimpleNamespace(
+                functions=functions, _summary_callees=edges), None, None)
+            # The same profiler also runs on a base compiler without either capture.
+            self_recursion.mutual_recursion(functions)
+            module_unit.CheckedModule._observe(None, SimpleNamespace(functions=functions), None, None)
+
+        with (patch.object(lsp_server.Server, "handle", handle),
+              patch.object(cold.BufferStore, "_check", lambda *_: module_unit._lower_owned_fresh(None)),
+              patch.object(module_unit, "_lower_owned_fresh", lower),
+              patch.object(self_recursion, "mutual_recursion", lambda *a, **k: None),
+              patch.object(module_unit.CheckedModule, "_observe", lambda *a: None)):
+            with cold.trace_opens(ROOT) as opens:
+                lsp_server.Server.handle(None, OPEN)
+        self.assertEqual(opens[0]["notification"]["call_graphs"], {
+            "recursion": {"bodies": 4, "captured": 1}, "runtime": {"bodies": 4, "captured": 1}})
+
     def test_a_revision_without_a_part_is_traced_without_it(self):
         for label, part, owner, name in cold._check_details():
             self.assertTrue(callable(getattr(owner, name)), f"{label}: {part}")
