@@ -111,8 +111,10 @@ packed addition and the final scalar sum. The probe disables inlining and
 automatic vectorization so each
 instruction can be attributed to the bundled operation. The x86-64 check
 allows the SSE2 sequences that implement 64-bit lane comparisons using
-packed 32-bit halves. The scalar build checks for the absence of the
-packed sequences.
+packed 32-bit halves. Byte comparisons must also pack their bits in the
+same function using `pmovmskb` on x86-64 or a halfword `addv` reduction on
+little-endian arm64. The scalar build checks for the absence of the packed
+comparison independently of the packing instruction.
 
 The independent C oracle exhausts the active mask values, sets unused bits,
 checks comparisons at signed minima and across the unsigned high bit, and

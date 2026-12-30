@@ -52,6 +52,12 @@ Hosted native builds on x86-64 and AArch64 use packed comparisons and
 [build options](simd-int.md#native-integer-simd) for scalar lowering. Selection blends the lane bits directly, including the payload
 and sign of a signaling NaN.
 
+For `u8` and `i8` comparisons, Clang can pack 16 results at a time. On
+x86-64, SSE2 extracts the high bit of each comparison byte. On little-endian
+AArch64, NEON pairs lanes eight positions apart and sums their distinct
+bit weights. Other configurations can extract each bit separately. A
+32-lane comparison puts the second block in bits 16 through 31.
+
 The [mask benchmark](../../benchmarks/simd-mask/main.crk) counts newlines
 with a packed mask and hexadecimal digits with combined comparisons.
 Run it on all four backends and collect the Direct Wasm instruction

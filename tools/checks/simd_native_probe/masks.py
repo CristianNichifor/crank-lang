@@ -116,6 +116,10 @@ def check_codegen(asm, symbols, arch, enabled):
         if body is None:
             raise RuntimeError(f"Missing specialization {op} {ty} ({symbol})")
         patterns = packed_instructions(arch, op, ty)
+        if enabled and op in {"equal", "less", "less_equal"} and ty in {"u8", "i8"}:
+            # The comparison alone says nothing about extracting its lane bits.
+            packing = r"\bv?pmovmskb\b" if arch in X86 else r"\baddv\s+h[0-9]+,\s*v[0-9]+\.8h\b"
+            patterns = (*patterns, packing)
         lines = [line.strip() for line in body.splitlines() if "nop" not in line]
         matched = [line for line in lines if any(re.search(pattern, line) for pattern in patterns)]
         found = [any(re.search(pattern, line) for line in matched) for pattern in patterns]

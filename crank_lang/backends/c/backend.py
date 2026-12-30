@@ -2120,6 +2120,31 @@ class CBackend(NativeBoundsFacts):
         self.line(f"__typeof__({x}) {ordered} = ({take_left}) ? {x} : {y};")
         self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan} : {ordered};')
 
+    def native_byte_mask(self, lanes):
+        """Extract 16 bits from sixteen all-zero or all-one comparison lanes."""
+        bits = self.fresh("bits")
+        self.line("#if defined(__SSE2__) && __has_builtin(__builtin_ia32_pmovmskb128)")
+        vector = self.fresh("bytes")
+        self.line(f"typedef char {vector} __attribute__((ext_vector_type(16)));")
+        self.line(f"uni_u32 {bits} = (uni_u32)__builtin_ia32_pmovmskb128(({vector}){lanes});")
+        self.line("#elif defined(__AARCH64EL__) && defined(__ARM_NEON) && __has_builtin(__builtin_reduce_add)")
+        # Zip lanes i and i+8 into the low and high byte of a halfword.
+        # Each pair contributes two disjoint bits. Their sum fits in u16.
+        pairs, words, flags = (self.fresh(kind) for kind in ("pairs", "words", "flags"))
+        indices = ", ".join(str(i) for j in range(8) for i in (j, j + 8))
+        weights = ", ".join(f"0x{0x101 << i:04x}u" for i in range(8))
+        self.line(f"__typeof__({lanes}) {pairs} = __builtin_shufflevector({lanes}, {lanes}, {indices});")
+        self.line(f"typedef uni_u16 {vector} __attribute__((ext_vector_type(8)));")
+        self.line(f"{vector} {words};")
+        self.line(f"__builtin_memcpy(&{words}, &{pairs}, sizeof {words});")
+        self.line(f"__typeof__({words}) {flags} = {{{weights}}};")
+        self.line(f"uni_u32 {bits} = __builtin_reduce_add({words} & {flags});")
+        self.line("#else")
+        fallback = " | ".join(f"(({lanes}[{i}] & 1u) << {i})" for i in range(16))
+        self.line(f"uni_u32 {bits} = {fallback};")
+        self.line("#endif")
+        return bits
+
     def native_simd_body(self, fn):
         """Specialize bundled lane operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
@@ -2205,14 +2230,18 @@ class CBackend(NativeBoundsFacts):
             self.native_float_extreme(extreme, shape.elem, x, y)
             self.line(f"return {x}[0];")
         elif comparison:
-            # Pack both blocks into one u32. The 1u keeps the shift by 31 unsigned.
+            # Pack each block into the corresponding bits of a u32.
             bits = []
             block = vector_block_lanes(shape.elem)
             for start in range(0, shape.size, block):
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, start=start)
                 lanes = self.fresh("mask")
                 self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
-                bits.extend(f"((({lanes}[{i}]) & 1u) << {start + i})" for i in range(block))
+                if block == 16:
+                    packed = self.native_byte_mask(lanes)
+                    bits.append(f"({packed} << {start})" if start else packed)
+                else:
+                    bits.extend(f"((({lanes}[{i}]) & 1u) << {start + i})" for i in range(block))
             self.line(f"return ({self.ctype(result)}){{.f_bits={' | '.join(bits)}}};")
         else:
             mask = None
