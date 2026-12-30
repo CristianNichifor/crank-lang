@@ -145,7 +145,7 @@ tail jumps and do not estimate dynamic instruction counts.
 
 ## Compare two compiler revisions
 
-Pull requests that change the byte mask helper or scan driver also run a
+Pull requests that change the C backend, byte mask helper or scan driver run a
 four-pass smoke comparison on 64 KiB inputs at offsets 0 and 1. For the
 full 12-pass comparison at all record sizes and offsets, add a base
 revision to the manual workflow. Use the same commit for both revisions
@@ -157,8 +157,9 @@ gh workflow run simd-scan.yml --ref dev -f records=true -f base=4c2ab07d8df92d5a
 
 The [paired driver](../../tools/bench/simd_scan_pairs.py) builds the
 candidate checkout's kernel file with both compilers in separate output
-directories. Each compiler uses its own bundled library. Use a base
-supporting the same Crank operations. The two builds run on the same
+directories. The base checkout can lack the benchmark entirely. Each compiler
+uses its own bundled library and must support the kernel's Crank operations.
+An incompatible compiler fails the comparison. The two builds run on the same
 host, in the same process, on the same buffer. Both pass the Python
 checks before timing. Each pass measures each export back to back across
 revisions, reversing revision order on the next pass. Each scalar export
@@ -172,3 +173,15 @@ The ratio is the median of base time divided by candidate time for the
 same export in each pass. A ratio above one favors the candidate.
 Repeat beyond smoke runs and check scalar controls before attributing
 any difference to mask packing.
+
+
+## Verify native instructions
+
+The workflow selects LLVM 22 on both hosts before building the scan kernels.
+A [separate probe](../../tools/checks/simd_native_probe/masks.py) disables
+inlining and automatic vectorization to inspect individual operations. It
+requires packed comparisons and byte mask extraction in the same function,
+then checks scalar and vector results against a C oracle with UBSan.
+Each host saves both disassemblies and the probe report in its
+`simd-mask-probe` artifact. The probe verifies instruction selection in
+isolation. Use the linked library disassembly to inspect the timed loops.

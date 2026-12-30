@@ -118,11 +118,15 @@ class MatchedRecordTests(unittest.TestCase):
                 patch.object(pairs.ctypes, "CDLL", side_effect=[mock_records(Mock()), mock_records(Mock())]), \
                 patch.object(pairs, "capture") as capture, patch.object(scan, "BUFFERS", ((131, True),)):
             root = Path(work)
-            pairs.main(["--base", work, "--base-sha", "old", "--output", work, "--summary", str(root / "md"), "--smoke"])
+            # A base without the scan suite still receives the candidate source.
+            base = root / "base-without-kernels"
+            base.mkdir()
+            self.assertFalse((base / scan.SOURCE.relative_to(scan.tasks.ROOT)).exists())
+            pairs.main(["--base", str(base), "--base-sha", "old", "--output", work, "--summary", str(root / "md"), "--smoke"])
             report = json.loads((root / "pairs.json").read_text())
             self.assertIn("Smoke only", (root / "md").read_text())
             self.assertEqual(report["kernel_sha256"], pairs.digest(scan.SOURCE))
-            self.assertEqual([call.kwargs["cwd"] for call in invoke.call_args_list], [root.resolve(), scan.tasks.ROOT])
+            self.assertEqual([call.kwargs["cwd"] for call in invoke.call_args_list], [base.resolve(), scan.tasks.ROOT])
             self.assertEqual(capture.call_count, 2)
             for side, call in zip(pairs.SIDES, capture.call_args_list, strict=True):
                 build = report["builds"][side]
@@ -131,9 +135,13 @@ class MatchedRecordTests(unittest.TestCase):
 
     def test_workflow_and_host_gate(self):
         workflow = (scan.tasks.ROOT / ".github/workflows/simd-scan.yml").read_text()
-        for item in ("crank_lang/backends/c/simd_mask.py", "tools.bench.simd_scan_pairs",
-                     "github.event.pull_request.base.sha", "simd-scan-code/matched"):
+        for item in ("crank_lang/backends/c/simd_mask.py", "crank_lang/backends/c/backend.py",
+                     "tools.bench.simd_scan_pairs", "github.event.pull_request.base.sha", "simd-scan-code/matched",
+                     "llvm-22 libclang-rt-22-dev", "llvm-objdump --version", "simd-mask-probe-"):
             self.assertIn(item, workflow)
+        setup = workflow.index('echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"')
+        self.assertLess(setup, workflow.index("python3 -m tools.bench.simd_scan "))
+        self.assertLess(setup, workflow.index("python3 tools/checks/simd_native_probe/masks.py"))
         with patch.object(scan.tasks, "hosted", return_value=False), patch.object(pairs, "collect") as collect, \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             pairs.main(["--base", ".", "--base-sha", "old", "--output", ".", "--summary", "unused"])
