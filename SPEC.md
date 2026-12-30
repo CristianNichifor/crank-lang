@@ -3763,11 +3763,18 @@ license = "MIT"
   --watch-compiler incremental` can reuse checked modules with pinned C
   inputs. The watcher checks the lock and current manifests on each round.
   It can join private C function declarations in dependencies with
-  supported entry exports. Imported parameters can be scalar values or
-  read-only or mutable slices of numeric C scalars. Results must be scalar
-  or void. Slices of booleans or records require whole-program checking. The ordinary compiler handles unsupported
-  interfaces, conflicting C symbols and linked projects with permission
-  tables. Both paths retain the same input checks and link order.
+  supported entry exports. An explicit `--library-name` determines the
+  exported trap and error helper names. A change to that option invalidates
+  the watcher's module store so it checks symbol collisions again.
+  Dependency imports can take scalar values or read-only or mutable slices
+  of numeric C scalars and return a scalar or void. The entry module can
+  also import functions that accept or return supported records by value
+  or accept slices of those records when it declares their complete layouts.
+  Records behind pointers, opaque records, layouts declared in dependencies
+  and slices of booleans require whole-program checking. The ordinary
+  compiler handles unsupported interfaces, conflicting C symbols and linked
+  projects with permission tables. Both paths retain the same input checks
+  and link order.
 - **Evidence.** `module.native.json` and `build.json` record each input with its library,
   version, license and SHA-256. For system inputs the digest covers the shared
   object on Linux, the SDK stub on macOS or the SDK import library on Windows.
@@ -5331,8 +5338,15 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   counts also when the source does not show the call: a trait method, the methods of a
   `for` loop, a generic function, a closure or a `Cleanup` body. A call of a function that only
   the running program knows keeps the task on the caller too. So does `fail_fast` when it
-  could skip the task or a later one. A very small task stays there because the pool
-  would cost more than it. The caller runs its own tasks before the
+  could skip the task or a later one. The compiler can keep a task on the
+  caller when its estimated work costs less than pool submission. It can
+  estimate a scalar leaf with one straight-line range of 1 to 16 iterations.
+  A direct spawn in the same source file can supply literal bounds through
+  unmodified scalar parameters. The compiler disables this substitution
+  across a run of adjacent spawns containing a mutable resource parameter
+  so a mixed I/O group can keep its compute peer. The estimate grants no
+  guarantee of parallel execution. See the [measured task costs](docs/status/production-readiness.md#task-grain-and-http-progress).
+  The caller runs its own tasks before the
   pending ones, so such a task may print or trap before an earlier one traps. Of the
   tasks that run together, the report names the trap that comes first in source order. With
   `--memory-limit` every task runs on the caller, since which allocation meets
