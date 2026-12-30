@@ -14,6 +14,7 @@ can run is removed or moved:
   dropped;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
+- constant distance tests in scan loops, moving the offset to loop entry and exit;
 - byte sets on one local within a 32-value window, using an i32 mask;
 - byte masks made redundant by an unsigned range guard on a loaded byte;
 - unsigned left-shift overflow guards on zero-extended loads with enough spare bits;
@@ -47,7 +48,7 @@ _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
-_I64_ADD, _I64_LT_U = 0x7c, 0x54
+_I64_ADD, _I64_SUB, _I64_EQ, _I64_LT_U = 0x7c, 0x7d, 0x51, 0x54
 # i32.load, i32.load8_u and i32.load16_u to their zero-extending i64 forms.
 _WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
 # i64.load8_s/u, load16_s/u and load32_s/u followed by i32.wrap_i64.
@@ -623,6 +624,55 @@ def _tidied(instructions, results, arity):
             return instructions
 
 
+def _hoist_distance(code, byte_budget):
+    """Keep start + width instead of start in a scanner's private snapshot.
+
+    The snapshot dominates a block containing just the loop. Its only reads
+    are i - start == width in the loop and i == start immediately after.
+    Both equalities hold modulo 2**64, even if adding width wraps. The first
+    becomes i == limit and the second i + width == limit. Leave every
+    underflow guard alone (an extra read of start rules this out).
+    """
+    loop = uses = None
+    for at, (op, _, _) in enumerate(code):
+        if op == LOOP:
+            loop = at
+        if (op != _I64_SUB or loop is None or loop < 3 or not 2 < at - loop < 128
+                or at + 2 >= len(code) or code[at + 2][0] != _I64_EQ):
+            continue
+        index, start = code[at - 2:at]
+        width = code[at + 1]
+        # A small positive width keeps the extra code to three bytes.
+        if (index[0] != LOCAL_GET or start[0] != LOCAL_GET or index[1] == start[1]
+                or width[0] != _I64_CONST or len(width[2]) != 2 or not 4 <= width[2][1] <= 63
+                or code[loop - 1][2] != b'\x02\x40' or code[loop][2] != b'\x03\x40'):
+            continue
+        save = loop - 2
+        # A scanner may zero its accumulator after taking the snapshot.
+        if save >= 3 and code[save][0] == LOCAL_SET and code[save - 1][2] in _ZERO:
+            save -= 2
+        if code[save][:2] != [LOCAL_SET, start[1]] or code[save - 1] != index:
+            continue
+        stop = _matching_end(code[loop:loop + 128], 0)
+        if stop is None:
+            continue
+        end = loop + stop
+        if (end <= at + 2 or end + 4 >= len(code)
+                or code[end - 1][:2] != [BR, 0] or code[end + 1][0] != END
+                or code[end + 2] != index or code[end + 3] != start or code[end + 4][0] != _I64_EQ):
+            continue
+        if uses is None:
+            uses = Counter(slot for op, slot, _ in code if LOCAL_GET <= op <= LOCAL_TEE)
+        if uses[start[1]] != 3:
+            continue
+        if sum(len(item[2]) for item in code) + 3 > byte_budget:
+            break
+        advance = [width, _op(_I64_ADD)]
+        return (code[:save] + advance + code[save:at] + code[at + 2:end + 3]
+                + advance + code[end + 3:])
+    return code
+
+
 def tidy(code, params, results, locals_, arity):
     """(code, locals) without the leftovers the module comment lists.
 
@@ -633,6 +683,7 @@ def tidy(code, params, results, locals_, arity):
         instructions = _instructions(code)
     except Unsupported:
         return code, locals_
+    original_count = len(instructions)
     instructions = _tidied(instructions, results, arity)
     if _BYTE_MASK in code:
         instructions = _guarded_bytes(instructions)
@@ -641,6 +692,10 @@ def tidy(code, params, results, locals_, arity):
         instructions = reduce_products(instructions)
     if len(locals_) > 1:
         instructions = coalesce_tee_copies(instructions, params)
+    # Spend only savings already made in this function. The inner loop
+    # loses two instructions at a cost of two at entry and two on exit.
+    if len(instructions) + 2 <= original_count and b'\x7d\x42' in code and b'\x03\x40' in code:
+        instructions = _hoist_distance(instructions, len(code))
     return _compact_locals(instructions, params, locals_)
 
 
