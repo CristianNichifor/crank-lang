@@ -449,6 +449,41 @@ def reads_private_record(fn, args, private, ir):
     return True
 
 
+def forwarded_record(fn, parameter, ir):
+    """Is the sole use of this non-owning record a by-value move?
+
+    A move counts as taking the address, but for a non-owner it reads a
+    snapshot and clear() emits nothing. Keep that snapshot at the forwarding
+    call, so paths returning earlier never copy the incoming record. Require
+    the exact binding and reject any other use, including a loan or raw cast.
+    """
+    ty = parameter.attrs["type"]
+    record = ir.records.get(ty.name)
+    if not record or record.kind != "type" or not all(
+            field.attrs["type"].name in INTEGER_TYPES for field in record.children):
+        return False
+    binding = parameter.attrs["binding"]
+    uses = 0
+    forwarded = False
+    for node in nodes(fn.children):
+        if node.kind == "name" and node.attrs.get("binding") == binding:
+            uses += 1
+            if uses > 1:
+                return False
+        elif node.kind == "call":
+            name, args = ir.call_parts(node)
+            target = ir.functions.get(name)
+            if not target or not target.children or target.attrs.get("using"):
+                continue
+            for arg, param in zip(args, target.attrs["params"]):
+                if (arg.kind == "prefix" and arg.value == "move" and arg.children[0].kind == "name"
+                        and arg.children[0].attrs.get("binding") == binding
+                        and not param.attrs["mutable"] and not param.attrs.get("readonly")
+                        and param.attrs["type"] == ty):
+                    forwarded = True
+    return forwarded and uses == 1
+
+
 def cacheable_mutable_scalar(fn, binding):
     """Whether a mutable scalar parameter is only read, assigned, or lent to a call.
 
@@ -784,7 +819,8 @@ class MemoryEmitter(FunctionEmitter):
                 if p.attrs["binding"] in loop_slices:
                     self.setup += self.slice_setup(p, ty, local_get(i))
             elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
-                    and not self.owns(ty) and p.attrs["binding"] not in self.address_taken):
+                    and not self.owns(ty) and (p.attrs["binding"] not in self.address_taken
+                                               or forwarded_record(fn, p, backend.ir))):
                 # An immutable aggregate argument arrives as the address of a
                 # caller temporary (a snapshot, call result or literal slot)
                 # that nothing rewrites while the caller is suspended in this
