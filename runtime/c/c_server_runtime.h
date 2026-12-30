@@ -94,8 +94,21 @@ static __attribute__((unused)) void uni_serve_start(void) {
 }
 #define UNI_SERVE_START 1
 
+#ifdef UNI_SERVE_INDEXED_QUOTA
+/* Experiment only. Leave at least one third of the buckets empty even
+   with a different address in every place. The normal allocator owns
+   the whole table, including the index before the ready list. */
+static unsigned uni_serve_buckets(void) {
+    return uni_serve_each < uni_serve_places ? uni_serve_places + (uni_serve_places + 1) / 2 : 0;
+}
+#endif
+
 static uni_u64 uni_serve_words(void) {
-    return uni_serve_head + (uni_u64)uni_serve_places * uni_serve_line + 2 * uni_serve_list;
+    uni_u64 words = uni_serve_head + (uni_u64)uni_serve_places * uni_serve_line + 2 * uni_serve_list;
+#ifdef UNI_SERVE_INDEXED_QUOTA
+    words += 2 * uni_serve_buckets();
+#endif
+    return words;
 }
 
 /* The mark holds the address of the table: neither a copy nor another block of memory is one. */
@@ -298,7 +311,7 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
 
 /* Whether this address has all its places. An IPv6 network of 64 bits is one address: its owner
    can use any number in it. The table is read only here, when a client comes. */
-static int uni_serve_crowded(const uni_u64 *table, const void *address) {
+static __attribute__((unused)) int uni_serve_crowded(const uni_u64 *table, const void *address) {
     /* A free place already proves this address has room at the table-wide
        limit. Never scan the other places on this admission path. */
     if (uni_serve_each >= uni_serve_places) return 0;
@@ -310,6 +323,62 @@ static int uni_serve_crowded(const uni_u64 *table, const void *address) {
         if (line[uni_serve_peer] == wanted && (uni_serve_flags(line) & uni_serve_live) && ++found == uni_serve_each) return 1;
     return 0;
 }
+
+#ifdef UNI_SERVE_INDEXED_QUOTA
+/* Each bucket stores the complete IPv4 or IPv6 /64 key and a count.
+   A zero count is empty, so even the all-zero key is usable. */
+static unsigned uni_serve_home(uni_u64 key, unsigned size) {
+    key = (key ^ (key >> 32)) * 11400714819323198485ULL;
+    return (unsigned)((key ^ (key >> 32)) % size);
+}
+
+static unsigned uni_serve_bucket(const uni_u64 *bins, uni_u64 key, unsigned size) {
+    unsigned at = uni_serve_home(key, size);
+    while (bins[2 * at + 1] && bins[2 * at] != key)
+        if (++at == size) at = 0;
+    return at;
+}
+
+/* Called only after all fallible accept checks. A refusal changes nothing. */
+static int uni_serve_claim(uni_u64 *table, const void *address) {
+    unsigned size = uni_serve_buckets();
+    if (!size) return 1;
+    uni_u64 key = 0;
+    memcpy(&key, address, uni_listen_width == 4 ? 4 : 8);
+    uni_u64 *bins = table + uni_serve_head + uni_serve_places * uni_serve_line;
+    unsigned at = uni_serve_bucket(bins, key, size);
+    if (bins[2 * at + 1] >= uni_serve_each) return 0;
+    bins[2 * at] = key;
+    ++bins[2 * at + 1];
+    return 1;
+}
+
+static void uni_serve_release(uni_u64 *table, uni_u64 key) {
+    unsigned size = uni_serve_buckets();
+    if (!size) return;
+    uni_u64 *bins = table + uni_serve_head + uni_serve_places * uni_serve_line;
+    unsigned gap = uni_serve_bucket(bins, key, size);
+    if (--bins[2 * gap + 1]) return;
+    /* Close the gap without leaving tombstones. Move an entry back only
+       when its circular probe path crosses the gap. */
+    unsigned at = gap;
+    for (;;) {
+        if (++at == size) at = 0;
+        if (!bins[2 * at + 1]) break;
+        unsigned home = uni_serve_home(bins[2 * at], size);
+        if ((gap + size - home) % size < (at + size - home) % size) {
+            bins[2 * gap] = bins[2 * at];
+            bins[2 * gap + 1] = bins[2 * at + 1];
+            bins[2 * at + 1] = 0;
+            gap = at;
+        }
+    }
+}
+#else
+static int uni_serve_claim(uni_u64 *table, const void *address) {
+    return !uni_serve_crowded(table, address);
+}
+#endif
 
 /* The name of a new client, -2 nobody waits, -3 no place or no descriptor, -4 the
    service stops, -1 the door failed. */
@@ -348,7 +417,7 @@ static uni_i64 uni_serve_accept(uni_u64 *table) {
             return -4;
         }
         /* Before any byte is read: the peer the kernel reports, not one it claims. */
-        if (!uni_listen_allowed(&peer) || uni_serve_crowded(table, uni_listen_address(&peer))) {
+        if (!uni_listen_allowed(&peer) || !uni_serve_claim(table, uni_listen_address(&peer))) {
             uni_listen_shut(socket);
             ++uni_listen_refused;
             continue;
@@ -371,6 +440,9 @@ static void uni_serve_drop(uni_u64 *table, uni_u64 *line) {
     if ((flags & (uni_serve_reads | uni_serve_writes)) && !(flags & uni_serve_lost))
         uni_serve_forget(table, socket, flags);
     if (flags & uni_serve_lost) --table[uni_serve_broken];
+#ifdef UNI_SERVE_INDEXED_QUOTA
+    uni_serve_release(table, line[uni_serve_peer]);
+#endif
     uni_listen_shut(socket);
     uni_u64 place = uni_serve_place(line[uni_serve_name]);
     line[uni_serve_socket] = uni_serve_nowhere;

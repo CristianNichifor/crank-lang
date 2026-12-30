@@ -336,7 +336,107 @@ static int checks(void) {
     return 0;
 }
 
+#ifdef UNI_SERVE_INDEXED_QUOTA
+static int indexed_counts(void) {
+    uni_serve_places = 1000000;
+    uni_serve_each = 1;
+    CHECK(uni_serve_words() * sizeof(uni_u64) == 56004160);
+    uni_serve_each = uni_serve_places;
+    CHECK(!uni_serve_buckets() && uni_serve_words() * sizeof(uni_u64) == 32004160);
+
+    /* A cluster crossing the last bucket, removal at the front and in
+       the middle, and a complete IPv6 /64 key including zero. */
+    uni_serve_places = 7;
+    uni_serve_each = 1;
+    uni_listen_width = 16;
+    uni_u64 *data = calloc(uni_serve_words(), sizeof *data);
+    CHECK(data && uni_serve_buckets() == 11);
+    uni_u64 keys[7][2] = {{0}};
+    unsigned found = 0;
+    for (uni_u64 k = 1; k < 10000 && found < 7; ++k)
+        if (uni_serve_home(k, 11) == 10) keys[found++][0] = k;
+    CHECK(found == 7);
+    for (unsigned i = 0; i < 7; ++i) CHECK(uni_serve_claim(data, keys[i]));
+    for (unsigned i = 0; i < 7; ++i) {
+        unsigned remove = i * 3 % 7;
+        uni_serve_release(data, keys[remove][0]);
+        for (unsigned j = 0; j < 7; ++j) {
+            keys[j][1] += 1;
+            if (j != remove) CHECK(!uni_serve_claim(data, keys[j]));
+        }
+        CHECK(uni_serve_claim(data, keys[remove]));
+    }
+    for (unsigned i = 0; i < 7; ++i) uni_serve_release(data, keys[i][0]);
+    uni_u64 zero[2] = {0, 7};
+    CHECK(uni_serve_claim(data, zero));
+    zero[1] = 8;
+    CHECK(!uni_serve_claim(data, zero));
+    uni_serve_release(data, 0);
+
+    /* Reuse the same places for mixed home buckets. Compare every claim
+       with the ordinary scan, including refusals and deleted entries. */
+    uni_serve_each = 2;
+    for (unsigned turn = 0; turn < 512; ++turn) {
+        uni_u64 *line = data + uni_serve_head + (turn % 7) * uni_serve_line;
+        if (uni_serve_flags(line) & uni_serve_live) {
+            uni_serve_release(data, line[uni_serve_peer]);
+            line[uni_serve_socket] = 0;
+        }
+        uni_u64 address[] = {(turn / 3 + turn / 13) % 11, turn};
+        int allowed = !uni_serve_crowded(data, address);
+        CHECK(uni_serve_claim(data, address) == allowed);
+        if (allowed) {
+            line[uni_serve_socket] = (uni_u64)uni_serve_live << 32;
+            memcpy(line + uni_serve_peer, address, sizeof address);
+        }
+    }
+    free(data);
+    return 0;
+}
+
+static int indexed_accepts(void) {
+    int door = listening();
+    char grant[128];
+    CHECK(door >= 0);
+    snprintf(grant, sizeof grant, "4,2,%d,127.0.0.1,127.0.0.1/32", ntohs(here.sin_port));
+    CHECK(granted(door, grant) == 1);
+    uni_u64 len = uni_serve_words(), *data = calloc(len, sizeof *data);
+    CHECK(data && uni_serve_open(data, len) == 0);
+    int first = client();
+    CHECK(first >= 0);
+    errors[errors_left++] = EMFILE;
+    CHECK(uni_serve_accept(data) == -3);
+    uni_serve_resume(data);
+    errors[errors_left++] = EAGAIN;
+    CHECK(uni_serve_accept(data) == -2);
+    uni_i64 a = uni_serve_accept(data);
+    int second = client();
+    CHECK(a >= 0 && second >= 0 && uni_serve_accept(data) >= 0);
+    unsigned long refused = uni_listen_refused;
+    int third = client();
+    CHECK(third >= 0 && uni_serve_accept(data) == -2 && uni_listen_refused == refused + 1);
+    CHECK(uni_net_serve(8, data, len, (uni_u64)a, 0) == 0);
+    int fourth = client();
+    uni_i64 replacement = uni_serve_accept(data);
+    CHECK(fourth >= 0 && replacement >= 0 && replacement != a);
+    CHECK(uni_net_serve(8, data, len, (uni_u64)a, 0) == -3);
+    int fifth = client();
+    CHECK(fifth >= 0 && uni_serve_accept(data) == -2 && uni_listen_refused == refused + 2);
+    uni_serve_close(data);
+    close(first);
+    close(second);
+    close(third);
+    close(fourth);
+    close(fifth);
+    free(data);
+    return 0;
+}
+#endif
+
 int main(void) {
+#ifdef UNI_SERVE_INDEXED_QUOTA
+    if (indexed_counts() || indexed_accepts()) return 1;
+#endif
     int failed = wide_names() || checks();
     printf("%s\n", failed ? "failed" : "all held");
     return failed;

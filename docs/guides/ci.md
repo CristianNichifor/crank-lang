@@ -587,6 +587,36 @@ in-flight PUT completed during shutdown and 13 items recovered on restart.
 A resource shortage records `unavailable` and fails the run. A failed
 verification also fails the run. Earlier completed stages remain in the report.
 
+#### Compare per-address HTTP admission
+
+Run the [quota trial](../../tools/bench/server_http_quota.py) alone on
+GitHub-hosted Linux.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_quota=true
+```
+
+The trial emits the HTTP service once and builds the same C with Clang
+at `-O2` twice. Only the indexed build defines `UNI_SERVE_INDEXED_QUOTA`.
+Each size (1,024 and 8,192 places) has four pairs. The scan starts each
+odd pair and the index starts each even pair. Each run uses a fresh
+loopback listener and store. Connections rotate through 32 IPv4 loopback
+addresses with a limit of exactly 32 or 256 clients per address. The
+ordinary occupancy trials use a table-wide limit and skip counting.
+
+In the `http-quota-linux` artifact require a passed report, 16 passed
+runs, every socket verified, one in-flight PUT drained, the other
+connections closed and 13 items recovered after restart. Each comparison
+reports differences (indexed minus scan) and their medians by first arm.
+`fill_ms` spans opening the connections. A completed connect can still
+be in the accept queue. `verified_ms` includes the live resource check,
+fill, seeding the store and a complete GET on every socket.
+`verified_server_cpu_ms` covers the service main thread over that same
+interval when available. `rss_bytes` compares the post-verification
+snapshots. Compare both run orders and the [table storage cost](../reference/server.md)
+before considering a change of default. The paired fill trial does not
+test maximum throughput, address churn or shared-port operation.
+
 #### More active readers at fixed HTTP occupancy
 
 Dispatch `http_readers` on hosted Linux with the other trials off. The
