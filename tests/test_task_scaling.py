@@ -36,7 +36,13 @@ class TaskScalingTests(unittest.TestCase):
         self.assertIn("let executor = task.sequential()", control)
         self.assertIn("let executor = task.parallel(host)", parallel)
         self.assertEqual(control.partition("fn main(")[0], parallel.partition("fn main(")[0])
-        self.assertEqual(control.count("try spawn tasks"), 16)
+        self.assertEqual(control.count("try spawn tasks"), 24)
+        self.assertEqual(parallel.count("print(try shared(executor, ref jobs))"), 2)
+        self.assertEqual(parallel.count("print(try shared_uneven(executor, ref jobs))"), 2)
+        self.assertEqual(parallel.count("let jobs = try work.batch(65536, 64)"), 2)
+        self.assertEqual(parallel.count("let jobs = try work.adaptive_batch(65536, 4)"), 2)
+        self.assertIn(f"if index < {scaling.HEAVY_JOBS} {{ return {scaling.HEAVY_ROUNDS} }}", parallel)
+        self.assertIn("mix((index as i64) + 1, uneven_rounds(index as i64))", parallel)
         self.assertIn("work.adaptive_batch(65536, 1)", control)
         self.assertIn("work.adaptive_batch(65536, 4)", parallel)
         self.assertIn("work.batch(65536, 64)", parallel)
@@ -53,7 +59,18 @@ class TaskScalingTests(unittest.TestCase):
     def test_bounded_work_and_seed_equivalence(self):
         self.assertLessEqual(len(scaling.CASES), 10)
         rounds = sum(scopes * 8 * rounds * batch for scopes, rounds, batch in scaling.CASES.values())
-        self.assertLess(rounds + len(scaling.SHARED) * 65536, 40_000_000)
+        uneven = scaling.uneven_total(65536)
+        self.assertEqual(uneven, 326_656)
+        self.assertLess(rounds + len(scaling.SHARED) * 65536 + len(scaling.UNEVEN) * uneven, 40_000_000)
+        selectors = [*map(str, range(len(scaling.CASES))), *scaling.SHARED.values(), *scaling.UNEVEN.values()]
+        self.assertEqual(len(selectors), len(set(selectors)))
+        with patch.object(scaling, "HEAVY_JOBS", 1), patch.object(scaling, "HEAVY_ROUNDS", 2):
+            first = 48271
+            second = first * 48271 % 2147483647
+            light = 2 * 48271
+            total = sum(x ^ (x >> 7) for x in (first, second)) % 1000000007 + (light ^ (light >> 7))
+            self.assertEqual(scaling.uneven_reference(2), f"{total}\n".encode())
+            self.assertEqual(scaling.uneven_total(2), 3)
         for case in ("tiny", "batched"):
             scopes, rounds, batch = scaling.CASES[case]
             self.assertEqual((scopes * 8 * batch, rounds), (65536, 1))
@@ -62,17 +79,24 @@ class TaskScalingTests(unittest.TestCase):
     def test_crossover_requires_a_sustained_win_and_excludes_batches(self):
         def case(rounds, speeds, batch=1):
             return {"rounds_per_task": rounds, "jobs_per_task": batch, "jobs": 64,
-                    "rounds_per_job": rounds // batch, "verified_sum": 42,
+                    "rounds_per_job": rounds // batch if batch else None, "verified_sum": 42,
                     "rows": [{"threads": n, "speedup_vs_one": speed, "median_ns": 10}
                              for n, speed in zip((2, 4, 8), speeds)]}
         cases = {"tiny": case(1, [2, 2, 2]), "middle": case(16, [1, 2, 2]),
                  "coarse": case(128, [2, 2, .5]), "batched": case(64, [.5, .5, .5], 64)}
         cases.update({name: case(64, [.5, .5, .5], 64) for name in scaling.SHARED})
+        cases.update({name: case(64, [.5, .5, .5], None) | {"total_rounds": 96}
+                      for name in scaling.UNEVEN})
         self.assertEqual(scaling.comparisons(cases)["crossover_rounds"], {"2": 128, "4": 1, "8": None})
         for field in ("jobs", "rounds_per_job", "verified_sum"):
             for name in ("batched", *scaling.SHARED):
                 with self.subTest(field=field, name=name), patch.dict(cases[name], {field: 0}):
                     with self.assertRaisesRegex(ValueError, field):
+                        scaling.comparisons(cases)
+        for field in ("jobs", "total_rounds", "verified_sum"):
+            for name in scaling.UNEVEN:
+                with self.subTest(field=field, name=name), patch.dict(cases[name], {field: 0}):
+                    with self.assertRaisesRegex(ValueError, f"uneven comparison differs in {field}"):
                         scaling.comparisons(cases)
 
     def test_mismatch_and_timeout_fail_closed(self):
@@ -99,7 +123,9 @@ class TaskScalingTests(unittest.TestCase):
                 if command[2] == "effects":
                     return json.dumps({"tasks": [{"function": "fan", "runs": "pool"}] * 6 +
                                                 [{"function": "fan", "runs": "caller"}] * 2 +
-                                                [{"function": "shared", "runs": "pool"}] * 8})
+                                                [{"function": "shared", "runs": "pool"}] * 8 +
+                                                [{"function": "shared_uneven", "runs": "pool"}] * 7 +
+                                                [{"function": "shared_uneven", "runs": "caller"}]})
                 builds.append(command)
                 return b""
             self.assertEqual(command[0].name, "program")
@@ -107,11 +133,11 @@ class TaskScalingTests(unittest.TestCase):
             selector = command[1]
             number = counts.get((selector, key), 0)
             counts[selector, key] = number + 1
-            ticks[0] += durations[key] * (100, 1, 9, 2)[number] // (2 if selector in ("1", "a") else 1)
-            expected = scaling.reference(2, 1)
-            if selector == "f":
+            ticks[0] += durations[key] * (100, 1, 9, 2)[number] // (2 if selector in ("1", "a", "v") else 1)
+            expected = scaling.uneven_reference(16) if selector in ("u", "v") else scaling.reference(2, 1)
+            if selector in ("f", "u"):
                 return b"64\n" + expected
-            if selector == "a":
+            if selector in ("a", "v"):
                 grain = {"control": 4, "1": 4, "2": 2, "4": 1, "8": 1}[key]
                 return f"{grain}\n".encode() + expected
             return expected
@@ -132,7 +158,19 @@ class TaskScalingTests(unittest.TestCase):
             self.assertEqual(adaptive["verified_sum"], case["verified_sum"])
             self.assertEqual([row["grain"] for row in adaptive["rows"]], [4, 4, 2, 1, 1])
             self.assertEqual(adaptive["pool_eligible_sites"], 8)
-            self.assertIn("adaptive (grain 4)", summary.read_text())
+            self.assertIn("| adaptive (grain 4)", summary.read_text())
+            self.assertEqual(report["uneven_adaptive_speedup"], report["batch_speedup"])
+            fixed, uneven = (report["cases"][name] for name in scaling.UNEVEN)
+            self.assertEqual(uneven["verified_sum"], fixed["verified_sum"])
+            self.assertNotEqual(uneven["verified_sum"], case["verified_sum"])
+            self.assertEqual((uneven["jobs"], uneven["total_rounds"]), (16, 4096))
+            self.assertIsNone(uneven["rounds_per_job"])
+            self.assertEqual([row["grain"] for row in fixed["rows"]], [64] * 5)
+            self.assertEqual([row["grain"] for row in uneven["rows"]], [4, 4, 2, 1, 1])
+            self.assertEqual(uneven["pool_eligible_sites"], 7)
+            self.assertIn("| uneven-adaptive (grain 4)", summary.read_text())
+            self.assertIn("### Uneven shared batch", summary.read_text())
+            self.assertIn("same 16 jobs and 4,096 rounds", summary.read_text())
             self.assertTrue(summary.read_text().startswith("before\n## Native task scaling"))
             self.assertIn("6/8", summary.read_text())
             self.assertIn("75.0%", summary.read_text())

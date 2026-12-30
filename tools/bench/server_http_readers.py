@@ -93,10 +93,10 @@ def summarize(window, results):
             raise AssertionError(f"incorrect HTTP reply accounting for peer {row['peer']}")
 
 
-def resource_changes(window, process):
+def resource_changes(window, process, occupied=None):
     before = window[f"{process}_before"]
     after = window[f"{process}_after"]
-    if min(before["descriptors"], after["descriptors"]) < SIZE:
+    if min(before["descriptors"], after["descriptors"]) < (SIZE if occupied is None else occupied):
         raise AssertionError(f"{process} descriptor count below HTTP occupancy")
     if after["cpu_seconds"] < before["cpu_seconds"]:
         raise AssertionError(f"{process} CPU counter decreased")
@@ -145,8 +145,7 @@ def cohort_summary(count, windows, expected):
     return summary
 
 
-def measure(child, port, peers, sources, stage, save):
-    occupancy.populate(child, port, peers, sources, stage, save)
+def run_cohorts(stage, save, measure_one):
     stage["windows"] = []
     stage["cohorts"] = []
     expected = stage.get("windows_per_cohort", 1)
@@ -157,7 +156,7 @@ def measure(child, port, peers, sources, stage, save):
             stage["windows"].append(window)
             save()
             try:
-                measure_window(child, peers, window, save)
+                measure_one(window)
             except Exception as exc:
                 window.update(status="unavailable" if isinstance(exc, capacity.Unavailable) else "failed",
                               reason=str(exc))
@@ -165,21 +164,22 @@ def measure(child, port, peers, sources, stage, save):
             window["status"] = "passed"
             save()
         stage["cohorts"].append(cohort_summary(count, stage["windows"][start:], expected))
+
+
+def measure(child, port, peers, sources, stage, save):
+    occupancy.populate(child, port, peers, sources, stage, save)
+    run_cohorts(stage, save, lambda window: measure_window(child, peers, window, save))
     stage.update(status="passed", occupied=len(peers))
     save()
 
 
-def run(report, save):
-    from tests.test_http_service import compile_service
-
-    report["host"] = capacity.host_info()
-    stage = report["stages"][0]
+def admit(stage):
     try:
         limits.preflight(SIZE, stage)
         # One epoll registration per active reader in the driver in addition
-        # to the server's watches and the event loop wakeup descriptor.
+        # to each server's watches and the event loop wakeup descriptor.
         ceiling = stage["limits"]
-        ceiling["required_epoll_watches"] = SIZE + max(READERS) + 3
+        ceiling["required_epoll_watches"] = SIZE + max(READERS) + 2 * stage.get("shards", 1) + 1
         limits.require(ceiling, "combined epoll watches", ceiling["epoll_max_user_watches"],
                        ceiling["required_epoll_watches"])
         if ceiling["blockers"]:
@@ -187,9 +187,25 @@ def run(report, save):
     except capacity.Unavailable as exc:
         stage.update(status="unavailable", reason=str(exc))
         raise
+
+
+def run(report, save):
+    from tests.test_http_service import compile_service
+
+    report["host"] = capacity.host_info()
+    stage, *sharded = report["stages"]
+    for each in report["stages"]:
+        admit(each)
     save()
+    # The optional comparison shares this deadline with the baseline.
     with tempfile.TemporaryDirectory() as build, capacity.timeout(600):
-        occupancy.sweep(compile_service(Path(build)), [stage], report, save, measure_stage=measure)
+        program = compile_service(Path(build))
+        occupancy.sweep(program, [stage], report, save, measure_stage=measure)
+        for other in sharded:
+            from tools.bench import server_http_shards as shards
+
+            shards.sweep(program, other, save)
+            report["comparison"] = shards.compare(stage, other)
     report["status"] = "passed"
 
 
@@ -197,7 +213,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--windows", type=int, choices=(1, 8), default=1, help="windows per active reader cohort")
+    parser.add_argument("--shards", type=int, choices=(1, 2, 4), default=1,
+                        help="also run the same load across this many service processes, one window per cohort")
     args = parser.parse_args(argv)
+    if args.shards > 1 and args.windows != 1:
+        parser.error("the sharded comparison supports one window per cohort")
     if (sys.platform != "linux" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("CRANK_SERVICE_RUNNER") != "github-hosted"
@@ -207,6 +227,9 @@ def main(argv=None):
               "stages": [{"size": SIZE, "status": "pending", "windows_per_cohort": args.windows}],
               "reader_counts": READERS,
               "window_seconds": http.WINDOW_SECONDS, "tick_ns": TICK_NS, "pipeline": 1}
+    if args.shards > 1:
+        report["stages"].append({"size": SIZE, "status": "pending", "shards": args.shards,
+                                 "windows_per_cohort": args.windows})
 
     def save():
         capacity.publish(args.output, report)
@@ -217,6 +240,9 @@ def main(argv=None):
     except Exception as exc:
         report.update(status="unavailable" if isinstance(exc, capacity.Unavailable) else "failed",
                       reason=f"{type(exc).__name__}: {exc}")
+        for stage in report["stages"][1:]:
+            if stage["status"] == "pending":
+                stage.update(status="skipped", reason=report["reason"])
         print(report["reason"], file=sys.stderr)
     save()
     return int(report["status"] != "passed")

@@ -1108,8 +1108,11 @@ class Server:
                 named = Server._importable(program.children, sink)
             return named
 
+        # Many files can select the same declaration. Its site and hover
+        # belong to this one program, so nothing outlives the analysis.
+        selected = {}
         for file in index.sources:
-            Server._index_import_lists(file, lookup, index)
+            Server._index_import_lists(file, lookup, index, selected)
 
     @staticmethod
     def _importable(nodes, index):
@@ -1122,19 +1125,30 @@ class Server:
         return declarations
 
     @staticmethod
-    def _index_import_lists(file, lookup, index):
-        """Names in the import lists of a file refer to the declaration in the imported module's file."""
+    def _index_import_lists(file, lookup, index, selected=None):
+        """Names in the import lists of a file refer to the declaration in the imported module's file.
+
+        selected: (module, name) -> (hover, site) or None, shared by the files of one program."""
+        if selected is None: selected = {}
         for listed in _IMPORT_LIST.finditer(index.sources[file]):
             declarations = lookup(index)
             module_file = "/" + listed.group(1).replace(".", "/")
             for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
-                node = next((node for declared, node in declarations.get(name.group(), ())
-                             if Path(declared).as_posix().rpartition(".")[0].endswith(module_file)), None)
-                site = None if node is None else index.site(node.token, node.value)
-                if site is None:
+                key = module_file, name.group()
+                if key in selected:
+                    # index.site() would have asked this for a new name.
+                    if index.stop is not None and index.stop(): raise Superseded
+                else:
+                    node = next((node for declared, node in declarations.get(name.group(), ())
+                                 if Path(declared).as_posix().rpartition(".")[0].endswith(module_file)), None)
+                    site = None if node is None else index.site(node.token, node.value)
+                    selected[key] = None if site is None else (
+                        signature(node) if node.kind == "fn" else _outline(node), site)
+                found = selected[key]
+                if found is None:
                     continue
+                hover, site = found
                 start = listed.start(2) + name.start()
-                hover = signature(node) if node.kind == "fn" else _outline(node)
                 index.add((file, start, start + len(name.group())), hover, site)
 
     def analysis(self, path):

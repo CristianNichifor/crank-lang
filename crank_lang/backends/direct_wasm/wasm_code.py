@@ -68,6 +68,17 @@ def _remember(code, instructions):
     _DECODED[code] = tuple(instructions)
 
 
+def _spliced(code, instructions, kept, start):
+    """The code of kept followed by instructions[start:], recorded for the next
+    pass. start is 0 when the pass replaced nothing, and code is returned."""
+    if not start:
+        return code
+    kept.extend(instructions[start:])
+    rewritten = b''.join([item[2] for item in kept])
+    _remember(rewritten, kept)
+    return rewritten
+
+
 def decode_structure(code):
     """Walk calls and source locations across Direct SIMD and worker atomics.
 
@@ -619,11 +630,12 @@ def flatten_or(code):
         instructions = _instructions(code)
     except Unsupported:
         return code
-    out, flags, changed = [], [], False
+    # comparison: the instruction in front, as rewritten, leaves 0 or 1.
+    kept, start, comparison = [], 0, False
     count, index = len(instructions), 0
     while index < count:
-        op, immediate, raw = instructions[index]
-        if (op == IF and immediate == 0x7f and flags and flags[-1] and index + 2 < count
+        op, immediate, _ = instructions[index]
+        if (op == IF and immediate == 0x7f and comparison and index + 2 < count
                 and instructions[index + 1][2] == b'\x41\x01' and instructions[index + 2][0] == ELSE):
             end = index + 3
             while (end < count and end - index - 3 <= _OR_ARM
@@ -636,15 +648,15 @@ def flatten_or(code):
                 depth = depth - pops + pushes if depth >= pops else -count
             if (end < count and instructions[end][0] == END and arm and 0x45 <= arm[-1][0] <= 0x5a
                     and depth == 1):
-                out += [item[2] for item in arm] + [b'\x72']
-                flags += [False] * len(arm) + [True]
-                index = end + 1
-                changed = True
+                kept.extend(instructions[start:index])
+                kept.extend(arm)
+                kept.append([_I32_OR, None, b'\x72'])
+                start = index = end + 1
+                comparison = True
                 continue
-        out.append(raw)
-        flags.append(0x45 <= op <= 0x66)
+        comparison = 0x45 <= op <= 0x66
         index += 1
-    return b''.join(out) if changed else code
+    return _spliced(code, instructions, kept, start)
 
 
 _I32_EQ, _I32_OR, _MASK_TERMS = 0x46, 0x72, 3
@@ -694,10 +706,10 @@ def mask_tests(code):
         raw = instructions[at][2]
         return raw[1] if len(raw) == 2 and raw[1] < 0x40 else None
 
-    out, changed = [], False
+    kept, start = [], 0
     count, index = len(instructions), 0
     while index < count:
-        op, immediate, raw = instructions[index]
+        op, immediate, _ = instructions[index]
         if op in (LOCAL_GET, LOCAL_TEE):
             first = term(index + 1, None)
             constants, at = [first], index + 3
@@ -711,14 +723,17 @@ def mask_tests(code):
                 mask = 0
                 for constant in constants:
                     mask |= 1 << constant
-                out.append(raw + b'\x41\xc0\x00\x49\x42' + _encode_s64(mask)
-                           + bytes([LOCAL_GET]) + _encode_u32(immediate) + b'\xad\x88\xa7\x71')
-                index = at
-                changed = True
+                # The first read or tee of the local stays.
+                kept.extend(instructions[start:index + 1])
+                kept += ([_I32_CONST, None, b'\x41\xc0\x00'], [_I32_LT_U, None, b'\x49'],
+                         [0x42, None, b'\x42' + _encode_s64(mask)],
+                         [LOCAL_GET, immediate, bytes([LOCAL_GET]) + _encode_u32(immediate)],
+                         [0xad, None, b'\xad'], [0x88, None, b'\x88'],
+                         [_I32_WRAP, None, b'\xa7'], [0x71, None, b'\x71'])
+                start = index = at
                 continue
-        out.append(raw)
         index += 1
-    return b''.join(out) if changed else code
+    return _spliced(code, instructions, kept, start)
 
 
 # local.get C; local.tee X; local.get P; i64.load; i64.ge_u; if unreachable end;
@@ -774,10 +789,10 @@ def reuse_checked_byte_loads(code):
     for op, immediate, _ in instructions:
         if op == LOCAL_GET:
             reads[immediate] = reads.get(immediate, 0) + 1
-    facts, depth, out, changed = {}, 0, bytearray(), False
+    facts, depth, kept, start = {}, 0, [], 0
     count, index = len(instructions), 0
     while index < count:
-        op, immediate, raw = instructions[index]
+        op, immediate, _ = instructions[index]
         # Every checked byte load starts with local.get.
         found = _checked_byte(instructions, index) if op == LOCAL_GET else None
         if found is not None:
@@ -788,17 +803,17 @@ def reuse_checked_byte_loads(code):
             source = facts.get(key)
             span = len(_CHECKED_BYTE)
             if source is not None and reads.get(x, 0) == 1:
-                out += bytes([LOCAL_GET]) + _encode_u32(source[0]) + instructions[index + span - 1][2]
-                changed = True
+                kept.extend(instructions[start:index])
+                kept.append([LOCAL_GET, source[0], bytes([LOCAL_GET]) + _encode_u32(source[0])])
+                # The write of V, the last instruction of the load, stays.
+                start = index + span - 1
                 del facts[key]
                 facts[key] = (v, depth)
             else:
-                out += b''.join(item[2] for item in instructions[index:index + span])
                 opened = index > 0 and instructions[index - 1][0] == BLOCK
                 facts[key] = (v, depth - 1 if opened else depth)
             index += span
             continue
-        out += raw
         index += 1
         if op in (BLOCK, IF):
             depth += 1
@@ -814,7 +829,7 @@ def reuse_checked_byte_loads(code):
             facts = {k: f for k, f in facts.items() if immediate not in k[:2] and immediate != f[0]}
         elif op in _MEMORY_WRITES or op == 0xfc00 | 0x0f or (op >> 8) == 0xfc and op not in (0xfc00 | 0x00, 0xfc00 | 0x01):
             facts.clear()
-    return bytes(out) if changed else code
+    return _spliced(code, instructions, kept, start)
 
 
 def _signed_leb(raw):
@@ -852,10 +867,9 @@ def drop_masked_range_checks(code):
         instructions = _instructions(code)
     except Unsupported:
         return code
-    out, index, count, changed = bytearray(), 0, len(instructions), False
+    kept, start, index, count = [], 0, 0, len(instructions)
     while index < count:
-        op, immediate, raw = instructions[index]
-        out += raw
+        op, _, raw = instructions[index]
         index += 1
         shape = next((s for s in _MASK_RANGE_OPS if s[0] == op), None)
         if (shape is None or index + 1 >= count or instructions[index][0] != shape[1]
@@ -872,10 +886,9 @@ def drop_masked_range_checks(code):
             continue
         if not 0 <= mask < _signed_leb(guard[1][2]):
             continue
-        out += b''.join(item[2] for item in instructions[index:cursor])
-        index = cursor + 6
-        changed = True
-    return bytes(out) if changed else code
+        kept.extend(instructions[start:cursor])
+        start = index = cursor + 6
+    return _spliced(code, instructions, kept, start)
 
 
 _BRANCHES = frozenset((BR, BR_IF, BR_TABLE, RETURN))
@@ -1018,23 +1031,25 @@ def thread_width_chains(code):
     for op, immediate, _ in instructions:
         if op == LOCAL_GET:
             reads[immediate] = reads.get(immediate, 0) + 1
-    out, index, count, changed = bytearray(), 0, len(instructions), False
+    kept, start, index, count = [], 0, 0, len(instructions)
     while index < count:
-        op, immediate, raw = instructions[index]
+        op, immediate, _ = instructions[index]
         rewritten = None
         if op == BLOCK and immediate in (0x7f, 0x7e):
             rewritten = _thread_at(instructions, index, reads)
         if rewritten is None:
-            out += raw
             index += 1
             continue
+        kept.extend(instructions[start:index])
         piece, index = rewritten
-        out += piece
-        changed = True
-    return bytes(out) if changed else code
+        kept.extend(piece)
+        start = index
+    return _spliced(code, instructions, kept, start)
 
 
 def _thread_at(instructions, index, reads):
+    """(instructions of the one chain, index after both) for two chains at
+    index that thread_width_chains() folds, else None."""
     first = _width_chain(instructions, index)
     if first is None:
         return None
@@ -1091,26 +1106,34 @@ def _thread_at(instructions, index, reads):
         return None
 
     def body(span):
-        return b''.join(item[2] for item in instructions[span[0]:span[1]])
+        return instructions[span[0]:span[1]]
 
-    set_result = bytes([LOCAL_SET]) + _encode_u32(result)
-    set_target = bytes([LOCAL_SET]) + _encode_u32(target)
+    def access(kind, local):
+        return [kind, local, bytes([kind]) + _encode_u32(local)]
+
+    set_result, set_target = access(LOCAL_SET, result), access(LOCAL_SET, target)
     # Arms nest as if/else, as a hand-written chain would: no block to enter
     # and no br to leave it. Nothing in the arms branches, so no depth moves.
-    out = bytearray(body(prefix))
-    copy_alias = alias is not None and reads.get(alias, 0) > len(arms2) - 1
+    out = list(body(prefix))
+    # When W is read outside the folded compares, give it V as the second chain did.
+    copy_alias = ()
+    if alias is not None and reads.get(alias, 0) > len(arms2) - 1:
+        copy_alias = access(LOCAL_GET, value), access(LOCAL_SET, alias)
     for (kind, local, constant, span), (_, _, _, span2) in zip(arms, arms2):
-        out += bytes([kind]) + _encode_u32(local) + constant + bytes([_I32_LT_U, IF, 0x40])
-        out += body(span) + set_result
-        if copy_alias:
-            # W is read outside the folded compares: give it V as the second chain did.
-            out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
-        out += body(span2) + set_target + bytes([ELSE])
-    out += body(tail) + set_result
-    if copy_alias:
-        out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
-    out += body(tail2) + set_target + bytes([END]) * len(arms)
-    return bytes(out), end2 + 2
+        out += (access(kind, local), [_I32_CONST, None, constant], [_I32_LT_U, None, b'\x49'],
+                [IF, 0x40, b'\x04\x40'])
+        out += body(span)
+        out.append(set_result)
+        out += copy_alias
+        out += body(span2)
+        out += (set_target, [ELSE, None, b'\x05'])
+    out += body(tail)
+    out.append(set_result)
+    out += copy_alias
+    out += body(tail2)
+    out.append(set_target)
+    out += [[END, None, b'\x0b']] * len(arms)
+    return out, end2 + 2
 
 
 # Integer comparisons and their complements, i32 then i64: eq/ne, lt_s/ge_s,

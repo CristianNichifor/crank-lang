@@ -4,6 +4,8 @@ Replay the paired workload without warming navigation. The in-process profile
 excludes transport. A literal edit also gets two separate stdio replays to measure
 the overlap of idle work with the first request, once per navigation order.
 The instrumented replays contribute no latency samples.
+The stdio replays also attribute each document's didOpen, and the idle pass
+after it, to discovery, module checks, indexing and collection by method.
 Each open entry lists reused modules and exclusive check time per module.
 Cold means no previous module in this store. Other checks distinguish changed
 source, changed import targets and invalidation below an unchanged module.
@@ -120,6 +122,12 @@ def profile(workload, initialize, entry, imported, moved, navigation, expected):
 
 def breakdown(report):
     """Disjoint intervals within each stage. The other counters can overlap."""
+    # The opening rows come from the stdio replay, the rest from the in-process one.
+    for number, opening in enumerate(report.get("stdio", {}).get("opens", ()), 1):
+        for window in ("notification", "idle"):
+            for phase, methods in opening.get(window, {}).get("phases", {}).items():
+                yield (f"Open {number} (stdio) — {opening['document']} — {window} — {phase}",
+                       sum(row["ms"] for row in methods.values()))
     edit = report["edit"]
     label = "Literal edit" if report.get("edit_kind") == "literal" else "Edit"
     for path, elapsed in sorted(edit["entry_ms"].items()):
@@ -216,6 +224,83 @@ def trace_stdio(workload):
         yield events
 
 
+@contextmanager
+def trace_opens(workload):
+    """Attribute each didOpen and the idle pass after it to exclusive phases.
+
+    Diagnostics can reach the client before the notification handler returns.
+    Its next message then waits for the rest of the handler and the idle pass,
+    so work after the entry opening can delay the import opening. Idle "other"
+    includes the quiet wait. The server disables automatic collection for the
+    session, so its explicit gc.collect calls account for collection time.
+    """
+    from inspect import getattr_static
+    from crank_lang.tooling import lsp_server
+    from crank_lang.tooling.lsp_index import IndexStore
+
+    opens, stack = [], []
+    active, opened = None, False
+    handle, idle = lsp_server.Server.handle, lsp_server._idle
+
+    def observe(window, name, call, *args):
+        nonlocal active
+        active = opens[-1][window] = {"total_ms": 0.0, "phases": {}}
+        stack.append(0)
+        begin = perf_counter_ns()
+        try:
+            return call(*args)
+        finally:
+            elapsed = perf_counter_ns() - begin
+            active["total_ms"] = elapsed / 1e6
+            active["phases"]["other"] = {name: {"calls": 1, "ms": (elapsed - stack.pop()) / 1e6}}
+            active = None
+
+    def request(server, message):
+        nonlocal opened
+        opened = message.get("method") == "textDocument/didOpen"
+        if not opened:
+            return handle(server, message)
+        path = Path(lsp_server.path_from_uri(message["params"]["textDocument"]["uri"]))
+        opens.append({"document": _module_name(path, workload)})
+        return observe("notification", "Server.handle", handle, server, message)
+
+    def rest(server, inbox):
+        if not opened:
+            return idle(server, inbox)
+        return observe("idle", "_idle", idle, server, inbox)
+
+    def trace(phase, owner, name):
+        original = getattr(owner, name)
+
+        def measured(*args, **kwargs):
+            if active is None:
+                return original(*args, **kwargs)
+            stack.append(0)
+            begin = perf_counter_ns()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                elapsed = perf_counter_ns() - begin
+                own = elapsed - stack.pop()
+                stack[-1] += elapsed
+                row = active["phases"].setdefault(phase, {}).setdefault(
+                    f"{owner.__name__}.{name}", {"calls": 0, "ms": 0.0})
+                row["calls"] += 1
+                row["ms"] += own / 1e6
+
+        static = isinstance(getattr_static(owner, name), staticmethod)
+        return patch.object(owner, name, staticmethod(measured) if static else measured)
+
+    with (patch.object(lsp_server.Server, "handle", request), patch.object(lsp_server, "_idle", rest),
+          trace("discovery", BufferStore, "_start"), trace("discovery", lsp_server.OverlayLoader, "discover"),
+          trace("module checks", BufferStore, "_check"), trace("module checks", lsp_server.OverlayLoader, "check"),
+          trace("indexing", IndexStore, "index"), trace("indexing", IndexStore, "_recheck"),
+          trace("indexing", lsp_server.Server, "_index_declarations"),
+          trace("indexing", lsp_server.Server, "_index_imports"),
+          trace("gc", lsp_server.gc, "collect")):
+        yield opens
+
+
 def stdio_report(events, begin, end, *, references_first=False):
     """Inclusive timers overlap. Only the handle and idle windows are disjoint."""
     first = "references" if references_first else "definition"
@@ -272,7 +357,12 @@ def profile_stdio(workload, initialize, entry, imported, text, navigation, answe
         output = Path(folder) / "trace.json"
         edit_before_navigation(initialize, entry, imported, text, navigation, answers, timeout,
                                client_factory=ProfileClient, references_first=references_first)
-        return stdio_report(json.loads(output.read_text()), *window, references_first=references_first)
+        trace = json.loads(output.read_text())
+        # Openings are objects, timed events are arrays.
+        report = stdio_report([row for row in trace if not isinstance(row, dict)], *window,
+                              references_first=references_first)
+        report["opens"] = [row for row in trace if isinstance(row, dict)]
+        return report
 
 
 if __name__ == "__main__":
@@ -280,7 +370,7 @@ if __name__ == "__main__":
     import sys
     from crank_lang.tooling.lsp_server import serve
 
-    with trace_stdio(Path(sys.argv[1])) as events:
+    with trace_opens(Path(sys.argv[1])) as opens, trace_stdio(Path(sys.argv[1])) as events:
         status = serve()
-    Path(sys.argv[2]).write_text(json.dumps(events))
+    Path(sys.argv[2]).write_text(json.dumps([*opens, *events]))
     raise SystemExit(status)

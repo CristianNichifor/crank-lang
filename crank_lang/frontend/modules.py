@@ -219,7 +219,8 @@ def _parse_module(path, source, *, _identity_sink=None, item_docs=None):
     return program
 
 
-_COMPILER_ROOT = Path(__file__).resolve().parents[2]
+_THIS_FILE = Path(__file__).resolve()
+_COMPILER_ROOT = _THIS_FILE.parents[2]
 BUNDLED_CORE = _COMPILER_ROOT / "core"
 
 
@@ -267,14 +268,16 @@ COMPILER_MODULES = {"base:simd": {name: "@simd." + name for name in ("Vector", *
                     "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS} | C_MODULE_TYPES}
 # The error enums of task.* and base:c, names the compiler knows; a module that
 # uses the namespace reads them from here.
-COMPILER_ENUMS = Path(__file__).resolve().parent / "compiler_enums"
+COMPILER_ENUMS = _THIS_FILE.parent / "compiler_enums"
 # vendor: is reserved and ships no binding yet, so it stays an unknown collection.
 RESERVED_COLLECTIONS = frozenset({"base", "core", "vendor"})
 # project: is implicit: the directory of the nearest crank.toml at or above the
 # entry file, or the entry file's own directory without one. It cannot be rebound.
 PROJECT_COLLECTION = "project"
 CONFIG_FILE = "crank.toml"
-_COLLECTION_NAME = re.compile(r"[A-Za-z_]\w*")
+# Pattern text, like the two import patterns below: re compiles and caches each at its first use, so a
+# program that names no collection or import does not pay for it at startup.
+_COLLECTION_NAME = r"[A-Za-z_]\w*"
 # name -> absolute directory, from --collection name=dir. These override crank.toml.
 _cli_collections = {}
 
@@ -291,7 +294,7 @@ def _collection_flags(items):
     table = {}
     for item in items:
         name, separator, folder = item.partition("=")
-        if not separator or not folder or not _COLLECTION_NAME.fullmatch(name):
+        if not separator or not folder or not re.fullmatch(_COLLECTION_NAME, name):
             raise ValueError(f"--collection expects name=dir, got {item!r}")
         if name in table:
             raise ValueError(f"--collection names {name} twice")
@@ -319,7 +322,7 @@ def _checked_collection_table(table, *, pending_cache=None):
     for name in sorted(table):
         if name in RESERVED_COLLECTIONS or name == PROJECT_COLLECTION:
             raise ValueError(f"Collection {name} is built in and cannot be rebound")
-        if not _COLLECTION_NAME.fullmatch(name):
+        if not re.fullmatch(_COLLECTION_NAME, name):
             raise ValueError(f"Collection name {name!r} is not an identifier")
         asked(table[name])
         try: root = table[name].resolve()
@@ -470,8 +473,8 @@ def same_package(importer, target):
     folder = Path(importer).parent
     return folder == package or package in folder.parents
 
-_SELECTIVE_IMPORT = re.compile(r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?")
-_COLLECTION_IMPORT = re.compile(
+_SELECTIVE_IMPORT = r"([A-Za-z_][\w.]*)\.\{([A-Za-z_][\w,]*)\};?"
+_COLLECTION_IMPORT = (
     r'"([A-Za-z_]\w*):([A-Za-z_]\w*(?:/[A-Za-z_]\w*)*)"'
     r"(?:as([A-Za-z_]\w*))?;?")
 
@@ -500,13 +503,13 @@ def parse_import(node, named=None):
     segment, or the name after `as`) and selects nothing. A collection
     module_name keeps its `collection:path` spelling for resolve_import.
     """
-    match = _SELECTIVE_IMPORT.fullmatch(node.value)
-    if match:
+    if not node.value.startswith('"'):  # a selective import starts with a name, never a quote
+        match = re.fullmatch(_SELECTIVE_IMPORT, node.value)
+        if not match:
+            raise Fault("E203", "Use selective imports: import math.{sum,average}", node.token)
         module_name, names = match.groups()
         return module_name, tuple(names.split(',')), None
-    if not node.value.startswith('"'):
-        raise Fault("E203", "Use selective imports: import math.{sum,average}", node.token)
-    match = _COLLECTION_IMPORT.fullmatch(node.value)
+    match = re.fullmatch(_COLLECTION_IMPORT, node.value)
     if not match:
         raise Fault("E290", "Malformed collection import", node.token,
                     'Write import "core:text" or import "core:text" as t; collection imports are qualified only')

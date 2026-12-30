@@ -27,7 +27,8 @@ answer that the emitter keeps from one body for the next (result_bounds) brings 
 A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
 types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
 generate() makes it for a clean build. Name scans of the runtime, definitions, shared signatures and entry
-can be reused when both their complete text and the table of names agree. The two targets' layout
+can be reused when their complete text agrees and no entry of the table of names that changed concerns them.
+After more than NAME_CHANGES changed entries every text is scanned again. The two targets' layout
 assertions depend on the concrete type, its spelling and the complete record environment.
 """
 from collections import Counter
@@ -50,7 +51,8 @@ PACK = True
 LAYOUT_BYTES = 384 << 10  # assertion lines shared by module.c and the native units
 SUPPORT_BYTES = 512 << 10  # runtime and definition strings and the sets of names they mention
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
-_SERIAL = count(1)   # one number for each kept function object of this process
+NAME_CHANGES = 16  # entries of the table of names that may differ before every text is scanned again
+_SERIAL = count(1)  # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
 
 
@@ -61,7 +63,7 @@ class KeptC:
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
         # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
-        # beside the fragment, valid for the C names of `named`: the text itself is held once.
+        # beside the fragment, found with the C names of `named` (_name_changes): the text itself is held once.
         self.named, self.names, self.support = None, {}, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.records = {}  # name -> (weak reference to the record, digest of its lowered declaration)
@@ -71,6 +73,26 @@ class KeptC:
 
 def packed(text): return zlib.compress(text.encode("utf-8"), 1) if PACK else text
 def unpacked(text): return zlib.decompress(text).decode("utf-8") if type(text) is bytes else text
+
+
+def _name_changes(before, now):
+    """(what the entries that left the table answered, the C names that entered it), or None if too many differ.
+
+    An entry with another answer both left and entered."""
+    if before is None or abs(len(before) - len(now)) > NAME_CHANGES: return None
+    if before == now: return frozenset(), ()
+    left, entered = before.items() - now.items(), now.items() - before.items()
+    if len(left) + len(entered) > NAME_CHANGES: return None
+    return frozenset(answer for _, answer in left), tuple(name for name, _ in entered)
+
+
+def _names_hold(text, names, changes):
+    """Whether the names found in text by the table before are those that the table now finds.
+
+    A name that is no substring of the text is no word of it. A longer word that
+    contains the name only costs a scan."""
+    left, entered = changes
+    return left.isdisjoint(names) and not any(name in text for name in entered)
 
 
 def _record_entries(records, previous):
@@ -514,9 +536,13 @@ class Emission:
         recorder.restore()
         # A caller's key can survive a dependency change that rewrites
         # its C text. Only a fragment hit proves the text stayed equal.
-        if recorder.environment is not None and held.named == named:
+        # One function or type more or less changes the table, but only the
+        # texts that hold a changed name need another scan.
+        if recorder.environment is not None and (changes := _name_changes(held.named, named)) is not None:
             known = held.support.copy()
             known.update((recorder.texts[key], held.names[key]) for key in recorder.reused if key in held.names)
+            if any(changes):
+                known = {text: names for text, names in known.items() if _names_hold(text, names, changes)}
             transaction.previous_references = named, known
         return _EmissionTransaction.references(transaction, named, scan)
 

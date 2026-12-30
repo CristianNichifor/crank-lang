@@ -264,6 +264,8 @@ class _RecordingLoader(ModuleLoader):
         self._owned_checked = False
         self._owned_attempted = False
         self._unexposed_generic_data = False
+        # path: (raw bytes, text, SourceIdentity) of one manifest, until the next takes it.
+        self._source_observations = {}
 
     def discover(self, path):
         if self._owned_discovery_started or self._owned_attempted:
@@ -412,12 +414,20 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     others = {str(path): text for files in loader.target_files.values() for path, text in files.items()}
     for path, source in {**loader.sources, **others}.items():
         raw = Path(path).read_bytes()
+        # A session takes a manifest before and after checking. The file is read
+        # each time; equal bytes and text have the identity already computed.
+        held = loader._source_observations.pop(path, None)
+        if held is not None and held[0] == raw and held[1] == source:
+            identities.append(held[2])
+            continue
         # Match Path.read_text's default encoding and universal-newline handling.
         with TextIOWrapper(BytesIO(raw)) as stream:
             current_text = stream.read()
         if current_text != source:
             raise DependencyChanged(f"Source changed during checking: {path}")
-        identities.append(SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8"))))
+        identity = SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8")))
+        loader._source_observations[path] = (raw, source, identity)
+        identities.append(identity)
     if str(Path(entry_path).resolve()) != resolved_entry:
         raise DependencyChanged("Entry path changed during checking")
     # A module that many others import is one path to resolve.

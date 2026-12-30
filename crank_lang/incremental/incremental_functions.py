@@ -673,10 +673,13 @@ class _Transaction:
         return True
 
     def _authorized(self, function):
-        key = _key(function)
-        if key is None or key[0] not in self.reused:
+        # Up to four passes ask this of every function, and most of a program
+        # is never replayed. Without a recorded root no key can authorize it.
+        recorded = self._authorized_roots.get(id(function))
+        if recorded is None:
             return False
-        return self._authorized_roots.get(id(function)) == key
+        key = _key(function)
+        return key is not None and key[0] in self.reused and recorded == key
 
 
 # Results can outlive their single-threaded session and share a generation.

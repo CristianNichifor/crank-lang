@@ -366,6 +366,30 @@ notes, timings, diagnostic codes and individual grades. Keep it private.
 Small groups or comparisons between overlapping reports can still
 reveal individual outcomes.
 
+### Compare each reader's paired outcomes
+
+Equal paired rates can hide readers who succeeded on opposite variants.
+Use `paired-outcomes` with the same consented sheets and reader threshold
+as `rank --paired` to count agreement within each reader.
+
+```sh
+python3 "$tool" paired-outcomes --consented --minimum-readers 3 \
+  ../current-a/human.csv ../library-a/human.csv \
+  ../current-b/human.csv ../library-b/human.csv \
+  ../current-c/human.csv ../library-c/human.csv > ../paired-outcomes.json
+```
+
+For each task and measure, `observed` is the number of matched readers.
+`both`, `current_only`, `library_only` and `neither` count where those
+readers succeeded and add up to `observed`. Skips, blanks and ungraded
+answers remove a reader from that measure. Measures below the threshold
+are omitted, and the status is `insufficient` when none qualifies.
+
+The counts describe these readers only. They include no significance test
+and do not separate a variant's effect from practice on the first one.
+Unanimous counts reveal every contributing reader's result, and a single
+reader in a group may be recognizable. Keep the report private.
+
 ## Check the key
 
 `python3 -m unittest tests.test_readability` checks the task inventory,

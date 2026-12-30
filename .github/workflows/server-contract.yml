@@ -23,6 +23,11 @@ on:
         type: choice
         options: ['1', '8']
         default: '1'
+      reader_shards:
+        description: Also compare this many service processes at the same total load (http_readers with one window only)
+        type: choice
+        options: ['1', '2', '4']
+        default: '1'
       long_turnover:
         description: Run 32 HTTP windows at 10,000 slots on hosted Linux alone (leave other inputs off)
         type: boolean
@@ -54,12 +59,14 @@ on:
       - tests/test_server_service.py
       - tests/test_server_http_occupancy.py
       - tests/test_server_http_readers.py
+      - tests/test_server_http_shards.py
       - tests/test_http_service.py
       - applications/http_service/**
       - applications/kv/log/**
       - tools/bench/server_service.py
       - tools/bench/server_http_occupancy.py
       - tools/bench/server_http_readers.py
+      - tools/bench/server_http_shards.py
       - tools/bench/server_capacity.py
       - tests/support/server-*.c
       - runtime/c/c_listener_runtime.h
@@ -80,6 +87,9 @@ jobs:
     steps:
       - name: Require the reader trial for repeated reader windows
         if: inputs.reader_windows == '8' && !inputs.http_readers
+        run: exit 1
+      - name: Require the one-window reader trial for a sharded comparison
+        if: (inputs.reader_shards == '2' || inputs.reader_shards == '4') && (!inputs.http_readers || inputs.reader_windows == '8')
         run: exit 1
       - name: Require a separate hosted Linux run for paced HTTP readers
         if: inputs.http_readers && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || inputs.http_occupancy || runner.environment != 'github-hosted')
@@ -163,7 +173,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -203,6 +213,7 @@ jobs:
         env:
           CRANK_HTTP_READERS: ${{ inputs.http_readers }}
           CRANK_READER_WINDOWS: ${{ inputs.reader_windows || '1' }}
+          CRANK_READER_SHARDS: ${{ inputs.reader_shards || '1' }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
           mkdir -p "$RUNNER_TEMP/http-readers"

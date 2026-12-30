@@ -37,8 +37,8 @@ class SupportReuseTests(unittest.TestCase):
         self.assertEqual(self.request(["x(int)"], "x();")[0], ["x(int)"])
         self.assertEqual(self.request(["x(int)", "y()"], "x(1);")[0], ["y()", "x(1);"])
         scanned, answers = self.request(["x(int)"], "x(1);", target="second")
-        self.assertEqual(scanned, ["r", "d", "x(int)", "x(1);"])
-        self.assertEqual(answers[-2:], [{"second"}, {"second"}])
+        self.assertEqual(scanned, ["x(int)", "x(1);"])
+        self.assertEqual(answers, [set(), set(), {"second"}, {"second"}])
         self.request(["x(int)"], "x(1);", target="second", environment=None)
         self.assertEqual(self.store.keep_lowered.c.support, {})
 

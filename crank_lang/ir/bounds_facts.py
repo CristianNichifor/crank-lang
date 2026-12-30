@@ -22,6 +22,7 @@ Facts come from dominating guards and lengths:
 - a checked read that runs on every path of a statement passed its check;
 - past `assert(c)` the condition held, since a false one trapped;
 - `i += k` and `i -= k` move the slack of facts about `i`;
+- `j = i + c` and `j = i - c` restate the facts about `i` for `j`, moved by c;
 - `mut i = s.len` gives `i <= s.len`, and an upper bound survives a
   statement that only lowers `i` by checked usize subtractions.
 
@@ -676,14 +677,30 @@ def copy_facts(node, proven):
     true, a write of `j` drops it like any other fact. `proven` is what held
     before `node` and still holds after it. A bind also gives `j <= i`, which
     lasts while `j` is only lowered and `i` only raised (see fact_survives),
-    so `s[j..i]` past `while i < s.len and c { i += 1 }` needs no check."""
+    so `s[j..i]` past `while i < s.len and c { i += 1 }` needs no check.
+
+    `j = i - c` and `j = i + c` with a literal c >= 1 shift the same facts:
+    `i + k < view.len` gives `j + (k + c) < view.len` after the subtraction
+    and `j + (k - c) < view.len` after the addition. Both operations are
+    checked, so one that would wrap traps before the fact is used."""
     if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
         target, value = node.attrs["binding"], node.children[0]
     elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
         target, value = node.children[0].attrs.get("binding"), node.children[1]
     else:
         return frozenset()
-    if target is None or value.kind != "name" or not proven:
+    if target is None or not proven:
+        return frozenset()
+    shift = 0
+    if value.kind == "binary" and value.value in {"+", "-"}:
+        base, amount = value.children
+        if (amount.kind != "literal" or type(amount.value) is not int or amount.value <= 0
+                or any(getattr(item.attrs.get("resolved"), "name", None) != "usize"
+                       for item in (value, base, amount))):
+            return frozenset()
+        shift = amount.value if value.value == "+" else -amount.value
+        value = base
+    if value.kind != "name":
         return frozenset()
     source = index_key(value)
     if source is None or isinstance(source, tuple) or source == target:
@@ -691,10 +708,20 @@ def copy_facts(node, proven):
     resolved = node.attrs.get("resolved") if node.kind == "bind" else node.children[0].attrs.get("resolved")
     if resolved is None or resolved.name != "usize":
         return frozenset()
-    copied = frozenset((fact[0], target, fact[2]) for fact in proven
-                       if len(fact) == 3 and fact[1] == source
-                       and (not isinstance(fact[0], tuple) or fact[0][0] in {"limit", "lower"}))
-    if node.kind == "bind":
+    copied = set()
+    for fact in proven:
+        if len(fact) != 3 or fact[1] != source:
+            continue
+        if not isinstance(fact[0], tuple):
+            # A slack of -1 still says `j <= view.len`; below that nothing is known.
+            if fact[2] - shift >= -1:
+                copied.add((fact[0], target, fact[2] - shift))
+        elif fact[0][0] in {"limit", "lower"}:
+            # Keep the shifted literal representable; zero bounds say nothing.
+            if 0 < fact[0][1] + shift <= USIZE_MAX or not shift:
+                copied.add(((fact[0][0], fact[0][1] + shift), target, fact[2]))
+    copied = frozenset(copied)
+    if node.kind == "bind" and shift <= 0:
         copied = copied | {(("atmost", source), target, 0)}
     return copied
 

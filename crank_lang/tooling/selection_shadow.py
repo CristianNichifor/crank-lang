@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+from crank_lang.frontend.frontend import Node, StaticTable, Ty
 from crank_lang.incremental.module_cache import compiler_digest
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.tooling.run_tests import failure_line
@@ -65,12 +66,47 @@ def _context(ir, steps, memory_limit):
     })
 
 
-def _body(function):
+def _table(table):
+    """A digest of everything the interpreter reads from a constant, or None."""
+    if (not isinstance(table.name, str) or not isinstance(table.ty, Ty) or type(table.values) is not tuple
+            or table.key is not None and not isinstance(table.key, str)):
+        return None
+    # Folding produces only these types (constant_values.py). JSON keeps them
+    # distinct, including true and 1. Anything else is not understood here.
+    pending = [table.values]
+    while pending:
+        for value in pending.pop():
+            kind = type(value)
+            if kind is tuple: pending.append(value)
+            elif kind not in (int, bool, str, type(None)): return None
+    return _digest([table.name, table.key, table.symbol, str(table.ty), table.values])
+
+
+def _tables(function, known):
+    """Digests of all static table reads in a fixed order. None marks an unreadable table."""
+    found, pending = [], [function]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, StaticTable):
+            if id(value) not in known: known[id(value)] = _table(value)
+            found.append(known[id(value)])
+        elif isinstance(value, Node):
+            pending.extend((value.attrs, value.children, value.value))
+        elif isinstance(value, dict):
+            pending.extend(value[key] for key in sorted(value))
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+    return found
+
+
+def _body(function, known):
     # Inspect the dump too. HostUses handles calls, references and implicit
     # destruction, but indirect dispatch has no complete static edge set.
-    # A static table's dump contains a symbol rather than all its values.
+    # A static table's dump contains a symbol with a short checksum rather
+    # than its values, so the values are fingerprinted separately.
     body = function.dump()
     reasons = set()
+    reads = 0
     pending = [body]
     while pending:
         value = pending.pop()
@@ -79,15 +115,20 @@ def _body(function):
             # Spawns are direct worker calls after lowering. The owner
             # table is authoritative, but retain the marker independently.
             if "task_spawn" in value or "task_parallel" in value: reasons.add("task")
-            if "static_table" in value or value.get("kind") == "static_table": reasons.add("static-table")
+            if "static_table" in value or value.get("kind") == "static_table": reads += 1
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
-    return _digest(body), reasons
+    if not reads: return _digest(body), reasons
+    tables = _tables(function, known)
+    # Each read in the dump needs one understood table. A missing, extra or
+    # unreadable one keeps the caller selected.
+    if len(tables) != reads or None in tables: reasons.add("static-table")
+    return _digest([body, tables]), reasons
 
 
 def _cases(ir, selected):
-    graph, bodies, rows = HostUses(ir), {}, []
+    graph, bodies, tables, rows = HostUses(ir), {}, {}, []
     closures = _closure_functions(ir)
     for case in selected:
         root = ir.tests[case.index].value
@@ -101,7 +142,7 @@ def _cases(ir, selected):
         if not closures.isdisjoint(names): reasons.add("closure")
         for name in names:
             if name not in bodies:
-                bodies[name] = _body(ir.functions[name])
+                bodies[name] = _body(ir.functions[name], tables)
             reasons.update(bodies[name][1])
             uses, _ = graph.direct(name)
             reasons.update(uses)
