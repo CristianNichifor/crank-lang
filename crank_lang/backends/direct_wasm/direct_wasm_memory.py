@@ -207,6 +207,72 @@ def packed_float_reduction(name, shape, vector_local):
     return code + extract
 
 
+def packed_slice_body(emitter, name, params, result):
+    """Checked core:simd_slice access over the ordinary error-result ABI."""
+    from crank_lang.frontend.frontend import core_module_path
+    backend = emitter.backend
+    writing = name == "store"
+    if (backend.trap_reports or backend.line_table or backend.dwarf_slots is not None
+            or len(params) != (3 if writing else 2) or result.name != "error"
+            or emitter.ires != writing or (result.elem == VOID) != writing
+            or any(p.attrs.get("readonly") or p.attrs["mutable"] != (writing and i == 0)
+                   for i, p in enumerate(params))):
+        return None
+    error = backend.ir.records.get(result.size.name)
+    if (not error or core_module_path(error.token) != "simd_slice" or emitter.carries_data(result)
+            or [v.value for v in error.children] != ["OutOfRange"]):
+        return None
+    vector = params[2].attrs["type"] if writing else result.elem
+    record = backend.ir.records.get(vector.name)
+    shape = record.attrs.get("simd_shape") if record else None
+    if (not shape or params[0].attrs["type"] != Ty("slice", shape.elem)
+            or params[1].attrs["type"] != Ty("usize")):
+        return None
+    enabled = ((backend.experimental_v128 and shape.elem.name in INTEGER_TYPES)
+               or (backend.experimental_float_v128 and shape.elem.name in V128_FLOAT_LANES))
+    width = emitter.layout(vector).size
+    stride = emitter.layout(shape.elem).size
+    if not enabled or width not in (16, 32) or width != stride * shape.size:
+        return None
+    if not writing:
+        output = local_get(0)
+        payload = emitter.layout(result).offset("value")
+        clear = emitter.zero_except(output, result, [(payload, width)])
+        if clear is None:
+            return None
+
+    # Arguments have already been evaluated in order. A load receives the
+    # caller's aggregate output slot first. A store returns an i32 error code.
+    first = 0 if writing else 1
+    view = params[0].attrs["type"]
+    fields = emitter.slice_fields.get(params[0].attrs["binding"])
+    if fields is None:
+        data = emitter.data(local_get(first), view)
+        length = emitter.length(local_get(first), view)
+    else:
+        data, length = map(local_get, fields)
+    offset = local_get(first + 1)
+    # Compare in usize before scaling or narrowing. The first comparison
+    # rejects offsets past the end even when Wasm's subtraction wraps.
+    invalid = (offset + length + OP["i64.gt_u"] + length + offset + OP["i64.sub"]
+               + const(shape.size, "i64") + OP["i64.lt_u"] + OP["i32.or"])
+    failure = const(failure_code(backend.ir.records, result, error.children[0].attrs["message"]), "i32")
+    address = data + indexed_offset(offset, stride) + OP["i32.add"]
+    setup, pointer = emitter.capture(address, Ty("u32"))
+    backend.module.uses_simd128 = True
+    if writing:
+        # Stack every input chunk before changing the first destination byte.
+        values = [local_get(2) + v128_at(V128_LOAD, i) for i in range(0, width, 16)]
+        write = v128_result(local_get(pointer), values, V128_STORE_ARRAY)
+        return (invalid + OP["if"] + VALTYPE["i32"] + failure + OP["else"]
+                + setup + write + const(0, "i32") + OP["end"])
+
+    values = [local_get(pointer) + v128_at(V128_LOAD_ARRAY, i) for i in range(0, width, 16)]
+    copy = v128_result(add_offset(output, payload), values)
+    return (invalid + OP["if"] + BLOCK_VOID + emitter.write_code(output, result, failure)
+            + OP["else"] + setup + copy + clear + OP["end"])
+
+
 def packed_simd_body(emitter):
     """Replace a trusted lane loop, retaining the ordinary aggregate ABI."""
     backend, fn = emitter.backend, emitter.fn
@@ -220,6 +286,8 @@ def packed_simd_body(emitter):
         return None
     name = match[1]
     params, result = fn.attrs["params"], fn.attrs["return"]
+    if name in {"load", "store"} and core_module_path(fn.token) == "simd_slice":
+        return packed_slice_body(emitter, name, params, result)
     if not params or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params):
         return None
     types = [p.attrs["type"] for p in params]
