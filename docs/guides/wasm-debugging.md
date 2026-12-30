@@ -56,5 +56,14 @@ record members. Direct Wasm reads scalar parameters and top-level locals
 from live Wasm local slots. Nested bindings and composite Direct Wasm
 locations are unsupported. A missing or unsupported location displays
 `<optimized out>`. An opaque value has storage but no supported display.
+
+Direct Wasm emits more location information than this adapter displays.
+A `defer` registration preserves verified local locations, including
+locals inside an `if` arm and scalars stored in the function's frame.
+The deferred call runs at block exit. A mismatched store or an unverified
+frame initializer can still leave a variable without a location.
+Inspect the emitted ranges with `llvm-dwarfdump --debug-info --debug-loc`
+on the module.
+
 The adapter accepts names and field paths only. It never evaluates
 expressions in the JavaScript or Wasm runtime.

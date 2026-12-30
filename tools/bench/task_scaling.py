@@ -226,11 +226,24 @@ def build(folder, deadline, placement=False):
     return binaries, eligible
 
 
-def measure(binaries, selector, expected, scopes, deadline, grains=None):
+def child_cpu_ns():
+    # The hosted driver waits for one child at a time. Sample outside the
+    # wall clock interval, after the previous invocation has been reaped.
+    if sys.platform != "linux":
+        return None
+    import resource
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return round((usage.ru_utime + usage.ru_stime) * 1e9)
+
+
+def measure(binaries, selector, expected, scopes, deadline, grains=None, *, repeats=REPEATS):
     samples = {n: [] for n in THREADS}
+    cpu = {n: [] for n in THREADS}
     # Rotate first position each pass to spread out timing drift.
-    for turn in range(REPEATS + 1):
-        for n in THREADS[turn:] + THREADS[:turn]:
+    for turn in range(repeats + 1):
+        offset = turn % len(THREADS)
+        for n in THREADS[offset:] + THREADS[:offset]:
+            before = child_cpu_ns()
             start = time.perf_counter_ns()
             output = invoke([binaries[n], selector], deadline, 15)
             elapsed = time.perf_counter_ns() - start
@@ -239,6 +252,8 @@ def measure(binaries, selector, expected, scopes, deadline, grains=None):
                 raise ValueError(f"{binaries[n]} case {selector} expected {wanted!r}, got {output[:128]!r}")
             if turn:
                 samples[n].append(elapsed)
+                if before is not None:
+                    cpu[n].append(child_cpu_ns() - before)
     baseline = median(samples[1])
     rows = []
     for n, times in samples.items():
@@ -247,6 +262,12 @@ def measure(binaries, selector, expected, scopes, deadline, grains=None):
         rows.append({"executor": "parallel" if n else "sequential", "threads": n,
                      "samples_ns": times, "median_ns": duration, "ns_per_scope": duration / scopes,
                      "speedup_vs_one": speedup, "efficiency": speedup / n if n else None})
+        if repeats >= 40:
+            # Nearest rank, using the same wall times as the median.
+            rows[-1]["p95_ns"] = sorted(times)[(95 * repeats + 99) // 100 - 1]
+        if cpu[n]:
+            rows[-1].update(cpu_samples_ns=cpu[n], median_cpu_ns=median(cpu[n]),
+                            cpu_per_wall=median(c / t for c, t in zip(cpu[n], times, strict=True)))
         if grains is not None:
             rows[-1]["grain"] = grains[n]
     return rows
@@ -423,19 +444,20 @@ def placement_comparison(cases):
             "rows": entries}
 
 
-def collect_placement():
+def collect_placement(**timing):
     """Measure only the uneven and spread cases, each pair back to back from the same binaries."""
     count = CASES["tiny"][0] * 8
     expected = {"prefix": uneven_reference(count), "spread": spread_reference(count)}
     selectors = UNEVEN | SPREAD
+    repeats = timing.get("repeats", REPEATS)
     deadline = time.monotonic() + 480
-    result = {"runner": runner(), "warmups": 1, "repeats": REPEATS, "cases": {}}
+    result = {"runner": runner(), "warmups": 1, "repeats": repeats, "cases": {}}
     with tempfile.TemporaryDirectory(prefix="task-placement-") as folder:
         binaries, pooled = build(Path(folder), deadline, placement=True)
         for names in PLACEMENT_POLICIES.values():
             for placement, name in zip(PLACEMENTS, names):
                 grains = {n: expected_grain(name, count, n) for n in THREADS}
-                rows = measure(binaries, selectors[name], expected[placement], 1, deadline, grains)
+                rows = measure(binaries, selectors[name], expected[placement], 1, deadline, grains, **timing)
                 result["cases"][name] = {
                     "placement": placement, "scopes": 1, "tasks_per_scope": 8, "jobs": count,
                     "heavy_jobs": min(count, HEAVY_JOBS), "total_rounds": uneven_total(count),
@@ -444,6 +466,24 @@ def collect_placement():
                 }
     result["placement"] = placement_comparison(result["cases"])
     return result
+
+
+def process_summary(report):
+    """Keep earlier reports without process CPU samples readable."""
+    rows = [(name, row) for name, case in report.get("cases", {}).items() for row in case["rows"]]
+    if not rows or any("median_cpu_ns" not in row for _, row in rows):
+        return []
+    lines = ["", "### Whole-process CPU and wall time", "",
+             f"{report['repeats']} timed invocations per row. CPU includes user and system time across threads. "
+             "CPU / wall is the median of individual ratios. P95 requires at least 40 samples.", "",
+             "| Work | Executor | Median wall ms | P95 wall ms | Median CPU ms | CPU / wall |",
+             "| --- | --- | ---: | ---: | ---: | ---: |"]
+    for name, row in rows:
+        label = f"parallel {row['threads']}" if row["threads"] else "sequential"
+        p95 = f"{row['p95_ns'] / 1e6:.3f}" if "p95_ns" in row else "—"
+        lines.append(f"| {name} | {label} | {row['median_ns'] / 1e6:.3f} | {p95} | "
+                     f"{row['median_cpu_ns'] / 1e6:.3f} | {row['cpu_per_wall']:.2f} |")
+    return lines
 
 
 def placement_summary(report):
@@ -472,7 +512,7 @@ def placement_summary(report):
         label = f"parallel {entry['threads']}" if entry["threads"] else "sequential"
         lowest = entry["lowest_median"]
         lines.append(f"- {label} — prefix {lowest['prefix']}, spread {lowest['spread']}")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + process_summary(report)) + "\n"
 
 
 def summary(report):
@@ -531,7 +571,7 @@ def summary(report):
                 lines.append(f"| {label} | {policy} | {values['grain']:,} | {values['claims']:,} | "
                              f"{values['largest_claim_share']:.1%} | {values['ns_per_scope'] / 1e6:.3f} | "
                              f"{values['ns_per_round']:.1f} | {values['speedup_vs_fixed']:.2f}× |")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + process_summary(report)) + "\n"
 
 
 def main(argv=None):
@@ -540,10 +580,15 @@ def main(argv=None):
     parser.add_argument("--summary", type=Path, required=True)
     parser.add_argument("--placement", action="store_true",
                         help="measure only expensive jobs first versus evenly spaced, in place of the sweep")
+    parser.add_argument("--placement-repeats", type=int, choices=(3, 40),
+                        help="timed invocations per placement row, use 40 for p95")
     args = parser.parse_args(argv)
+    if args.placement_repeats is not None and not args.placement:
+        parser.error("--placement-repeats requires --placement")
     if not hosted():
         parser.error("requires a GitHub-hosted Linux runner")
-    report = collect_placement() if args.placement else collect()
+    timing = {} if args.placement_repeats is None else {"repeats": args.placement_repeats}
+    report = collect_placement(**timing) if args.placement else collect()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:

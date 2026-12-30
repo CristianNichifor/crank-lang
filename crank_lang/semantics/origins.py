@@ -513,20 +513,31 @@ class Origins:
     def loans(self, node, holders=None, alone=None):
         """What a write through node may not touch: the storage behind the live views. alone: written_alone."""
         # A loan of a loop or an alias inside the record names the record beside what its views borrow.
-        result, through = set(self.forced_loans) if alone is None else self.forced_loans & {alone}, self.place_identity(node)
-        for identity in self.live & self.active:
+        result = set(self.forced_loans) if alone is None else self.forced_loans & {alone}
+        if not (self.views or self.allocator_owners or self.redirects): return result
+        through = self.place_identity(node)
+        # Each kind of loan has its own table. Intersect it with liveness
+        # first so an unrelated scalar never needs a per-binding check.
+        if self.allocator_owners:
+            for identity in self.live & self.allocator_owners.keys() & self.active:
+                if identity != through and not self.allocated_before(identity):
+                    result.update(self.allocator_owners[identity])
+        if self.redirects:
+            for identity in self.live & self.redirects.keys() & self.active:
+                if identity != through and not self.redirects[identity][1]:
+                    result.update(self.redirects[identity][0])
+        if not self.views: return result
+        for identity in self.live & self.views.keys() & self.active:
             if identity == through: continue
-            if identity in self.allocator_owners and not self.allocated_before(identity): result |= self.allocator_owners[identity]
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
-            if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"] or "moves" in self.info[identity]) and identity not in self.parents
+            if ((identity in self.view_records or not self.info[identity]["mutable"] or "moves" in self.info[identity]) and identity not in self.parents
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
                     and not (identity in self.ref_places and self.beside_ref(identity, node))):
                 held, known = self.pinned_by(identity, alone), self.current(self.view_places, identity)
                 if known and (place := self.access_path(node)) is not None: held = held - self.apart(known, place[1:])
                 result.update(held)
                 if holders is not None and held: holders[identity] = held
-            if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
         return result
 
     def beside_ref(self, identity, node):
@@ -567,7 +578,7 @@ class Origins:
 
     def redirect_holder(self, roots, node):
         """The live mut slice, if there is one, that was redirected to storage which a write through node changes."""
-        held = [identity for identity in sorted(self.live & self.active & self.redirects.keys()) if self.redirects[identity][1]]
+        held = [identity for identity in sorted(self.live & self.redirects.keys() & self.active) if self.redirects[identity][1]]
         if not held: return None
         through = self.place_identity(node)
         if through in self.view_records and self.stays_inside(node): roots = {through}
@@ -772,7 +783,7 @@ class Origins:
         # Nothing writes static bytes; a view of what the value itself stores names the value.
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         alone = self.written_alone(through) if self.enforce and self.view_records else None
-        pins = [r for r in sorted(self.live & self.active & self.view_records)
+        pins = [r for r in sorted(self.live & self.view_records & self.active)
                 if r != through and roots & self.pinned_by(r, alone) and not (self.taken and self.beside(r, node))] if self.enforce and self.view_records else []
         if pins:
             notes = self.loan_notes(roots & self.views[pins[0]], pins[0])
@@ -788,7 +799,7 @@ class Origins:
                     hint += " If iteration keeps the borrow live, apply the changes after the loop."
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node, hint, notes=notes)
         if not self.enforce: return
-        for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}) if self.allocator_owners else ():
+        for identity in sorted((self.live & self.allocator_owners.keys() & self.active) - {through}) if self.allocator_owners else ():
             held = sorted(root for root in roots & self.allocator_owners[identity] if root >= 0)
             if held and not self.allocated_before(identity):
                 self.fail("E172", f"Cannot change or move {self.info[held[0]]['name']} while {self.info[identity]['name']}, the allocator of its storage, is live", node,
@@ -891,8 +902,8 @@ class Origins:
                 ty = node.children[0].attrs["resolved"]
                 if ty.name == "slice" or borrowed_type(ty): return roots
                 held = set(borrowed)
-                for identity in self.live & self.active:
-                    if identity in self.redirects:
+                if self.redirects:
+                    for identity in self.live & self.redirects.keys() & self.active:
                         held.update(self.redirects[identity][0])
                 given = node.children[0].attrs.get("binding")
                 self.check_write(self.move_writes(given, ty, roots), held, exclusive, node.children[0])

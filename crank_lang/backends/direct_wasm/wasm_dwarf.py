@@ -275,7 +275,10 @@ def _scope_bindings(fn, allocated, memory, memory_types):
         for node in body:
             if node.kind in ('return', 'continue', 'break'):
                 break
-            if node.kind == 'expr':
+            # MemoryEmitter registers a deferred call without emitting a
+            # store or opening a block. Its exit code still goes through
+            # the ordinary slot-write and frame lifetime checks in _slots.
+            if node.kind == 'expr' or (memory and node.kind == 'defer'):
                 continue
             if node.kind == 'if':
                 # The range wrapper has no instruction. A continue target

@@ -23,29 +23,46 @@ crank workspace build --target native -o artifacts
 crank workspace lock --check
 ```
 
+By default each command visits all members. To work on fewer projects,
+give the exact path from `members` after the action. Repeat `--member`
+to select more than one project.
+
+```sh
+crank workspace test --member tools/client
+crank workspace lock --check --member tools/client --member apps/client --json
+```
+
+The second command checks `apps/client` first because it appears first
+in the manifest. Paths stay relative to the workspace root even when
+invoking the command from a subdirectory. Unknown or repeated selections
+fail before any member runs. The whole root manifest is validated, but
+only selected projects need to be present on disk.
+
 Each member has its own `crank.toml` and [project entry](project-entry.md). Paths use forward
 slashes, are relative to the workspace root and must stay below it.
 List each directory once. Absolute paths, empty components, `.`, `..`,
 linked directories and linked manifests are rejected. The member list
 must be nonempty. The only key in `[workspace]` is `members`.
 
-The command checks membership and entry paths before starting work. It
-runs a separate compiler process in each member directory, in list order,
-and stops at the first failure. Each process uses its own package,
-permissions, collections and lockfile. Workspace membership grants no
-access to another project. Run `crank lock` separately in each member
-when updating pins.
+The command checks every selected directory, manifest path and entry path
+before starting work. It runs a separate compiler process in each selected
+member directory in list order. All actions except `lock` stop at the first
+failure. Each process uses its own package, permissions, collections and
+lockfile. Workspace membership grants no access to another project.
+Run `crank lock` separately in each member when updating pins.
 
-`lock --check` verifies every member's `crank.lock` and writes nothing.
-It runs `crank lock --check` in each member, in list order. Unlike the
-other actions it visits every member after a failure, so one run names
-each missing or stale lockfile. It exits 0 when every lockfile is
-current, 1 when one is missing or stale and 2 when a member cannot be
-checked. `--check` is required: the workspace command never writes a
-lockfile. With `--json`, the report has the same shape as for `doc`, and
-each `result` is the member's `crank.lock.check` object.
+`workspace lock` requires `--check` and writes nothing. It runs
+`crank lock --check` in every selected project, even after a failure,
+so one run names each missing or stale lockfile. It exits 0 when every
+selected lockfile is current, 1 when one is missing or stale and 2 when
+a member cannot be checked. With `--json`, the report has the same shape
+as for `doc`, and each `result` is the member's `crank.lock.check` object.
+If a checker cannot start or its JSON report disagrees with its exit
+status, the member receives an `error` result with a diagnostic. The
+workspace keeps earlier results, checks the remaining members and exits
+2. Fix the checker failure before deciding which pins need updating.
 
-`run` and `test` default to the interpreter. `run` executes every member
+`run` and `test` default to the interpreter. `run` executes each selected member
 without guest arguments and with standard input closed to new data.
 Guest output goes directly to stdout, in member order. Choose only trusted
 members. A nonzero program exit stops the sequence and returns its status.

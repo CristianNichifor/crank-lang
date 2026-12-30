@@ -2,13 +2,13 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from tools.bench.profile_lsp_reference_memory import compare, replay
+from tools.bench.profile_lsp_reference_memory import _reopen, _verify_closed, compare, replay
 
 
 class ReferenceMemoryTests(unittest.TestCase):
-    def runs(self, importers=("extra",)):
+    def runs(self, importers=("extra",), *, reopens=0):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory).resolve()
             (workspace / "main.crk").write_text(
@@ -21,8 +21,41 @@ class ReferenceMemoryTests(unittest.TestCase):
             with (patch("tools.bench.profile_lsp_reference_memory.tracemalloc") as tracing,
                   patch("tools.bench.profile_lsp_reference_memory.gc")):
                 tracing.get_traced_memory.return_value = (123, 456)
-                return tuple(replay(workspace, "worker.crk", "worker.value(", mode)
+                if reopens:
+                    # Six navigation stages, dependency close, three more closes, final close.
+                    traced = [123] * 7 + [95, 110, 88, 20]
+                    tracing.get_traced_memory.side_effect = [(live, 456) for live in traced * 2]
+                return tuple(replay(workspace, "worker.crk", "worker.value(", mode, reopens=reopens)
                              for mode in (False, True))
+
+    def test_repeated_dependency_close_and_final_close(self):
+        disabled, enabled = self.runs(reopens=3)
+        compare("toy", disabled, enabled)
+        for run in (disabled, enabled):
+            cycles = run["cycles"]
+            self.assertEqual(cycles["after_close_bytes"], [95, 110, 88])
+            self.assertEqual(cycles["last_minus_first_bytes"], -7)
+            self.assertEqual(cycles["all_closed"]["bytes"], 20)
+            self.assertEqual(cycles["all_closed"]["importers"], 0)
+
+    def test_reopen_rejects_stale_location_or_missing_importer(self):
+        opened = {"definition": {"locations": [1]}, "references": {"locations": [1, 2]}}
+        server = Mock()
+        server.reference_stores.held = {}
+        server.locations.side_effect = [[1], [1], [1], [1, 2]]
+        with self.assertRaisesRegex(ValueError, "references locations changed"):
+            _reopen(server, "file:///test", "", opened, True)
+        with self.assertRaisesRegex(AssertionError, "importer count"):
+            _reopen(server, "file:///test", "", opened, True)
+
+    def test_close_checks_open_entry_caches_without_finishing_analyses(self):
+        server = Mock(documents={}, analyses={}, last_good={})
+        server.reference_stores.held = {}
+        server.stores.held = {}
+        for entries in (server.stores.held, server.analyses, server.last_good):
+            with patch.dict(entries, {"worker.crk": object()}):
+                with self.assertRaisesRegex(AssertionError, "closed entry retained"):
+                    _verify_closed(server, set())
 
     def test_compare_importer_lifetime_and_locations(self):
         disabled, enabled = self.runs()

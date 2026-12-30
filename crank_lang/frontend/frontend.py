@@ -4818,15 +4818,13 @@ class Checker(ViewTypes):
     def field_path(self, n):
         # The root name and the field names leading from it up to the first
         # index or deref. Past an index, places are not statically distinct.
-        chain = []
-        while True:
-            if n.kind == "prefix" and n.value == "mut": n = n.children[0]
-            elif n.kind in {"member", "index", "slice", "deref"}: chain.append(n); n = n.children[0]
-            else: break
         path = []
-        for node in reversed(chain):
-            if node.kind != "member": break
-            path.append(node.value)
+        while True:
+            if n.kind == "member": path.append(n.value)
+            elif n.kind in {"index", "slice", "deref"}: path.clear()
+            elif n.kind != "prefix" or n.value != "mut": break
+            n = n.children[0]
+        path.reverse()
         return n, tuple(path)
     def root_type(self, n):
         base, _ = self.field_path(n)
@@ -4844,15 +4842,15 @@ class Checker(ViewTypes):
         # Field paths name disjoint places when they differ at their first
         # divergence; an empty path is the whole root and overlaps everything.
         return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
-    def lent_apart(self, n):
-        """Whether a field path of n's root reaches no more than its own part of it.
+    def lent_apart(self, base):
+        """Whether a field path of this root reaches no more than its own part of it.
 
         A view or reference field never points into the record that holds it, and what a
         reference shows holds no view (docs/reference/stored-views.md), so no write of a
         sibling field changes, moves or frees what it shows. What a mut []T field can write is reached by no other
         field either: origins.py refuses such a record (check_fields) and a new view
         in it, and its fields are fixed when it is made (E245)."""
-        ty = self.root_type(n)
+        ty = base.attrs.get("resolved")
         return isinstance(ty, Ty) and self.ask_type(Checker._fields_apart, ty)
     def _fields_apart(self, ty):
         if self.view_free(ty): return True
@@ -4878,11 +4876,13 @@ class Checker(ViewTypes):
         # () when the argument may reach the whole root (lent_apart). An index
         # operand that reads the root is done before the callee starts, so it holds
         # nothing, but one that calls could change the root first.
+        if n.kind not in {"member", "index", "slice", "deref", "prefix"}: return ()
         base, path = self.field_path(n)
-        if base.kind != "name" or not path or not self.lent_apart(n): return ()
-        node = n.children[0] if n.kind == "prefix" else n
+        if base.kind != "name" or not path or not self.lent_apart(base): return ()
+        node = n
         while node is not base:
-            if any((base.value in self.read_roots(c) or self.mentions(c, base.value)) and not self.plain_operand(c) for c in node.children[1:]): return ()
+            if len(node.children) > 1 and any((base.value in self.read_roots(c) or self.mentions(c, base.value))
+                                              and not self.plain_operand(c) for c in node.children[1:]): return ()
             node = node.children[0]
         return path
     def shown_places(self, n):
@@ -7123,9 +7123,7 @@ class Checker(ViewTypes):
             readonly = p.attrs.get("readonly", False)
             untyped = _untyped_argument(p, actual)
             if pending and untyped:
-                self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
-                          "A literal has no type of its own here; write the comptime arguments." if "open_data" not in actual.attrs
-                          else "A constructor without type arguments has no type of its own here; write the comptime arguments.")
+                self.untyped_argument_error(fn, name, p, arg, actual, unbound, sources)
             if not pending: self.expect_data(want, actual)
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
@@ -7402,6 +7400,31 @@ class Checker(ViewTypes):
         return found
     def mentions_unbound(self, ty, unbound):
         return bool(self.unbound_in(ty, unbound))
+    def untyped_argument_error(self, fn, name, p, arg, actual, unbound, sources):
+        """Show which arguments already supplied a type before this literal was checked."""
+        want = p.attrs["type"]
+        missing = self.unbound_in(want, unbound)
+        params = [q.value for q in fn.attrs["params"] if q.attrs["comptime"]]
+        notes = [(f"Parameter {p.value} is declared here as {self.function_display(str(want))}", p.token)]
+        for key in params:
+            if key not in sources: continue
+            (origin, _), value, site = sources[key]
+            shown = self.type_display(value) if isinstance(value, Ty) else str(value)
+            notes.append((f"From {origin}, {key} = {shown}", site.token))
+        if "open_data" in actual.attrs:
+            hint = "write the type arguments on the constructor"
+        elif (_string_literal(actual) and want.name == "slice" and want.elem.name in missing
+              and not p.attrs["mutable"] and not p.attrs.get("readonly")):
+            hint = f"wrap the string literal in view(...) to infer {want.elem.name} as u8"
+        elif _numeric_literal(actual) and want.name in missing:
+            hint = "give the literal a type in a local binding"
+        else:
+            hint = ""
+        explicit = (f"Pass {params[0]} first" if len(params) == 1 else
+                    f"Pass all comptime arguments in order ({', '.join(params)})")
+        hint = f"{explicit}, or {hint}." if hint else f"{explicit}."
+        raise Fault("E360", f"Comptime parameter {min(missing)} of {self.function_display(name)} is not determined by the call's arguments",
+                    arg.token, hint, notes=tuple(notes))
     def slice_storage_hint(self, fn, name, p, want, got, actual, explicit, missing):
         """What to write when an array or Buffer is passed where []T alone would bind T.
 

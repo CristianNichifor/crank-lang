@@ -174,8 +174,7 @@ class FragmentIndexTests(unittest.TestCase):
             body = _Body(text, frozenset(), uses_network=True, markers=markers)
             key = ("caller", "sig", 1)
             self.recorder.staged[key] = _Fragment(body, (), (), ())
-            self.recorder.reused.add(key)
-            self.recorder.texts[key] = text
+            self.recorder.reused[key] = text
             for extra in (-1, 0):
                 with patch.object(module_c, "PLAIN_BYTES", sys.getsizeof(text) + extra):
                     emission._publish(self.recorder)
@@ -199,7 +198,7 @@ class FragmentIndexTests(unittest.TestCase):
         with patch.object(self.recorder, "_digest", wraps=self.recorder._digest) as digest:
             self.assertIs(self.recorder.lookup(self.fn, "sig"), self.body)
             self.assertEqual([call.args[0] for call in digest.call_args_list], ["caller", "target"])
-        self.assertEqual(self.recorder.reused, {("caller", "sig", 1)})
+        self.assertEqual(self.recorder.reused, {("caller", "sig", 1): self.body.text})
         self.assertEqual(self.recorder.hits, 1)
         self.assertEqual((self.fragments.key_walks, self.fragments.dependency_walks), (0, 0))
 
@@ -213,6 +212,7 @@ class FragmentIndexTests(unittest.TestCase):
         self.recorder._functions.read["target"] = None
         self.recorder.capture(self.body)
         self.assertEqual(self.recorder.staged["caller", "sig", 1].dependencies, (self.pair,))
+        self.assertEqual(self.recorder.reused, {})
 
     def test_signature_misses_share_the_key_index_and_unchanged_dependencies(self):
         for signature in ("new", "another"):

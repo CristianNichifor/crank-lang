@@ -66,18 +66,27 @@ def walk(node):
         if 'else' in attrs: extend(reversed(attrs['else']))
 
 
-def contains_arena(ty, records):
+def contains_arena(ty, records, *, known=None):
+    """Share completed answers within one immutable set of declarations."""
     if ty.elem is None and not ty.args and ty.name not in records: return ty.name in AUTHORITY_TYPES
     seen, pending = set(), [ty]
     while pending:
         item = pending.pop()
-        if item.name in AUTHORITY_TYPES: return True
+        answer = known.get(item) if known is not None else None
+        if answer is False: continue
+        if answer or item.name in AUTHORITY_TYPES:
+            # Siblings visited before this path need not hold an arena.
+            if known is not None: known[ty] = True
+            return True
         if item in seen: continue
         seen.add(item)
         if item.elem is not None: pending.append(item.elem)
         pending.extend(item.args)
         declaration = records.get(item.name)
         if declaration: pending.extend(f.attrs['type'] for f in declaration.children)
+    # Only an exhausted search proves absence for every visited type,
+    # including a cycle of declarations.
+    if known is not None: known.update(dict.fromkeys(seen, False))
     return False
 
 
@@ -322,25 +331,28 @@ class ArenaProvenance:
             if 'else' in attrs: self.index_scope(attrs['else'], scope + (index, 'else'))
 
     def shape(self, ty, node):
-        pending, visits = [(ty, False)], 0
+        cached = self.shapes.get(ty)
+        if cached is not None: return cached
+        pending, visits = [(ty, None)], 0
         while pending:
-            current, expanded = pending.pop()
+            current, children = pending.pop()
             if current in self.shapes: continue
             visits += 1
             if visits > MAX_PATHS * 4:
                 fail(node, 'Owner shape analysis exceeds the bounded work budget', 'E183')
-            children = []
-            if current.name == 'buffer': children = [(ELEMENT, current.elem)]
-            elif current.name == 'error': children = [(SUCCESS, current.elem)]
-            elif current.name == 'ref': children = [((), current.elem)]
-            elif current.name in {'array', 'slice'}: children = [(ELEMENT, current.elem)]
-            elif current.name in self.ir.records:
-                record = self.ir.records[current.name]
-                children = [(('variant', i) if record.kind == 'enum' else ('field', f.value), f.attrs['type'])
-                            for i, f in enumerate(record.children, 1)]
-            if not expanded:
-                pending.append((current, True))
-                pending.extend((child, False) for _, child in children if child not in self.shapes)
+            if children is None:
+                # Resume with the same edges after the child shapes are ready.
+                children = []
+                if current.name == 'buffer': children = [(ELEMENT, current.elem)]
+                elif current.name == 'error': children = [(SUCCESS, current.elem)]
+                elif current.name == 'ref': children = [((), current.elem)]
+                elif current.name in {'array', 'slice'}: children = [(ELEMENT, current.elem)]
+                elif current.name in self.ir.records:
+                    record = self.ir.records[current.name]
+                    children = [(('variant', i) if record.kind == 'enum' else ('field', f.value), f.attrs['type'])
+                                for i, f in enumerate(record.children, 1)]
+                pending.append((current, children))
+                pending.extend((child, None) for _, child in children if child not in self.shapes)
                 continue
             result = [ARENA] if current.name in {'Arena', 'NativeAllocator'} else [SLAB] if current.name in {'buffer', 'ByteBuilder', ENV_POINTER} else []
             for part, child in children:
@@ -1107,7 +1119,7 @@ class ArenaProvenance:
             """contains_arena() of a type, walked once for all the declarations that name it."""
             if ty.elem is None and not ty.args and ty.name not in records: return ty.name in AUTHORITY_TYPES
             found = known.get(ty)
-            if found is None: found = known[ty] = contains_arena(ty, records)
+            if found is None: found = contains_arena(ty, records, known=known)
             return found
         for record in records.values():
             for f in record.children:

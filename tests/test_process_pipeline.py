@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from crank_lang.interpreter import os_process
 
@@ -90,6 +90,31 @@ class PipelineTests(unittest.TestCase):
         (self.folder / "crank.toml").write_text('[permissions]\nproject = ["output"]\n')
         done = self.crank("check", "--unlocked")
         self.assertIn("E410", done.stdout + done.stderr)
+
+    def test_unsupported_hosts_fail_before_launch(self):
+        for platform in ("darwin", "win32"):
+            handles = bytearray(b"????????") + (1000).to_bytes(4, "little") + (3).to_bytes(8, "little")
+            before = bytes(handles)
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
+                    patch.object(subprocess, "Popen") as launch:
+                self.assertEqual(os_process.pipeline(b"one\0", b"two\0", b"", handles), os_process.FAILED)
+                launch.assert_not_called()
+                self.assertEqual(handles, before)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux pipelines")
+    def test_second_stage_can_wait_for_first_pid_to_disappear(self):
+        # Both capture streams reach EOF immediately. The second stage only
+        # exits once polling the first stage has reaped it.
+        first, second = Mock(), Mock()
+        first.poll.return_value = 7
+        second.poll.side_effect = lambda: 0 if first.poll.called else None
+        stdout, stderr = socket.socketpair()
+        with stdout, stderr, patch("time.monotonic", side_effect=range(4)):
+            stdout.shutdown(socket.SHUT_WR)
+            stderr.shutdown(socket.SHUT_WR)
+            second.stdout = stdout
+            os_process._bounded(second, None, None, 3, 2, first=first, stderr=stderr.fileno())
+        self.assertTrue(first.poll.called)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux pipelines")
     def test_short_writes_and_exact_limit(self):

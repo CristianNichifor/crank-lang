@@ -134,6 +134,49 @@ class EmissionEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete C emission counters"):
             evidence.emission_row(profile)
 
+    def paired_profiles(self):
+        edits = evidence.private.APP_EDITS["kv"]
+        workers = {}
+        for position, arm in enumerate(("base", "candidate"), 1):
+            passes = {key: [self.profile(), self.profile("old")] for key in edits}
+            workers[arm] = [{"round": 1, "position": position, "failures": [], "passes": passes,
+                             "answers_compared": 3 + 9 * len(edits)}]
+        return {"emit_c": True, "profile_passes": True, "profile_bodies": True, "samples": 1,
+                "rounds": 1, "failures": [], "projects": {"kv": workers}}
+
+    def test_paired_profiles_charge_repeated_passes_once_and_keep_undo_separate(self):
+        report = self.paired_profiles()
+        profile = report["projects"]["kv"]["candidate"][0]["passes"]["store.crk"][0]
+        events = profile["events"]
+        events[0]["exclusive_ns"] -= 2_000_000
+        events[0]["inclusive_ns"] += 1_000_000
+        events.append(dict(events[1], id=7, parent_id=0, exclusive_ns=3_000_000, inclusive_ns=3_000_000))
+        rows = evidence.describe_paired_profiles(report)
+        edit = rows.split("### store.crk edit, round 1")[1].split("###")[0]
+        undo = rows.split("### store.crk undo, round 1")[1].split("###")[0]
+        self.assertIn("| lower | 1.000 | 4.000 | +3.000 |", edit)
+        self.assertIn("| module request | 40.000 | 38.000 | -2.000 |", edit)
+        self.assertIn("| Total | 59.000 | 60.000 | +1.000 |", edit)
+        self.assertIn("| Total | 59.000 | 59.000 | +0.000 |", undo)
+
+    def test_paired_profiles_require_matched_verified_workers_and_intact_phase_trees(self):
+        for fault in ("position", "answers", "error", "direction", "orphan", "duplicate", "phase", "time"):
+            with self.subTest(fault=fault):
+                report = self.paired_profiles()
+                worker = report["projects"]["kv"]["base"][0]
+                profile = worker["passes"]["store.crk"][1]
+                events = profile["events"]
+                if fault == "position": worker["position"] = 2
+                if fault == "answers": worker["answers_compared"] -= 1
+                if fault == "error": events[0]["error"] = True
+                if fault == "direction": profile["direction"] = "new"
+                if fault == "orphan": events.append(dict(events[1], id=7, parent_id=9))
+                if fault == "duplicate": events.append(events[1])
+                if fault == "phase": events[1]["phase"] = "other"
+                if fault == "time": events[0]["exclusive_ns"] -= 1
+                with self.assertRaises(ValueError):
+                    evidence.describe_paired_profiles(report)
+
     def test_require_candidate_edit_undo_and_repair_on_all_applications(self):
         report = {"emit_c": True, "profile_passes": True, "profile_bodies": True,
                   "samples": 1, "rounds": 1, "failures": [], "projects": {}}
@@ -158,6 +201,13 @@ class EmissionEvidenceTests(unittest.TestCase):
 class ControlWorkflowTests(unittest.TestCase):
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/private-edit-evidence.yml").read_text(
         encoding="utf-8")
+
+    def test_phase_comparison_reuses_the_existing_sustained_profile(self):
+        step = self.workflow.split("      - name: Profile both KV revisions", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("matrix.task == 'sustained' && github.event_name == 'pull_request'", step)
+        self.assertEqual(step.count("benchmark_private_edits.py"), 1)
+        self.assertIn('--paired-profiles "$out/paired-profiles.json" | tee "$out/paired-phases.md"', step)
+        self.assertIn('"$out/paired-phases.md" >> "$GITHUB_STEP_SUMMARY"', step)
 
     def test_control_uses_both_hosts_on_compiler_changes_and_manual_replays(self):
         for path in ("crank_lang/frontend/**", "crank_lang/incremental/**", "crank_lang/backends/c/backend.py"):

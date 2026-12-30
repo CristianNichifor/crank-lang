@@ -638,11 +638,11 @@ pairs, so check the report `status`, `completed_pairs` and `balanced_order`
 before using it. There is no pass threshold, and four pairs do not establish
 statistical significance.
 
-Read `comparison.conclusion` alongside the raw pairs. A driver above
-90% of a core that delivers every tick gets a caution. A missed send
-with all exchanges shorter than half a tick points to driver or host
-delay. Longer exchanges leave the cause uncertain. Either shortfall
-makes the comparison inconclusive. The [first two pairs](https://github.com/CristianNichifor/crank-lang/actions/runs/52665964712)
+Read `comparison.conclusion` alongside the raw pairs. A driver using at
+least 90% of a core that delivers every tick gets a caution. For older
+reports without send timing, a missed send with every exchange shorter
+than half a tick points to driver or host delay. Longer exchanges leave
+the cause uncertain. Either shortfall makes the comparison inconclusive. The [first two pairs](https://github.com/CristianNichifor/crank-lang/actions/runs/52665964712)
 missed 59 and 0 ticks in the first order and 1 and 15 in the reverse
 order. Maximum exchange latency stayed below 3.5 ms against a 50 ms tick.
 Neither pair establishes server saturation.
@@ -651,7 +651,10 @@ Each new window records `send_schedule`. Lateness starts at the scheduled
 tick and ends at the actual send. Reply latency starts at that send.
 `late_send_ticks`, `exchange_ticks` and `unsent_final_ticks` partition
 missed ticks across late starts, outstanding exchanges and the end of
-the measurement window. Older reports lack this timing detail.
+the measurement window. The pair verdict names the measured cause as
+`late_sends`, `outstanding_exchange` or `unsent_final_only`. When several
+causes occur, `mixed_shortfall` records that combination. Any of these
+outcomes excludes the pair from latency comparisons.
 
 This uses the isolated HTTP launcher and the same descriptor ceiling.
 It checks epoll room for the server and driver together, rechecks live
@@ -1132,6 +1135,8 @@ Only bulk copies and fills report bytes. A smaller count alone cannot
 establish a speedup or identify which optimization caused a change.
 Inspect the call graph and hot functions in `profiles.json` alongside
 the guest samples and module sizes in the artifact.
+For sort, split-once and log-summary, [compare guest pairs on x64 and ARM64](wasm-host-comparison.md)
+with the optional two-host run and offline report.
 
 ### Cachegrind instruction gate
 

@@ -16,6 +16,7 @@ from crank_lang.frontend.instance_chains import InstanceChains, release_owner
 from crank_lang.frontend.generic_data import CONTENT_NAMES, _instance_number
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
+_TYPE_PARAMETER = Ty("Type")
 
 
 def _atomic_float_comparison(fn, element):
@@ -232,6 +233,14 @@ class _FunctionSignature:
     # Whether a parameter is compile-time. Without one every call has the same
     # identity, binds nothing and keeps its arguments, so no call reads params.
     generic: bool = False
+    comptime_names: tuple[str, ...] = field(init=False)
+
+    def __post_init__(self):
+        # Identity follows declaration order even when a replay supplies
+        # bindings in another order. Scan the detached signature just once.
+        names = tuple(p.value for p in self.params if p.comptime)
+        object.__setattr__(self, "comptime_names", names)
+        if names: object.__setattr__(self, "generic", True)
 
 
 def _is_parameter(ty, mapping):
@@ -269,7 +278,6 @@ class Lowerer:
                       for param in fn.attrs["params"]),
                 bool(fn.attrs.get("foreign")),
                 fn.attrs["return"],
-                any(param.attrs["comptime"] for param in fn.attrs["params"]),
             )
             for name, fn in checker.functions.items()
         }
@@ -351,8 +359,14 @@ class Lowerer:
                 size = size.substitute(mapping, self.token)
                 if value.name != "@simd.Vector":
                     size = affine.concrete(size, self.token, affine.MAX_ARRAY)
-            ty = Ty(value.name, self.subst(value.elem, mapping), size,
-                    tuple(self.subst(argument, mapping) for argument in value.args))
+            elem = self.subst(value.elem, mapping) if value.elem is not None else None
+            # Preserve immutable wrappers around unchanged elements. Applied
+            # types and vectors still need resolution at this use site.
+            if type(value.args) is tuple and not value.args and value.name != "@simd.Vector":
+                if type(value) is Ty and elem is value.elem and size is value.size:
+                    return value
+                return Ty(value.name, elem, size)
+            ty = Ty(value.name, elem, size, tuple(self.subst(arg, mapping) for arg in value.args))
             return self.data.resolve(ty, Node("type_use", self.token), {}, frozenset()) if ty.args or ty.name == "@simd.Vector" else ty
         # A fresh container either way; only its Ty, list and dict members
         # can change, so the other members are kept without a call each.
@@ -373,11 +387,17 @@ class Lowerer:
         original = self.checker.functions[name]
         if name in self.checker.unreached: raise RuntimeError(f"{name} was left out of the check, but the program calls it")
         signature = self.function_signatures[name]
-        identity = (name, tuple((param.value, mapping[param.value])
-                                for param in signature.params if param.comptime)
-                    if signature.generic else ())
-        if identity in self.specializations:
-            key = self.specializations[identity]
+        names = signature.comptime_names
+        if not names:
+            arguments = ()
+        elif len(names) == 1:
+            parameter = names[0]
+            arguments = ((parameter, mapping[parameter]),)
+        else:
+            arguments = tuple((parameter, mapping[parameter]) for parameter in names)
+        identity = (name, arguments)
+        key = self.specializations.get(identity)
+        if key is not None:
             if CONTENT_NAMES[0] and mapping: self._note_request(key, False)
             self._record_reuse_recipe(original, mapping, site, key)
             return key
@@ -389,14 +409,17 @@ class Lowerer:
         if mapping and site is not None: self.specialization_sites[key] = site
         asking = self._active_source_function
         grows = bool(mapping) and self.chains.record(
-            key, name, tuple(mapping[param.value] for param in signature.params if param.comptime),
+            key, name, tuple(value for _, value in identity[1]),
             asking.value if asking is not None else None, site if self.active_instantiation is None else self.token)
         if CONTENT_NAMES[0] and mapping: self._note_request(key, grows)
-        integer_names = {param.value for param in signature.params
-                         if param.comptime and param.type == Ty("usize")}
-        for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
-            required = condition.substitute(mapping,original.token)
-            if required.terms or required.constant < 0: raise Fault("E182", "Unsatisfied compile-time constraint", original.token)
+        constraints = original.attrs.get("constraints")
+        if constraints:
+            integer_names = {param.value for param in signature.params
+                             if param.comptime and param.type == Ty("usize")}
+            for condition in affine.constraints(constraints, integer_names):
+                required = condition.substitute(mapping, original.token)
+                if required.terms or required.constant < 0:
+                    raise Fault("E182", "Unsatisfied compile-time constraint", original.token)
         # A committed source replay is already the owned pre-concrete root.
         # Consume it before transfer eligibility can cause a discarded deep copy.
         replayed = (self._function_reuse.take_source_body(original)
@@ -527,7 +550,7 @@ class Lowerer:
                 and type(fn) is Node and fn.kind in {"fn", "test"}
                 and fn.token is not self.checker.program.token
                 and not signature.foreign
-                and not any(param.comptime for param in signature.params)
+                and not signature.comptime_names
                 and not fn.attrs.get("constraints") and fn.attrs.get("using") is None)
 
     def _attach_function_instance_id(self, target, source, signature, mapping):
@@ -657,18 +680,31 @@ class Lowerer:
             if signature is not None and not signature.foreign:
                 params = signature.params
                 generic = signature.generic
-                forwards = False
                 bindings = {}
+                forwards = False
                 if generic:
-                    if mapping:
-                        given = [a.attrs["comptime_type"] for param, a in zip(params, args)
-                                 if param.comptime and param.type == Ty("Type")]
-                        forwards = bool(given) and all(ty.name in mapping and ty.elem is None and not ty.args for ty in given)
+                    # Split arguments once, in source order. Forwarding depends
+                    # on the supplied type names before substitution.
+                    runtime = []
+                    saw_type = False
+                    all_forwarded = bool(mapping)
                     for param, a in zip(params, args):
-                        if not param.comptime: continue
-                        if param.type == Ty("Type"):
-                            bindings[param.value] = self.subst(a.attrs["comptime_type"], mapping)
-                        else: bindings[param.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
+                        if not param.comptime:
+                            runtime.append(a)
+                        elif param.type == _TYPE_PARAMETER:
+                            ty = a.attrs["comptime_type"]
+                            saw_type = True
+                            if all_forwarded and (ty.name not in mapping or ty.elem is not None or ty.args):
+                                all_forwarded = False
+                            bindings[param.value] = self.subst(ty, mapping)
+                        else:
+                            size = affine.expression(a).substitute(mapping, a.token)
+                            bindings[param.value] = affine.concrete(size, a.token)
+                    args = runtime
+                    forwards = saw_type and all_forwarded
+                elif len(args) > len(params):
+                    # As with zip above, discard arguments past the parameters.
+                    del args[len(params):]
                 dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
                 if dispatch:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
@@ -682,19 +718,20 @@ class Lowerer:
                     n.attrs["allocator_injections"] = {new_index: injections[old_index]
                         for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.comptime)
                         if old_index in injections}
-                if generic: args = [a for a, param in zip(args, params) if not param.comptime]
-                # As the zip above: arguments past the parameters are left out.
-                elif len(args) > len(params): del args[len(params):]
             head = n.children[0].attrs
             kept = {"names_top_level": True} if "names_top_level" in head else {}
             if indirect: kept["resolved"] = self.subst(head["resolved"], mapping)
             n.children = [Node("name", n.token, name, attrs=kept), *args]
-            n.attrs["callee"] = self.ir.call_parts(n)[0]
+            # Only indirect calls need the special IR spelling. Avoid slicing
+            # every direct call's arguments again just to recover the name.
+            n.attrs["callee"] = self.ir.call_parts(n)[0] if indirect else name
             if not indirect and self._active_source_function is not None and name == self._active_source_function.value:
                 self._self_recursive.add(name)
+            type_operand = TYPE_OPERAND_POSITIONS.get(name)
             for i, a in enumerate(args):
-                if i == TYPE_OPERAND_POSITIONS.get(name):
-                    element = self.subst(a.attrs.pop("comptime_type", Ty(a.value)), mapping)
+                if i == type_operand:
+                    ty = a.attrs.pop("comptime_type") if "comptime_type" in a.attrs else Ty(a.value)
+                    element = self.subst(ty, mapping)
                     a.value = element.name
                     # Structural elements (Buffer, array, applied data) lose their shape in a name.
                     if element.elem is not None or element.args: a.attrs["comptime_type"] = element
@@ -767,7 +804,7 @@ class Lowerer:
                     # in the C symbol (c_interop.callback_wrapper).
                     if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
-                if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
+                if not self.function_signatures[name].comptime_names:
                     self.specialize(name, {})
             for i, test in enumerate(n for n in self.checker.program.children
                                      if n.kind == "test" and include_tests):

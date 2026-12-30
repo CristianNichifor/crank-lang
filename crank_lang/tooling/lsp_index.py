@@ -190,7 +190,7 @@ class _Sink(SymbolIndex):
         """A captured sink can outlive the request that collected its spans."""
         self.stop, self._bindings = stop, {}
         try: yield
-        finally: self.stop = self._bindings = None
+        finally: self.stop = self._bindings = self._body_hovers = None
 
     def definition(self, token, name, ty):
         # The checker reports local definitions before their reads. A ref's
@@ -272,7 +272,11 @@ class _Sink(SymbolIndex):
     def missing_arms(self, node, declaration, missing): pass
     def missing_rest(self, node, first): pass
 
-    def bodies(self): self.reached_bodies = True
+    def bodies(self):
+        self.reached_bodies = True
+        # Headers may still change while declarations are checked, for
+        # example when an enum includes variants from another module.
+        if self._bindings is not None: self._body_hovers = {}
 
 
 class _ReferenceUnit(ModuleUnit):
@@ -811,6 +815,7 @@ class ModuleIndex(SymbolIndex):
         self.later, self.sources, self._joined, self._parts, self._form = later, later.sources, joined, parts, form
         self._declarations = {held.file: held for held in declarations}
         self._files, self._resolved, self._named, self._imports = {}, {}, None, {}
+        self._selected, self._contributors = {}, None
 
     def __getattr__(self, name):
         if name.startswith("__"): raise AttributeError(name)
@@ -831,25 +836,45 @@ class ModuleIndex(SymbolIndex):
         own = self._declarations.get(file)
         return own is None or own.has_import_list or own.text != self.sources[file]
 
+    def _parts_for(self, file):
+        # A definition and its target need no extra index. Wider reference
+        # queries would otherwise walk every part twice per file. Group
+        # the remaining contributors in check order, including parts that
+        # only contribute a copied enum variant in this file.
+        if self._contributors is None:
+            if len(self._files) < 2: return self._parts
+            groups = {}
+            for part in self._parts:
+                for source in part.files:
+                    if source not in self._files:
+                        groups.setdefault(source, []).append(part)
+                for source in part.included[self._form]:
+                    if source not in self._files and source not in part.files:
+                        groups.setdefault(source, []).append(part)
+            self._contributors = groups
+        return self._contributors.get(file, ())
+
     def _of(self, file):
         if file not in self._files:
             own = self._declarations.get(file)
-            lists = [part.files[file] for part in self._parts if file in part.files]
+            parts = self._parts_for(file)
+            lists = [part.files[file] for part in parts if file in part.files]
             held = self._joined.get(file)
             if held is None or held[1] is not own or len(held[0]) != len(lists) or any(a is not b for a, b in zip(held[0], lists)):
                 held = self._joined[file] = lists, own, _join(lists, own.starts if own else ())
             items, mixed = held[2]
             imports = self._import_items(file) if self._may_list_imports(file) else ()
             declared = own.index(self._form).occurrences.get(file, ()) if own else ()
-            included = [item for part in self._parts for item in part.included[self._form].get(file, ())]
+            included = [item for part in parts for item in part.included[self._form].get(file, ())]
             self._files[file] = [*items, *declared, *included, *imports], mixed
+            if self._contributors is not None: self._contributors.pop(file, None)
         return self._files[file]
 
     def _import_items(self, file):
         """The occurrences of the import lists of a file, resolved once for this index."""
         if file not in self._imports:
             imports = SymbolIndex(self.sources)
-            Server._index_import_lists(file, self._named_nodes, imports)
+            Server._index_import_lists(file, self._named_nodes, imports, self._selected)
             self._imports[file] = imports.occurrences.get(file, ())
         return self._imports[file]
 

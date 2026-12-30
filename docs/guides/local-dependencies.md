@@ -40,12 +40,24 @@ directory or source path after `lock`. Add `--json` for the manifest,
 roots, directed edges, diagnostics and an `ok` flag. This command reads
 local manifests without fetching packages or writing a lockfile.
 
+Tools can read `problems` in the same order as the diagnostic messages.
+Each `missing`, `invalid` or `conflict` problem includes a `chain` of steps
+from the project. Each step gives the declaring `manifest`, collection
+`name` and resolved `root`. A conflict adds the competing `other_chain`.
+An invalid dependency gives its own `manifest` and `reason`. An `entry`
+problem gives the reason the trace could not start.
+
 The trace follows each named root's own `crank.toml` in breadth-first
-order. It visits each directory once and includes cycle edges. When
-two paths through the graph name different roots for the same collection,
-the report shows both chains and exits 1. The first mapping is used for
-the trace. Correct the conflicting manifests and run the trace again.
-Missing roots and invalid manifests also fail the check.
+order, sorting names within each manifest. It visits each directory once
+and lists every edge, including cycles and repeated references to shared
+dependencies. The entry project's mapping wins. Otherwise the shortest
+chain wins, with ties broken alphabetically by the names along the chain.
+
+If a name points to different directories, the trace follows the winning
+mapping and reports both chains for each distinct conflicting directory.
+It exits 1. Missing directories and invalid manifests also fail the check.
+Within one manifest, two names for the same directory are a table error
+even if that directory is missing.
 
 This is an inventory of declared dependencies. Builds still use the
 entry project's own collection table. The trace neither selects registry

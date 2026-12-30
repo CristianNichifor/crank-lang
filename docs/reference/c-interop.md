@@ -501,6 +501,9 @@ and field alignments it cannot read as a supported number from Clang's tree.
 `--match` takes a regular expression on the name. A type that a matched
 function needs comes along. A generated declaration that passes an included
 struct by value brings in its full definition. Pointer uses share that definition.
+Without a definition, a pointer to the opaque type remains valid. Bindgen
+skips a function that takes or returns the incomplete type by value, even
+if an earlier declaration introduced the type as a pointer target.
 The output starts with the header's path and SHA-256,
 the same for each project header it includes, the Clang version, the target,
 the flags and the pattern. `./crank bindgen --check FILE.crk` regenerates from

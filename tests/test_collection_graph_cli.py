@@ -43,12 +43,20 @@ class CollectionGraphTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=30)
         self.assertEqual(override.returncode, 1, override.stderr)
         self.assertIn("--collection", json.loads(override.stdout)["diagnostics"][0])
+        self.assertEqual(json.loads(override.stdout)["problems"][0]["kind"], "entry")
         failed = subprocess.run([*command, "--json"], capture_output=True, text=True, timeout=30)
         self.assertEqual(failed.returncode, 1, failed.stderr)
         report = json.loads(failed.stdout)
         self.assertFalse(report["ok"])
         self.assertIn("a -> shared", report["diagnostics"][0])
         self.assertIn("b -> shared", report["diagnostics"][0])
+        [problem] = report["problems"]
+        self.assertEqual(problem["kind"], "conflict")
+        for key, owner, root in (("chain", "a", "red"), ("other_chain", "b", "blue")):
+            self.assertEqual(problem[key], [
+                {"manifest": str(app / "crank.toml"), "name": owner, "root": str(self.root / owner)},
+                {"manifest": str(self.root / owner / "crank.toml"), "name": "shared",
+                 "root": str(self.root / root)}])
         self.assertEqual(self.files(), before)
         self.project("b", shared="../red")
         before = self.files()
@@ -56,6 +64,27 @@ class CollectionGraphTests(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertIn("b -> shared", ok.stdout)
         self.assertEqual(self.files(), before)
+
+    def test_json_problems_identify_the_manifest_to_edit(self):
+        import json
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from crank_lang.tooling.collection_graph import graph_command
+        app = self.project("app", a="../a", b="../b")
+        a = self.project("a", absent="../absent")
+        b = self.project("b", invalid="")
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(graph_command(app, as_json=True), 1)
+        report = json.loads(output.getvalue())
+        missing, invalid = report["problems"]
+        self.assertEqual(missing["kind"], "missing")
+        self.assertEqual(missing["chain"][-1]["manifest"], str(a / "crank.toml"))
+        self.assertEqual(missing["chain"][-1]["root"], str(self.root / "absent"))
+        self.assertEqual(invalid["kind"], "invalid")
+        self.assertEqual(invalid["manifest"], str(b / "crank.toml"))
+        self.assertEqual(invalid["chain"][-1]["name"], "b")
+        self.assertIn(invalid["reason"], report["diagnostics"][1])
 
     def test_text_diagnostics_escape_manifest_control_characters(self):
         from contextlib import redirect_stdout

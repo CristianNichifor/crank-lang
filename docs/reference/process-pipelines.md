@@ -56,9 +56,12 @@ changing the builders. Setup and cleanup can exceed the budget. A second
 launch failure also stops and reaps the first child. Its effects may already
 be visible. There is no automatic retry.
 
-The host snapshots pending output after both direct children exit. It
-does not wait for descendants or terminate them. Embedders must leave
-reaping to the runtime. As with other [child operations](process.md),
+The host polls both direct children and reaps each as soon as it observes
+the exit, even if the other stage is still running. Once both exit, the
+host snapshots pending output. It does not wait for descendants or terminate
+them. Embedders must leave reaping to the runtime.
+
+As with other [child operations](process.md),
 a builder error can leave a partial append. The interpreter and native
 runtime return `ProcessFailed` before launch outside Linux. Both Wasm backends
 reject the module import with E209.

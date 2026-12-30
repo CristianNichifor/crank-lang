@@ -6,6 +6,82 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #490
+
+In the [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859542)
+for `5bde7ca48`, both revisions met 200 ms on all 15 first navigation
+samples. Each row gives medians in milliseconds over five sessions.
+
+| Project | Base open | Candidate open | Base navigation | Candidate navigation | Candidate undo edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 2,386.0 | 2,363.4 | 83.0 | 83.0 | 24.9 |
+| Build tool | 1,744.1 | 1,734.5 | 103.9 | 103.7 | 75.7 |
+| KV | 1,003.8 | 1,011.7 | 185.8 | 187.6 | 39.3 |
+
+All opening medians exceed the 500 ms goal. The build tool again missed
+75 ms for undo. A separate instrumented formatter open spent 914.0 ms
+lowering and 704.7 ms checking across 46 module checks. Arena provenance
+(216.3 ms) and origins (163.7 ms) together account for about 42% of
+lowering. Profile repeated visits in these passes and compare diagnostics
+on programs with nested records, branches and loops before judging speed.
+
+On the [imports workload](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859413)
+the compiler used 1.53% fewer instructions for Wasm emission, 0.18% more
+for checking and 0.07% more for C emission. These measure compiler work.
+Guest execution time is measured by the separate Wasm application job.
+
+The [sustained KV replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859469)
+reported zero correctness or coverage failures. The 18 store edits and
+reversals took 209.4 ms at the median (204.4–219.6 ms), above the 150 ms
+goal. This is a separate host run from #489. In the instrumented pair,
+checking cost 60.0 ms on the base and 61.5 ms on the candidate for the
+store edit. Undo reversed the order at 63.2 and 60.9 ms. Candidate C
+generation took 23.7 and 24.5 ms respectively. Prioritize checking and
+repeat the paired comparison before attributing a change to the compiler.
+
+## Follow-up on #489
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575902)
+compared `a21c47eb1` with `68091775e` in the same run. Both revisions
+met 200 ms on all 15 first navigation samples. Opening still exceeds
+500 ms on every project. The table gives medians in milliseconds over
+five references-first sessions per project.
+
+| Project | Base open | Candidate open | Base navigation | Candidate navigation | Candidate undo edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1,526.8 | 1,567.4 | 61.3 | 62.8 | 18.6 |
+| Build tool | 1,174.0 | 1,218.9 | 76.1 | 77.8 | 56.2 |
+| KV | 681.7 | 717.0 | 131.9 | 134.8 | 29.1 |
+
+The candidate opened each project more slowly than its paired base.
+Comparing the candidate directly to the prior run would suggest the
+opposite. Keep the paired base and inspect lowering and checking first.
+The [imports workload](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575843)
+also used more compiler instructions for checking (+1.02%), C emission
+(+0.52%) and Wasm emission (+0.40%).
+
+The [sustained edit replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575733)
+had zero correctness or coverage failures. Median KV hosted C emission
+was 729.3 ms cold and 23.0 ms unchanged. Across 18 store edits and
+reversals it was 162.5 ms (160.7–170.7 ms), still above the 150 ms goal.
+This runner could not collect KV instruction counts.
+
+A [second x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52677713453)
+after a test-only edit ran on a Xeon Platinum 8573C. The first ran on a
+Xeon 6975P-C. First navigation again met 200 ms on 15/15 candidate
+samples, compared with 14/15 on the paired base. Candidate opens took
+2,370.6, 1,743.1 and 1,006.4 ms respectively. The build tool's median
+undo edit took 76.2 ms against a 75 ms target. Repeat across hosts
+before treating either navigation or undo as settled.
+
+Both replays recorded about 14.7 MB for the formatter and 9.4 MB for KV
+with the importer store enabled after closing the edited dependency.
+The importer count returned to zero. These are traced live Python
+allocations including the driver, with `main.crk` still open. To check
+retention across repeated closes and after the last document closes,
+run `tools/bench/profile_lsp_reference_memory.py` with `--reopens 5`
+and an output path. Keep tracing separate from latency measurements.
+
 ## Follow-up on #488
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52670238925)

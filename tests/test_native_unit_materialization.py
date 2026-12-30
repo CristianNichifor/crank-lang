@@ -30,6 +30,17 @@ class NativeUnitMaterializationTests(unittest.TestCase):
         jobs.start()
         self.addCleanup(jobs.stop)
 
+    def test_split_translation_unit_key_matches_canonical_json(self):
+        base = {"command": ["cc", "-I", "a,b"], "dependencies": [["α", "d" * 64]]}
+        for prefix in ("", '#include "common.h"\n', 'end in a slash\\', '雪\t\x00'):
+            key = native_build._unit_keys(base, prefix)
+            for name, body in (("entry", ""), ('module:"\\', "\n\r\x00{}"), ("α", "💡" * 4096)):
+                for prepend in (False, True):
+                    with self.subTest(prefix=prefix, name=name, prepend=prepend):
+                        source = prefix + body if prepend else body
+                        expected = native_build.content_key({"base": base, "name": name, "source": source})
+                        self.assertEqual(key(name, body, prepend), expected)
+
     def test_module_sources_materialize_in_compile_order_and_cache_exactly(self):
         events = []
 
@@ -39,7 +50,7 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                 "zeta": _Body("int zeta(void) { return 2; }\n", "zeta", events),
                 "alpha": _Body("int alpha(void) { return 1; }\n", "alpha", events),
             }
-            native_entry = "int main(void) { return alpha() + zeta() - 3; }\n"
+            native_entry = _Body("int main(void) { return alpha() + zeta() - 3; }\n", "entry", events)
 
         def fake_run(command, **kwargs):
             if "-c" in command:
@@ -77,7 +88,7 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                 self.assertEqual(events, [
                     ("compile", "runtime"), ("materialize", "alpha"),
                     ("compile", "alpha"), ("materialize", "zeta"),
-                    ("compile", "zeta"), ("compile", "entry"),
+                    ("compile", "zeta"), ("materialize", "entry"), ("compile", "entry"),
                 ])
                 receipt = json.loads((output / ".native-cache" / "build.json").read_text())
                 self.assertEqual([unit["module"] for unit in receipt["units"]],
@@ -106,14 +117,19 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                         "name": unit["module"], "source": source,
                     })
                     self.assertEqual(unit["key"], expected_key)
-                compiled = len([event for event in events if event[0] == "compile"])
+                events.clear()
 
                 second = native_build.build_objects(Emitter(), output, ["cc", "-o", "program"])
 
                 self.assertEqual(first, second)
-                self.assertEqual(len([event for event in events if event[0] == "compile"]), compiled)
+                self.assertEqual(events, [])  # No materialization or compiler calls on a warm build.
                 receipt = json.loads((output / ".native-cache" / "build.json").read_text())
                 self.assertEqual([unit["reused"] for unit in receipt["units"]], [True] * 4)
+
+                # Still validate the object bytes before accepting a hit.
+                Path(receipt["units"][2]["object"]).write_bytes(b"damage")
+                native_build.build_objects(Emitter(), output, ["cc", "-o", "program"])
+                self.assertEqual(events, [("materialize", "zeta"), ("compile", "zeta")])
 
     def test_earlier_compile_failure_does_not_materialize_later_module(self):
         events = []

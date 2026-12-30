@@ -475,8 +475,25 @@ def cacheable_mutable_scalar(fn, binding):
     return True
 
 
-def loop_slice_bindings(fn, *, no_trap=False):
-    """Cache repeated reads and, under --no-trap, track slice guards outside loops."""
+def cacheable_buffer_parameter(fn, binding, index):
+    """The caller lends the descriptor exclusively for this call.
+
+    Accept only indexed element accesses and length reads. Restrict the
+    body to leaf computations without raw address casts, loans, moves or
+    calls except the built-in wrapping arithmetic operations.
+    """
+    for use in index.uses:
+        if use.kind != "call" or use.attrs.get("callee") not in {
+                "int.wrapping_add", "int.wrapping_mul", "int.wrapping_sub"}:
+            return False
+    return descriptor_untouched(fn, binding)
+
+
+def loop_slice_bindings(fn, *, no_trap=False, buffer_indexes=None):
+    """Find repeated slice reads and, optionally, buffer indexing in loops.
+
+    Under --no-trap, also track slice guards outside loops.
+    """
     # A local needs a loop *inside* its lifetime. Reading a fresh view
     # once per iteration would pay for both loads on every trip.
     used, declared = {}, {}
@@ -503,6 +520,9 @@ def loop_slice_bindings(fn, *, no_trap=False):
                 binding = source.attrs["binding"]
                 if depth > used.get(binding, -1):
                     used[binding] = depth
+            elif (buffer_indexes is not None and depth and kind == "index"
+                    and source.kind == "name" and source.attrs["resolved"].name == "buffer"):
+                buffer_indexes.add(source.attrs.get("binding"))
         if kind == "call" or "fields" in attrs:
             children = expression_children(node)
         if children: extend(children)
@@ -657,8 +677,20 @@ class MemoryEmitter(FunctionEmitter):
         # Mutable slice parameters may also qualify after descriptor_untouched.
         # Without a candidate, skip the loop walk entirely.
         loop_slices = set()
-        if self.stable_views or any(p.attrs["type"].name == "slice" for p in self.params):
-            loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
+        # A buffer is borrowed from the caller, unlike a copied slice. Keep
+        # cached descriptor loads outside slice_fields and all bounds proofs.
+        self.buffer_fields = {}
+        buffer_indexes = None
+        scan = bool(self.stable_views)
+        for parameter in self.params:
+            attrs = parameter.attrs
+            if attrs["type"].name == "slice":
+                scan = True
+            elif attrs["type"].name == "buffer" and attrs["mutable"]:
+                buffer_indexes = set()
+                break
+        if scan or buffer_indexes is not None:
+            loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap, buffer_indexes=buffer_indexes)
         self.loop_views = loop_slices & self.stable_views
         # Immutable slice parameters: the caller's shared borrow lasts for the
         # whole call and the checker rejects any aliasing mutable access
@@ -707,6 +739,11 @@ class MemoryEmitter(FunctionEmitter):
                     self.backend.dwarf_slots[id(p)] = CachedScalar(ty.name, cache, read, local_get(cache) + store(ty))
             elif p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
                 self.env[p.value] = local_get(i)
+                if (ty.name == "buffer" and p.attrs["mutable"] and not p.attrs.get("readonly")
+                        and ty.elem.name in INTEGER_TYPES and p.attrs["binding"] in buffer_indexes
+                        and p.attrs["binding"] not in self.address_taken
+                        and cacheable_buffer_parameter(fn, p.attrs["binding"], index)):
+                    self.setup += self.slice_setup(p, ty, local_get(i))
             elif self.can_promote(p, ty):
                 self.env[p.value] = i
             elif (ty.name == "slice" and not p.attrs["mutable"] and not p.attrs.get("readonly")
@@ -1172,6 +1209,26 @@ class MemoryEmitter(FunctionEmitter):
         if node.attrs.get("base_first"): return self.length(local_get(base), base_type)
         return self.index_value(node.children[2])
 
+    def byte_view_end(self, node, base, base_type):
+        """For s[i..int.wrapping_add(i, width)] keep width on its way to the add.
+
+        Only the same local may supply both starts. Both reads precede
+        evaluation of width, which may have effects. The normal range checks
+        still reject a wrapped end or an end past the backing storage.
+        """
+        _, start, end = node.children
+        if (not node.attrs.get("base_first") and start.kind == "name"
+                and end.kind == "call" and end.attrs.get("callee") == "int.wrapping_add"
+                and end.attrs["resolved"].name == "usize"
+                and isinstance(self.name_storage(start.value), int)):
+            _, first, width = end.children
+            if (first.kind == "name" and "binding" in start.attrs
+                    and first.attrs.get("binding") == start.attrs["binding"]):
+                operands = self.eager([first, width])
+                length = self.local(Ty("usize"))
+                return operands + local_tee(length) + OP["i64.add"], length
+        return self.range_end(node, base, base_type), None
+
     def byte_view(self, node):
         """(code, data, length): a u8 sequence operand as pointer and length.
 
@@ -1189,13 +1246,16 @@ class MemoryEmitter(FunctionEmitter):
             base_code = self.expr(source) if source_type.name == "slice" else self.base_place(source)
             code, base = self.capture(base_code, Ty("u32"))
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
-            part, last = self.capture(self.range_end(node, base, source_type), Ty("i64")); code += part
+            end, length = self.byte_view_end(node, base, source_type)
+            part, last = self.capture(end, Ty("i64")); code += part
             failed = self.range_trap(node)
             # Unsigned: a negative start is past every end that fits the length.
             code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
             code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
             part, data = self.capture(self.element(local_get(base), source_type, local_get(first)), Ty("u32"))
             code += part
+            if length is not None:
+                return code, local_get(data), local_get(length)
             part, length = self.capture(local_get(last) + local_get(first) + OP["i64.sub"], Ty("usize"))
             return code + part, local_get(data), local_get(length)
         code, base = self.reuse(self.expr(node), Ty("u32"))
@@ -1217,7 +1277,7 @@ class MemoryEmitter(FunctionEmitter):
             return None
         (left_code, left_data, left_length), (right_code, right_data, right_length) = first, second
         code = left_code + right_code
-        part, length = self.capture(left_length, Ty("usize")); code += part
+        part, length = self.reuse(left_length, Ty("usize")); code += part
         code += local_get(length) + right_length + OP["i64.eq"]
         code += OP["if"] + VALTYPE["i32"]
         code += left_data + right_data + local_get(length) + call(self.backend.bytes_equality())
@@ -1773,7 +1833,7 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "index":
             source, index = n.children
             source_type = source.attrs["resolved"]
-            fields = self.cached_slice(source)
+            fields = self.cached_descriptor(source, source_type)
             if self.backend.audit_ir:
                 from . import index_audit
                 index_audit.descriptor(self, source, fields)
@@ -1796,7 +1856,9 @@ class MemoryEmitter(FunctionEmitter):
                 return data + self.expr(index.children[0]) + scale + OP["i32.add"]
             audit = self.backend.audit_ir
             if fields is not None:
-                proven = index_audit.proven(self, source, index) if audit else self.proven_index(source, index)
+                proven = None
+                if source_type.name == "slice":
+                    proven = index_audit.proven(self, source, index) if audit else self.proven_index(source, index)
                 if proven is not None:
                     result = self.cached_element(fields, source_type, proven)
                     if audit:
@@ -1812,7 +1874,7 @@ class MemoryEmitter(FunctionEmitter):
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"], self.index_trap(n))
                 if audit:
                     index_audit.retained(self, n, raw, idx, code, fields=fields)
-                if id(n) in self.__dict__.get("sure_indexes", ()):
+                if source_type.name == "slice" and id(n) in self.__dict__.get("sure_indexes", ()):
                     # The check passed and the statement cannot write the
                     # index, so later reads need no second check.
                     fact = (source.attrs["binding"], index.attrs["binding"], 0)
@@ -1852,7 +1914,8 @@ class MemoryEmitter(FunctionEmitter):
         data, length = self.local(Ty("u32")), self.local(Ty("usize"))
         code = address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
         code += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
-        self.slice_fields[binding.attrs["binding"]] = (data, length)
+        fields = self.buffer_fields if ty.name == "buffer" else self.slice_fields
+        fields[binding.attrs["binding"]] = (data, length)
         return code
 
     def slice_setup(self, binding, ty, address):
@@ -1861,6 +1924,11 @@ class MemoryEmitter(FunctionEmitter):
             from . import index_audit
             index_audit.cache(self, binding, address, code)
         return code
+
+    def cached_descriptor(self, node, ty):
+        if ty.name == "buffer" and node.kind == "name":
+            return self.buffer_fields.get(node.attrs.get("binding"))
+        return self.cached_slice(node)
 
     def cached_slice(self, node):
         return self.slice_fields.get(node.attrs.get("binding")) if node.kind == "name" else None
@@ -2600,7 +2668,7 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_ty = source.attrs["resolved"]
             if n.value == "len" and source_ty.name in {"array", "slice", "buffer", "str"}:
-                fields = self.cached_slice(source)
+                fields = self.cached_descriptor(source, source_ty)
                 if self.backend.audit_ir:
                     from . import index_audit
                     index_audit.descriptor(self, source, fields)
@@ -4148,7 +4216,7 @@ class MemoryEmitter(FunctionEmitter):
         code, tests, addresses = b"", [], []
         for side in (loop.to, loop.source):
             ty = side.run.attrs["resolved"]
-            fields = self.cached_slice(side.run)
+            fields = self.cached_descriptor(side.run, ty)
             if self.backend.audit_ir:
                 from . import index_audit
                 index_audit.descriptor(self, side.run, fields)

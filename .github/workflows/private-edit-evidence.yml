@@ -114,7 +114,8 @@ jobs:
           python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
             --projects kv --collection off --emit-c --samples 1 --rounds 1 \
             --profile-passes --profile-bodies --json "$out/paired-profiles.json" | tee "$out/paired-profiles.md"
-          cat "$out/paired-profiles.md" >> "$GITHUB_STEP_SUMMARY"
+          python tools/bench/private_edit_evidence.py --paired-profiles "$out/paired-profiles.json" | tee "$out/paired-phases.md"
+          cat "$out/paired-profiles.md" "$out/paired-phases.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish measurements
         if: always() && matrix.task == 'sustained'
         run: |

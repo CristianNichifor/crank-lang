@@ -225,7 +225,9 @@ class Header:
         if decl.get("tagUsed") == "union": raise Unmapped(f"'{name}' is a union")
         name = _name(name)
         emitted = self.emitted.get(name)
-        if emitted and not (emitted == "opaque" and not by_pointer and decl.get("completeDefinition")):
+        # A previous pointer use established a name, not a layout. Every
+        # by-value use must still find a definition or be refused below.
+        if emitted and (emitted != "opaque" or by_pointer):
             return name
         if not decl.get("completeDefinition") or (by_pointer and not decl["_main"]):
             if not by_pointer: raise Unmapped(f"struct {name} is incomplete and passed by value")
