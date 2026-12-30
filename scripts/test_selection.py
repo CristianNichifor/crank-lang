@@ -174,17 +174,32 @@ def direct_classes(files, path, changed):
     return result
 
 
+def scanned_sources(test, changed):
+    """Include compiler-wide scans that don't import the files they check.
+
+    Only inspect the diff. Adding the entire tree to Files.direct would
+    incorrectly follow imports from every file the scanner reads.
+    """
+    if test == 'tests/test_integer_types.py':
+        return {p for p in changed if p.endswith('.py') and p.startswith(('crank_lang/', 'tools/checks/'))}
+    if test == 'tests/test_module_imports.py':
+        return {p for p in changed if p.startswith('crank_lang/') and p.endswith('.py')
+                and not p.endswith('/__main__.py')}
+    return set()
+
+
 def suggestions(files, changed):
     """Suggest direct test classes, falling back to modules for fixtures and indirect uses."""
     changed = set(changed)
     for path in sorted(files.names):
         if not re.fullmatch(r'tests/test_\w+\.py', path):
             continue
-        targets = files.direct(path) & changed
+        scans = scanned_sources(path, changed)
+        targets = (files.direct(path) & changed) | scans
         module = f'tests.{Path(path).stem}'
         if not targets and path not in changed:
             continue
-        classes = direct_classes(files, path, targets) if targets else []
+        classes = direct_classes(files, path, targets) if targets and not scans else []
         if not classes:
             yield module, sorted(targets or {path})
         for name, sources in classes:
@@ -193,9 +208,12 @@ def suggestions(files, changed):
 
 def relation(files, tests, changed):
     """How strongly each test module relates to the changed files; tests that reach none are left out."""
+    changed = set(changed)
     reach = {test: files.distances(test) for test in tests}
+    for test, distances in reach.items():
+        distances.update(dict.fromkeys(scanned_sources(test, changed), 0))
     scores = defaultdict(float)
-    for name in changed:
+    for name in sorted(changed):
         near = {test: DECAY ** reach[test][name] for test in tests if name in reach[test]}
         if near:
             rarity = math.log(1 + len(tests) / sum(near.values()))

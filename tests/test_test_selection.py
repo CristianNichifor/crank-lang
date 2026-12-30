@@ -44,6 +44,23 @@ class SelectionTests(unittest.TestCase):
         self.assertGreater(scores['tests/test_program.py'], scores['tests/test_fixture.py'])
         self.assertEqual(selection.relation(files, tests, ['crank_lang/c.py', 'deleted.py']), {})
 
+    def test_compiler_scans_cover_files_without_imports(self):
+        types = 'tests/test_integer_types.py'
+        modules = 'tests/test_module_imports.py'
+        source = 'crank_lang/frontend/error_data.py'
+        tool = 'tools/checks/fuzz_differential.py'
+        files = self.files(**{types: '', modules: '', source: 'import unrelated',
+                              tool: '', 'unrelated.py': ''})
+        self.assertEqual(list(selection.suggestions(files, [source, tool, 'README.md'])), [
+            ('tests.test_integer_types', [source, tool]),
+            ('tests.test_module_imports', [source])])
+        self.assertEqual(set(selection.relation(files, [types, modules], iter([source]))),
+                         {types, modules})
+        self.assertEqual(selection.relation(files, [types, modules], ['unrelated.py']), {})
+        self.assertEqual(list(selection.suggestions(files, ['crank_lang/__main__.py'])), [
+            ('tests.test_integer_types', ['crank_lang/__main__.py'])])
+        self.assertEqual(list(selection.suggestions(files, ['crank_lang_extra/a.py'])), [])
+
     def test_suggest_lists_direct_classes_by_source_without_import_or_build(self):
         temps = 'backend/wasm_temps.py'
         tidy = 'backend/tidy.py'
