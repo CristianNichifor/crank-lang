@@ -1315,29 +1315,42 @@ class ModuleLoader:
             # Rebuild even an unchanged type. Separate worker parses
             # do not share the parser's singleton types across modules.
             return Ty(name, element, size, args)
-        vector_aliases = {name: target for name, target in alias_imports.items()
-                          if target.name == "@simd.Vector"}
-        if vector_aliases:
+        # Imported targets already carry the declaring module's symbols.
+        operand_aliases = {name: target for name, target in alias_imports.items()
+                           if target.name == "@simd.Vector" or target.name.startswith("@template_")}
+        if operand_aliases:
             for namespace, (_, symbols, _, _) in namespaces.items():
                 for member, symbol in symbols.items():
-                    target = vector_aliases.get(f"{namespace}.{member}")
+                    target = operand_aliases.get(f"{namespace}.{member}")
                     if target is not None:
-                        vector_aliases[symbol] = target
+                        operand_aliases[symbol] = target
         if any(module_name == "base:simd" for module_name, *_ in namespaces.values()):
             for alias, target in program.attrs.get("vector_aliases", {}).items():
                 target = substitute_constant_sizes(target, constant_imports, program.token)
                 target = ty(target, program, frozenset())
                 _validate_vector_alias(self, target, program.token)
                 if target.name == "@simd.Vector":
-                    vector_aliases[alias] = target
+                    operand_aliases[alias] = target
         # An exported alias names its target in this module's spelling.
         self.exported_aliases[path] = {name: ty(substitute_constant_sizes(target, constant_imports, program.token)
                                                  if target.name.endswith(".Vector") else target,
                                                  program, frozenset())
                                        for name, target in program.attrs.get("exported_aliases", {}).items()}
-        def check_vector_operand(operand, parameters):
-            if operand.kind == "name" and operand.value not in parameters and operand.value in vector_aliases:
-                operand.attrs["simd_type_operand"] = vector_aliases[operand.value]
+        local_applied = program.attrs.get("applied_aliases", {})
+
+        def bind_alias_operand(operand, parameters):
+            if operand.kind != "name" or operand.value in parameters:
+                return False
+            target = operand_aliases.get(operand.value)
+            if target is None:
+                if operand.value not in local_applied:
+                    return False
+                # Resolve at the alias declaration's scope, outside any
+                # same-named type parameters in the calling function.
+                target = ty(local_applied[operand.value], operand, frozenset(), argument=True)
+                operand_aliases[operand.value] = target
+            operand.attrs["alias_type_operand"] = target
+            return True
 
         def check_type_operand(operand, parameters, *, argument=False):
             # Keep value members out of type positions. A named declaration
@@ -1354,7 +1367,7 @@ class ModuleLoader:
             ty(raw, operand, parameters, argument=argument)
 
         def check_applied_operand(operand, parameters):
-            check_vector_operand(operand, parameters)
+            if bind_alias_operand(operand, parameters): return
             if operand.kind == "member" and operand.children[0].kind == "name" and operand.children[0].value in mapping:
                 check_type_operand(operand, parameters)
             if operand.kind == "call":
@@ -1380,8 +1393,8 @@ class ModuleLoader:
             for index in operands:
                 if index < len(arguments):
                     operand = arguments[index]
-                    check_vector_operand(operand, parameters)
-                    check_type_operand(operand, parameters, argument=True)
+                    if not bind_alias_operand(operand, parameters):
+                        check_type_operand(operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
@@ -1439,7 +1452,7 @@ class ModuleLoader:
                         if type_index is not None and type_index < len(arguments):
                             operand = arguments[type_index]
                             check_applied_operand(operand, parameters)
-                            if not entry and operand.kind == "name":
+                            if not entry and operand.kind == "name" and "alias_type_operand" not in operand.attrs:
                                 ty(Ty(operand.value), operand, parameters, argument=True)
                 elif callee.kind == "member":
                     owner = callee.children[0]

@@ -1,0 +1,60 @@
+// Trial for applications/type_checker/checker/ids.crk and tree.crk.
+// Keep the two aliases used by callers. The tags never occupy a field.
+import "base:mem"
+
+pub distinct type ExprTag = u8
+pub distinct type StmtTag = u8
+pub type Place(comptime Tag: Type) { at: u32 }
+pub type ExprId = Place(ExprTag)
+pub type StmtId = Place(StmtTag)
+impl(comptime Tag: Type) Equal for Place(Tag) from fields
+
+const NONE: u32 = 4294967295
+const NO_EXPR: ExprId = ExprId { at: NONE }
+
+type List { start: u32, len: u32 }
+type Tree { lists: [4]u32, exprs: [2]u32, stmts: [2]ExprId }
+
+fn at(tree: ref Tree, list: List, index: u32) -> u32 { return tree.lists[(list.start + index) as usize] }
+fn expr_at(tree: ref Tree, list: List, index: u32) -> ExprId { return ExprId { at: at(tree, list, index) } }
+fn stmt_at(tree: ref Tree, list: List, index: u32) -> StmtId { return StmtId { at: at(tree, list, index) } }
+fn expr(tree: ref Tree, id: ExprId) -> u32 { return tree.exprs[id.at as usize] }
+fn stmt(tree: ref Tree, id: StmtId) -> ExprId { return tree.stmts[id.at as usize] }
+
+fn run() -> u32 {
+    let tree = Tree {
+        lists: [4]u32 { 1, 0, 0, 1 },
+        exprs: [2]u32 { 13, 29 },
+        stmts: [2]ExprId { ExprId { at: 1 }, NO_EXPR },
+    }
+    let expressions = List { start: 0, len: 2 }
+    let statements = List { start: 2, len: 2 }
+    let first = stmt_at(tree, statements, 0)
+    let last = stmt_at(tree, statements, 1)
+    assert(first != last)
+    assert(stmt(tree, first) == expr_at(tree, expressions, 0))
+    assert(stmt(tree, last) == NO_EXPR)
+    return expr(tree, stmt(tree, first)) + expr(tree, expr_at(tree, expressions, 1))
+}
+
+fn reserved(comptime T: Type, n: usize) -> mem.ArenaError!usize {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 1024)
+    mut ids = try buffer.reserve(T, mut space, n)
+    assert_equal(buffer.capacity(ids), n)
+    return 1024 - arena_remaining(mut space)
+}
+
+test "both ID buffers have the stride of a u32" {
+    let small = try reserved(u32, 16)
+    let large = try reserved(u32, 80)
+    assert_equal(large - small, 256)
+    assert_equal(try reserved(ExprId, 16), small)
+    assert_equal(try reserved(ExprId, 80), large)
+    assert_equal(try reserved(StmtId, 16), small)
+    assert_equal(try reserved(StmtId, 80), large)
+}
+
+test "typed list lookups preserve the absent expression" { assert_equal(run(), 42) }
+
+fn main() { print(run()) }
