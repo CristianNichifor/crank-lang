@@ -293,12 +293,12 @@ function of that name. Fixtures: `tests/pass/float-sqrt.crk`, `tests/reject/sqrt
 Import `"base:simd"` to use `simd.Vector(T, N)`. The element type and lane count
 are compile-time arguments. The admitted shapes are:
 
-| Lane type `T` | Count `N` |
-| --- | ---: |
-| `i8`, `u8` | 16 |
-| `i16`, `u16` | 8 |
-| `i32`, `u32`, `f32` | 4 |
-| `i64`, `u64`, `f64` | 2 |
+| Lane type `T` | 128-bit count `N` | 256-bit count `N` |
+| --- | ---: | ---: |
+| `i8`, `u8` | 16 | 32 |
+| `i16`, `u16` | 8 | 16 |
+| `i32`, `u32`, `f32` | 4 | 8 |
+| `i64`, `u64`, `f64` | 2 | 4 |
 
 Other shapes are E385. The lane count uses the affine integer expression
 rules below. Generic functions may infer a type and lane count from a vector
@@ -306,7 +306,8 @@ parameter, and concrete specializations recheck the shape. Generic records
 and enums still accept only type parameters.
 
 A vector is a copyable nominal value whose identity includes both arguments.
-Every vector occupies 16 bytes with alignment 16. Lane zero is first in memory,
+A 128-bit vector occupies 16 bytes and a 256-bit vector occupies 32 bytes.
+Both have alignment 16. Lane zero is first in memory,
 followed by increasing lane indices, each using its scalar representation.
 Vectors can be passed by Crank functions and stored in records, arrays and
 buffers. Construction, projection and indexing of the compiler-owned storage
@@ -335,6 +336,13 @@ equality and `wrapping_add` require the same vector shape (E388). Direct
 vector equality is supported in this slice. Conformance to the generic
 `Equal` trait is pending.
 
+[`core:simd_slice`](docs/reference/simd-slice.md) copies complete vectors
+to and from slices. Offsets count elements. `load(T, N, data, offset)`
+reads N lanes and `store(T, N, mut out, offset, value)` writes N lanes.
+No vector alignment is required. If the starting offset is past the end
+or fewer than N elements remain, both report `Error.OutOfRange` and
+the destination of a store is unchanged.
+
 [`core:simd_int`](docs/reference/simd-int.md) supplies `wrapping_sub`
 and `wrapping_mul` for two integer vectors of the same shape. Each lane
 uses the corresponding scalar wrapping operation. The same module exports
@@ -342,6 +350,7 @@ uses the corresponding scalar wrapping operation. The same module exports
 sum, difference or product independently to each lane type's range, just
 like the corresponding scalar `int` operations. The result retains
 the input shape. Floating-point lanes are rejected at specialization (E380).
+`sum_bytes(a)` returns the exact sum of all unsigned byte lanes as a `u64`.
 
 [`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
 `equal`, `less` and `less_equal` comparisons for two vectors of the same
@@ -349,22 +358,30 @@ shape `V`. Their result is a `Mask(V)`. Lane zero occupies the low bit.
 `bit_and`, `bit_or` and `bit_xor` combine two masks of the same shape
 lane by lane. `bit_not` inverts each lane. These operations return a
 `Mask(V)` with unused bits cleared. `count` returns the number of true
-lanes as a `usize`. All mask operations, including `bitmask`, `any`
+lanes as a `usize`. `first(mask)` returns the lowest true lane index as a
+`usize`, or N when all lanes are false. `bitmask` returns a `u32`, using
+every bit for a 32-lane vector. All mask operations, including `bitmask`, `any`
 and `all`, ignore input bits beyond the lane count.
 `select(mask, a, b)` copies each lane from `a` when its bit is set and from
 `b` otherwise. Both inputs must have shape `V` and both are evaluated.
 
 [`core:simd_float`](docs/reference/simd-float.md) supplies `add`, `sub`,
-`mul`, `div`, `square_root`, `abs`, `min`, `max` and `select_less` for four `f32`
-or two `f64` lanes. The operations preserve lane precision. `min` and
+`mul`, `div`, `square_root`, `abs`, `min`, `max` and `select_less` for four or eight
+`f32` lanes or two or four `f64` lanes. The operations preserve lane precision. `min` and
 `max` propagate NaN and order negative zero below positive zero.
 `select_less(a, b)` takes `b` only where `b < a`. The reductions
 `reduce_min` and `reduce_max` follow the same extrema rules.
 `reduce_add` sums adjacent pairs before adding their sums. `reduce_mul`
-multiplies adjacent pairs before multiplying their products. For two
+multiplies adjacent pairs before multiplying their products. Repeat this
+pairing in lane order until a single value remains. For two
 lanes each reduction performs just one operation. `dot(a, b)` is
 `reduce_add(mul(a, b))`. Every intermediate rounds to the lane precision,
 including the products before addition.
+
+Logical width does not require the CPU to support a register of that
+width. A backend can lower a 256-bit operation to two 128-bit blocks or
+scalar lanes. Evaluate operands once, preserve all other lanes on replacement,
+and compare both halves for whole-vector equality.
 
 Hosted `--target native` builds on x86-64 and AArch64 use Clang vectors
 for integer vector wrapping addition, subtraction and multiplication,
@@ -383,7 +400,10 @@ lowering preserves the value representation and scalar lane semantics.
 
 Hosted core builds with `--target wasm --wasm-backend direct` emit
 standard SIMD128 for supported integer, floating-point, and mask
-operations. If the module uses SIMD128, it advertises that requirement
+operations. For 256-bit shapes Direct Wasm uses paired SIMD128 blocks
+for supported primitives. Wide library arithmetic, reductions, lane
+comparisons and mask selection use scalar loops. If the module uses
+SIMD128, it advertises that requirement
 in `module.features.json` and the Wasm `target_features` section. `--scalar`
 selects scalar lowering in both build modes. Other targets and profiles,
 dual-target builds, WASI and component builds, C source emission, and the

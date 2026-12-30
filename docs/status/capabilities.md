@@ -57,6 +57,9 @@ E212 occurs at build time, before either Wasm engine runs.
 
 ## At the #290 qualification
 
+- [Explicit SIMD](../../SPEC.md#explicit-simd) supports 128-bit and 256-bit
+  vectors. Both use 16-byte alignment. [Checked loads and stores](../reference/simd-slice.md)
+  work at any element offset.
 - [Native SIMD](../reference/simd-int.md) is enabled for hosted x86-64
   and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported
   operations. Use `--scalar` for portable lowering. The

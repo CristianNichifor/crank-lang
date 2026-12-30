@@ -1,6 +1,6 @@
 # Floating-point vectors
 
-Use `core:simd_float` with `base:simd` for four `f32` lanes or two `f64`
+Use `core:simd_float` with `base:simd` for four or eight `f32` lanes or two or four `f64`
 lanes. Binary operations require matching vector shapes. Each lane uses
 its scalar precision, including intermediate arithmetic results. All
 operations use fixed storage and require no allocator.
@@ -28,6 +28,10 @@ test "sum of squared differences" {
 | `reduce_mul(a)` | Return `(a0 * a1) * (a2 * a3)` for four lanes or `a0 * a1` for two. |
 | `dot(a, b)` | Multiply corresponding lanes and apply `reduce_add` to the rounded products. |
 | `reduce_min(a)`, `reduce_max(a)` | Return the minimum or maximum across all lanes with the same NaN and signed-zero rules. |
+
+For eight lanes, `reduce_add` and `reduce_mul` apply the four-lane
+rule to each half, then combine the two rounded results once. The same
+order applies to the addition in `dot`.
 
 The sign and payload of a computed NaN are unspecified. Integer vector
 arguments fail the floating-point bound (E223). Mismatched vector shapes
