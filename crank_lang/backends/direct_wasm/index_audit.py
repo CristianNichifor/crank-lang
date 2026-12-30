@@ -97,9 +97,14 @@ def retained(emitter, node, raw, idx, checked, base=None, fields=None):
 
 def cache(emitter, binding, address, code):
     """Check the descriptor loads while their exact setup bytes are available."""
-    fields = emitter.slice_fields[binding.attrs["binding"]]
+    key = binding.attrs["binding"]
+    if binding.kind != "bind" and binding.attrs["type"].name == "buffer":
+        _require(emitter, binding, key not in emitter.slice_fields and key not in emitter.address_taken
+                 and address == emitter.env[binding.value], "buffer cache needs the borrowed descriptor")
+        fields = emitter.buffer_fields[key]
+    else:
+        fields = emitter.slice_fields[key]
     if binding.kind == "bind":
-        key = binding.attrs["binding"]
         _require(emitter, binding, not binding.attrs.get("mutable") and not binding.attrs.get("borrow_alias")
                  and key not in emitter.address_taken and not emitter.owns(binding.attrs["resolved"])
                  and address == emitter.env[binding.value],
