@@ -77,7 +77,7 @@ change. The Python compiler remains authoritative.
 - On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
   can rebuild executables and shared libraries with linked C inputs and
   preserve explicit library names. Use `--watch --watch-compiler incremental`.
-- The [#489 editor replay](docs/reports/python-compiler-priorities.md#follow-up-on-489)
+- The [first #489 editor replay](docs/reports/python-compiler-priorities.md#follow-up-on-489)
   met 200 ms for first navigation on 15 of 15 samples. Median opening
   took 717–1,567 ms, slower than the paired base on all three projects
   and above the 500 ms goal. Sustained KV edits through C emission

@@ -33,6 +33,22 @@ was 729.3 ms cold and 23.0 ms unchanged. Across 18 store edits and
 reversals it was 162.5 ms (160.7–170.7 ms), still above the 150 ms goal.
 This runner could not collect KV instruction counts.
 
+A [second x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52677713453)
+after a test-only edit ran on a Xeon Platinum 8573C. The first ran on a
+Xeon 6975P-C. First navigation again met 200 ms on 15/15 candidate
+samples, compared with 14/15 on the paired base. Candidate opens took
+2,370.6, 1,743.1 and 1,006.4 ms respectively. The build tool's median
+undo edit took 76.2 ms against a 75 ms target. Repeat across hosts
+before treating either navigation or undo as settled.
+
+Both replays recorded about 14.7 MB for the formatter and 9.4 MB for KV
+with the importer store enabled after closing the edited dependency.
+The importer count returned to zero. These are traced live Python
+allocations including the driver, with `main.crk` still open. To check
+retention across repeated closes and after the last document closes,
+run `tools/bench/profile_lsp_reference_memory.py` with `--reopens 5`
+and an output path. Keep tracing separate from latency measurements.
+
 ## Follow-up on #488
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52670238925)
