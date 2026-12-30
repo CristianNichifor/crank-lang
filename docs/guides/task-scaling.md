@@ -222,6 +222,39 @@ favors the cap. Check `faster_than_adaptive`, p95 and CPU cost alongside
 the median. Use the same policy with one participant to assess parallel
 speedup. A cap can beat adaptive and still lose to one participant.
 
+### What the 40-round sweep found
+
+The [hosted cap sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52766079955)
+at `a32a05e83` used four available CPUs per host. With the expensive jobs
+clustered at the start, all three caps reduced median wall time at four
+participants. Each win means the cap finished sooner than adaptive in
+the same round. Times are milliseconds per process.
+
+| Host | Policy | Median wall | p95 wall | Median CPU | Paired speedup | Wins / 40 | 1T / 4T |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Adaptive | 2.734 | 2.805 | 1.998 | — | — | 0.60× |
+| x64 | Cap 64 | 2.082 | 2.110 | 2.239 | 1.319× | 32 | 0.79× |
+| x64 | Cap 128 | 2.069 | 2.112 | 2.209 | 1.327× | 31 | 0.79× |
+| x64 | Cap 256 | 2.058 | 2.125 | 2.187 | 1.329× | 32 | 0.79× |
+| ARM64 | Adaptive | 1.964 | 3.009 | 2.144 | — | — | 1.00× |
+| ARM64 | Cap 64 | 1.295 | 2.362 | 2.409 | 1.514× | 37 | 1.51× |
+| ARM64 | Cap 128 | 1.241 | 2.298 | 2.236 | 1.593× | 36 | 1.60× |
+| ARM64 | Cap 256 | 1.223 | 2.343 | 2.180 | 1.595× | 34 | 1.60× |
+
+Cap 256 had the lowest median wall time on both hosts. Cap 128 had
+slightly lower p95 than 256 on both. With 40 samples, p95 is the 38th
+ordered wall time, so repeat the trial before relying on small differences.
+Each process includes startup and shutdown. Its CPU time sums user and
+system time across threads. All caps used more median CPU for clustered
+work than adaptive, and one participant was still faster on x64.
+
+At four participants, cap 128 gave paired ratios of 1.004× on x64 and
+0.980× on ARM64 for uniform work. With expensive jobs evenly spaced,
+those ratios were 1.002× and 1.009×. Keep adaptive as a baseline for
+these layouts. For clustered work, try both 128 and 256 with
+`work.bounded_batch` and compare against one participant on the target
+machine before choosing a cap.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
