@@ -78,6 +78,35 @@ class LiteralTaskCostTests(unittest.TestCase):
                 self.assertEqual(tasks.spawn_cost(tasks.functions["sum"], Parser("sum(4)").expr()),
                                  task_forms.UNBOUNDED_COST)
 
+    def test_literal_peer_preserves_a_mixed_worker_group_in_either_order(self):
+        self.addCleanup(_TASK_FORMS_PARSED.__setitem__, 0, _TASK_FORMS_PARSED[0])
+        compute = "let calc = try spawn tasks, sum(8)"
+        read = "let read = try spawn tasks, read_one(mut buf, mut file)"
+        for first, second in ((compute, read), (read, compute)):
+            with self.subTest(first=first):
+                source = leaf("0..x") + f"""
+fn read_one(buf: mut []u8, input: mut FileAccess) -> usize {{
+    while true {{ return 1 }}
+    return 0
+}}
+fn demo(executor: task.Executor, buf: mut []u8, file: mut FileAccess) -> Error!void {{
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {{
+        {first}
+        {second}
+        print(1)
+        let short = try spawn tasks, sum(8)
+    }}
+}}"""
+                tasks = task_forms._Rewriter(Parser(source).program())
+                tasks.enum = "TaskError"
+                body = tasks.functions["demo"].children[0].children[0].children[0].attrs["body"]
+                binds = {n.value: n for n in body if n.kind == "bind"}
+                self.assertEqual(tasks.batch_estimate(body, 0), (2, False))
+                tasks.run()
+                for name in ("calc", "read"):
+                    self.assertIn("task_parallel", binds[name].attrs)
+                self.assertIn("short", binds["short"].attrs["on_caller"])
+
     def test_rewrite_keeps_cancellation_before_cost_and_dynamic_peers_on_pool(self):
         self.addCleanup(_TASK_FORMS_PARSED.__setitem__, 0, _TASK_FORMS_PARSED[0])
         source = leaf() + "\n" + leaf("0..x").replace("sum(", "spin(") + """
