@@ -74,7 +74,7 @@ class EscapingCaptureHints(unittest.TestCase):
     def test_accepted_programs_stay_accepted(self):
         for name in ('closures-escaping.crk', 'closures-escaping-move.crk'):
             with self.subTest(name=name):
-                *_, diagnostics = compile_source((ROOT / 'examples' / name).read_text())
+                *_, diagnostics = compile_source((ROOT / 'examples' / name).read_text(encoding="utf-8"))
                 self.assertEqual(diagnostics, [])
 
     def test_borrowed_closure_hint_keeps_copy_by_default(self):

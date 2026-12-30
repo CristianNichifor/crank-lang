@@ -29,21 +29,27 @@ fn swap(comptime T: Type, items: mut []T, a: usize, b: usize) {
 }
 
 // Sorts items; stable because only strictly smaller elements move left.
+// An element that does not sort below its predecessor is compared once and
+// neither copied nor stored.
 fn insertion_sort(comptime T: Type, items: mut []T) where T: Ordered {
     mut i: usize = 1
     while i < items.len {
-        let held = items[i]
-        mut j = i
-        while j > 0 and Ordered.less(held, items[j - 1]) {
-            items[j] = items[j - 1]
-            j -= 1
+        if Ordered.less(items[i], items[i - 1]) {
+            let held = items[i]
+            items[i] = items[i - 1]
+            mut j = i - 1
+            while j > 0 and Ordered.less(held, items[j - 1]) {
+                items[j] = items[j - 1]
+                j -= 1
+            }
+            items[j] = held
         }
-        items[j] = held
         i += 1
     }
 }
 
 // Fixes a nearly sorted range with a bounded number of shifts; true when sorted.
+// The comparison that finds an element out of order also pays for its first shift.
 fn partial_insertion_sort(comptime T: Type, items: mut []T) -> bool where T: Ordered {
     mut shifted: u32 = 0
     mut i: usize = 1
@@ -52,7 +58,8 @@ fn partial_insertion_sort(comptime T: Type, items: mut []T) -> bool where T: Ord
             if shifted == 8 { return false }
             shifted += 1
             let held = items[i]
-            mut j = i
+            items[i] = items[i - 1]
+            mut j = i - 1
             while j > 0 and Ordered.less(held, items[j - 1]) {
                 items[j] = items[j - 1]
                 j -= 1
@@ -337,4 +344,86 @@ export fn is_sorted(comptime T: Type, items: []T) -> bool where T: Ordered {
         i += 1
     }
     return true
+}
+
+test "descending ranges sort at every length up to the insertion sort boundary" {
+    mut values = [17]i32 { repeat 0 }
+    mut length: usize = 0
+    while length <= 17 {
+        mut i: usize = 0
+        while i < length {
+            values[i] = (length - i) as i32
+            i += 1
+        }
+        unstable(i32, mut values[0..length])
+        i = 0
+        while i < length {
+            assert_equal(values[i], (i + 1) as i32)
+            i += 1
+        }
+        length += 1
+    }
+}
+
+test "ordered and equal input stays as it is" {
+    mut rising = [40]i32 { repeat 0 }
+    mut level = [40]i32 { repeat 7 }
+    mut scratch = [40]i32 { repeat 0 }
+    mut i: usize = 0
+    while i < 40 {
+        rising[i] = i as i32
+        i += 1
+    }
+    unstable(i32, mut rising)
+    stable(i32, mut rising, mut scratch)
+    unstable(i32, mut level)
+    stable(i32, mut level, mut scratch)
+    i = 0
+    while i < 40 {
+        assert_equal(rising[i], i as i32)
+        assert_equal(level[i], 7)
+        i += 1
+    }
+}
+
+test "nearly ordered halves are repaired, and many disorders fall back" {
+    // One pair out of order in each half; the second pair starts its half.
+    mut near = [40]i32 { repeat 0 }
+    // Every pair out of order: more than the bounded pass repairs.
+    mut pairs = [40]i32 { repeat 0 }
+    mut i: usize = 0
+    while i < 40 {
+        near[i] = i as i32
+        pairs[i] = (i + 1 - 2 * (i % 2)) as i32
+        i += 1
+    }
+    near[5] = 6
+    near[6] = 5
+    near[21] = 22
+    near[22] = 21
+    unstable(i32, mut near)
+    unstable(i32, mut pairs)
+    i = 0
+    while i < 40 {
+        assert_equal(near[i], i as i32)
+        assert_equal(pairs[i], i as i32)
+        i += 1
+    }
+}
+
+test "stable sorts a descending range through its runs and merges" {
+    mut values = [40]i32 { repeat 0 }
+    mut scratch = [40]i32 { repeat 0 }
+    mut i: usize = 0
+    while i < 40 {
+        values[i] = (39 - i) as i32
+        i += 1
+    }
+    stable(i32, mut values, mut scratch)
+    i = 0
+    while i < 40 {
+        assert_equal(values[i], i as i32)
+        i += 1
+    }
+    assert(is_sorted(i32, values))
 }

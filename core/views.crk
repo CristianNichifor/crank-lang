@@ -22,6 +22,29 @@ export fn trim_ascii(values: []u8) -> []u8 {
     return values[start..end]
 }
 
+/// The run at the start of values: its first byte and the equal bytes that
+/// follow it without a gap. Its length counts the marks of a fence, a rule or
+/// a heading. Empty only for empty values. The run is a view of values:
+/// nothing is copied or allocated, and what follows it is values[run.len..].
+///
+/// ```crk test
+/// import "core:views"
+///
+/// fn main() {
+///     let line: []u8 = "=== Title"
+///     let marks = views.leading_run(line)
+///     print(marks.len, views.leading_run(line[marks.len..]).len)
+/// }
+/// ```
+/// ```text
+/// 3 1
+/// ```
+export fn leading_run(values: []u8) -> []u8 {
+    mut end: usize = 0
+    while end < values.len and values[end] == values[0] { end += 1 }
+    return values[0..end]
+}
+
 // The pieces of values, size elements each; the last is shorter when size does
 // not divide the length, and an empty slice has none. The pieces are views of
 // values, so values cannot change or end while they are in use. Traps (R010) at
@@ -59,4 +82,30 @@ pub type Split(comptime T: Type) { left: mut []T, right: mut []T }
 
 export fn split_mut(comptime T: Type, items: mut []T, middle: usize) -> Split(T) {
     return Split(T) { left: items[0..middle], right: items[middle..] }
+}
+
+test "leading_run counts the marks of a fence or a rule" {
+    assert(leading_run("~~~~ crk") == "~~~~")
+    assert_equal(leading_run("---").len, 3)
+    assert_equal(leading_run("-*-").len, 1)
+    assert_equal(leading_run("a").len, 1)
+}
+
+test "leading_run of nothing is empty" {
+    assert_equal(leading_run("").len, 0)
+}
+
+test "leading_run returns a view of its input" {
+    let page: []u8 = "x  ##  title"
+    let blanks = leading_run(page[1..])
+    assert_equal(blanks.len, 2)
+    let marks = leading_run(page[1 + blanks.len..])
+    assert(marks == "##")
+    assert(page[1 + blanks.len + marks.len..] == "  title")
+}
+
+test "leading_run compares bytes, zero included" {
+    let data = [5]u8 { 0, 0, 0, 255, 0 }
+    assert_equal(leading_run(data).len, 3)
+    assert_equal(leading_run(data[3..]).len, 1)
 }

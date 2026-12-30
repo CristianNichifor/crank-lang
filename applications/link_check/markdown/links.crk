@@ -1,6 +1,7 @@
 module markdown.links
 
 import "core:option"
+import "core:views"
 
 // Finds the targets of inline links, images and reference definitions. Code
 // spans, fenced code and escaped characters hold none.
@@ -33,19 +34,12 @@ fn line_end(page: []u8, from: usize) -> usize {
     return at
 }
 
-// How often the byte at from repeats.
-fn run_length(page: []u8, from: usize) -> usize {
-    mut at = from
-    while at < page.len and page[at] == page[from] { at += 1 }
-    return at - from
-}
-
 // A line that opens or closes a fence, or lies inside one, holds no links.
 fn in_fence(page: []u8, s: mut Scan) -> bool {
     let at = skip_blanks(page, s.at)
     let marked = at < page.len and (page[at] == '`' or page[at] == '~')
     mut length: usize = 0
-    if marked { length = run_length(page, at) }
+    if marked { length = views.leading_run(page[at..]).len }
     let rest = skip_blanks(page, at + length)
     let alone = rest == page.len or page[rest] == '\n'
     if s.fence_length > 0 {
@@ -107,13 +101,13 @@ fn definition(page: []u8, s: mut Scan) -> option.Option(Link) {
 fn paragraph_ends(page: []u8, from: usize) -> bool {
     let at = skip_blanks(page, from)
     if at == page.len or page[at] == '\n' { return true }
-    return (page[at] == '`' or page[at] == '~') and run_length(page, at) >= 3
+    return (page[at] == '`' or page[at] == '~') and views.leading_run(page[at..]).len >= 3
 }
 
 // After the code span that the run of backticks at from opens, or after the
 // run when nothing in the paragraph closes it.
 fn after_code(page: []u8, from: usize) -> usize {
-    let length = run_length(page, from)
+    let length = views.leading_run(page[from..]).len
     mut at = from + length
     while at < page.len {
         if page[at] != '`' {
@@ -121,7 +115,7 @@ fn after_code(page: []u8, from: usize) -> usize {
             at += 1
             continue
         }
-        let found = run_length(page, at)
+        let found = views.leading_run(page[at..]).len
         at += found
         if found == length { return at }
     }

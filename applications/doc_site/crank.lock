@@ -1,13 +1,13 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:52f69eaa6dfb942db7d002f331097cd2b55d4eff0c2285add8936fa84fc010fe"
+compiler = "crank sha256:39a5bebb36e8750bb7882eb98026b68ca36e36168d81ff80dc05888ed4fe13c8"
 
 [[root]]
 name = "markdown"
 path = "markdown"
-tree = "sha256:d7cb5b9d46d98ec07131fac90e8231953ce0fe77d07edf8532eb1ee8c1eb3ceb"
+tree = "sha256:8b29c0fbb2046d69a64444631118d53773829d012ab32f7752b4073fbec32f9e"
 files = [
-  ["blocks.crk", "sha256:45ee6f1544777e097859437dd3d38c70adfc3ab515d8f2c9e9a64adc8f4f0fad"],
+  ["blocks.crk", "sha256:1ae180579dac6ef402d0bbfe93be5de54e6e2bc04f8d63824a1607683a13baf6"],
   ["characters.crk", "sha256:171093f16cf669c3f6f8d75dc15f125e946de4421dcb9ec535e74bd42793e70b"],
   ["document.crk", "sha256:5e0784ae7945e59941aec2b3831f97deb6654a2dec034a6e59af7d4a1f0c992c"],
   ["entities.crk", "sha256:ce20902253c7d469059926254a880bd888754a3dce7d3c2373f04e6f50908c38"],

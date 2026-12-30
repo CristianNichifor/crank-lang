@@ -69,11 +69,9 @@ For a map of buffers, `view(pair.value)` borrows the stored bytes. See
 [HTTP compaction](../../applications/http_service/items.crk) and
 [CSV ranking](../../applications/csv_counts/main.crk).
 
-When at least two entries follow the removed entry, `take_ordered` shifts
-the suffix in place and scans the index once to adjust positions. This adds
-work proportional to the suffix length and index capacity, even on a sparse
-map. It uses no additional allocation.
-See the [owned value example](../../tests/pass/map-ordered.crk).
+`take_ordered` keeps the order by moving the entries that follow the removed
+one, in place and with no additional allocation. [Ordered removal](#ordered-removal)
+gives its cost. See the [owned value example](../../tests/pass/map-ordered.crk).
 
 A program never sees an entry move during its own loop: the loop borrows the map,
 so a removal, an insert or any other change in its body is refused (E112 for
@@ -108,6 +106,51 @@ cannot grow. The live keys move down in place, in one walk over the entries and
 one over the key bytes, whatever the lengths of the keys: this needs no second
 buffer and leaves the index alone. Until then the key slab holds the live bytes,
 the removed bytes and its spare room.
+
+### Ordered removal
+
+`take_ordered` begins as `take` does: one lookup, the last entry moved into the
+gap, and the index closed up. A missing key is `key not found` before anything
+changes. The rest depends on `moved`, the number of entries that followed the
+removed one. Below, `n` is the entry count after the removal and `slots` is the
+index capacity.
+
+| `moved` | Work added to `take` |
+| --- | --- |
+| 0 or 1 | None. The order is already kept. |
+| 2 or more | `moved - 1` swaps of neighbouring entries return the former last entry to the end. Then the index positions of the `moved` entries are repaired. |
+
+The repair is one of two walks. The choice uses the counts only, never the
+hashes:
+
+| Walk | Chosen when | Index slots read |
+| --- | --- | --- |
+| per entry | `moved <= slots / n`, in whole-number division | at most `moved * n` |
+| full scan | otherwise | `slots` |
+
+The per-entry walk finds each moved entry's slot on that entry's own probe run,
+starting at the first slot for its hash. It stops at the slot, so a short run
+costs fewer reads. A run has no empty slot, so it holds at most `n` slots: that
+gives the `moved * n` bound, and the condition keeps the bound within `slots`.
+The full scan reads every slot once and adjusts the positions it meets. Either
+way the repair reads at most `slots` index slots and no key bytes.
+
+In an index of 32 slots holding 12 entries, removing the tenth leaves `n` at 11
+and `moved` at 2. `32 / 11` is 2, so two runs are walked. Removing the first
+instead leaves `moved` at 11, so the index is scanned.
+
+While the index is at most half full, `slots / n` is at least 2, so removing the
+third entry from the end takes the per-entry walk. A removal nearer the front
+takes it only when the index is large for its entries, as after `new` with a
+large `n` or after many removals. An index that could not grow can be fuller,
+and then every repair is the scan.
+
+Colliding keys do not change the choice or its bound. `moved * n` is already the
+case in which every key shares one run, so the per-entry walk is chosen only
+when that case fits within `slots`. When it does not fit, the full scan is the
+fallback, and its cost does not depend on the hashes. Collisions still cost the
+steps shared with `take`: the lookup and closing the index are O(n) when the keys
+collide, as described under [Layout and cost](#layout-and-cost).
 
 ## Growth and failure
 

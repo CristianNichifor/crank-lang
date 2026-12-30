@@ -18,21 +18,27 @@ fn swap(comptime T: Type, items: mut []T, a: usize, b: usize) {
 }
 
 // Sorts items[lo..hi]; stable because only strictly smaller elements move left.
+// An element that does not sort before its predecessor is compared once and
+// neither copied nor stored.
 fn insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) {
     mut i = lo + 1
     while i < hi {
-        let held = items[i]
-        mut j = i
-        while j > lo and before(ref held, ref items[j - 1]) {
-            items[j] = items[j - 1]
-            j -= 1
+        if before(ref items[i], ref items[i - 1]) {
+            let held = items[i]
+            items[i] = items[i - 1]
+            mut j = i - 1
+            while j > lo and before(ref held, ref items[j - 1]) {
+                items[j] = items[j - 1]
+                j -= 1
+            }
+            items[j] = held
         }
-        items[j] = held
         i += 1
     }
 }
 
 // Fixes a nearly sorted range with a bounded number of shifts; true when sorted.
+// The call that finds an element out of order also pays for its first shift.
 fn partial_insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize, before: ref fn(ref T, ref T) -> bool) -> bool {
     mut shifted: u32 = 0
     mut i = lo + 1
@@ -41,7 +47,8 @@ fn partial_insertion_sort(comptime T: Type, items: mut []T, lo: usize, hi: usize
             if shifted == 8 { return false }
             shifted += 1
             let held = items[i]
-            mut j = i
+            items[i] = items[i - 1]
+            mut j = i - 1
             while j > lo and before(ref held, ref items[j - 1]) {
                 items[j] = items[j - 1]
                 j -= 1
@@ -371,4 +378,108 @@ export fn unstable_owned(comptime T: Type, items: mut Buffer(T), before: ref fn(
     let count = items.len
     if count < 2 { return }
     quick_sort_owned(T, mut items, 0, count, 2 * log2_floor(count) + 2, before)
+}
+
+test "ordered and equal short ranges cost one call an element" {
+    mut rising = [16]i32 { repeat 0 }
+    mut level = [16]i32 { repeat 3 }
+    mut i: usize = 0
+    while i < 16 {
+        rising[i] = i as i32
+        i += 1
+    }
+    mut calls: u32 = 0
+    unstable(i32, mut rising, fn [mut calls](a, b) {
+            calls += 1
+            return a < b
+    })
+    assert_equal(calls, 15)
+    calls = 0
+    unstable(i32, mut level, fn [mut calls](a, b) {
+            calls += 1
+            return a < b
+    })
+    assert_equal(calls, 15)
+    i = 0
+    while i < 16 {
+        assert_equal(rising[i], i as i32)
+        assert_equal(level[i], 3)
+        i += 1
+    }
+}
+
+test "a descending short range costs one call for each pair" {
+    mut values = [16]i32 { repeat 0 }
+    mut i: usize = 0
+    while i < 16 {
+        values[i] = (15 - i) as i32
+        i += 1
+    }
+    mut calls: u32 = 0
+    unstable(i32, mut values, fn [mut calls](a, b) {
+            calls += 1
+            return a < b
+    })
+    assert_equal(calls, 120)
+    i = 0
+    while i < 16 {
+        assert_equal(values[i], i as i32)
+        i += 1
+    }
+}
+
+test "the bounded repair does not ask twice about an element out of order" {
+    // One pair out of order in each half; the second pair starts its half.
+    mut values = [40]i32 { repeat 0 }
+    mut i: usize = 0
+    while i < 40 {
+        values[i] = i as i32
+        i += 1
+    }
+    values[5] = 6
+    values[6] = 5
+    values[21] = 22
+    values[22] = 21
+    mut calls: u32 = 0
+    unstable(i32, mut values, fn [mut calls](a, b) {
+            calls += 1
+            return a < b
+    })
+    // 3 to choose the pivot, 40 to partition, 20 and 18 to repair the halves.
+    assert_equal(calls, 81)
+    i = 0
+    while i < 40 {
+        assert_equal(values[i], i as i32)
+        i += 1
+    }
+}
+
+test "stable asks once an element on ordered input and keeps equal keys in order" {
+    mut rising = [40]i32 { repeat 0 }
+    mut spare = [40]i32 { repeat 0 }
+    mut order = [40]usize { repeat 0 }
+    mut scratch = [40]usize { repeat 0 }
+    mut key = [40]u32 { repeat 0 }
+    mut i: usize = 0
+    while i < 40 {
+        rising[i] = i as i32
+        order[i] = i
+        key[i] = ((i * 7) % 5) as u32
+        i += 1
+    }
+    mut calls: u32 = 0
+    stable(i32, mut rising, mut spare, fn [mut calls](a, b) {
+            calls += 1
+            return a < b
+    })
+    // 15, 15 and 7 inside the runs, then one for each of the two merges.
+    assert_equal(calls, 39)
+    stable(usize, mut order, mut scratch, fn [ref key](a, b) { return key[a] < key[b] })
+    i = 1
+    while i < 40 {
+        let earlier = order[i - 1]
+        let later = order[i]
+        assert(key[earlier] < key[later] or (key[earlier] == key[later] and earlier < later))
+        i += 1
+    }
 }

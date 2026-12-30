@@ -422,9 +422,34 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
     return move taken
 }
 
+// Repairs the one-based positions of the entries take_ordered rotated, from
+// gone on, by walking each one's own probe run instead of the whole index.
+// Before the repair the last entry's slot still says gone + 1 and the slot of
+// the entry at `at` says at + 2. Each search is for a position no slot shares:
+// those written so far are all smaller. The last entry's slot is found first
+// and written last, so its old position never hides a new one.
+fn renumber_moved(comptime V: Type, map: mut Map(V), gone: usize) {
+    let mask = map.slots.len - 1
+    let count = map.entries.len
+    let tail = map.entries[count - 1].tag
+    mut held = tail as usize & mask
+    while (map.slots[held] & 4294967295) != gone as u64 + 1 { held = (held + 1) & mask }
+    for at in gone..count - 1 {
+        let tag = map.entries[at].tag
+        mut slot = tag as usize & mask
+        while (map.slots[slot] & 4294967295) != at as u64 + 2 { slot = (slot + 1) & mask }
+        map.slots[slot] = tag as u64 << 32 | at as u64 + 1
+    }
+    map.slots[held] = tail as u64 << 32 | count as u64
+}
+
 // Like take, preserving the relative order of all other entries. After delete
 // the former last entry sits at gone. Rotate it back to the end and repair
-// the one-based positions in one scan, even when every key shares a bucket.
+// the one-based positions. A probe run holds at most every entry, so walking
+// the runs of the moved entries visits at most moved * entries slots: when
+// that is within the index (a removal near the end, or few entries left in a
+// large index) only those runs are walked. Otherwise one scan of the index
+// repairs them all, even when every key shares a bucket.
 export fn take_ordered(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
     let hole = probe(map, tag_of(key), key)
     let slot = map.slots[hole]
@@ -434,11 +459,15 @@ export fn take_ordered(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V 
     let count = map.entries.len
     if gone + 1 < count {
         for next in gone + 1..count { buffer.swap(mut map.entries, next - 1, next) }
-        let first = gone as u64 + 1
-        for mut item in map.slots {
-            let at = item & 4294967295
-            if at == first { item = item - first + count as u64 }
-            else if at > first { item -= 1 }
+        if count - gone <= map.slots.len / count {
+            renumber_moved(mut map, gone)
+        } else {
+            let first = gone as u64 + 1
+            for mut item in map.slots {
+                let at = item & 4294967295
+                if at == first { item = item - first + count as u64 }
+                else if at > first { item -= 1 }
+            }
         }
     }
     return move taken
@@ -527,6 +556,246 @@ test "pairs keep key and borrowed value together after removal and replacement" 
     }
     assert_equal(seen, 2)
     assert(remove(mut counts, "b"))
+}
+
+test "take_ordered repairs the index by either walk" {
+    mut backing = [4096]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut ranks = try new(u64, mut space, 12)
+    mut key = [2]u8 { 'k', 'a' }
+    mut letter: u8 = 'a'
+    while letter <= 'l' {
+        key[1] = letter
+        try set(mut ranks, view(key), (letter - 'a') as u64)
+        letter += 1
+    }
+    // Two entries move in an index of 32 slots: only their runs are walked.
+    key[1] = 'j'
+    assert_equal(try take_ordered(mut ranks, view(key)), 9)
+    // Ten entries move: the whole index is scanned.
+    key[1] = 'a'
+    assert_equal(try take_ordered(mut ranks, view(key)), 0)
+    // Three entries move, with the runs still within the index.
+    key[1] = 'h'
+    assert_equal(try take_ordered(mut ranks, view(key)), 7)
+    let rows = pairs(ranks)
+    mut seen: usize = 0
+    letter = 'b'
+    for pair in rows {
+        if letter == 'h' or letter == 'j' { letter += 1 }
+        assert(pair.key.len == 2 and pair.key[1] == letter)
+        assert(pair.value == (letter - 'a') as u64)
+        letter += 1
+        seen += 1
+    }
+    assert_equal(seen, 9)
+    // Every position in the index names the entry of its key.
+    letter = 'a'
+    while letter <= 'l' {
+        key[1] = letter
+        if letter == 'a' or letter == 'h' or letter == 'j' {
+            assert_equal(contains(ranks, view(key)), false)
+        } else {
+            let found: u64 = try get(ranks, view(key))
+            assert_equal(found, (letter - 'a') as u64)
+        }
+        letter += 1
+    }
+    // A removal that moves the last entry still finds it through the index.
+    key[1] = 'b'
+    assert_equal(try take(mut ranks, view(key)), 1)
+    assert_equal(len(ranks), 8)
+    key[1] = 'l'
+    let moved: u64 = try get(ranks, view(key))
+    assert_equal(moved, 11)
+    key[1] = 'a'
+    try add(mut ranks, view(key), 20)
+    let added: u64 = try get(ranks, view(key))
+    assert_equal(added, 20)
+}
+
+test "take_ordered keeps order in the smallest index" {
+    mut backing = [4096]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut ranks = try new(u64, mut space, 4)
+    try set(mut ranks, "a", 1)
+    try set(mut ranks, "b", 2)
+    try set(mut ranks, "c", 3)
+    try set(mut ranks, "d", 4)
+    // Three of three entries move in 8 slots: the scan.
+    assert_equal(try take_ordered(mut ranks, "a"), 1)
+    try set(mut ranks, "e", 5)
+    // Two of three move: their runs.
+    assert_equal(try take_ordered(mut ranks, "c"), 3)
+    assert_equal(take_ordered(mut ranks, "c") catch 0, 0)
+    let rows = pairs(ranks)
+    mut seen: usize = 0
+    for pair in rows {
+        if seen == 0 { assert(pair.key == "b" and pair.value == 2) }
+        else if seen == 1 { assert(pair.key == "d" and pair.value == 4) }
+        else { assert(pair.key == "e" and pair.value == 5) }
+        seen += 1
+    }
+    assert_equal(seen, 3)
+    assert(remove(mut ranks, "e"))
+    assert(remove(mut ranks, "b"))
+    let last: u64 = try get(ranks, "d")
+    assert_equal(last, 4)
+}
+
+// For the tests below. Whether the index holds exactly one slot per entry, each
+// with the entry's stored tag and one-based position, on the entry's own probe
+// run: no empty slot lies between the tag's first slot and it.
+fn index_sound(comptime V: Type, map: ref Map(V)) -> bool {
+    let mask = map.slots.len - 1
+    mut used: usize = 0
+    for item in map.slots {
+        if item != 0 { used += 1 }
+    }
+    if used != map.entries.len { return false }
+    mut at: usize = 0
+    while at < map.entries.len {
+        let tag = map.entries[at].tag
+        let want = tag as u64 << 32 | at as u64 + 1
+        mut slot = tag as usize & mask
+        while map.slots[slot] != want {
+            if map.slots[slot] == 0 { return false }
+            slot = (slot + 1) & mask
+        }
+        at += 1
+    }
+    return true
+}
+
+// For the tests below. Gives the entries chosen tags, base or base + 1 by turns
+// under spread 1 and base alone under spread 0, and fills the index from them.
+// Lookups by key no longer work: the tests then go by position.
+fn retag(map: mut Map(u64), base: u32, spread: u32) {
+    mut number: u32 = 0
+    for mut entry in map.entries {
+        entry.tag = base + (number & spread)
+        number += 1
+    }
+    for mut item in map.slots { item = 0 }
+    fill_index(mut map)
+}
+
+// For the tests below. take_ordered of the entry at gone, found by its position
+// instead of its key, and always repaired by renumber_moved.
+fn take_position(map: mut Map(u64), gone: usize) {
+    mut hole: usize = 0
+    while (map.slots[hole] & 4294967295) != gone as u64 + 1 { hole += 1 }
+    delete(mut map, hole, gone)
+    let count = map.entries.len
+    if gone + 1 < count {
+        for next in gone + 1..count { buffer.swap(mut map.entries, next - 1, next) }
+        renumber_moved(mut map, gone)
+    }
+}
+
+test "take_ordered renumbers every entry of a sparse index by its run" {
+    mut backing = [8192]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut ranks = try new(u64, mut space, 60)
+    mut key = [2]u8 { 'k', 'a' }
+    mut letter: u8 = 'a'
+    while letter <= 'l' {
+        key[1] = letter
+        try set(mut ranks, view(key), (letter - 'a') as u64)
+        letter += 1
+    }
+    // 128 slots for at most 11 entries left: taking the first entry moves all
+    // the others, and their runs still fit within the index every time.
+    assert_equal(ranks.slots.len, 128)
+    mut first: u8 = 'a'
+    while first <= 'l' {
+        key[1] = first
+        assert_equal(try take_ordered(mut ranks, view(key)), (first - 'a') as u64)
+        assert(index_sound(ranks))
+        mut expected = first + 1
+        let rows = pairs(ranks)
+        for pair in rows {
+            assert(pair.key.len == 2 and pair.key[1] == expected)
+            assert(pair.value == (expected - 'a') as u64)
+            expected += 1
+        }
+        assert(expected == 'm')
+        // The index finds every key that is left, and not the one taken.
+        assert_equal(contains(ranks, view(key)), false)
+        mut left = first + 1
+        while left <= 'l' {
+            key[1] = left
+            let found: u64 = try get(ranks, view(key))
+            assert_equal(found, (left - 'a') as u64)
+            left += 1
+        }
+        first += 1
+    }
+    assert_equal(len(ranks), 0)
+}
+
+test "renumber_moved repairs one run that every entry shares and that wraps" {
+    mut backing = [8192]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut ranks = try new(u64, mut space, 60)
+    mut key = [2]u8 { 'k', 'a' }
+    mut letter: u8 = 'a'
+    while letter <= 'l' {
+        key[1] = letter
+        try set(mut ranks, view(key), (letter - 'a') as u64)
+        letter += 1
+    }
+    // Every tag is the same and starts at the last slot: one run of twelve
+    // slots, from slot 127 on through slot 0.
+    retag(mut ranks, 4294967295, 0)
+    assert(index_sound(ranks))
+    assert(ranks.slots[127] >> 32 == 4294967295 and (ranks.slots[127] & 4294967295) == 1 and (ranks.slots[0] & 4294967295) == 2 and ranks.slots[126] == 0)
+    // From the middle, then the first entry (all move), then the third from the
+    // last of ten (the two after it move).
+    take_position(mut ranks, 3)
+    assert(index_sound(ranks))
+    take_position(mut ranks, 0)
+    assert(index_sound(ranks))
+    take_position(mut ranks, 7)
+    assert(index_sound(ranks))
+    // The last entry: nothing moves.
+    take_position(mut ranks, 8)
+    assert(index_sound(ranks))
+    let expected = [8]u64 { 1, 2, 4, 5, 6, 7, 8, 10 }
+    assert_equal(len(ranks), 8)
+    for at in 0..len(ranks) { assert_equal(ranks.entries[at].value, expected[at]) }
+    // A slot that names the wrong entry is not sound.
+    ranks.slots[127] = ranks.slots[127] + 1
+    assert_equal(index_sound(ranks), false)
+}
+
+test "renumber_moved repairs two runs that overlap" {
+    mut backing = [8192]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut ranks = try new(u64, mut space, 60)
+    mut key = [2]u8 { 'k', 'a' }
+    mut letter: u8 = 'a'
+    while letter <= 'l' {
+        key[1] = letter
+        try set(mut ranks, view(key), (letter - 'a') as u64)
+        letter += 1
+    }
+    // Tags 126 and 127 by turns: entries of two first slots share one stretch
+    // of the index, so a slot's distance from its first slot differs by entry.
+    retag(mut ranks, 126, 1)
+    assert(index_sound(ranks))
+    assert(ranks.slots[126] >> 32 == 126 and (ranks.slots[127] & 4294967295) == 2 and ranks.slots[125] == 0)
+    // The hole is slot 126: the tag-127 entry in slot 127 is at its first slot
+    // and stays, and the entries after it move back past it into the hole.
+    take_position(mut ranks, 0)
+    assert(index_sound(ranks) and ranks.slots[127] >> 32 == 127 and ranks.slots[126] >> 32 == 126)
+    take_position(mut ranks, 0)
+    assert(index_sound(ranks))
+    take_position(mut ranks, 4)
+    assert(index_sound(ranks))
+    let expected = [9]u64 { 2, 3, 4, 5, 7, 8, 9, 10, 11 }
+    assert_equal(len(ranks), 9)
+    for at in 0..len(ranks) { assert_equal(ranks.entries[at].value, expected[at]) }
 }
 
 test "pairs lend an owning value" {
