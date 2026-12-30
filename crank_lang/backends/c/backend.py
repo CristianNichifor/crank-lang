@@ -6707,13 +6707,13 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # until their plugin inputs and temporary paths are accounted for.
         published = debug_dir if native in (COFF, MACHO) else None
         generated = None
-        if native == ELF and debug_dir is not None and native_lto == "none" and emitter.native_linking:
+        if native == ELF and debug_dir is not None and native_lto == "none":
             published, generated = debug_dir, emitter.native_objects.digests
 
         def link(command):
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
                                  published=published, link_cwd=link_cwd, generated=generated,
-                                 linking=getattr(emitter, "native_linking", None),
+                                 driver=emitter.native_tool.get("driver"), linking=emitter.native_linking,
                                  digests=getattr(emitter, "native_digests", None))
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor, wait
@@ -6766,7 +6766,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None, digests=None, generated=None):
+def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None, digests=None,
+                  generated=None, driver=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
@@ -6816,14 +6817,20 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
                 compiler_process.run([*command[:at], *options, *command[at:]], check=True, capture_output=True, text=True,
                                      timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
-    if native == ELF and published is not None and (not generated or not linking): return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
+    if native == ELF and published is not None:
+        from crank_lang.backends.c.native_build import staged_elf_linker
+        linker = staged_elf_linker(command, compiler, driver, linking)
+        if not generated or linker is None:
+            if TOOLS[0] is not None: TOOLS[0].link(None)
+            return link()
+    else:
+        linker = shutil.which(native.system_linker)
+        if linker: linker = Path(linker).resolve()
     environment = {name: os.environ.get(name) for name in TOOL_ENV}
     if link_env is not None:
         environment["ZERO_AR_DATE"] = link_env["ZERO_AR_DATE"]
     if native == ELF: environment |= {name: os.environ.get(name) for name in LINK_ENV}
-    linker = shutil.which(native.system_linker)
-    if linker: linker = Path(linker).resolve()
     keyed_command = command
     if native == MACHO and published is not None:
         # Keep fresh and reused ld64 inputs identical in the receipt. The

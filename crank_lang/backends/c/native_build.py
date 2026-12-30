@@ -277,6 +277,42 @@ def is_script(program):
     with open(program, "rb") as stream: return stream.read(4) != b"\x7fELF"
 
 
+def staged_elf_linker(command, compiler, driver, linking):
+    """The traced linker only for ordinary Clang links with relocatable input paths.
+
+    The trace describes Clang compiling stdin. A wrapper, config file or
+    linker script can choose different inputs based on the temporary
+    directory or the kind of image being linked. In doubt, run the real link.
+    """
+    if not driver or not linking or "Configuration file:" in driver: return None
+    if "clang version" not in driver.partition("\n")[0]: return None
+    if any(name.startswith(("CCC_", "CLANG_")) or name in {"LD_PRELOAD", "LD_AUDIT"}
+           for name in os.environ): return None
+    if not linking.lstrip().startswith('"') or "\n" in linking: return None
+    try:
+        jobs = [shlex.split(line) for line in driver.splitlines() if line.lstrip().startswith('"')]
+        if len(jobs) != 1 or jobs[0][1:2] != ["-cc1"] or "-emit-obj" not in jobs[0]: return None
+        if jobs[0][-5:] != ["-o", "unit.o", "-x", "c", "-"]: return None
+        if Path(jobs[0][0]).resolve(strict=True) != compiler or is_script(compiler): return None
+        words = shlex.split(linking)
+        if words.count("unit.o") != 1 or words[words.index("-o") + 1] != "a.out": return None
+        selected = Path(words[0])
+        if not selected.is_absolute() or selected.name not in {"ld", "ld.bfd", "ld.lld", "ld.gold"}: return None
+        # Reject script selection both in the probe and in the actual driver
+        # arguments, including -Wl,-T,... and -Xlinker --script=... .
+        if any(word.startswith(("-B", "-fuse-ld", "--ld-path", "--config", "-Xlinker"))
+               for word in command): return None
+        for word in (*words, *command):
+            args = word[4:].split(",") if word.startswith("-Wl,") else [word]
+            if any(arg.startswith(("@", "-T", "-dT", "-script", "--script", "-default-script",
+                                   "--default-script", "-version-script", "--version-script")) for arg in args):
+                return None
+        linker = selected.resolve(strict=True)
+        return None if is_script(linker) else linker
+    except (OSError, ValueError, IndexError, RuntimeError):
+        return None
+
+
 # What the linker reads and Clang does not turn into an option.
 LINK_ENV = ("LD_LIBRARY_PATH", "LD_RUN_PATH", "LDEMULATION", "GNUTARGET", "LIBRARY_PATH")
 # Where ld looks after the folders that Clang names.
