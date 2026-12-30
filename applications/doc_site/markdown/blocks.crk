@@ -3,6 +3,7 @@ module markdown.blocks
 import "base:mem"
 import "core:bytes"
 import "core:number"
+import "core:views"
 import "markdown:characters"
 import "markdown:document" as documents
 import "markdown:tables"
@@ -218,17 +219,10 @@ fn is_rule(text: []u8) -> bool {
     return marks >= 3 and (text[0] == '*' or text[0] == '-' or text[0] == '_')
 }
 
-// The length of the run of text[0] at the start of text.
-fn run_length(text: []u8) -> usize {
-    mut size: usize = 0
-    while size < text.len and text[size] == text[0] { size += 1 }
-    return size
-}
-
 // The marks of a fence that text starts with, or 0.
 fn fence_length(text: []u8) -> usize {
     if text.len < 3 or (text[0] != '`' and text[0] != '~') { return 0 }
-    let size = run_length(text)
+    let size = views.leading_run(text).len
     if size < 3 { return 0 }
     if text[0] == '`' and bytes.until(text, '`', size).len < text.len - size { return 0 }
     return size
@@ -236,7 +230,7 @@ fn fence_length(text: []u8) -> usize {
 
 fn closes_fence(text: []u8, mark: u8, length: usize) -> bool {
     if text.len < length or text[0] != mark { return false }
-    let size = run_length(text)
+    let size = views.leading_run(text).len
     return size >= length and characters.trim_end(text).len == size
 }
 
@@ -256,7 +250,7 @@ fn start_fence(p: mut Parser, count: usize, length: usize, indent: usize) -> mem
 // The level of the heading that a line of "=" or "-" makes of the paragraph before, or 0.
 fn underline_level(text: []u8) -> u8 {
     let marks = characters.trim_end(text)
-    if marks.len == 0 or run_length(marks) != marks.len { return 0 }
+    if marks.len == 0 or views.leading_run(marks).len != marks.len { return 0 }
     match marks[0] {
         '=' { return 1 }
         '-' { return 2 }

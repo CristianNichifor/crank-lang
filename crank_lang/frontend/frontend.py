@@ -6351,8 +6351,9 @@ class Checker(ViewTypes):
 
     def zero_value(self, ty, node):
         """buffer makes zeros: not of a token, and of a distinct type only where its wrap may be called."""
-        from crank_lang.frontend import distinct_types
         if ty.name in self.generics: self.number_operand(Ty(ty.name), node, "buffer")
+        if ty.name in self.distinct:  # only a distinct element needs its module
+            from crank_lang.frontend import distinct_types
         while ty.name in self.distinct:
             declaration = self.distinct[ty.name]
             if "wrap" not in declaration.attrs.get("distinct_exports", ()) and not self.same_module(declaration):
@@ -7613,10 +7614,12 @@ class Checker(ViewTypes):
             if e.kind == "literal" and type(e.value) is int:
                 return SliceBound(affine.Affine(e.value), {})  # also full-width u64 literals
             try:
-                form = affine.expression(e)
+                # The bound still runs and traps in source order, so a quotient by a
+                # positive literal that divides every part is its exact affine value.
+                form = affine.expression(e, exact_division=True)
             except Fault as error:
-                # A non-affine bound or a proof over budget is still a valid
-                # slice by itself. Require the ordinary whole-root loan.
+                # A non-affine bound, a quotient that is not exact or a proof over budget
+                # is still a valid slice by itself. Require the ordinary whole-root loan.
                 if error.diagnostic.code != "E180": raise
                 return None
             # Inspect the original leaves too. A mutable read is not stable

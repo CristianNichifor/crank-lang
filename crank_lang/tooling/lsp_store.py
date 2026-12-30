@@ -12,6 +12,7 @@ from crank_lang.incremental.module_faults import FaultStore, Refused
 from crank_lang.incremental.module_store import WORDS, WholeProgram
 
 MAX_STORES = 4  # programs whose checked modules are kept: those of the entries that were edited last
+MAX_FACTS = 4096  # files whose text the stores of one session share: beyond it they are read as if new
 
 
 class Superseded(BaseException):
@@ -155,6 +156,9 @@ class BufferStore(FaultStore):
     # Edits replace Later before either entry has necessarily built an
     # index. Keep the donor hint with the graph, without retaining it.
     opening_importer = None
+    # Stores.facts: (file, whether a buffer) -> what read_file last made of
+    # it in any store of the session. A new store starts with an empty held.
+    facts = None
 
     def clear_capture(self):
         if self.captured is not None:
@@ -177,10 +181,32 @@ class BufferStore(FaultStore):
             # A buffer and a file with the same bytes are not one text: only the buffer keeps its "\r\n".
             self.held.pop(path, None)
             self.from_buffers ^= {path}
-        if text is None: return super().read_file(path)
-        digest, held = sha256(text.encode("utf-8")).hexdigest(), self.held.get(path)
+        facts, held = self.facts, self.held.get(path)
+        if text is None:
+            # The bytes are always read and hashed. What another store of
+            # this session decoded from the same bytes needs no second
+            # decoding, digest or search for words.
+            seed = facts.get((path, False)) if held is None and facts is not None else None
+            if seed is not None: self.held[path] = seed
+            try: held = super().read_file(path)
+            finally:
+                if seed is not None: del self.held[path]
+            return self._known(path, False, held)
+        # Text with one digest for its bytes and itself is the text that was
+        # hashed: the same text has the same digest.
+        if held is not None and held[0] == held[2] and held[1] == text: return held
+        known = None if facts is None else facts.get((path, True))
+        if known is not None and known[1] == text: return known
+        digest = sha256(text.encode("utf-8")).hexdigest()
         if held is None or held[0] != digest:
             held = digest, text, digest, frozenset(word for word in WORDS if word in text)
+        return self._known(path, True, held)
+
+    def _known(self, path, buffer, held):
+        facts = self.facts
+        if facts is not None and facts.get((path, buffer)) is not held:
+            if len(facts) >= MAX_FACTS and (path, buffer) not in facts: facts.clear()
+            facts[path, buffer] = held
         return held
 
 
@@ -191,6 +217,7 @@ class Stores:
         self.parse_cache = parse_cache
         self.factory = factory
         self.limit, self.held, self.refresh = limit, {}, 0  # entry -> [store, the refresh that used it last]
+        self.facts = {}  # BufferStore.facts of every store here
 
     def begin_refresh(self):
         self.refresh += 1
@@ -208,10 +235,12 @@ class Stores:
                 oldest = min(self.held, key=lambda path: self.held[path][1])
                 if self.held[oldest][1] == self.refresh: return None
                 del self.held[oldest]
+                self.facts.clear()
             held = self.held[entry] = [(first_factory or self.factory)(entry, buffers), self.refresh]
         held[1] = self.refresh
         if held[0].crowded(): held[0] = self.factory(entry, buffers)
         held[0].parse_cache = self.parse_cache
+        held[0].facts = self.facts
         held[0].ownership, held[0].stop = ownership, stop
         try: return held[0].check_resident(), held[0]
         except Superseded:

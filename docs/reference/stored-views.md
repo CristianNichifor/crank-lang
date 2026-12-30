@@ -124,6 +124,16 @@ multiplication by a constant. The checker normalizes each expression,
 then finds the least possible difference between the two endpoints over
 the full ranges of the integer types. For instance, `k + 1` is at most
 `k + width + 1` for unsigned `width`. A signed width could be negative.
+
+A division is part of the proof only when it is exact. The divisor must
+be literal arithmetic with a positive value, and it must divide the
+constant and every coefficient of the dividend. Then `(2 * k + 4) / 2`
+is `k + 2`, and `f(mut a[0..(2 * k) / 2], mut a[k..])` is accepted like
+`f(mut a[0..k], mut a[k..])`. A quotient that could round is not
+used: `k / 2` and `(2 * k + 1) / 2` get the whole-root loan, also where
+the ranges would be apart at run time. So does a divisor that names a
+binding, even one that cancels, as in `(2 * k) / (j - j + 2)`.
+
 An `if` comparing two immutable integer names can also establish their
 order for the duration of each branch. Inside `if end <= start`, a call
 may borrow `mut data[0..end]` and `mut data[start..]` together. The
@@ -143,9 +153,10 @@ either name cannot use the original comparison. See the
 [guarded splits](../../tests/fixtures/guarded-subslices.crk).
 
 All arithmetic and slice checks still run in the written order. Even
-`n + 1 - n` can trap at the addition.
+`n + 1 - n` can trap at the addition, and `(2 * n) / 2` at the product.
 
-Mutable names, calls (including wrapping arithmetic), nonlinear products
+Mutable names, calls (including wrapping arithmetic), nonlinear products,
+quotients that are not exact
 and expressions beyond the affine proof limits get the ordinary whole-root
 loan. Unproved overlaps remain E112 in calls and E172 in records. A split
 on one named base cannot excuse access through a different binding of the

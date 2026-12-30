@@ -314,11 +314,12 @@ def complete(literal, want):
     if literal.attrs["return"] is None: literal.attrs["return"] = want.elem
 
 
-def capture_hint(literal, name):
-    """Where a missing capture goes, shown on the head of the literal itself."""
-    captures = ", ".join([f"{c.attrs['mode']} {c.value}" for c in literal.attrs["captures"]] + [f"copy {name}"])
+def capture_hint(literal, name, mode="copy"):
+    """Where a missing capture goes, shown on the head of the literal itself.
+    mode is the one the name can be captured with there."""
+    captures = ", ".join([f"{c.attrs['mode']} {c.value}" for c in literal.attrs["captures"]] + [f"{mode} {name}"])
     params = ", ".join(p.value for p in literal.attrs["params"])
-    return f"Add it to the capture list, e.g. [copy {name}]: fn [{captures}]({params}) {{ ... }}."
+    return f"Add it to the capture list, e.g. [{mode} {name}]: fn [{captures}]({params}) {{ ... }}."
 
 
 def _forwarding_literal(token, target, names, want):

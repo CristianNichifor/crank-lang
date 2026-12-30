@@ -26,8 +26,13 @@ and constraints. A default trait method keeps empty braces to mark the
 default. Function bodies, including generic bodies, and constant initializers
 are omitted.
 
-The list excludes `pub(package)` declarations, private declarations, private
-fields and separate `impl` blocks. A public signature can still name a private
+The list includes an `impl` when its header names at least one local type
+or trait and every such name is public. A qualified name such as `ns.Value`
+belongs to the imported namespace. Implementation items use the header
+without `impl` as their name and show method signatures without bodies.
+
+The list excludes `pub(package)` declarations, private declarations and
+private fields. A public signature can still name a private
 type. A record with hidden fields can look empty here even when callers
 cannot construct it. Use the regular API view to inspect those dependencies.
 

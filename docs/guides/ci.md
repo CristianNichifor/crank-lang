@@ -638,6 +638,15 @@ pairs, so check the report `status`, `completed_pairs` and `balanced_order`
 before using it. There is no pass threshold, and four pairs do not establish
 statistical significance.
 
+Read `comparison.conclusion` alongside the raw pairs. A driver above
+90% of a core that delivers every tick gets a caution. A missed send
+with all exchanges shorter than half a tick points to driver or host
+delay. Longer exchanges leave the cause uncertain. Either shortfall
+makes the comparison inconclusive. The [first two pairs](https://github.com/CristianNichifor/crank-lang/actions/runs/52665964712)
+missed 59 and 0 ticks in the first order and 1 and 15 in the reverse
+order. Maximum exchange latency stayed below 3.5 ms against a 50 ms tick.
+Neither pair establishes server saturation.
+
 This uses the isolated HTTP launcher and the same descriptor ceiling.
 It checks epoll room for the server and driver together, rechecks live
 headroom per 25,000 new connections and again before each window. One

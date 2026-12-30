@@ -19,7 +19,9 @@ import tempfile
 
 from crank_lang.frontend.frontend import Fault
 
-_FENCE = re.compile(r"^\s*(```+|~~~+)\s*(.*?)\s*$")
+# A backtick fence has no backtick after its run, so a line of prose that starts
+# with a code span such as ```crank fmt``` opens nothing and hides no example.
+_FENCE = re.compile(r"^\s*(```+(?=[^`]*$)|~~~+)\s*(.*?)\s*$")
 _OUTPUT = re.compile(r"// output: ?(.*)$")
 _MAIN = re.compile(r"^(?:export\s+)?fn main\b", re.M)
 _TEST = re.compile(r'^test "', re.M)

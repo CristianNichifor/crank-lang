@@ -18,6 +18,19 @@ Limits of the comparison:
   two or four pairs are too few for a significance claim.
 - Fixed per-process memory and application budgets are repeated per shard.
   Summed RSS counts pages shared between processes more than once.
+
+Reading the driver in a paired summary:
+- Latency runs from the actual send to the reply. A reader can miss a
+  tick during an exchange or wake too late to send before the window ends.
+- CPU share alone cannot establish saturation. A run with no skipped tick
+  sent the whole paced load however busy the loop was.
+- When every exchange took at most half a tick, skipped sends show driver
+  or host lateness. A final timer may have missed the window by a fraction
+  of a tick, so the aggregate gives no lower bound on that delay.
+- Skipped ticks with slower exchanges stay unattributed_shortfall. One event
+  loop cannot separate a slow server from its own late read.
+- The conclusion names why a set of pairs is inconclusive. It is a reading of
+  the recorded figures, never a pass threshold or a significance claim.
 """
 import asyncio
 from contextlib import ExitStack
@@ -38,6 +51,11 @@ from tools.bench import server_service as http
 COUNTS = (2, 4)
 PAIR_READERS = readers.READERS[-1:]
 SIDES = ("single", "sharded")
+# Diagnostic label only. It never gates a run or changes a status.
+DRIVER_BUSY_SHARE = 0.9
+VERDICTS = ("clean", "driver_busy", "driver_limited", "unattributed_shortfall")
+USABLE = VERDICTS[:2]
+PRIMARY = "latency_p99_us"
 
 
 def share_of(size, shards):
@@ -229,6 +247,53 @@ def observe(stage):
             "driver_rss_bytes": cohort["driver"]["max_observed_rss_bytes"]}
 
 
+def diagnose_driver(run):
+    """Classify the driver of one run from the figures observe already reports."""
+    tick_us = readers.TICK_NS // 1000
+    busy = run["driver_core_share"] >= DRIVER_BUSY_SHARE
+    skipped = run["skipped_ticks"] > 0
+    if not skipped:
+        state = "on_schedule"
+    elif 2 * run["latency_max_us"] <= tick_us:
+        # No exchange was slow enough to cost a tick, so the sends were late.
+        state = "late_sends"
+    else:
+        state = "unattributed_shortfall"
+    return {"state": state, "near_one_core": busy, "core_share": run["driver_core_share"],
+            "skipped_share": run["skipped_share"]}
+
+
+def pair_verdict(drivers):
+    """Whether the driver lets the two runs of one pair be compared."""
+    states = {drivers[side]["state"] for side in SIDES}
+    if "late_sends" in states:
+        return "driver_limited"
+    if "unattributed_shortfall" in states:
+        return "unattributed_shortfall"
+    return "driver_busy" if any(drivers[side]["near_one_core"] for side in SIDES) else "clean"
+
+
+def conclude(pairs, balanced):
+    """Say why the pairs are inconclusive, or which way every usable pair points."""
+    verdicts = [pair["driver"]["verdict"] for pair in pairs]
+    usable = [pair for pair in pairs if pair["driver"]["verdict"] in USABLE]
+    changes = [pair["difference"][PRIMARY] for pair in usable]
+    lower, higher = sum(change < 0 for change in changes), sum(change > 0 for change in changes)
+    reasons = [f"{verdict}_pairs" for verdict in VERDICTS[2:] if verdict in verdicts]
+    if not balanced:
+        reasons.append("unbalanced_order")
+    if usable and len(changes) not in (lower, higher):
+        reasons.append("mixed_direction")
+    direction = None if reasons else "sharded_lower" if lower else "sharded_higher"
+    return {"metric": PRIMARY, "status": "inconclusive" if reasons else "consistent_direction",
+            "reasons": reasons, "direction": direction,
+            # The load was delivered, but one busy loop adds its own delay to both sides.
+            "cautions": ["driver_near_one_core"] if any(
+                pair["driver"]["verdict"] == "driver_busy" for pair in usable) else [],
+            "pair_verdicts": {verdict: verdicts.count(verdict) for verdict in VERDICTS},
+            "usable_pairs": [pair["pair"] for pair in usable]}
+
+
 def spread(values):
     return {"minimum": min(values), "median": median(values), "maximum": max(values)}
 
@@ -240,9 +305,11 @@ def aggregate(stages):
         sides = {stage["side"]: observe(stage) for stage in (first, second)}
         if first["pair"] != second["pair"] or set(sides) != set(SIDES):
             raise AssertionError("incomplete single and sharded pair")
+        drivers = {side: diagnose_driver(sides[side]) for side in SIDES}
         pairs.append({"pair": first["pair"], "order": [first["side"], second["side"]], **sides,
                       "difference": {name: round(sides["sharded"][name] - sides["single"][name], 6)
-                                     for name in sides["single"]}})
+                                     for name in sides["single"]},
+                      "driver": {**drivers, "verdict": pair_verdict(drivers)}})
     metrics = {}
     for name in pairs[0]["difference"]:
         changes = [pair["difference"][name] for pair in pairs]
@@ -259,10 +326,11 @@ def aggregate(stages):
     sharded = [stage for stage in stages if stage["side"] == "sharded"]
     if len({stage["shards"] for stage in sharded}) != 1:
         raise AssertionError("cannot combine different shard counts")
+    balanced = firsts.count("single") == firsts.count("sharded")
     return {"shards": sharded[0]["shards"], "available_cpus": sharded[0]["available_cpus"],
-            "readers": PAIR_READERS[0], "completed_pairs": len(pairs),
-            "balanced_order": firsts.count("single") == firsts.count("sharded"),
-            "difference": "sharded minus single", "pairs": pairs, "metrics": metrics}
+            "readers": PAIR_READERS[0], "completed_pairs": len(pairs), "balanced_order": balanced,
+            "difference": "sharded minus single", "conclusion": conclude(pairs, balanced),
+            "pairs": pairs, "metrics": metrics}
 
 
 def run_pairs(program, report, save):

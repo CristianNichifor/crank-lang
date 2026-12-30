@@ -106,7 +106,33 @@ def as_affine(value):
     return value if isinstance(value, Affine) else Affine(value)
 
 
-def expression(node, names=None):
+def _exact_quotient(dividend, divisor, token):
+    """dividend / divisor when a positive literal divisor divides every part, else E180.
+
+    The caller's proof is about evaluations that do not trap, so the dividend's
+    machine value is its exact integer value c0 + sum(ci * xi). With d > 0
+    dividing c0 and every ci, that value is d * q for the integer
+    q = c0/d + sum((ci/d) * xi), and a truncating division of an exact multiple
+    has no remainder to round: the machine quotient is q. A positive d also
+    excludes the one quotient that does not fit, MIN / -1. Anything else is
+    refused: a remainder would make the quotient depend on the values.
+    """
+    d = divisor.constant
+    # The divisor must be literal arithmetic: no name may appear in it, even canceled.
+    exact = not divisor.terms and not divisor.symbols and d > 0 and not dividend.constant % d
+    if exact:
+        for _, c in dividend.terms:
+            if c % d: exact = False; break
+    if not exact:
+        fail("Expected an affine integer expression using comptime parameters, literals, +, -, or constant multiplication", token)
+    # Keep the dividend's symbols: a canceled read is still a read to the caller.
+    return _built(dividend.constant // d, tuple([(name, c // d) for name, c in dividend.terms]), dividend.symbols)
+
+
+def expression(node, names=None, exact_division=False):
+    """Normalize node. exact_division also admits a quotient that _exact_quotient
+    proves; it is for runtime bounds whose operations still run and trap in source
+    order, and is off for sizes and where constraints, which keep their grammar."""
     count = 0
     def visit(n):
         nonlocal count
@@ -132,6 +158,10 @@ def expression(node, names=None):
             if value != "*": return left.combine(right, 1 if value == "+" else -1, n.token)
             if left.terms and right.terms: fail("Nonlinear compile-time multiplication is not supported", n.token)
             return _ZERO.combine(right, left.constant, n.token) if not left.terms else _ZERO.combine(left, right.constant, n.token)
+        elif exact_division and kind == "binary" and value == "/":
+            first, second = n.children
+            left = visit(first)
+            return _exact_quotient(left, visit(second), n.token)
         fail("Expected an affine integer expression using comptime parameters, literals, +, -, or constant multiplication", n.token)
     return visit(node)
 

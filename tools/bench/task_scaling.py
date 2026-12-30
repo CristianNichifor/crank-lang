@@ -25,6 +25,8 @@ CASES = {
 }
 SHARED = {"fixed": "f", "adaptive": "a"}
 UNEVEN = {"uneven-fixed": "u", "uneven-adaptive": "v", "uneven-bounded": "w"}
+# Grain policy and the uneven case that measures it. Capped is the bounded case.
+GRAIN_POLICIES = {"fixed": "uneven-fixed", "adaptive": "uneven-adaptive", "capped": "uneven-bounded"}
 FIXED_GRAIN = 64
 # Largest claim in the bounded case. It splits the leading heavy jobs into eight claims.
 MAX_GRAIN = 128
@@ -209,6 +211,52 @@ def comparisons(cases):
             "uneven_bounded_speedup": ratios("uneven-adaptive", "uneven-bounded")}
 
 
+def grain_comparison(cases):
+    """Fixed, adaptive and capped grain on the same uneven work, one entry per executor.
+
+    Derived from the measured uneven cases only. Every entry compares the three
+    policies at one thread count, so the drain tasks and pool sites are matched.
+    """
+    chosen = {policy: cases[name] for policy, name in GRAIN_POLICIES.items()}
+    base = chosen["fixed"]
+    for field in ("jobs", "total_rounds", "verified_sum", "scopes", "tasks_per_scope", "pool_eligible_sites"):
+        if any(case[field] != base[field] for case in chosen.values()):
+            raise ValueError(f"grain comparison differs in {field}")
+    order = [row["threads"] for row in base["rows"]]
+    if len(set(order)) != len(order) or any([row["threads"] for row in case["rows"]] != order
+                                            for case in chosen.values()):
+        raise ValueError("grain comparison differs in threads")
+    jobs, total, scopes = base["jobs"], base["total_rounds"], base["scopes"]
+    entries = []
+    for index, threads in enumerate(order):
+        policies = {}
+        for policy, case in chosen.items():
+            row = case["rows"][index]
+            grain, duration = row["grain"], row["median_ns"]
+            if grain < 1:
+                raise ValueError(f"grain comparison has grain {grain} in {GRAIN_POLICIES[policy]}")
+            claims = -(-jobs // grain)
+            largest = uneven_total(min(grain, jobs))
+            policies[policy] = {
+                "grain": grain, "claims": claims, "heavy_claims": -(-min(HEAVY_JOBS, jobs) // grain),
+                "largest_claim_rounds": largest, "largest_claim_share": largest / total,
+                "median_ns": duration, "ns_per_scope": duration / scopes,
+                "ns_per_claim": duration / (scopes * claims), "ns_per_job": duration / (scopes * jobs),
+                "ns_per_round": duration / (scopes * total),
+                "speedup_vs_one": row.get("speedup_vs_one"),
+            }
+        fixed = policies["fixed"]["median_ns"]
+        for values in policies.values():
+            values["speedup_vs_fixed"] = fixed / values["median_ns"]
+        entries.append({"executor": "parallel" if threads else "sequential", "threads": threads,
+                        "lowest_median": min(policies, key=lambda policy: policies[policy]["median_ns"]),
+                        "policies": policies})
+    return {"cases": dict(GRAIN_POLICIES), "jobs": jobs, "total_rounds": total, "scopes": scopes,
+            "participants": base["tasks_per_scope"], "pool_eligible_sites": base["pool_eligible_sites"],
+            "heavy_jobs": min(HEAVY_JOBS, jobs), "heavy_rounds": HEAVY_ROUNDS,
+            "fixed_grain": FIXED_GRAIN, "max_grain": MAX_GRAIN, "rows": entries}
+
+
 def collect():
     deadline = time.monotonic() + 480
     result = {"runner": runner(), "warmups": 1, "repeats": REPEATS, "cases": {}}
@@ -239,6 +287,7 @@ def collect():
                 "verified_sum": int(expected), "rows": rows,
             }
     result.update(comparisons(result["cases"]))
+    result["uneven_grain"] = grain_comparison(result["cases"])
     return result
 
 
@@ -284,6 +333,20 @@ def summary(report):
     for label, ratio in report["uneven_bounded_speedup"].items():
         executor = label if label == "sequential" else f"parallel {label}"
         lines.append(f"- {executor} — {ratio:.2f}×")
+    grain = report.get("uneven_grain")  # Absent from reports written before this comparison.
+    if grain:
+        lines += ["", "### Uneven shared batch, grain policies side by side", "",
+                  f"Each executor runs the same {grain['jobs']:,} jobs and {grain['total_rounds']:,} rounds with "
+                  f"{grain['participants']} drain tasks, {grain['pool_eligible_sites']} of them pool eligible. "
+                  "Largest claim is its share of all rounds. The ratio divides the fixed median by the row's median.",
+                  "", "| Executor | Policy | Grain | Claims | Largest claim | ms/scope | ns/round | vs fixed |",
+                  "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for entry in grain["rows"]:
+            label = f"parallel {entry['threads']}" if entry["threads"] else "sequential"
+            for policy, values in entry["policies"].items():
+                lines.append(f"| {label} | {policy} | {values['grain']:,} | {values['claims']:,} | "
+                             f"{values['largest_claim_share']:.1%} | {values['ns_per_scope'] / 1e6:.3f} | "
+                             f"{values['ns_per_round']:.1f} | {values['speedup_vs_fixed']:.2f}× |")
     return "\n".join(lines) + "\n"
 
 

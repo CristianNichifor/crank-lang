@@ -927,8 +927,23 @@ stream, obtain the separate host grant required by `core:net`.
   part starts there. Either part may be empty. A midpoint greater than
   `items.len` traps with R004. The two slices borrow the original storage.
 
+- `leading_run(values)` returns the run at the start of a `[]u8`: its first
+  byte and the equal bytes that follow it without a gap. It is empty only for
+  empty `values`, and it never traps. The run is a read-only view that keeps
+  the origin of `values`. Nothing is allocated or copied, and
+  `values[run.len..]` is what follows. A run of one of several bytes is
+  `bytes.while_any` of `core:bytes`.
+
 ```crk test
 import "core:views"
+
+test "the marks of a fence" {
+    let line: []u8 = "~~~~ crk"
+    let marks = views.leading_run(line)
+    assert_equal(marks.len, 4)
+    assert(line[marks.len..] == " crk")
+    assert_equal(views.leading_run(line[0..0]).len, 0)
+}
 
 test "splitting at the end" {
     mut values = [2]i64 { 1, 2 }
@@ -1191,7 +1206,11 @@ view fields in a record, may coexist if the end of one is provably at most
 the start of the other. The checker accepts checked affine bounds over
 integer literals, immutable integer bindings and the base's own length.
 It supports addition, subtraction, negation and constant multiplication.
-Within its proof budget it minimizes the endpoint difference over the full
+A quotient is accepted only when its divisor is literal arithmetic with a
+positive value that divides the constant and every coefficient of the
+dividend: `(2 * k + 4) / 2` is `k + 2`. Any other quotient, such as
+`k / 2`, `(2 * k + 1) / 2` or a division by a name, takes the whole-root
+loan. Within its proof budget it minimizes the endpoint difference over the full
 integer range of each symbol. Inside either branch of an `if` comparing
 two immutable integers with `<`, `<=`, `>` or `>=`, the checker may
 use the ordering established on that branch. Each operand may include a

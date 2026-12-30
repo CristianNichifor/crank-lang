@@ -40,6 +40,14 @@ now works one cache at a time without rewriting the lock (#451).
 
 ### Recent implementation work
 
+The [editor follow-up](docs/reports/python-compiler-priorities.md#follow-up-on-488)
+breaks down module checks. The largest costs are lowering and checking.
+Current language work extends disjoint view proofs to exact quotients
+and reports trait, closure and pattern errors closer to the source.
+The contracts view includes [visible implementations](docs/guides/module-api.md).
+The documentation site and link checker share `views.leading_run` for
+repeated Markdown marks.
+
 [#484](https://github.com/CristianNichifor/crank-lang/pull/484) added bounds
 proofs for indexes computed by checked subtraction from a stable slice length.
 Diagnostics now trace nested references in enum payloads and comparisons.
@@ -84,10 +92,10 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. Start with [module checking](docs/status/production-readiness.md#evidence-through-487).
+   and KV. Start with [lowering and checking](docs/reports/python-compiler-priorities.md#follow-up-on-488).
    Repeat the 75 ms undo check across hosts and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
-   126.7 ms against a 150 ms goal, after 157.8 ms in the prior run.
+   162.2 ms against a 150 ms goal, after 126.7 ms in the prior run.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang

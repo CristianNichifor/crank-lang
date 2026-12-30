@@ -48,7 +48,9 @@ fn literal(data: []u8, at: usize, text: []u8) -> Error!usize {
 
 // The input has already been checked for well-formed UTF-8. Escapes are
 // scanned as syntax, preserving even escaped surrogate code units.
-fn string_end(data: []u8, start: usize) -> Error!usize {
+// Sets escaped when the string holds a backslash, so a caller can use the
+// spelling between the quotes as its decoded bytes without a second scan.
+fn string_scan(data: []u8, start: usize, escaped: mut bool) -> Error!usize {
     mut at = try expect(data, start, '"')
     while at < data.len {
         let byte = data[at]
@@ -56,22 +58,28 @@ fn string_end(data: []u8, start: usize) -> Error!usize {
         if byte == '"' { return at }
         if byte < 32 { fail Error.InvalidSyntax }
         if byte == 92 {
+            escaped = true
             if at >= data.len { fail Error.InvalidSyntax }
-            let escaped = data[at]
+            let code = data[at]
             at += 1
-            if escaped == 'u' {
+            if code == 'u' {
                 if data.len - at < 4 { fail Error.InvalidSyntax }
                 for i in 0..4 {
                     if !hex(data[at + i]) { fail Error.InvalidSyntax }
                 }
                 at += 4
-            } else if escaped != '"' and escaped != 92 and escaped != '/' and escaped != 'b' and escaped != 'f'
-            and escaped != 'n' and escaped != 'r' and escaped != 't' {
+            } else if code != '"' and code != 92 and code != '/' and code != 'b' and code != 'f'
+            and code != 'n' and code != 'r' and code != 't' {
                 fail Error.InvalidSyntax
             }
         }
     }
     fail Error.InvalidSyntax
+}
+
+fn string_end(data: []u8, start: usize) -> Error!usize {
+    mut escaped = false
+    return string_scan(data, start, mut escaped)
 }
 
 fn digits_end(data: []u8, start: usize) -> Error!usize {
@@ -495,11 +503,27 @@ fn decode_pass(raw: []u8, out: mut []u8, write: bool) -> Error!usize {
 /// Decode one quoted JSON string to UTF-8. Reject unpaired surrogates.
 /// On any failure leave the caller's output unchanged.
 export fn decode_string(data: []u8, out: mut []u8) -> Error!usize {
-    let value = try parse(data)
-    if value.kind != Kind.String { fail Error.InvalidSyntax }
-    let needed = try decode_pass(value.raw, mut out, false)
+    let start = skip(data, 0)
+    if !at_byte(data, start, '"') {
+        // Any other input keeps the complete document's own error.
+        try parse(data)
+        fail Error.InvalidSyntax
+    }
+    try utf8.validate(data)
+    mut escaped = false
+    let end = try string_scan(data, start, mut escaped)
+    if skip(data, end) != data.len { fail Error.InvalidSyntax }
+    let raw = data[start..end]
+    if !escaped {
+        // Without an escape the bytes between the quotes are the result.
+        let size = raw.len - 2
+        if size > out.len { fail Error.NoRoom }
+        for i in 0..size { out[i] = raw[i + 1] }
+        return size
+    }
+    let needed = try decode_pass(raw, mut out, false)
     if needed > out.len { fail Error.NoRoom }
-    return decode_pass(value.raw, mut out, true)
+    return decode_pass(raw, mut out, true)
 }
 
 enum KeyMatch { Different, Equal, InvalidUtf8 }
@@ -546,14 +570,23 @@ export fn lookup(data: []u8, key: []u8) -> Error!option.Option(Value) {
     mut at = skip(raw, 1)
     if !at_byte(raw, at, '}') {
         while true {
-            let key_end = try string_end(raw, at)
+            mut escaped = false
+            let key_end = try string_scan(raw, at, mut escaped)
             let value_start = skip(raw, try expect(raw, skip(raw, key_end), ':'))
             let end = try value_end(raw, value_start, 63)
             if selected.end == 0 and !invalid_key {
-                match key_match(raw[at..key_end], key) {
-                    KeyMatch.Different {}
-                    KeyMatch.Equal { selected = Span { start: value_start, end } }
-                    KeyMatch.InvalidUtf8 { invalid_key = true }
+                if !escaped {
+                    // A key without escapes decodes to its own bytes and
+                    // cannot hold a surrogate, so compare it in place.
+                    if key_end - at - 2 == key.len and raw[at + 1..key_end - 1] == key {
+                        selected = Span { start: value_start, end }
+                    }
+                } else {
+                    match key_match(raw[at..key_end], key) {
+                        KeyMatch.Different {}
+                        KeyMatch.Equal { selected = Span { start: value_start, end } }
+                        KeyMatch.InvalidUtf8 { invalid_key = true }
+                    }
                 }
             }
             at = skip(raw, end)

@@ -116,10 +116,8 @@ def lower(checker, n, value, ty):
         words = []
         for literal in _literals(arm.children[0]):
             word = literal.value.encode()
-            if word in seen:
-                checker.fail("E701", f"The text {literal.token.text} already has an arm", literal,
-                             f"It is the text {seen[word].text} on line {seen[word].line}; remove one of them.")
-            seen[word] = literal.token
+            if word in seen: _repeated(literal.token, *seen[word], len(arms))
+            seen[word] = (literal.token, len(arms))
             words.append((word, literal.token))
         arms.append((arm.token, words, arm.attrs["body"]))
         rest, rest_arm = arm.attrs["else"], arm.attrs.get("rest_arm")
@@ -139,6 +137,20 @@ def lower(checker, n, value, ty):
     if not all(inline) and len(seen) <= CHAIN_WORDS and max(lengths.values()) <= CHAIN_SAME_LENGTH:
         body += form.chain(arms, rest, rest_arm)
     else: body += form.search(arms, inline, rest, rest_arm)
+
+
+def _repeated(here, first, first_arm, arm):
+    """E701 for a text that an earlier literal matches already: in the same arm it is a repeat, in a later arm it never runs."""
+    where = f"line {first.line}" if first.line != here.line else f"line {first.line}, column {first.col}"
+    hint = f"It is the text {first.text} on {where}"
+    # "\x61" and "a" are one text: say so, or the two look different.
+    same = "" if first.text == here.text else " The two spellings are the same bytes."
+    if first_arm == arm:
+        raise Fault("E701", f"The text {here.text} is listed twice in one arm", here, f"{hint}; remove the repeat.{same}",
+                    notes=((f"{first.text} is listed here first", first),))
+    raise Fault("E701", f"The text {here.text} already has an arm", here,
+                f"{hint}; remove one of them. The first arm is chosen for this text, so this one never runs for it.{same}",
+                notes=((f"the arm that {first.text} chooses", first),))
 
 
 def _literals(condition):

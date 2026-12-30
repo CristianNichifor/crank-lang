@@ -328,6 +328,7 @@ class ModuleUnit(ModuleLoader):
         self.full_mentions = {}
 
     collect_identities = False
+    providers = None  # set by _reached: the modules below that hold a reached declaration, or None if unknown
     stage = "load"  # then "check", which returns what it "found", and "lower"
 
     def parse(self, path, source): return self.program
@@ -381,7 +382,8 @@ class ModuleUnit(ModuleLoader):
         direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]
         self.named.update(direct)
         for file in direct: self.named.update(self.store.modules[file].named)
-        units = self._take_imports(self._reached(own))
+        reached = self._reached(own)
+        units = self._take_imports(reached, self.providers)
         program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
@@ -393,18 +395,21 @@ class ModuleUnit(ModuleLoader):
         program.attrs["module_names"] = self.store.names()
         return program
 
-    def _take_imports(self, reached):
+    def _take_imports(self, reached, providers=None):
         """Collect declarations, their function facts and invalidation keys together.
 
         Walk in declaration order. A stored module decodes a fresh copy on
         every subscript, so only read values after testing reachability.
         Even a module providing no declarations needs an entry for reuse.
+
+        providers, from _reached, are the modules that hold a reached
+        declaration: the others are passed over without a walk of their forms.
         """
         self.used_forms, self.import_facts = {}, {}
         units = []
         for module in self.adopted.values():
             used = self.used_forms[module.path] = set()
-            if reached.isdisjoint(module.forms): continue
+            if module.path not in providers if providers is not None else reached.isdisjoint(module.forms): continue
             for name in module.forms:
                 if name not in reached: continue
                 used.add(name)
@@ -435,12 +440,14 @@ class ModuleUnit(ModuleLoader):
 
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
-        owner, waiting = {}, []
+        owner, waiting, single = {}, [], 0
         self.tasks = tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
         found, pending = set(), [*self._own_names(own)]
         for module in self.adopted.values():
-            owner.update(dict.fromkeys(module.forms, module))
-            owner.update(dict.fromkeys(module.constant_names, module))
+            forms, constants = dict.fromkeys(module.forms, module), dict.fromkeys(module.constant_names, module)
+            single += len(forms) + len(constants)
+            owner.update(forms)
+            owner.update(constants)
             if module.path in self.named: waiting += module.implementations.items()
             # The compiler looks these up by itself, for the faults of builtins.
             pending += module.error_enums
@@ -479,7 +486,17 @@ class ModuleUnit(ModuleLoader):
                     continue
             require_holders(name, holders)
         close()
-        return {owner[name].constant_names.get(name, name) for name in found if name in owner}
+        reached, providers = set(), set()
+        for name in found:
+            module = owner.get(name)
+            if module is None: continue
+            name = module.constant_names.get(name, name)
+            reached.add(name)
+            providers.add(owner.get(name, module).path)
+        # Every reached declaration stands in the forms of its owner. That
+        # names every module to take from only if no name has two owners.
+        self.providers = providers if len(owner) == single else None
+        return reached
 
     def _shipped(self, trait):
         return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
