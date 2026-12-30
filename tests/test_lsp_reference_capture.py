@@ -148,6 +148,14 @@ class ReferenceCaptureTests(unittest.TestCase):
         expected = self.references(self.fresh, 2)
         self.assertEqual(len(expected), 3)
         self.assertEqual(self.references(self.server, 2), expected)
+        # Import occurrences alone no longer require a body join.
+        self.assertNotIn(str(helper), store.index.joined)
+
+        # A subsequent body reference must still bring the helper into the join.
+        helper.write_text("import library.{answer}\npub fn unrelated() -> i32 { return answer() }\n")
+        expected = self.references(self.fresh, 2)
+        self.assertEqual(len(expected), 4)
+        self.assertEqual(self.references(self.server, 2), expected)
         self.assertIn(str(helper), store.index.joined)
 
     def test_relocation_keeps_file_edges_and_moves_the_target(self):
