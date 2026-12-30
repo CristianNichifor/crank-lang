@@ -89,6 +89,8 @@ class LiteralOffsetBoundsTests(unittest.TestCase):
                     expected = {(view, key, after)}
                     if step.kind == "bind" and offset.startswith("-"):
                         expected.add(order)
+                    elif step.kind == "bind":
+                        expected.add((("atmost", key), source, 0))
                     self.assertEqual(facts, expected)
                     bounds_audit.assigned("probe", step, prior, {view}, facts)
                     proof = bounds_facts.view_index_proven(facts, view, index)
@@ -167,9 +169,9 @@ class LiteralOffsetBoundsTests(unittest.TestCase):
     def test_both_backends_reject_inflated_slack(self):
         original = bounds_facts.copy_facts
 
-        def forged(node, proven):
+        def forged(node, proven, blocked=()):
             return frozenset((relation, key, slack if isinstance(relation, tuple) else slack + 1)
-                             for relation, key, slack in original(node, proven))
+                             for relation, key, slack in original(node, proven, blocked))
 
         for backend, target, rules in BACKENDS:
             for body in (PREVIOUS, NEXT):

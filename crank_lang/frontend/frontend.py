@@ -7107,8 +7107,12 @@ class Checker(ViewTypes):
             if pending:
                 missing = self.unbound_in(want, unbound)
                 if missing:
-                    self.fail("E360", f"Comptime parameter {min(missing)} of {self.function_display(name)} is not determined by the call's arguments", arg,
-                              f"Argument {p.value} has type {self.type_display(got)}, which does not match {want} exactly; write the comptime arguments.")
+                    hint = f"Argument {p.value} has type {self.type_display(got)}, which does not match {want} exactly; write the comptime arguments."
+                    storage = self.slice_storage_hint(fn, name, p, want, got, actual, explicit, missing)
+                    if storage is None:
+                        self.fail("E360", f"Comptime parameter {min(missing)} of {self.function_display(name)} is not determined by the call's arguments", arg, hint)
+                    raise Fault("E360", f"Comptime parameter {min(missing)} of {self.function_display(name)} is not determined by the call's arguments", arg.token,
+                                f"{hint} {storage}", notes=((f"Parameter {p.value} is declared here as {want}", p.token),))
                 want = self.substitute(want, mapping)
                 if readonly and self.owns_value(want): self.borrow_place(actual)
             injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
@@ -7355,6 +7359,30 @@ class Checker(ViewTypes):
         return found
     def mentions_unbound(self, ty, unbound):
         return bool(self.unbound_in(ty, unbound))
+    def slice_storage_hint(self, fn, name, p, want, got, actual, explicit, missing):
+        """What to write when an array or Buffer is passed where []T alone would bind T.
+
+        Inference matches types exactly (G1.2), so the storage binds nothing. Its element
+        type is still the T the user meant; name it and the two spellings that supply it.
+        """
+        element = want.elem
+        if want.name != "slice" or element is None or element.elem is not None or element.args \
+                or element.size is not None or element.name not in missing:
+            return None
+        if got.elem is None or not (got.name == "array" or got.name == "buffer" and got.size is None):
+            return None
+        parameter, shown = element.name, self.type_display(got.elem)
+        comptime = [q.value for q in fn.attrs["params"] if q.attrs["comptime"]]
+        call = self.function_display(name)
+        written = f"{call}({shown}, ...)" if comptime == [parameter] else f"{parameter} = {shown} in {call}({', '.join(comptime)}, ...)"
+        kind = "an array" if got.name == "array" else "a Buffer"
+        reason = f"{parameter} is inferred only from a slice, and this argument is {kind} of {shown}."
+        if explicit:
+            # mut []T takes the storage itself: mut view(x) is E110.
+            return f"{reason} Write {written}."
+        place = actual.token.text if actual.kind == "name" else None
+        view = f"view({place})" if place else "view(...) around the argument"
+        return f"{reason} Pass {view} to infer {parameter}, or write {written}."
     def infer_result(self, fn, expected, mapping, unbound, sources, n):
         """Only complete missing arguments. Already bound arguments are checked
         against the result by the ordinary expression checker (including views)."""

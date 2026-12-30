@@ -78,12 +78,26 @@ def copy_form(value):
             else copy_form(child)
             for child in value.children
         ] if value.children else []
-        attrs = {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.attrs.items()} if value.attrs else {}
+        held_attrs = value.attrs
+        if held_attrs:
+            # Most attributes are flags, names and types, which the copy
+            # shares. Take the dictionary whole, in its order, and replace
+            # only what a checker could write into.
+            attrs = held_attrs.copy()
+            for key, held in held_attrs.items():
+                if held.__class__ not in _SHARED: attrs[key] = copy_form(held)
+        else: attrs = {}
         return Node(value.kind, value.token, item, children, attrs)
     if kind in _SHARED: return value
-    if kind is list or kind is tuple:
-        items = [held if held.__class__ in _SHARED else copy_form(held) for held in value]
-        return items if kind is list else tuple(items)
+    if kind is tuple:
+        # A tuple of shared values cannot be written into: every importer
+        # may hold the same one.
+        for held in value:
+            if held.__class__ not in _SHARED: break
+        else: return value
+        return tuple([held if held.__class__ in _SHARED else copy_form(held) for held in value])
+    if kind is list:
+        return [held if held.__class__ in _SHARED else copy_form(held) for held in value]
     if kind is dict: return {key: held if held.__class__ in _SHARED else copy_form(held) for key, held in value.items()}
     return deepcopy(value)
 

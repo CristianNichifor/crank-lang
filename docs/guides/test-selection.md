@@ -31,7 +31,7 @@ when a test fails. A compilation failure produces no new prediction.
 | `selected`, `executed` | Predicted names and actual names in declaration order. An empty prediction still executes every test. |
 | `failed`, `missed_failures` | Actual interpreter failure lines and those the prediction missed. Investigate every miss, even if the previous run passed. |
 | `context` | Fingerprint of the Python compiler, driver, runtime, platform, execution limits, lock, module names, closure environment mappings, record and context definitions |
-| `tests` | One row per test with its zero-based `index`, `name`, lowered function `dependencies`, transitive `digest`, `always` reasons and selection `reason` |
+| `tests` | One row per test with its zero-based `index`, `name`, lowered function `dependencies`, transitive `digest`, position-independent `shape`, `always` reasons and selection `reason`. A `changed` row can also carry `change`. |
 | `report_digest` | Checksum of the other report fields |
 
 A cold run, a previous failure, a changed context or a changed test inventory
@@ -50,6 +50,25 @@ A test with host effects, unknown operations, indirect calls or an unreadable
 constant table in either snapshot gets `external` and stays selected. Only
 `unchanged` predicts omission. A clean comparison is evidence about that
 particular run. It cannot prove that skipping tests would be safe.
+
+## Moved declarations
+
+Editing one test often shifts the tests declared below it. A test with task
+or closure dependencies tends to be edited often, and each edit used to make
+its pure neighbours look the same as tests with a real change. A `changed`
+row now has a `change` field that separates the two cases.
+
+| `change` | Meaning |
+| --- | --- |
+| `moved` | Only lines, columns or offsets differ in the test and the functions it reaches |
+| `edited` | Content, a constant table value or a file name differs |
+
+Both values keep the test selected, and every test still runs. Traps and
+failure lines report positions, so a moved test is not predicted as
+omittable. The label is missing when the preceding report was written
+without `shape`, and on rows with any other reason. The
+[regression test](../../tests/test_selection_shadow_positions.py) checks a pure test beside
+a task caller and a closure caller.
 
 ## Constant tables
 

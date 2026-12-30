@@ -749,6 +749,10 @@ declared `const uint8_t *`.
   suffix always matches. `trim_end(data, set)` is `data` without the bytes of
   `set` at its end. Trimming ASCII blanks at both ends is `trim_ascii` in
   `core:views`.
+- `strip_prefix(data, prefix)` and `strip_suffix(data, suffix)` remove one
+  matching prefix or suffix. They return `Some` of the remaining view of
+  `data` on a match and `None` on a mismatch. A whole-input match leaves
+  an empty view. An empty prefix or suffix leaves the view unchanged.
 - `digit_value(byte, base)` gives the value of an ASCII digit as `Option(u8)`, for
   a `base` from 2 to 36 with letters of either case from 10 on, and `None` for any
   other byte. A larger `base` is as 36; 1 has the digit `0` alone and 0 has none.

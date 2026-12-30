@@ -334,9 +334,12 @@ for (const n of [-1, 0, 1, 8, 9, 10, 11, 0x7fffffff]) {
         # -1 zero-extends to another value, and 2 != 0 is 1 when it is stored.
         self.same(const(-1, "i32") + b"\xad", results=1)
         self.same(local_get(0) + const(0, "i32") + b"\x47", results=1)
-        # A constant that i32 holds as a negative number, a sign-extended operand and a signed test.
+        # Both i64 operands are nonnegative, so the i32 comparison must be unsigned.
+        self.assertEqual(clean(local_get(0) + b"\xad" + const(8, "i64") + OP["i64.lt_s"], results=1)[0],
+                         local_get(0) + const(8, "i32") + OP["i32.lt_u"])
+        # Keep out-of-range constants and sign-extended operands wide.
         for code in (b"\xad" + const(1 << 31, "i64") + OP["i64.lt_u"], b"\xac" + const(8, "i64") + OP["i64.lt_u"],
-                     b"\xad" + const(8, "i64") + OP["i64.lt_s"]):
+                     b"\xad" + const(-1, "i64") + OP["i64.lt_s"]):
             self.same(local_get(0) + code, results=1)
 
     def test_unsigned_increment_keeps_the_wrap_trap_and_sum(self):

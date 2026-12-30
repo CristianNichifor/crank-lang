@@ -205,6 +205,9 @@ def _shifted(node, value, dest, prior):
     allowed = set()
     if down and node.kind == "bind":
         allowed.add((("atmost", source), dest, 0))
+    elif node.kind == "bind":
+        # A checked `source + c` that did not trap is at least `source`.
+        allowed.add((("atmost", dest), source, 0))
     for relation, subject, slack, *others in prior:
         if subject != source or others:
             continue

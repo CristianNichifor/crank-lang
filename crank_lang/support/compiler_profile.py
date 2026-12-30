@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import gc
 import os
-import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-_local = threading.local()
+try:
+    # threading.local is this same type. Every crank invocation imports this
+    # module, and a command that starts no thread (help, fmt) needs nothing
+    # else of threading, whose import also registers interpreter exit work.
+    from _thread import _local as _thread_local
+except ImportError:  # an interpreter without the C type: threading's fallback
+    from threading import local as _thread_local
+
+_local = _thread_local()
 
 
 class CompilerProfiler:
