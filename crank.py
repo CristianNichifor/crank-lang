@@ -936,26 +936,32 @@ def command_parser(only=None):
     s = sub.add_parser("workspace", help="Apply a command to declared projects in manifest order",
                        formatter_class=DeferredColorHelpFormatter)
     actions = s.add_subparsers(dest="action", required=True, prog="crank workspace")
-    actions.add_parser("check", formatter_class=DeferredColorHelpFormatter)
+
+    def workspace_action(name, **options):
+        child = actions.add_parser(name, formatter_class=DeferredColorHelpFormatter, **options)
+        child.add_argument("--member", action="append", metavar="PATH",
+                           help="Select an exact workspace member path (repeatable, defaults to all in manifest order)")
+        return child
+
+    workspace_action("check")
     for action in ("run", "test"):
-        child = actions.add_parser(action, formatter_class=DeferredColorHelpFormatter)
+        child = workspace_action(action)
         engines = ["interpreter", "native", "wasm", "direct-wasm"]
         child.add_argument("--backend", choices=engines + (["all"] if action == "test" else []),
                            default="interpreter")
         child.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
-    docs = actions.add_parser("doc", formatter_class=DeferredColorHelpFormatter)
+    docs = workspace_action("doc")
     docs.add_argument("--target", dest="doc_target", choices=["native", "wasm", "windows-msvc"])
-    benchmarks = actions.add_parser("bench", formatter_class=DeferredColorHelpFormatter)
+    benchmarks = workspace_action("bench")
     benchmarks.add_argument("--repeat", type=int, required=True, help="Timed executions per member (1 to 100)")
     benchmarks.add_argument("--profile", choices=["hosted", "bounded"])
     benchmarks.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
-    locks = actions.add_parser("lock", formatter_class=DeferredColorHelpFormatter,
-                               description="Verify every member's crank.lock without writing anything.")
+    locks = workspace_action("lock", description="Verify selected members' lockfiles without writing anything.")
     locks.add_argument("--check", action="store_true", required=True,
                        help="Required: write nothing; exit 1 when a member's crank.lock is missing or would change")
     for child in (docs, benchmarks, locks):
         child.add_argument("--json", action="store_true", help="Report results by member in one JSON document")
-    builds = actions.add_parser("build", formatter_class=DeferredColorHelpFormatter)
+    builds = workspace_action("build")
     builds.add_argument("--target", choices=["both", "native", "wasm"], default="both")
     builds.add_argument("--profile", choices=["hosted", "bounded", "freestanding"])
     builds.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")

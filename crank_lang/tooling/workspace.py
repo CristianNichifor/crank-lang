@@ -8,6 +8,20 @@ from crank_lang.frontend import modules, permissions
 from crank_lang.tooling.project_entry import project_entry
 
 
+def selected_members(names, requested):
+    if not requested:
+        return names
+    declared = set(names)
+    selected = set()
+    for name in requested:
+        if name not in declared:
+            raise ValueError(f"unknown workspace member {name!r}")
+        if name in selected:
+            raise ValueError(f"duplicate workspace member {name!r}")
+        selected.add(name)
+    return [name for name in names if name in selected]
+
+
 def members(root, names):
     seen = set()
     for name in names:
@@ -37,7 +51,8 @@ def workspace_command(args):
     workspace = permissions.read_config(config, raw)[1].get("workspace")
     if workspace is None:
         raise ValueError(f"no [workspace] in {config}")
-    projects = list(members(root, workspace["members"]))
+    names = selected_members(workspace["members"], args.member)
+    projects = list(members(root, names))
     if args.action == "build":
         base = Path(args.output).resolve() if args.output else root / "outputs" / "workspace"
         for name, _ in projects:
@@ -48,7 +63,7 @@ def workspace_command(args):
     reports = []
     as_json = getattr(args, "json", False)
     status = 0
-    # A lock check only reads, so it visits every member and reports each stale pin.
+    # A lock check only reads, so it visits every selected member and reports each stale pin.
     verify = args.action == "lock"
     for name, entry in projects:
         command = [sys.executable, crank, args.action, entry]
