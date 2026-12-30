@@ -65,6 +65,15 @@ class WorkspaceLockCheckTests(unittest.TestCase):
         self.assertEqual(self.report(1), ["stale", "missing"])
         self.assertEqual(self.files(), before)
 
+    def test_invalid_package_reports_error_and_continues_to_missing_member(self):
+        (self.first / "crank.toml").write_text("[package]\nname = 3\n")
+        before = self.files()
+        proc = self.cli("workspace", "lock", "--check", status=2)
+        self.assertIn("error[E800]", proc.stderr)
+        self.assertIn("missing", proc.stdout)
+        self.assertEqual(self.report(2), ["error", "missing"])
+        self.assertEqual(self.files(), before)
+
     def test_check_flag_is_required(self):
         before = self.files()
         proc = self.cli("workspace", "lock", status=2)

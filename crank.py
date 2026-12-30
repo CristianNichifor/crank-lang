@@ -1357,12 +1357,16 @@ def run_command(folders, words=None, stored=None):
                 return refused(f"error[{error.diagnostic.code}]: {error}")
         if args.command == "lock":
             if args.graph:
-                if args.collection:
-                    return refused("--graph reads manifests and cannot use --collection overrides")
                 from crank_lang.tooling.collection_graph import graph_command
-                return graph_command(args.path, as_json=args.json)
-            from crank_lang.frontend.lockfile import lock_command
-            return lock_command(args.path, check=args.check, as_json=args.json, flags=args.collection)
+                return graph_command(args.path, as_json=args.json, flags=args.collection)
+            from crank_lang.frontend.lockfile import lock_command, plain
+            try:
+                return lock_command(args.path, check=args.check, as_json=args.json, flags=args.collection)
+            except Fault as error:
+                # A manifest fault precedes loading any source for the program diagnostic renderer.
+                for diagnostic in error.diagnostics:
+                    print(plain(f"error[{diagnostic.code}]: {diagnostic.message}"), file=sys.stderr)
+                return 2
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)

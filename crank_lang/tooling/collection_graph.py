@@ -157,19 +157,22 @@ def collection_graph(entry, seen=None):
         edges=tuple(edges), conflicts=tuple(conflicts), missing=tuple(missing), invalid=tuple(invalid))
 
 
-def graph_command(path, as_json=False):
+def graph_command(path, as_json=False, *, flags=None):
     """Report the local graph without resolving versions or publishing a lock."""
     import json
     from crank_lang.frontend.frontend import Fault
+    from crank_lang.frontend.lockfile import plain
     entry = Path(path)
     try:
+        if flags:
+            raise ValueError("--graph reads manifests and cannot use --collection overrides")
         if not entry.exists():
             raise ValueError(f"no project or source at {entry}")
         graph = collection_graph(entry)
         if graph.config is None:
             raise ValueError(f"no {CONFIG_FILE} for {entry}")
     except (Fault, OSError, ValueError) as error:
-        print(json.dumps({"ok": False, "diagnostics": [str(error)]}) if as_json else str(error))
+        print(json.dumps({"ok": False, "diagnostics": [str(error)]}) if as_json else plain(str(error)))
         return 1
 
     def trace(chain):
@@ -184,11 +187,11 @@ def graph_command(path, as_json=False):
                           "roots": {name: str(root) for name, root in graph.roots.items()},
                           "edges": graph.edges, "diagnostics": issues}, sort_keys=True))
     else:
-        print(graph.config)
+        print(plain(str(graph.config)))
         for owner, name in graph.edges:
             print(f"{owner} -> {name}")
         for name, root in graph.roots.items():
-            print(f"{name} = {root}")
+            print(plain(f"{name} = {root}"))
         for issue in issues:
-            print(issue)
+            print(plain(issue))
     return int(not graph.ok)

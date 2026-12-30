@@ -39,6 +39,10 @@ class CollectionGraphTests(unittest.TestCase):
         (app / "crank.lock").write_text("unchanged")
         command = [sys.executable, Path(__file__).resolve().parents[1] / "crank", "lock", app, "--graph"]
         before = self.files()
+        override = subprocess.run([*command, "--json", "--collection", "a=."],
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(override.returncode, 1, override.stderr)
+        self.assertIn("--collection", json.loads(override.stdout)["diagnostics"][0])
         failed = subprocess.run([*command, "--json"], capture_output=True, text=True, timeout=30)
         self.assertEqual(failed.returncode, 1, failed.stderr)
         report = json.loads(failed.stdout)
@@ -52,6 +56,17 @@ class CollectionGraphTests(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertIn("b -> shared", ok.stdout)
         self.assertEqual(self.files(), before)
+
+    def test_text_diagnostics_escape_manifest_control_characters(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from crank_lang.tooling.collection_graph import graph_command
+        app = self.project("app", a="../a")
+        self.project("a", **{'"bad\\nname"': ""})
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(graph_command(app), 1)
+        self.assertIn(r"bad\nname", output.getvalue())
 
     def test_diamond_has_one_root_per_name_and_writes_nothing(self):
         app = self.project("app", a="../a", b="../b")
