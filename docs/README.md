@@ -313,7 +313,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Interop, phase 5: full C interop and library packages at zero overhead](design/interop-design.md)
 - [Keyed table hash: the seed of core maps](design/keyed-hash.md)
 - [Language direction: what to take, what to refuse, how to replace code step by step](design/language-direction.md)
-- [Servers with thousands of connections](design/large-servers-design.md)
+- [Servers with thousands of connections](design/large-servers-design.md) · [Proposed shared-port trial](design/large-servers-design.md#s4-shared-port-trial)
 - [Native macOS server trial](design/macos-server-decision.md)
 - [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
 - [A listener: services that stay up](design/listener-design.md)

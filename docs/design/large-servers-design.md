@@ -198,12 +198,83 @@ pool tasks start. A feeder task filled a channel of 4 messages and waited in vai
 gave up. A loop in the body of the scope is no better: a single spawn before it ran to its end first. `crank effects` says so in both
 cases. Workers beside an endless loop would never start.
 
-**Recommended: processes first.** `crank-stream --processes N` starts N copies that inherit the same listening socket. On Linux each
-registers the door with `EPOLLEXCLUSIVE`, which avoids waking all of them for one client. With `SO_REUSEPORT` instead, clients in the
-queue of a process that dies would be lost (from memory, not tested). The price of one socket is uneven load, which a busy process lowers
-by not watching its door. The launcher reports a crashed copy and restarts it a limited number of times.
+### S4 shared-port trial
 
-This does not fit a program with one store in a file, such as the HTTP service. That keeps one loop.
+**Proposed, pending the decision in section 12.** Start with a Linux-only,
+opt-in experiment for stateless services. Keep the existing single-process
+[server contract](../reference/server.md) as the default. Several processes
+inherit one listening socket. The kernel chooses among waiting acceptors.
+There is one pending queue and no transfer of established connections.
+Measure skew before considering separate sockets with `SO_REUSEPORT`.
+No change to Crank source syntax or task scheduling is needed.
+
+**1. Divide the grant before binding.** In
+[`_listen.py`](../../tools/connected_stream/_listen.py), validate the existing
+endpoint and client ranges once. For N workers and C total places require
+1 ≤ N ≤ C. Use `q, r = divmod(C, N)`. Give the first r workers q + 1 places
+and each remaining worker q places. Pass that local size to `grant_text`.
+Each worker needs the [Linux descriptor allowance](../reference/server.md#the-grant)
+for its own table. Reject a per-address limit smaller than C in this
+trial. Independent counters could admit too many clients, and fixed
+subquotas could refuse clients while another worker has spare capacity.
+Preserve the requirement for an explicit limit beyond loopback.
+
+Each worker owns one `Server`, readiness queue, clock, deadline heap,
+peer names and application state. Key diagnostics by worker and peer.
+The same place and turn can appear in another process. Budget about
+52 × C bytes across all tables plus 4.2 KiB per worker, then account
+separately for kernel sockets, runtime and application memory. A
+per-process memory limit applies N times. Report the total allowed
+bytes and the actual RSS of each worker.
+
+**2. Establish readiness and stop as a group.** Bind once with
+`bound_listener`, launch the same built program N times through `start`,
+then close the launcher's copy. Give each child a private startup pipe.
+Report ready only after every `server.open` confirms queue registration.
+Close startup pipes after acknowledgement. On a partial spawn, failed
+open, early exit or startup timeout, close remaining launcher descriptors,
+signal all surviving workers, kill stragglers and reap every child.
+Fail the group on unexpected worker exit. Defer automatic restarts until
+there is a policy for lost clients and replacement capacity.
+
+In [the native runtime](../../runtime/c/c_server_runtime.h), request
+`EPOLLEXCLUSIVE` only when adding the shared listener, including rearming
+after `uni_serve_guard` removes it. Leave peer watches and signal pipes
+unchanged. A full worker pauses its own watch. A worker losing an accept
+race returns to its loop on `NotReady`. Keep bounded accepts per turn.
+A stopping worker removes its watch and closes only its copy of the
+listener. Group admission ends once all copies close. On launcher stop
+or timeout, signal all workers before waiting, using one absolute
+`--stop-timeout` deadline for the group. Repeated signals cannot extend it.
+Keep timeout status 1. Leave experimental macOS and Windows outside this
+trial until their readiness and shutdown behavior is tested separately.
+
+**3. Prove correctness before reporting speed.** Extend the
+[echo fixture](../../tests/fixtures/server/scale.crk) with worker-tagged
+receipts. Test uneven division (ten places across three workers), full
+tables, a paused worker, concurrent accepts, slot reuse, idle expiry,
+a worker exit during a partial write and stop during startup. Check
+per-worker and total occupancy, progress for existing peers, no stale
+delivery, all children reaped and port reuse after shutdown.
+
+For HTTP, reuse the [service](../../applications/http_service/README.md)
+parser and session loop in a separate read-only fixture with identical
+in-memory items in every worker. Reject mutations and give it no file
+grant. The existing `items/items.kv` has one writer. Keep its PUT, drain
+and restart checks in the original service trial. Split the 32 MiB
+[waiting budget](../../applications/http_service/limits.crk) across workers
+and keep the same aggregate cap in the one-worker control.
+
+Compare one, two and four workers on the same host and port in alternating
+paired order. Reuse the [reader schedule](../guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+at 100,000 total sockets and 64, 256 and 1,024 readers. Verify every
+response, occupancy between windows and clean drain. Record accepts and
+active readers per worker, reply rate, p95 and p99 latency, CPU, RSS and
+missed sends by cause. Label independent ports as a different workload.
+Equal paced reply counts establish delivery at that load. Claim higher capacity only
+when a higher offered rate is sustained in both run orders at the same
+latency limit with driver headroom, correct responses and unchanged total
+budgets. Otherwise publish the measurements and leave scaling open.
 
 ## 3. Changing data from several tasks
 
