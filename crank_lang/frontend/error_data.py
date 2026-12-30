@@ -7,7 +7,7 @@ variant are packed into one word of 32 or 64 bits, in declaration order from the
 low bits up, without padding. The backends read the packing from here.
 """
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, TYPES, Diagnostic, Ty, VOID
-from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.integer_types import INTEGER_TYPES, fixed_width
 
 _KNOWN = TYPES | RAW_POINTER_TYPES | {"CFn"}
 LIMIT = 8  # bytes of one variant; the limit of the first step, not of the language
@@ -51,7 +51,7 @@ def check_declaration(checker, enum):
 
 
 # The 8-byte integers and the 4-byte type that holds a position or count of the usual size.
-_NARROWER = {"usize": "u32", "u64": "u32", "isize": "i32", "i64": "i32"}
+_NARROWER = {row.name: fixed_width(32, row.signed) for row in INTEGER_TYPES.values() if row.bits == 64}
 
 
 def too_large_hint(checker, variant, sizes, size):
