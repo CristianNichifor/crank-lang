@@ -61,7 +61,10 @@ def parse_window(data, width):
     if not match:
         raise RuntimeError(f"missing leaf window statistics: {data!r}")
     fills, fetched, used, wasted, retries = map(int, match.groups())
-    if not (0 < fills <= used <= fetched <= width * fills and used + wasted == fetched and retries <= fills):
+    # Every successful retry fills just one frame. Only wide reads can retry.
+    max_fetched = (fills - retries) * width + retries
+    if not (width in (1, 4) and (width == 4 or retries == 0) and retries <= fills
+            and 0 < fills <= used <= fetched <= max_fetched and used + wasted == fetched):
         raise RuntimeError(f"inconsistent leaf window statistics: {data!r}")
     return dict(fills=fills, fetched=fetched, used=used, wasted=wasted, retries=retries)
 

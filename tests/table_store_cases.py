@@ -159,7 +159,11 @@ class Store:
         self.file.write_bytes(damaged)
         self.assertEqual(scan("4", "--limit", "2"),
                          (0, b"a\tv\nb\tv\n", "leaf window fills=1 fetched=4 used=2 wasted=2 retries=0"))
-        self.assertEqual(scan("4"), (2, b"", "page 2 is damaged: its checksum is wrong"))
+        failure = (2, b"", "page 2 is damaged: its checksum is wrong")
+        self.assertEqual(scan("4"), failure)
+        # Finding the exclusive upper bound still requests the leaf containing c.
+        self.assertEqual(self.run_store("scan", "t", "--to", "c", way=way), failure)
+        self.assertEqual(scan("4", "--to", "c"), failure)
         self.assertEqual(self.file.read_bytes(), damaged)
 
     def right(self, *words, **options):
