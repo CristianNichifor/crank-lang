@@ -315,6 +315,44 @@ export fn ends_with(data: []u8, suffix: []u8) -> bool {
     return data.len >= suffix.len and data[data.len - suffix.len..data.len] == suffix
 }
 
+/// The bytes of data after prefix, as a view of data, or `None` when data does
+/// not begin with prefix. A match that uses all of data gives `Some` of an
+/// empty view, so "matched, nothing left" and "no match" stay apart. An empty
+/// prefix matches everything and gives data unchanged. The comparison is of
+/// bytes: case counts.
+///
+/// ```crk test
+/// import "core:bytes"
+/// import "core:option"
+///
+/// fn main() {
+///     let path: []u8 = "/items/42"
+///     match bytes.strip_prefix(path, "/items/") {
+///         option.Option.Some(name) { print(name.len) }
+///         option.Option.None { print(0) }
+///     }
+///     match bytes.strip_suffix("guide.html", ".html") {
+///         option.Option.Some(stem) { print(stem.len) }
+///         option.Option.None { print(0) }
+///     }
+/// }
+/// ```
+/// ```text
+/// 2
+/// 5
+/// ```
+export fn strip_prefix(data: []u8, prefix: []u8) -> option.Option([]u8) {
+    if !starts_with(data, prefix) { return option.Option([]u8).None }
+    return option.Option([]u8).Some(data[prefix.len..data.len])
+}
+
+/// The bytes of data before suffix, as a view of data, or `None` when data does
+/// not end with suffix. The boundaries are those of strip_prefix.
+export fn strip_suffix(data: []u8, suffix: []u8) -> option.Option([]u8) {
+    if !ends_with(data, suffix) { return option.Option([]u8).None }
+    return option.Option([]u8).Some(data[0..data.len - suffix.len])
+}
+
 // Whether left comes before right in the order of their bytes; a prefix comes first.
 export fn less(left: []u8, right: []u8) -> bool {
     mut at: usize = 0
@@ -408,4 +446,92 @@ test "byte statistics" {
     assert(stats.lines == 2)
     assert(stats.digits == 2)
     assert(stats.checksum == 174)
+}
+
+test "strip_prefix leaves the rest of a route or command" {
+    match strip_prefix("/items/42", "/items/") {
+        option.Option.Some(rest) { assert(rest == "42") }
+        option.Option.None { assert(false) }
+    }
+    match strip_prefix("delete key one", "delete ") {
+        option.Option.Some(rest) { assert(rest == "key one") }
+        option.Option.None { assert(false) }
+    }
+}
+
+test "strip_prefix tells an exact match from no match" {
+    // All of data: Some of an empty view, not None.
+    match strip_prefix("/items/", "/items/") {
+        option.Option.Some(rest) { assert_equal(rest.len, 0) }
+        option.Option.None { assert(false) }
+    }
+    // An empty prefix matches, also on empty data.
+    match strip_prefix("abc", "") {
+        option.Option.Some(rest) { assert(rest == "abc") }
+        option.Option.None { assert(false) }
+    }
+    match strip_prefix("", "") {
+        option.Option.Some(rest) { assert_equal(rest.len, 0) }
+        option.Option.None { assert(false) }
+    }
+    // Longer than data, a later occurrence, another case and a near miss: no match.
+    match strip_prefix("/item", "/items/") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+    match strip_prefix("x/items/42", "/items/") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+    match strip_prefix("Delete key", "delete ") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+    match strip_prefix("", "a") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+}
+
+test "strip_prefix returns a view of its input" {
+    let line: []u8 = "set key value"
+    match strip_prefix(line, "set ") {
+        option.Option.Some(rest) {
+            assert_equal(rest.len, line.len - 4)
+            assert(rest == line[4..line.len])
+            // Applied again, the next match starts where the first ended.
+            match strip_prefix(rest, "key ") {
+                option.Option.Some(value) { assert(value == "value") }
+                option.Option.None { assert(false) }
+            }
+        }
+        option.Option.None { assert(false) }
+    }
+}
+
+test "strip_suffix leaves the stem of a name" {
+    match strip_suffix("guide.html", ".html") {
+        option.Option.Some(stem) { assert(stem == "guide") }
+        option.Option.None { assert(false) }
+    }
+    match strip_suffix(".html", ".html") {
+        option.Option.Some(stem) { assert_equal(stem.len, 0) }
+        option.Option.None { assert(false) }
+    }
+    match strip_suffix("guide", "") {
+        option.Option.Some(stem) { assert(stem == "guide") }
+        option.Option.None { assert(false) }
+    }
+    match strip_suffix("html", ".html") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+    match strip_suffix("guide.html.md", ".html") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
+    match strip_suffix("", ".md") {
+        option.Option.Some(_) { assert(false) }
+        option.Option.None {}
+    }
 }
