@@ -13,7 +13,7 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #482](docs/status/production-readiness.md#evidence-through-482).
+  and [results through #483](docs/status/production-readiness.md#evidence-through-483).
 - Every [design page](docs/README.md#design) starts with its status.
 
 Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
@@ -51,6 +51,14 @@ separates that workload from the million-connection idle echo trial.
 The [#482 occupancy run](docs/status/production-readiness.md#persistent-http-connections)
 verified requests on all 100,000 persistent HTTP connections before and
 after a four-second window with twelve active readers.
+A [follow-up](docs/status/production-readiness.md#evidence-through-483)
+kept 1,024 readers active at the same occupancy.
+
+[#483](https://github.com/CristianNichifor/crank-lang/pull/483) extended
+slice bounds proofs through a direct wrapper, improved diagnostics for
+reference fields and receivers, and used small literal ranges to estimate
+task cost. The [task measurements](docs/status/production-readiness.md#evidence-through-483)
+show why batching matters for short computations.
 
 [Incremental watch](docs/guides/compiler-guide.md#build-on-every-save)
 now covers hosted Linux executables and shared libraries with supported
@@ -81,8 +89,8 @@ interface with borrowed slices and bounded buffers.
 
 ## Next work
 
-1. Measure editor opening and collection pauses on the formatter, build
-   tool and KV. Track both first navigation and retained memory after close.
+1. Reduce editor opening and undo delays on the formatter, build tool
+   and KV. Track both first navigation and retained memory after close.
 2. Reduce cold checking and repeated C generation, then separate native
    tool and link costs from compiler work. Profile Direct Wasm rewrites
    independently. See the [measurements and proposed acceptance checks](docs/reports/python-compiler-priorities.md).
