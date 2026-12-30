@@ -63,6 +63,12 @@ class NativeWatchStageTests(unittest.TestCase):
             self.assertEqual(len(report["samples"]), 2)
             self.assertEqual(report["parity_comparisons"], 3)
             self.assertEqual(report["profiled_edit"]["edit"], 3)
+            self.assertNotIn("profiled_linked", report)
+            with patch.object(bench, "profile_linked", return_value={"evidence": True}) as linked:
+                extra = bench.benchmark(Path("."), samples=2, lines=5, modules=1, linked=True)
+                linked.assert_called_once_with(Path("."))
+                self.assertEqual(extra["profiled_linked"], {"evidence": True})
+                self.assertEqual(extra["samples"], report["samples"])
             for name in bench.ARMS:
                 self.assertIn("stages", report["profiled_edit"][name])
                 self.assertNotIn("stages", report["samples"][0][name])
@@ -80,3 +86,88 @@ class NativeWatchStageTests(unittest.TestCase):
             bench.profile_save(arm, 1)
         self.assertIs(native_build.tool_identity, original)
         self.assertIs(arm.watch.install, install)
+
+    def test_driver_invocations_are_separate_from_link_checks_and_probes_restore(self):
+        def link(cached):
+            if not cached:
+                bench.backend.compiler_process.run(["driver", "-o", "program"])
+        def sample(number):
+            bench.shutil.which("clang")
+            bench.backend._link_reusing(True)
+            bench.backend._link_reusing(False)
+            native_build.link_tool_identity(["driver"])
+            return "answer", {}
+        arm = SimpleNamespace(watch=SimpleNamespace(install=None), sample=sample)
+        with (patch.object(bench.shutil, "which", return_value="clang") as lookup,
+              patch.object(bench.backend, "_link_reusing", link),
+              patch.object(native_build, "link_tool_identity", return_value={}),
+              patch.object(bench.backend.compiler_process, "run") as invoke):
+            _, stats = bench.profile_save(arm, 1)
+            stages = stats["stages"]
+            self.assertEqual(stages["which"]["calls"], 1)
+            self.assertEqual(stages["_link_reusing"]["calls"], 2)
+            self.assertEqual(stages["link_driver"]["calls"], 1)
+            self.assertEqual(stages["link_tool_identity"]["calls"], 1)
+            invoke.side_effect = ValueError("driver failed")
+            with self.assertRaisesRegex(ValueError, "driver failed"):
+                bench.profile_save(arm, 2)
+            self.assertIs(bench.backend.compiler_process.run, invoke)
+            self.assertIs(bench.backend._link_reusing, link)
+            self.assertIs(bench.shutil.which, lookup)
+
+    def test_shared_and_foreign_saves_verify_both_clients_and_provider_receipts(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            changed, clients = [], []
+            def provider(command, *, input, **options):
+                self.assertEqual(command[0], "clang")
+                Path(command[-1]).write_text(input)
+
+            def save(arm, number, *, saved):
+                source = arm.output.parent
+                shared = source.name == "shared"
+                changed.append((source.name, arm.output.name, tuple(path.name for path in saved)))
+                body = (source / "main.crk").read_text()
+                if shared:
+                    self.assertIn("module.hpp", arm.artifacts)
+                    self.assertIn("module_ctypes.py", arm.artifacts)
+                    self.assertIn("scalar_adjust", arm.client[-2])
+                    value = 42 if "+ 2" in body else 41
+                else:
+                    self.assertIn("module.imports.h", arm.artifacts)
+                    self.assertEqual(arm.client, [arm.executable])
+                    obj = source / "work.o"
+                    value = 40 + ("c_work(41)" in body) + (2 if "+ 2" in obj.read_text() else 1)
+                    arm.output.mkdir(exist_ok=True)
+                    digest = "wrong" if stale and number == 2 else bench.digest_file(obj)
+                    (arm.output / "module.native.json").write_text(json.dumps({"foreign_objects": [{"sha256": digest}]}))
+                clients.append(value)
+                stats = {"objects_reused": 2, "stages": {"link_driver": {"calls": 1}}}
+                return bench.Snapshot({}, {}, (0, f"{value}\n".encode(), b""), ""), stats
+
+            with (patch.object(bench.subprocess, "run", provider),
+                  patch.object(bench, "profile_save", save),
+                  patch.object(bench, "checked_facts", return_value={"inputs": {}, "outputs": {}})):
+                stale = False
+                evidence = bench.profile_linked(folder)
+                self.assertEqual(clients, [41, 41, 41, 41, 42, 42, 41, 41, 42, 42, 43, 43])
+                self.assertEqual(changed[2], ("shared", "incremental", ("main.crk",)))
+                self.assertEqual(changed[8], ("foreign", "incremental", ("work.o",)))
+                self.assertNotEqual(evidence["foreign_initial"]["foreign_object"], evidence["foreign_object"]["foreign_object"])
+                self.assertEqual(evidence["foreign_object"]["foreign_object"], evidence["foreign_body"]["foreign_object"])
+                original = {"profiled_linked": evidence}
+                altered = json.loads(json.dumps(original))
+                baseline = json.loads(json.dumps(original))
+                self.assertEqual(len(bench.compare_linked(baseline, altered)), 12)
+                altered["profiled_linked"]["foreign_object"]["foreign_object"] = "other"
+                with self.assertRaisesRegex(ValueError, "workloads differ"):
+                    bench.compare_linked(baseline, altered)
+                del altered["profiled_linked"]["shared_comment"]
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    bench.compare_linked(baseline, altered)
+                stale = True
+                invalid = folder / "invalid"
+                invalid.mkdir()
+                with self.assertRaisesRegex(ValueError, "foreign receipt"):
+                    bench.profile_linked(invalid)

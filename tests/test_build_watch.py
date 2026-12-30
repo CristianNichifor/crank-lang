@@ -175,14 +175,20 @@ class RoundTests(unittest.TestCase):
               mock.patch.object(native_build, "staged_elf_linker", observe_trace),
               mock.patch.object(native_build, "LINK_MARGIN", 0)):
             self.assertEqual(save(1, MAIN), ["42"])
-            self.assertEqual(len(links), 1)
             self.assertEqual(len(traced), 1)
-            reusable = traced[0] is not None
+            # Some linkers reject --dependency-file and need a second call
+            # without it. They cannot leave a receipt for the next save.
+            attempts = len(links)
+            self.assertIn(attempts, (1, 2))
+            if attempts == 2:
+                self.assertTrue(any(word.startswith("--dependency-file=") for word in links[0]))
+                self.assertFalse(any(word.startswith("--dependency-file=") for word in links[1]))
+            reusable = traced[0] is not None and attempts == 1
             self.assertEqual((self.out / ".native-cache" / "link-program.json").is_file(), reusable)
             self.assertEqual(save(2, MAIN + "// editorial change\n"), ["42"])
-            self.assertEqual(len(links), 1 if reusable else 2)
+            self.assertEqual(len(links), attempts if reusable else 2 * attempts)
             self.assertEqual(save(3, MAIN.replace("41", "40")), ["41"])
-            self.assertEqual(len(links), 2 if reusable else 3)
+            self.assertEqual(len(links), 2 * attempts if reusable else 3 * attempts)
         self.compare("--scalar", "--build-facts")
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
