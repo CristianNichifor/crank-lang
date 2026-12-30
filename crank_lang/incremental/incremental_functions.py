@@ -222,7 +222,8 @@ def _declaration_environments(loader, program, held=None, kept=None):
 
 class _Entries(dict):
     """Retained function entries plus the request facts published with them."""
-    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work', 'graph', 'interfaces')
+    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work', 'graph', 'interfaces',
+                 'compact_rejected', 'compact_work')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -239,11 +240,16 @@ class _Entries(dict):
         self.graph = None
         # module name -> (source, spans, digest), see _interface_revision
         self.interfaces = None
+        # (DeclarationEnvironments, keys whose retained image and recipes had no
+        # compact payload matching their freshly checked source)
+        self.compact_rejected = None
+        # (compact conversions attempted, rejections carried)
+        self.compact_work = None
 
     def clear(self):
         super().clear()
         self.rechecked = self.work = self.call_checked = self.call_work = self.graph = None
-        self.interfaces = None
+        self.interfaces = self.compact_rejected = self.compact_work = None
 
 
 def _capture_is_pure(function, call_names):
@@ -327,7 +333,8 @@ class _Entry:
 
 class _Transaction:
     def __init__(self, previous, disabled=False, *, _allow_parser_replay=False,
-                 _rechecked=frozenset(), _call_checked=frozenset()):
+                 _rechecked=frozenset(), _call_checked=frozenset(),
+                 _compact_rejected=frozenset()):
         self.previous = previous
         self.disabled = disabled
         self._allow_parser_replay = _allow_parser_replay
@@ -347,6 +354,16 @@ class _Transaction:
         self.call_checked = set()
         self.call_checks = 0
         self.call_skips = 0
+        # Image entries of the previous parser-replay request for which no
+        # compact payload matched the checked source, supplied only under an
+        # equal declaration environment. The attempt reads the image, its
+        # recipes, this checked body and the declarations it names: the entry
+        # and its key fix the first three and the environment the last, so it
+        # would be rejected again. Maps each key to the image that was tried.
+        self._compact_rejected = _compact_rejected
+        self.compact_rejected = {}
+        self.compact_attempts = 0
+        self.compact_skips = 0
         self._scalar_source_keys = set()
         self._scalar_call_keys = set()
         self._generic_source_invalid = set()
@@ -600,10 +617,20 @@ class _Transaction:
         if not compact and recipes and self._allow_parser_replay:
             # Image hits can prepare compact replay after matching the fresh
             # checked source; unsupported operands retain the image fallback.
-            candidate = _capture_generic_body(replayed, recipes)
-            if (candidate is not None and _match_generic_body(
-                    function, candidate, recipes, lowerer) is not None):
-                body = candidate
+            # A remap publishes other recipes and another image, so only the
+            # very entry that was tried last time skips the attempt.
+            unchanged = body is previous.body
+            if unchanged and key in self._compact_rejected:
+                self.compact_skips += 1
+                self.compact_rejected[key] = body
+            else:
+                self.compact_attempts += 1
+                candidate = _capture_generic_body(replayed, recipes)
+                if (candidate is not None and _match_generic_body(
+                        function, candidate, recipes, lowerer) is not None):
+                    body = candidate
+                elif unchanged:
+                    self.compact_rejected[key] = body
         if recipes and not compact and body is previous.body:
             # Only the very image and recipes that were compared stay carried:
             # a remap or a compact payload publishes a body that was not.
@@ -1012,13 +1039,17 @@ class FunctionReuseSession:
                 interfaces = {}
                 environments = _declaration_environments(
                     loader, program, getattr(self._entries, 'interfaces', None), interfaces)
-                rechecked = call_checked = frozenset()
+                rechecked = call_checked = compact_rejected = frozenset()
                 if environments is not None:
                     rechecked = environments.carried(getattr(self._entries, 'rechecked', None))
                     call_checked = environments.carried(getattr(self._entries, 'call_checked', None))
+                    if _allow_parser_replay:
+                        compact_rejected = environments.carried(
+                            getattr(self._entries, 'compact_rejected', None))
             transaction = _Transaction(
                 self._entries, disabled, _allow_parser_replay=_allow_parser_replay,
-                _rechecked=rechecked, _call_checked=call_checked)
+                _rechecked=rechecked, _call_checked=call_checked,
+                _compact_rejected=compact_rejected)
             # This exact no-cache loader's parser graph has stayed local to
             # this producer. Declaration graphs are disjoint except immutable
             # types/identity metadata and the combined root's first token.
@@ -1079,7 +1110,8 @@ class FunctionReuseSession:
             replacement.work = (transaction.body_checks, transaction.body_skips,
                                 transaction.ownership_checks, transaction.ownership_skips)
             replacement.call_work = (transaction.call_checks, transaction.call_skips)
-            call_keys = set()
+            replacement.compact_work = (transaction.compact_attempts, transaction.compact_skips)
+            call_keys, rejected_keys = set(), set()
             for name, (key, (body_key, body), dependency) in eligible.items():
                 previous = reusable.get(name)
                 # Artifact-only requests keep an already published snapshot
@@ -1091,10 +1123,17 @@ class FunctionReuseSession:
                                               identity, transaction.recipes.get(key[0], ()))
                 if type(body) is bytes and body_key in transaction.call_checked:
                     call_keys.add(body_key)
+                    # The rejection describes this very image and the recipes
+                    # replay published beside it, not a later capture.
+                    if (transaction.compact_rejected.get(body_key) is body
+                            and key[0] in transaction.reused
+                            and key[0] not in transaction.remapped):
+                        rejected_keys.add(body_key)
             if environments is not None and not transaction.disabled:
                 # Published with the entries they describe: a function that was
                 # lowered afresh, remapped or left unpublished is not carried.
                 replacement.call_checked = (environments, frozenset(call_keys))
+                replacement.compact_rejected = (environments, frozenset(rejected_keys))
             # The runtime validation right after this owns the compiler check;
             # nothing between the two can change the interpreter or sources.
             with phase("dependency manifest"):

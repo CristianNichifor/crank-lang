@@ -6351,8 +6351,9 @@ class Checker(ViewTypes):
 
     def zero_value(self, ty, node):
         """buffer makes zeros: not of a token, and of a distinct type only where its wrap may be called."""
-        from crank_lang.frontend import distinct_types
         if ty.name in self.generics: self.number_operand(Ty(ty.name), node, "buffer")
+        if ty.name in self.distinct:  # only a distinct element needs its module
+            from crank_lang.frontend import distinct_types
         while ty.name in self.distinct:
             declaration = self.distinct[ty.name]
             if "wrap" not in declaration.attrs.get("distinct_exports", ()) and not self.same_module(declaration):

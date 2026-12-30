@@ -321,13 +321,18 @@ class LinkInputs:
                 and all(cls.state(path) == state for path, state in inputs["files"].items()))
 
 
-def cached_object_valid(object_path, receipt_path, key, name=None, known=None):
+def cached_object_valid(object_path, receipt_path, key, name=None, known=None, folder=None):
     """Whether an object is the one that its receipt describes.
 
-    known has the digests of the headers that this build has read, which are not read again. Only an absolute
-    path is looked up: a relative one starts at the folder of the object, which may not be the one of the scan."""
+    known has the digests of the headers that this build has read, which are not read again. An absolute
+    path is always looked up. A relative one starts at the folder of the object, so it is looked up only when
+    folder, where the scan of this build resolved its relative names, is that same folder: a staged build
+    scans in another folder, where the same name is another file, and reads the file of the object."""
+    # Compared as written: two spellings of one folder only cost the read that this saves.
+    here = bool(known) and folder is not None and str(Path(object_path).parent) == str(Path(folder))
+
     def included(path):
-        return known and os.path.isabs(path) and known.get(path) or digest_file(object_path.parent / path)
+        return known and (here or os.path.isabs(path)) and known.get(path) or digest_file(object_path.parent / path)
     try:
         receipt = json.loads(receipt_path.read_text())
         return (receipt["format"] == FORMAT and receipt["key"] == key
@@ -929,7 +934,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 source = body if name in {"runtime", "program", "stack watch"} else include + body
                 key = unit_key(stable_name, source)
                 canonical_object = canonical_cache / (key + ".o")
-                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name, known)
+                # The scan ran in cache. A unit with its own includes lists the common header by its bare name.
+                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name, known,
+                                             folder=cache)
                 entry = {"name": name, "key": key, "reused": reused,
                          "canonical": canonical_object, "future": None}
                 entries.append(entry)
