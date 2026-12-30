@@ -2363,6 +2363,8 @@ class Server:
         if rediscover:
             self.scanned.clear()
             self.reference_stores.held.clear()
+            self.reference_stores.facts.clear()
+            self.stores.facts.clear()
         targets = {}  # Preserve notification order, edited documents first.
 
         parses = None
@@ -2510,6 +2512,8 @@ class Server:
                 self.last_good.pop(path, None)
                 self.stores.held.pop(path, None)
                 self.reference_stores.held.clear()
+                self.reference_stores.facts.clear()
+                self.stores.facts.clear()
             # A missing import has no source dependency until its buffer opens.
             created = method == "textDocument/didOpen" and not Path(path).is_file()
             self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave",

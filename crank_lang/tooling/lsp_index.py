@@ -810,7 +810,7 @@ class ModuleIndex(SymbolIndex):
     def __init__(self, later, joined, parts, declarations, form):
         self.later, self.sources, self._joined, self._parts, self._form = later, later.sources, joined, parts, form
         self._declarations = {held.file: held for held in declarations}
-        self._files, self._resolved, self._named = {}, {}, None
+        self._files, self._resolved, self._named, self._imports = {}, {}, None, {}
 
     def __getattr__(self, name):
         if name.startswith("__"): raise AttributeError(name)
@@ -839,13 +839,19 @@ class ModuleIndex(SymbolIndex):
             if held is None or held[1] is not own or len(held[0]) != len(lists) or any(a is not b for a, b in zip(held[0], lists)):
                 held = self._joined[file] = lists, own, _join(lists, own.starts if own else ())
             items, mixed = held[2]
-            imports = SymbolIndex(self.sources)
-            if self._may_list_imports(file):
-                Server._index_import_lists(file, self._named_nodes, imports)
+            imports = self._import_items(file) if self._may_list_imports(file) else ()
             declared = own.index(self._form).occurrences.get(file, ()) if own else ()
             included = [item for part in self._parts for item in part.included[self._form].get(file, ())]
-            self._files[file] = [*items, *declared, *included, *imports.occurrences.get(file, ())], mixed
+            self._files[file] = [*items, *declared, *included, *imports], mixed
         return self._files[file]
+
+    def _import_items(self, file):
+        """The occurrences of the import lists of a file, resolved once for this index."""
+        if file not in self._imports:
+            imports = SymbolIndex(self.sources)
+            Server._index_import_lists(file, self._named_nodes, imports)
+            self._imports[file] = imports.occurrences.get(file, ())
+        return self._imports[file]
 
     def at(self, file, offset):
         items, mixed = self._of(file)
@@ -867,8 +873,19 @@ class ModuleIndex(SymbolIndex):
             for part in self._parts:
                 candidates.update(part.reads.get(declaring_file, ()))
         for file in self.sources:
-            if declaring_file is not None and file not in candidates and not self._may_list_imports(file):
-                continue
+            if declaring_file is not None and file not in candidates:
+                if not self._may_list_imports(file): continue
+                own = self._declarations.get(file)
+                if own is not None and own.text == self.sources[file]:
+                    # No part reads declaring_file from here, and this
+                    # file's declarations and included variants stay in
+                    # it. Only its import lists can name another file, so
+                    # skip joining and indexing the rest of the document.
+                    # They come last in _of, so the order is unchanged.
+                    if file not in self._files:
+                        items = self._import_items(file)
+                        if items: yield file, items
+                        continue
             items, mixed = self._of(file)
             if mixed: yield file, [*items, *mixed]
             elif items: yield file, items
