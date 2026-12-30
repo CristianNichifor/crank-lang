@@ -33,6 +33,25 @@ dotted keys need a manual edit first. A dependency must contain Crank
 sources. It cannot contain the project, overlap another named dependency,
 replace a built-in root or reuse a name for another directory.
 
+## Trace local collection dependencies
+
+Run `crank lock --graph` from the project directory or pass a project
+directory or source path after `lock`. Add `--json` for the manifest,
+roots, directed edges, diagnostics and an `ok` flag. This command reads
+local manifests without fetching packages or writing a lockfile.
+
+The trace follows each named root's own `crank.toml` in breadth-first
+order. It visits each directory once and includes cycle edges. When
+two paths through the graph name different roots for the same collection,
+the report shows both chains and exits 1. The first mapping is used for
+the trace. Correct the conflicting manifests and run the trace again.
+Missing roots and invalid manifests also fail the check.
+
+This is an inventory of declared dependencies. Builds still use the
+entry project's own collection table. The trace neither selects registry
+versions nor verifies the contents of `crank.lock`. Run `crank lock --check`
+separately for that. Collection overrides are unavailable in graph mode.
+
 ## Restore a checkout with several missing caches
 
 Run `crank lock --check` to list the restore commands in collection name
