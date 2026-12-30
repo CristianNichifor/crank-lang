@@ -1,6 +1,6 @@
 # CrankScope wide scan
 
-This is the first column layout experiment for the [CrankDB proposal](../../docs/design/crankdb-design.md).
+This is the first column layout experiment for the [CrankBase proposal](../../docs/design/crankdb-design.md).
 It compares [Crank](../bench_wide_htap.crk), [C](bench_wide_htap.c) and
 [Rust](bench_wide_htap.rs) on the same generated integer data. It measures
 whole processes, including startup, generation, filtering, scanning and output.

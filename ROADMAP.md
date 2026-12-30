@@ -92,19 +92,24 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. Check [paired opening costs](docs/reports/python-compiler-priorities.md#follow-up-on-491).
-   Check KV first navigation separately after five misses on both revisions.
-   Repeat the 75 ms undo check across hosts and track retained memory after close.
+   and KV. [Paired opening costs on #492](docs/reports/python-compiler-priorities.md#follow-up-on-492)
+   were 1,487, 1,187 and 701 ms. KV first navigation fell from 130 to
+   54 ms. Undo diagnostics met 75 ms in all 15 candidate sessions on this
+   Xeon. Repeat [on both architectures](docs/reports/build-watch.md#editor-comparison-on-the-same-runner)
+   and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
    209.4 ms against a 150 ms goal, after 162.5 ms in the prior run.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
-3. Compare Direct Wasm sort, split-once and log-summary against Clang
-   Wasm on both architectures. The [#491 x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176082)
-   measured Direct at 1.209×, 1.181× and 1.205× Clang guest time respectively
-   on large inputs. Repeat on the same revision with `include_arm64`.
-   Retain the small-input cost and size limits.
-4. Vary where expensive work falls to test the capped grain result.
+3. Reduce Direct Wasm parsing and result traffic. The
+   [paired #492 measurements](docs/reports/wasm-hosts.md) put large
+   sort, split-once and log-summary at 1.294×, 1.222× and 1.196× Clang
+   guest time on x64 and 1.237×, 1.161× and 1.423× on ARM64.
+   Preserve the small-input cost and size limits.
+4. Test bounded grain on real skewed work. The
+   [40-round sweep](docs/guides/task-scaling.md#what-the-40-round-sweep-found)
+   favored caps of 128 or 256 for clustered jobs. Keep the default
+   unchanged. Four workers with cap 128 still lost to one on x64.
    Separate driver capacity from service saturation in the
    [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
    The first two orders gave different winners. Shared-port scaling remains open.
