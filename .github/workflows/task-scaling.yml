@@ -1,6 +1,11 @@
 name: native task scaling
 on:
   workflow_dispatch:
+    inputs:
+      placement:
+        description: Compare clustered and evenly spaced expensive jobs
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -35,7 +40,11 @@ jobs:
       - name: Compare verified task results and elapsed times
         env:
           CRANK_TASK_RUNNER: ${{ runner.environment }}
-        run: python3 tools/bench/task_scaling.py --output task-scaling.json --summary "$GITHUB_STEP_SUMMARY"
+          PLACEMENT: ${{ inputs.placement }}
+        run: |
+          options=()
+          if [[ "$PLACEMENT" == true ]]; then options+=(--placement); fi
+          python3 tools/bench/task_scaling.py "${options[@]}" --output task-scaling.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: task-scaling-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -29,6 +29,12 @@ Reading the driver in a paired summary:
   of a tick, so the aggregate gives no lower bound on that delay.
 - Skipped ticks with slower exchanges stay unattributed_shortfall. One event
   loop cannot separate a slow server from its own late read.
+- Newer reports also measure each send against its scheduled tick, in
+  send_schedule. late_send_ticks passed before a late send and
+  unsent_final_ticks were due in the window but never sent. Both are driver
+  or host lateness. exchange_ticks passed while a request was outstanding.
+  These figures are evidence beside the state and verdict. They do not
+  change either, and reports without them read as before.
 - The conclusion names why a set of pairs is inconclusive. It is a reading of
   the recorded figures, never a pass threshold or a significance claim.
 """
@@ -208,6 +214,8 @@ def compare(single, sharded):
                           "server_cpu_ms": cohort["server"]["cpu_ms"],
                           "server_rss_bytes": cohort["server"]["max_observed_rss_bytes"],
                           "driver_core_share": round(cohort["driver"]["cpu_ms"] / available_ms, 4)}
+            if "send_schedule" in cohort:
+                pair[name]["send_schedule"] = cohort["send_schedule"]
         pairs.append(pair)
     return {"shards": sharded["shards"], "available_cpus": sharded["available_cpus"],
             "order": ["single", "sharded"], "cohorts": pairs}
@@ -236,15 +244,25 @@ def observe(stage):
     window_ms = http.WINDOW_SECONDS * 1000
     opportunities = window["readers"] * http.WINDOW_SECONDS * http.SECOND // readers.TICK_NS
     latency = window["latency_us"]
-    return {"latency_p50_us": latency["p50"], "latency_p95_us": latency["p95"],
-            "latency_p99_us": latency["p99"], "latency_max_us": latency["p100"],
-            "in_window_replies": window["in_window_replies"], "late_replies": window["late_replies"],
-            "skipped_ticks": window["skipped_ticks"],
-            "skipped_share": round(window["skipped_ticks"] / opportunities, 6),
-            "server_cpu_ms": cohort["server"]["cpu_ms"],
-            "server_rss_bytes": cohort["server"]["max_observed_rss_bytes"],
-            "driver_core_share": round(cohort["driver"]["cpu_ms"] / window_ms, 4),
-            "driver_rss_bytes": cohort["driver"]["max_observed_rss_bytes"]}
+    run = {"latency_p50_us": latency["p50"], "latency_p95_us": latency["p95"],
+           "latency_p99_us": latency["p99"], "latency_max_us": latency["p100"],
+           "in_window_replies": window["in_window_replies"], "late_replies": window["late_replies"],
+           "skipped_ticks": window["skipped_ticks"],
+           "skipped_share": round(window["skipped_ticks"] / opportunities, 6),
+           "server_cpu_ms": cohort["server"]["cpu_ms"],
+           "server_rss_bytes": cohort["server"]["max_observed_rss_bytes"],
+           "driver_core_share": round(cohort["driver"]["cpu_ms"] / window_ms, 4),
+           "driver_rss_bytes": cohort["driver"]["max_observed_rss_bytes"]}
+    timing = window.get("send_schedule")
+    if timing and timing["late_us"]:
+        # Measured send lateness, apart from the latency figures above.
+        run.update(send_late_p50_us=timing["late_us"]["p50"], send_late_p99_us=timing["late_us"]["p99"],
+                   send_late_max_us=timing["late_us"]["p100"],
+                   **{field: timing[field] for field in SCHEDULE_TICKS})
+    return run
+
+
+SCHEDULE_TICKS = ("late_send_ticks", "unsent_final_ticks", "exchange_ticks")
 
 
 def diagnose_driver(run):
@@ -259,8 +277,13 @@ def diagnose_driver(run):
         state = "late_sends"
     else:
         state = "unattributed_shortfall"
-    return {"state": state, "near_one_core": busy, "core_share": run["driver_core_share"],
-            "skipped_share": run["skipped_share"]}
+    driver = {"state": state, "near_one_core": busy, "core_share": run["driver_core_share"],
+              "skipped_share": run["skipped_share"]}
+    if "send_late_p99_us" in run:
+        # What the driver measured. The state above still comes from the older figures.
+        driver["send_schedule"] = {"late_p99_us": run["send_late_p99_us"], "late_max_us": run["send_late_max_us"],
+                                   **{field: run[field] for field in SCHEDULE_TICKS}}
+    return driver
 
 
 def pair_verdict(drivers):
@@ -308,10 +331,11 @@ def aggregate(stages):
         drivers = {side: diagnose_driver(sides[side]) for side in SIDES}
         pairs.append({"pair": first["pair"], "order": [first["side"], second["side"]], **sides,
                       "difference": {name: round(sides["sharded"][name] - sides["single"][name], 6)
-                                     for name in sides["single"]},
+                                     for name in sides["single"] if name in sides["sharded"]},
                       "driver": {**drivers, "verdict": pair_verdict(drivers)}})
     metrics = {}
-    for name in pairs[0]["difference"]:
+    # Send timing joins the metrics only when every pair measured it.
+    for name in [name for name in pairs[0]["difference"] if all(name in pair["difference"] for pair in pairs)]:
         changes = [pair["difference"][name] for pair in pairs]
         metrics[name] = {side: spread([pair[side][name] for pair in pairs]) for side in SIDES}
         metrics[name].update(

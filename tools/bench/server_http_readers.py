@@ -26,6 +26,11 @@ async def reader(loop, index, peer, origin, phase, probes):
     first = due = origin + phase
     counts = [0] * http.WINDOW_SECONDS
     samples = []
+    # Send lateness reuses the clock reading taken for latency. It is kept
+    # apart from latency, which still runs from the actual send to the reply.
+    behind = []
+    late_ticks = unsent = 0
+    unsent_late = None
     timeout = peer.gettimeout()
     peer.setblocking(False)
     try:
@@ -36,7 +41,14 @@ async def reader(loop, index, peer, origin, phase, probes):
             request, expected = probes[(index + len(samples)) % len(probes)]
             start = time.monotonic_ns()
             if start >= end:
+                # The wake came after the window: this tick and any left were never sent.
+                unsent = (end - 1 - due) // TICK_NS + 1
+                unsent_late = start - due
                 break
+            late = start - due if start > due else 0
+            behind.append(late)
+            if late >= TICK_NS:
+                late_ticks += late // TICK_NS
             await loop.sock_sendall(peer, request)
             offset = 0
             while offset < len(expected):
@@ -52,7 +64,35 @@ async def reader(loop, index, peer, origin, phase, probes):
     finally:
         peer.settimeout(timeout)
     return {"peer": index, "replies_per_second": counts, "verified_replies": len(samples),
-            "latency_us": http.percentiles(samples) if samples else None}, samples
+            "latency_us": http.percentiles(samples) if samples else None,
+            "late_send_ticks": late_ticks, "unsent_final_ticks": unsent,
+            "unsent_final_late_us": None if unsent_late is None else round(unsent_late / 1000, 3),
+            # Raw values for the window's pooled figures. summarize removes them.
+            RAW_LATE: behind}, samples
+
+
+RAW_LATE = "send_late_ns"
+
+
+def send_schedule(rows, raw, skipped):
+    """Driver send timing against the scheduled tick, or None for rows without it.
+
+    Every skipped tick has one cause: late_send_ticks passed between a
+    scheduled tick and its late send, unsent_final_ticks were due inside the
+    window but the wake came after it, and exchange_ticks passed while a
+    request was outstanding. Only the last kind can involve the server.
+    """
+    if any(late is None for late in raw) or any("unsent_final_ticks" not in row for row in rows):
+        return None
+    pooled = [late for group in raw for late in group]
+    late_ticks = sum(row["late_send_ticks"] for row in rows)
+    unsent = sum(row["unsent_final_ticks"] for row in rows)
+    missed = [row["unsent_final_late_us"] for row in rows if row.get("unsent_final_late_us") is not None]
+    return {"sends": len(pooled), "late_us": http.percentiles(pooled) if pooled else None,
+            "late_send_ticks": late_ticks, "unsent_final_ticks": unsent,
+            "readers_with_unsent_final_tick": sum(row["unsent_final_ticks"] > 0 for row in rows),
+            "unsent_final_late_us": {"minimum": min(missed), "maximum": max(missed)} if missed else None,
+            "exchange_ticks": skipped - late_ticks - unsent}
 
 
 def slots(count):
@@ -70,6 +110,8 @@ async def traffic(peers, count):
 
 
 def summarize(window, results):
+    # Taken out before any check can fail, so a report never holds the raw values.
+    raw = [row.pop(RAW_LATE, None) for row, _ in results]
     rows = window["clients"] = [row for row, _ in results]
     if [row["peer"] for row in rows] != slots(window["readers"]):
         raise AssertionError("incorrect HTTP reader set")
@@ -84,6 +126,10 @@ def summarize(window, results):
                   fairness={"minimum": min(totals), "median": middle, "maximum": max(totals),
                             "weakest_peer": rows[totals.index(min(totals))]["peer"],
                             "minimum_to_median": min(totals) / middle if middle else None})
+    schedule = send_schedule(rows, raw, window["skipped_ticks"])
+    if schedule is not None:
+        # Evidence only. It never fails a window or changes its counts.
+        window["send_schedule"] = schedule
     for row, times in results:
         counts = row["replies_per_second"]
         if len(counts) != http.WINDOW_SECONDS or min(counts) < 1:
@@ -136,6 +182,16 @@ def cohort_summary(count, windows, expected):
                "lowest_fairness": {"window": weakest["number"], **weakest["fairness"]}}
     for field in ("verified_replies", "in_window_replies", "late_replies", "skipped_ticks"):
         summary[field] = sum(row[field] for row in windows)
+    # Absent from reports written before send lateness was measured.
+    if all(row.get("send_schedule") and row["send_schedule"]["late_us"] for row in windows):
+        timing = [row["send_schedule"] for row in windows]
+        latest = max(windows, key=lambda row: row["send_schedule"]["late_us"]["p99"])
+        summary["send_schedule"] = {
+            "median_window_late_p99_us": median(each["late_us"]["p99"] for each in timing),
+            "worst_late_p99": {"window": latest["number"], "us": latest["send_schedule"]["late_us"]["p99"]},
+            "max_late_us": max(each["late_us"]["p100"] for each in timing),
+            **{field: sum(each[field] for each in timing)
+               for field in ("late_send_ticks", "unsent_final_ticks", "exchange_ticks")}}
     for name in ("server", "driver"):
         summary[name] = {
             "cpu_ms": round(sum(row["resources"][name]["cpu_ms"] for row in windows), 3),

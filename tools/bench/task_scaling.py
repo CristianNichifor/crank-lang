@@ -34,6 +34,49 @@ MAX_GRAIN = 128
 HEAVY_JOBS, HEAVY_ROUNDS = 1024, 256
 THREADS = (None, 1, 2, 4, 8)
 REPEATS = 3
+# Opt-in placement comparison (--placement). The spread cases run the same expensive
+# jobs as the uneven cases, one at the start of every stride instead of all first.
+SPREAD = {"spread-fixed": "x", "spread-adaptive": "y", "spread-bounded": "z"}
+PLACEMENTS = ("prefix", "spread")
+PLACEMENT_POLICIES = {"fixed": ("uneven-fixed", "spread-fixed"), "adaptive": ("uneven-adaptive", "spread-adaptive"),
+                      "bounded": ("uneven-bounded", "spread-bounded")}
+# Added to the generated program only for --placement, so the default binaries keep their source.
+SPREAD_SOURCE = """// One expensive job starts every STRIDE jobs, so claims of one size get equal work.
+fn spread_rounds(index: i64) -> i64 {
+    if index % STRIDE == 0 { return ROUNDS }
+    return 1
+}
+
+fn drain_spread(jobs: ref work.Batch) -> i64 {
+    mut total: i64 = 0
+    while true {
+        let range = work.claim(ref jobs)
+        if range.start == range.end { break }
+        for index in range.start..range.end {
+            total += mix((index as i64) + 1, spread_rounds(index as i64))
+        }
+    }
+    return total
+}
+
+fn shared_spread(executor: task.Executor, jobs: ref work.Batch) -> Error!i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, drain_spread(ref jobs)
+        let b = try spawn tasks, drain_spread(ref jobs)
+        let c = try spawn tasks, drain_spread(ref jobs)
+        let d = try spawn tasks, drain_spread(ref jobs)
+        let e = try spawn tasks, drain_spread(ref jobs)
+        let f = try spawn tasks, drain_spread(ref jobs)
+        let g = try spawn tasks, drain_spread(ref jobs)
+        let h = try spawn tasks, drain_spread(ref jobs)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+        total += try task.join(move e) + try task.join(move f) + try task.join(move g) + try task.join(move h)
+    }
+    return total
+}
+
+"""
 CRANK = [sys.executable, str(ROOT / "crank")]
 
 
@@ -86,6 +129,33 @@ def uneven_total(count):
     return heavy * HEAVY_ROUNDS + count - heavy
 
 
+def spread_stride(count):
+    heavy = min(count, HEAVY_JOBS)
+    if count < 1 or count % heavy:
+        raise ValueError(f"{count} jobs cannot space {HEAVY_JOBS} expensive jobs evenly")
+    return count // heavy
+
+
+def spread_reference(count):
+    stride = spread_stride(count)
+    return checksum((index + 1, HEAVY_ROUNDS if index % stride == 0 else 1) for index in range(count))
+
+
+def largest_claim(spread, grain, count):
+    """Rounds in the first claim, which no later claim exceeds in either placement."""
+    size = min(grain, count)
+    heavy = -(-size // spread_stride(count)) if spread else min(size, HEAVY_JOBS)
+    return heavy * HEAVY_ROUNDS + size - heavy
+
+
+def heavy_claims(spread, grain, count):
+    heavy = min(count, HEAVY_JOBS)
+    if not spread:
+        return -(-heavy // grain)
+    stride = spread_stride(count)
+    return len({index * stride // grain for index in range(heavy)})
+
+
 def expected_grain(name, count, threads):
     if name.endswith("fixed"):
         return FIXED_GRAIN
@@ -93,12 +163,15 @@ def expected_grain(name, count, threads):
     return min(adaptive, MAX_GRAIN) if name.endswith("bounded") else adaptive
 
 
-def program(threads):
+def program(threads, placement=False):
     # Reuse the entire benchmark up to its standalone entry point. One build
     # per executor setting keeps the matrix independent of the number of cases.
     body, marker, _ = SOURCE.read_text().partition("fn main(")
     if not marker:
         raise ValueError(f"{SOURCE} has no main")
+    if placement:
+        stride = spread_stride(CASES["tiny"][0] * 8)
+        body += SPREAD_SOURCE.replace("STRIDE", str(stride)).replace("ROUNDS", str(HEAVY_ROUNDS))
     executor = "task.parallel(host)" if threads else "task.sequential()"
     lines = ["fn main(host: Host) -> Error!void {",
              "    mut heap = system_allocator()",
@@ -109,14 +182,14 @@ def program(threads):
     for index, (scopes, rounds, batch) in enumerate(CASES.values()):
         lines.append(f"        '{index}' {{ print(try workload(executor, {scopes}, {rounds}, {batch})) }}")
     count = CASES["tiny"][0] * 8
-    for name, selector in (SHARED | UNEVEN).items():
+    for name, selector in (SHARED | UNEVEN | (SPREAD if placement else {})).items():
         if name.endswith("fixed"):
             grain, plan = str(FIXED_GRAIN), f"work.batch({count}, {FIXED_GRAIN})"
         else:
             kind = "bounded" if name.endswith("bounded") else "adaptive"
             sizing = f"{count}, {threads or 1}" + (f", {MAX_GRAIN}" if kind == "bounded" else "")
             grain, plan = f"work.{kind}_grain({sizing})", f"work.{kind}_batch({sizing})"
-        function = "shared_uneven" if name in UNEVEN else "shared"
+        function = "shared_spread" if name in SPREAD else "shared_uneven" if name in UNEVEN else "shared"
         lines += [f"        '{selector}' {{", f"            let jobs = try {plan}",
                   f"            print({grain})", f"            print(try {function}(executor, ref jobs))",
                   "        }"]
@@ -132,15 +205,15 @@ def invoke(command, deadline, limit):
                           stdout=subprocess.PIPE).stdout
 
 
-def build(folder, deadline):
+def build(folder, deadline, placement=False):
     binaries = {}
     eligible = {}
     for threads in THREADS:
         source = folder / f"case-{threads or 'control'}.crk"
-        source.write_text(program(threads))
+        source.write_text(program(threads, True) if placement else program(threads))
         if threads == 1:
             tasks = json.loads(invoke([*CRANK, "effects", source], deadline, 30))["tasks"]
-            for function in ("fan", "shared", "shared_uneven"):
+            for function in ("fan", "shared", "shared_uneven", *(("shared_spread",) if placement else ())):
                 sites = [task for task in tasks if task["function"] == function]
                 if len(sites) != 8:
                     raise ValueError(f"expected eight task sites in {function}, got {len(sites)}")
@@ -291,6 +364,117 @@ def collect():
     return result
 
 
+def placement_comparison(cases):
+    """Expensive jobs first versus evenly spaced, per grain policy and executor.
+
+    Both placements run the same jobs and rounds from the same binaries. Their
+    sums differ because other seeds get the expensive rounds.
+    """
+    chosen = {policy: dict(zip(PLACEMENTS, (cases[prefix], cases[spread])))
+              for policy, (prefix, spread) in PLACEMENT_POLICIES.items()}
+    every = [case for pair in chosen.values() for case in pair.values()]
+    base = every[0]
+    for field in ("jobs", "total_rounds", "heavy_jobs", "scopes", "tasks_per_scope"):
+        if any(case[field] != base[field] for case in every):
+            raise ValueError(f"placement comparison differs in {field}")
+    groups = {placement: [pair[placement] for pair in chosen.values()] for placement in PLACEMENTS}
+    for placement, group in groups.items():
+        if any(case["placement"] != placement for case in group):
+            raise ValueError(f"placement comparison expected {placement} cases")
+        for field in ("verified_sum", "pool_eligible_sites"):
+            if any(case[field] != group[0][field] for case in group):
+                raise ValueError(f"placement comparison differs in {field} for {placement}")
+    sums = {placement: group[0]["verified_sum"] for placement, group in groups.items()}
+    if sums["prefix"] == sums["spread"]:
+        raise ValueError("placement comparison has one sum for both placements")
+    order = [row["threads"] for row in base["rows"]]
+    if len(set(order)) != len(order) or any([row["threads"] for row in case["rows"]] != order for case in every):
+        raise ValueError("placement comparison differs in threads")
+    jobs, total, scopes = base["jobs"], base["total_rounds"], base["scopes"]
+    entries = []
+    for index, threads in enumerate(order):
+        policies = {}
+        for policy, pair in chosen.items():
+            rows = {placement: case["rows"][index] for placement, case in pair.items()}
+            grain = rows["prefix"]["grain"]
+            if grain < 1 or rows["spread"]["grain"] != grain:
+                raise ValueError(f"placement comparison differs in grain for {policy}")
+            values = {"grain": grain, "claims": -(-jobs // grain)}
+            for placement, row in rows.items():
+                spread = placement == "spread"
+                largest, duration = largest_claim(spread, grain, jobs), row["median_ns"]
+                values[placement] = {
+                    "heavy_claims": heavy_claims(spread, grain, jobs), "largest_claim_rounds": largest,
+                    "largest_claim_share": largest / total, "median_ns": duration,
+                    "ns_per_scope": duration / scopes, "ns_per_round": duration / (scopes * total),
+                    "speedup_vs_one": row.get("speedup_vs_one"),
+                }
+            values["spread_speedup"] = values["prefix"]["median_ns"] / values["spread"]["median_ns"]
+            policies[policy] = values
+        lowest = {placement: min(policies, key=lambda policy: policies[policy][placement]["median_ns"])
+                  for placement in PLACEMENTS}
+        entries.append({"executor": "parallel" if threads else "sequential", "threads": threads,
+                        "lowest_median": lowest, "policies": policies})
+    return {"cases": {policy: dict(zip(PLACEMENTS, names)) for policy, names in PLACEMENT_POLICIES.items()},
+            "jobs": jobs, "total_rounds": total, "scopes": scopes, "participants": base["tasks_per_scope"],
+            "heavy_jobs": base["heavy_jobs"], "heavy_rounds": HEAVY_ROUNDS, "stride": spread_stride(jobs),
+            "fixed_grain": FIXED_GRAIN, "max_grain": MAX_GRAIN, "verified_sum": sums,
+            "pool_eligible_sites": {placement: group[0]["pool_eligible_sites"] for placement, group in groups.items()},
+            "rows": entries}
+
+
+def collect_placement():
+    """Measure only the uneven and spread cases, each pair back to back from the same binaries."""
+    count = CASES["tiny"][0] * 8
+    expected = {"prefix": uneven_reference(count), "spread": spread_reference(count)}
+    selectors = UNEVEN | SPREAD
+    deadline = time.monotonic() + 480
+    result = {"runner": runner(), "warmups": 1, "repeats": REPEATS, "cases": {}}
+    with tempfile.TemporaryDirectory(prefix="task-placement-") as folder:
+        binaries, pooled = build(Path(folder), deadline, placement=True)
+        for names in PLACEMENT_POLICIES.values():
+            for placement, name in zip(PLACEMENTS, names):
+                grains = {n: expected_grain(name, count, n) for n in THREADS}
+                rows = measure(binaries, selectors[name], expected[placement], 1, deadline, grains)
+                result["cases"][name] = {
+                    "placement": placement, "scopes": 1, "tasks_per_scope": 8, "jobs": count,
+                    "heavy_jobs": min(count, HEAVY_JOBS), "total_rounds": uneven_total(count),
+                    "pool_eligible_sites": pooled["shared_spread" if placement == "spread" else "shared_uneven"],
+                    "verified_sum": int(expected[placement]), "rows": rows,
+                }
+    result["placement"] = placement_comparison(result["cases"])
+    return result
+
+
+def placement_summary(report):
+    host, placed = report["runner"], report["placement"]
+    sites = placed["pool_eligible_sites"]
+    lines = ["## Native task scaling, expensive job placement", "",
+             f"{host['cpu_model']} · {host['available_cpus']} available of {host['logical_cpus']} logical CPUs", "",
+             f"Both placements run {placed['jobs']:,} jobs and {placed['total_rounds']:,} rounds with "
+             f"{placed['participants']} drain tasks. {placed['heavy_jobs']:,} jobs take {placed['heavy_rounds']:,} "
+             f"rounds each. Prefix runs them first ({sites['prefix']} pool-eligible sites). Spread starts one "
+             f"every {placed['stride']:,} jobs ({sites['spread']} pool-eligible sites). Largest claim is its share "
+             "of all rounds. The ratio divides the prefix median by the spread median.", "",
+             "| Executor | Policy | Grain | Claims | Prefix largest claim | Spread largest claim | Prefix ms "
+             "| Spread ms | Prefix ÷ spread |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for entry in placed["rows"]:
+        label = f"parallel {entry['threads']}" if entry["threads"] else "sequential"
+        for policy, values in entry["policies"].items():
+            prefix, spread = values["prefix"], values["spread"]
+            lines.append(f"| {label} | {policy} | {values['grain']:,} | {values['claims']:,} | "
+                         f"{prefix['largest_claim_share']:.1%} | {spread['largest_claim_share']:.1%} | "
+                         f"{prefix['ns_per_scope'] / 1e6:.3f} | {spread['ns_per_scope'] / 1e6:.3f} | "
+                         f"{values['spread_speedup']:.2f}× |")
+    lines += ["", "### Policy with the lowest median", ""]
+    for entry in placed["rows"]:
+        label = f"parallel {entry['threads']}" if entry["threads"] else "sequential"
+        lowest = entry["lowest_median"]
+        lines.append(f"- {label} — prefix {lowest['prefix']}, spread {lowest['spread']}")
+    return "\n".join(lines) + "\n"
+
+
 def summary(report):
     host = report["runner"]
     lines = ["## Native task scaling", "",
@@ -354,14 +538,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
+    parser.add_argument("--placement", action="store_true",
+                        help="measure only expensive jobs first versus evenly spaced, in place of the sweep")
     args = parser.parse_args(argv)
     if not hosted():
         parser.error("requires a GitHub-hosted Linux runner")
-    report = collect()
+    report = collect_placement() if args.placement else collect()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:
-        file.write(summary(report))
+        file.write(placement_summary(report) if args.placement else summary(report))
 
 
 if __name__ == "__main__":
