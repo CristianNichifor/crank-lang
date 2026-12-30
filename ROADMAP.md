@@ -92,10 +92,10 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. Check [paired opening costs](docs/reports/python-compiler-priorities.md#follow-up-on-489).
+   and KV. Check [paired opening costs](docs/reports/python-compiler-priorities.md#follow-up-on-490).
    Repeat the 75 ms undo check across hosts and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
-   162.5 ms against a 150 ms goal, after 162.2 ms in the prior run.
+   209.4 ms against a 150 ms goal, after 162.5 ms in the prior run.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang

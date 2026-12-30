@@ -30,6 +30,15 @@ the compiler used 1.53% fewer instructions for Wasm emission, 0.18% more
 for checking and 0.07% more for C emission. These measure compiler work.
 Guest execution time is measured by the separate Wasm application job.
 
+The [sustained KV replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52750859469)
+reported zero correctness or coverage failures. The 18 store edits and
+reversals took 209.4 ms at the median (204.4–219.6 ms), above the 150 ms
+goal. This is a separate host run from #489. In the instrumented pair,
+checking cost 60.0 ms on the base and 61.5 ms on the candidate for the
+store edit. Undo reversed the order at 63.2 and 60.9 ms. Candidate C
+generation took 23.7 and 24.5 ms respectively. Prioritize checking and
+repeat the paired comparison before attributing a change to the compiler.
+
 ## Follow-up on #489
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575902)
