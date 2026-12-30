@@ -3748,8 +3748,8 @@ class MemoryEmitter(FunctionEmitter):
             if self.backend.audit_ir:
                 bounds_audit.assigned(self.fn.value, n, saved, self.slice_fields, (floor,), target="direct-wasm")
             self.proven.add(floor)
-        copied = copy_facts(n, saved) if self.slice_fields else ()
-        if copied and next(iter(copied))[1] not in self.fact_blockers:
+        copied = copy_facts(n, saved, self.fact_blockers) if self.slice_fields else ()
+        if copied:
             if self.backend.audit_ir:
                 bounds_audit.assigned(self.fn.value, n, saved, self.slice_fields, copied, target="direct-wasm")
             self.proven |= copied

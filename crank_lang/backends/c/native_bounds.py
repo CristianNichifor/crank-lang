@@ -248,8 +248,8 @@ class NativeBoundsFacts:
                 if self.bounds_audit_function is not None:
                     bounds_audit.assigned(self.bounds_audit_function, n, kept, self.stable_views, (floor,))
                 self.proven = self.proven | {floor}
-            copied = facts_rules.copy_facts(n, kept)
-            if copied and next(iter(copied))[1] not in getattr(self, "address_taken", ()):
+            copied = facts_rules.copy_facts(n, kept, getattr(self, "address_taken", ()))
+            if copied:
                 if self.bounds_audit_function is not None:
                     bounds_audit.assigned(self.bounds_audit_function, n, kept, self.stable_views, copied)
                 self.proven = self.proven | copied

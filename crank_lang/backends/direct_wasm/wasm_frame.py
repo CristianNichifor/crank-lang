@@ -132,10 +132,10 @@ def _frame(instructions):
                 if target is not None and target[0] not in offsets and writes[target[0]] == 1:
                     offsets[target[0]] = target[1]
                     grown = True
-    addresses = set()
-    for at, (op, _, raw) in enumerate(instructions):
-        if op in _STORE_WIDTH:
-            addresses.add(_address_at(instructions, at))
+    # Each store's address is looked up once, for both checks below.
+    store_address = {at: _address_at(instructions, at)
+                     for at, item in enumerate(instructions) if item[0] in _STORE_WIDTH}
+    addresses = set(store_address.values())
     for at, (op, immediate, raw) in enumerate(instructions):
         if op not in (LOCAL_GET, LOCAL_TEE) or immediate not in offsets:
             continue
@@ -153,7 +153,7 @@ def _frame(instructions):
         source = at - 1
         if width is None:
             width = _STORE_WIDTH.get(op)
-            source = _address_at(instructions, at) if width else -1
+            source = store_address[at] if width else -1
         if width is None or source < 0:
             continue
         producer = instructions[source]
@@ -223,23 +223,29 @@ def forward_frame_cells(code):
     """
     if not code or code[0] != GLOBAL_GET:
         return code
+    # settled is what the last finished round kept. A round reads it as it is:
+    # its bytes would decode to the same opcodes, local and block immediates
+    # and raw bytes, which is all this module reads of an instruction, so the
+    # code is decoded once and joined once. A round that stops part way
+    # changes only its own list.
+    settled = None
     try:
+        instructions = decode(code)
         # A removed definition can leave a block that is a constant, which the
         # next round reads.
         for _ in range(_ROUNDS):
-            instructions = decode(code)
             frame = _frame(instructions)
             if frame is None:
-                return code
+                break
             root, offsets, single = frame
             kept, changed = _forward(instructions, root, offsets, single)
             removed = _dead_stores(kept, offsets, single)
             if not changed and not removed:
-                return code
-            code = b''.join(item[2] for item in kept)
+                break
+            settled = instructions = kept
     except Unsupported:
         pass
-    return code
+    return code if settled is None else b''.join([item[2] for item in settled])
 
 
 def _forward(instructions, root, offsets, single):
@@ -409,26 +415,38 @@ def _dead_stores(kept, offsets, single=frozenset()):
 def _dead_locals(kept, offsets, single):
     """Remove the definition of each frame local, and each local set once to
     a constant, that nothing reads any more."""
-    removed, again = False, True
-    while again:
-        again = False
-        uses = Counter(item[1] for item in kept if item[0] in (LOCAL_GET, LOCAL_SET, LOCAL_TEE))
-        for at, (op, immediate, _) in enumerate(kept):
-            if op != LOCAL_SET or uses[immediate] != 1:
-                continue
-            if immediate in single and at and kept[at - 1][0] in _CONST_BLOCK:
-                del kept[at - 1:at + 1]
-                removed = again = True
-                break
-            if immediate not in offsets:
-                continue
+    # The first definition that can go is removed, then the first one of what
+    # is left, and so on. The uses are counted once and kept up to date. What
+    # lies in front of a removed run is unchanged, so the search goes on from
+    # the run, and starts over only when the run held one of the last two
+    # uses of a local: its definition, which may lie in front, can now go.
+    uses = Counter(item[1] for item in kept if item[0] in (LOCAL_GET, LOCAL_SET, LOCAL_TEE))
+    removed, at = False, 0
+    while at < len(kept):
+        op, immediate, _ = kept[at]
+        if op != LOCAL_SET or uses[immediate] != 1:
+            at += 1
+            continue
+        if immediate in single and at and kept[at - 1][0] in _CONST_BLOCK:
+            start = at - 1
+        elif immediate not in offsets:
+            at += 1
+            continue
+        else:
             start = at - 1
             if at >= 3 and kept[at - 1][0] == _I32_ADD and kept[at - 2][0] == _I32_CONST:
                 start = at - 3
-            if start >= 0 and kept[start][0] == LOCAL_GET and kept[start][1] in offsets:
-                del kept[start:at + 1]
-                removed = again = True
-                break
+            if start < 0 or kept[start][0] != LOCAL_GET or kept[start][1] not in offsets:
+                at += 1
+                continue
+        again = False
+        for item in kept[start:at + 1]:
+            if item[0] in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
+                uses[item[1]] -= 1
+                again |= uses[item[1]] == 1
+        del kept[start:at + 1]
+        removed = True
+        at = 0 if again else start
     return removed
 
 
@@ -825,12 +843,15 @@ def _merge(instructions):
                 before -= 2  # a line mark of a debug build is no code
             else:
                 break
-        outer_start = next((at for at in (before - 14, before - 16, before - 11, before - 13)
-                            if (_taken(instructions, ops, at) or (-1,))[0] == before + 1), None)
-        if outer_start is None:
+        outer = None
+        for outer_start in (before - 14, before - 16, before - 11, before - 13):
+            outer = _taken(instructions, ops, outer_start)
+            if outer is not None and outer[0] == before + 1:
+                break
+            outer = None
+        if outer is None:
             continue
-        outer_end, pointer, outer_saved, outer_root, outer_size, outer_below, outer_limit, _ = _taken(
-            instructions, ops, outer_start)
+        outer_end, pointer, outer_saved, outer_root, outer_size, outer_below, outer_limit, _ = outer
         end, inner_pointer, saved, root, size, below, limit, restore = inner
         if (inner_pointer != pointer or len({outer_saved, outer_root, saved, root}) != 4
                 or writes[outer_root] != 1 or writes[saved] != 1 or writes[root] != 1

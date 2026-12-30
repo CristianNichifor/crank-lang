@@ -8,7 +8,8 @@ can run is removed or moved:
 - a block no branch targets, and a branch or return to the point that follows;
 - a void if that does nothing except branch to an enclosing label;
 - adjacent constant conversions, tests against zero, additions of zero or consecutive offsets,
-  products with one or of two i32 constants, a u32 widened only to be compared with a constant, a
+  products with one or of two i32 constants, a u32 widened only to be compared with a constant
+  (unsigned, equal or signed), a mask that keeps every bit of an unsigned subword load, a
   local read back directly behind its write and values pushed only to be
   dropped;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
@@ -63,6 +64,12 @@ _I32_MIN_AS_I64 = const(-(1 << 31), 'i64')
 _I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
 # i64 comparisons without a sign and what they are for i32: ne, lt, gt, le and ge.
 _INDEX_TESTS = {0x52: 0x47, _I64_LT_U: _I32_LT_U, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
+# i64 eq and the signed lt, gt, le and ge of a zero-extended u32 against a constant in
+# 0..2**31-1: both sides are non-negative, so the unsigned i32 test gives the same answer.
+_WIDENED_TESTS = {0x51: _I32_EQ, _I64_LT_S: _I32_LT_U, _I64_GT_S: _I32_GT_U, 0x57: _I32_LE_U, 0x59: _I32_GE_U}
+# i32.and and i64.and to the unsigned subword loads whose result has that many low bits at most.
+_I64_AND = 0x83
+_LOADED_BITS = {_I32_AND: {0x2d: 8, 0x2f: 16}, _I64_AND: {0x31: 8, 0x33: 16, 0x35: 32}}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
 # add, sub, or and xor of i32 and i64: a zero on the right changes nothing.
 _ZERO_IDENTITY = frozenset((_I32_ADD, _I32_SUB, _I32_OR, 0x73, 0x7c, 0x7d, 0x84, 0x85))
@@ -72,7 +79,8 @@ _EFFECTS = {_DROP: (1, 0), 0x1b: (3, 1), GLOBAL_SET: (1, 0), 0x01: (0, 0), 0x3f:
 
 # The second instructions of the pairs _fold() rewrites; the rest pass through.
 _FOLDED = _ZERO_IDENTITY | frozenset((LOCAL_SET, LOCAL_TEE, _DROP, _WRAP, _EXTEND_S, _EXTEND_U, 0x46, 0x47, 0x51,
-                                         _I32_MUL, _I64_MUL, _I32_AND, *_INDEX_TESTS))
+                                         _I32_MUL, _I64_MUL, _I32_AND, _I64_AND, *_INDEX_TESTS,
+                                         *_WIDENED_TESTS))
 
 
 def _op(op):
@@ -451,6 +459,21 @@ def _fold(instructions):
                 product = (_signed_leb(out[-2][2]) * _signed_leb(raw)) & 0xffffffff
                 out[-2:] = [[_I32_CONST, None, const(product, 'i32')]]
                 continue
+        elif (op in _LOADED_BITS and before in (_I32_CONST, _I64_CONST) and len(out) > 1
+              and out[-2][0] in _LOADED_BITS[op]):
+            # A zero-extending load leaves no bit above its width, so a mask
+            # that keeps every bit of that width changes nothing. The load stays.
+            kept = (1 << _LOADED_BITS[op][out[-2][0]]) - 1
+            if _signed_leb(raw) & kept == kept:
+                out.pop()
+                continue
+        elif (op in _WIDENED_TESTS and before == _I64_CONST and len(out) > 1 and out[-2][0] == _EXTEND_U
+              and 0 <= _signed_leb(raw) < 1 << 31):
+            if op == 0x51 and raw == _ZERO[1]:
+                out[-2:] = [_op(_I32_EQZ)]
+                continue
+            out[-2:] = [[_I32_CONST, None, const(_signed_leb(raw), 'i32')]]
+            item = _op(_WIDENED_TESTS[op])
         elif op in _INDEX_TESTS:
             # A checked usize increment traps when the sum is below one.
             # Zero is the only unsigned value below one, even after wrap.

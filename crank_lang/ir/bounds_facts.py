@@ -668,7 +668,7 @@ def only_lowers(node, key, address_taken):
     return not _writes(node, key, is_write)
 
 
-def copy_facts(node, proven):
+def copy_facts(node, proven, blocked=()):
     """The facts of `i` restated for `j` when `node` is `let j = i`, `mut j = i` or `j = i`.
 
     Right after the copy both usize names hold one value, so an upper bound
@@ -689,7 +689,7 @@ def copy_facts(node, proven):
         target, value = node.children[0].attrs.get("binding"), node.children[1]
     else:
         return frozenset()
-    if target is None or not proven:
+    if target is None or not proven or target in blocked:
         return frozenset()
     shift = 0
     if value.kind == "binary" and value.value in {"+", "-"}:
@@ -723,6 +723,14 @@ def copy_facts(node, proven):
     copied = frozenset(copied)
     if node.kind == "bind" and shift <= 0:
         copied = copied | {(("atmost", source), target, 0)}
+    elif node.kind == "bind" and source not in blocked and any(not isinstance(fact[0], (tuple, VolatileView)) for fact in copied):
+        # `let end = at + c` under `at + k < s.len`: the checked addition
+        # either trapped or left `at <= end`, so `s[at..end]` needs only the
+        # copied `end <= s.len`. The order fact names `at` as its subject, as
+        # the range rules read it, and rests on both names (see fact_survives).
+        # It is given only beside a copied length bound on `end`: a source
+        # whose address is taken has no surviving bound to copy.
+        return copied | {(("atmost", target), source, 0)}
     return copied
 
 
