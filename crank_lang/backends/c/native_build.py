@@ -186,6 +186,22 @@ def tool_identity(compiler):
     }
 
 
+def tool_digest(path, seen=None):
+    """digest_file of a tool binary, which one build reads at most once.
+
+    seen has the digests that this build has taken, by resolved path. build_objects starts it anew
+    for every build, so nothing passes from one build to the next: a tool that was replaced under
+    the stamp of the old one is read in full by the next build. Without seen each call reads the file.
+    """
+    path = str(path)
+    if seen is None: return digest_file(path)
+    digest = seen.get(path)
+    if digest is None:
+        # Two links may ask at once. Both then read the same bytes, and either answer is kept.
+        digest = seen[path] = digest_file(path)
+    return digest
+
+
 def rule_prerequisites(rule, inputs):
     """The files of the one make rule that cc -M writes for inputs, with its quoting undone.
 
@@ -836,6 +852,11 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             stop_all()
             raise
     emitter.native_tool = compiler_identity  # build.json names the Clang of this build
+    # The binaries that this build has read once. Its links ask tool_digest and do not read them again.
+    emitter.native_digests = digests = {}
+    for tool, place in ((compiler_identity, "path"), (link_identity.get("linker"), "resolved_path")):
+        if isinstance(tool, dict) and isinstance(tool.get(place), str) and isinstance(tool.get("binary"), str):
+            digests[tool[place]] = tool["binary"]
     if TOOLS[0] is not None:
         TOOLS[0].read([path for path, _ in dependencies])
         if "linker" in link_identity: TOOLS[0].ran(link_identity["linker"]["path"])

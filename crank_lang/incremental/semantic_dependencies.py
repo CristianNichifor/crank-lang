@@ -3,6 +3,7 @@
 This opt-in prerequisite always resolves, checks, specializes and analyzes the
 entire program. It neither caches nor returns mutable AST/checker/IR objects.
 """
+import codecs
 from dataclasses import asdict, dataclass
 from hashlib import file_digest, sha256
 from io import BytesIO, TextIOWrapper
@@ -330,6 +331,40 @@ class _RecordingLoader(ModuleLoader):
         return super().visit(path, entry=entry, import_token=import_token)
 
 
+def _plain_utf8_reader():
+    """Whether default text reading (Path.read_text, TextIOWrapper) is strict UTF-8 now."""
+    with TextIOWrapper(BytesIO()) as stream:
+        encoding, errors = stream.encoding, stream.errors
+    try:
+        return errors == "strict" and codecs.lookup(encoding).name == "utf-8"
+    except LookupError:
+        return False
+
+
+def _source_identity(path, raw, source, plain):
+    """SourceIdentity of raw whose default text reading is source, else None.
+
+    Strict UTF-8 decoding is the inverse of encoding, and universal newlines
+    change nothing without a carriage return. So when plain (see
+    _plain_utf8_reader) holds and raw has no CR, the text read from raw equals
+    source exactly when source encodes to raw, and then the text digest is the
+    digest of raw: one hash and no decode. Every other case decodes as before.
+    """
+    if plain and b"\r" not in raw:
+        try:
+            same = source.encode("utf-8") == raw
+        except UnicodeEncodeError:
+            same = False
+        if same:
+            digest = _digest(raw)
+            return SourceIdentity(path, digest, digest)
+    # Match Path.read_text's default encoding and universal-newline handling.
+    with TextIOWrapper(BytesIO(raw)) as stream:
+        if stream.read() != source:
+            return None
+    return SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8")))
+
+
 def manifest_still_holds(manifest, resolved_entry):
     """True when fresh discovery would observe exactly this manifest.
 
@@ -352,10 +387,17 @@ def manifest_still_holds(manifest, resolved_entry):
         for edge in manifest.imports:
             if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
                 return False
+        plain = _plain_utf8_reader()
         for source in manifest.sources:
             raw = Path(source.path).read_bytes()
             if _digest(raw) != source.bytes_sha256:
                 return False
+            if plain and b"\r" not in raw:
+                # The text now read from raw encodes back to raw (or raw is not
+                # UTF-8 and no text digest equals its digest): see _source_identity.
+                if source.text_sha256 != source.bytes_sha256:
+                    return False
+                continue
             with TextIOWrapper(BytesIO(raw)) as stream:
                 if _digest(stream.read().encode("utf-8")) != source.text_sha256:
                     return False
@@ -410,6 +452,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
         if Path(probe.path).is_file() != probe.is_file:
             raise DependencyChanged(f"Import search changed during checking: {probe.path}")
     identities = []
+    plain = _plain_utf8_reader()
     # The files for other targets are read too: the interface of one must equal the others' (E299).
     others = {str(path): text for files in loader.target_files.values() for path, text in files.items()}
     for path, source in {**loader.sources, **others}.items():
@@ -420,12 +463,9 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
         if held is not None and held[0] == raw and held[1] == source:
             identities.append(held[2])
             continue
-        # Match Path.read_text's default encoding and universal-newline handling.
-        with TextIOWrapper(BytesIO(raw)) as stream:
-            current_text = stream.read()
-        if current_text != source:
+        identity = _source_identity(path, raw, source, plain)
+        if identity is None:
             raise DependencyChanged(f"Source changed during checking: {path}")
-        identity = SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8")))
         loader._source_observations[path] = (raw, source, identity)
         identities.append(identity)
     if str(Path(entry_path).resolve()) != resolved_entry:

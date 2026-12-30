@@ -6640,7 +6640,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         def link(command):
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
                                  published=debug_dir if native in (COFF, MACHO) else None, link_cwd=link_cwd,
-                                 linking=getattr(emitter, "native_linking", None))
+                                 linking=getattr(emitter, "native_linking", None),
+                                 digests=getattr(emitter, "native_digests", None))
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor, wait
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -6666,8 +6667,12 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
     if foreign_inputs or foreign_bitcode or libraries:
         from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, digest_file
+        # build_objects has asked this compiler in this build, and its objects are keyed by that answer.
+        # Only another compiler is asked again: one more driver process and one more read of the binary.
+        tool = getattr(emitter, "native_tool", None) if native_common[0] == compiler else None
+        if not isinstance(tool, dict) or "binary" not in tool: tool = tool_identity(compiler)
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
-                   "tool": {name: value for name, value in tool_identity(compiler).items() if name != "linking"}, "link_options": link_options,
+                   "tool": {name: value for name, value in tool.items() if name != "linking"}, "link_options": link_options,
                    "target": "native", "optimize": optimize, "native_artifact": native_artifact,
                    "linker": link_tool_identity(links[0], cwd=link_cwd),
                    "commands": links, "generated_objects": [digest_file(p) for p in objects]}
@@ -6688,7 +6693,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None):
+def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None, digests=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
@@ -6697,11 +6702,13 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
     edited or replaced output is linked again. Foreign inputs always relink.
     linking is how Clang says it links on Linux. There the receipt also holds
     the libraries and scripts that the linker read (LinkInputs), and a link
-    whose inputs are not known is done again.
+    whose inputs are not known is done again. digests has the tool binaries
+    that this build has already read (native_build.tool_digest): the links of
+    one build read the compiler and the linker once, the next build reads them again.
     """
     import os
     from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, ELF, LINK_ENV, MACHO, TOOL_ENV, LinkInputs, compiler_limit,
-                                                    content_key, digest_file, host_target, write_atomic)
+                                                    content_key, digest_file, host_target, tool_digest, write_atomic)
     dest = Path(command[command.index("-o") + 1])
     native = host_target()
     # ld64 writes object modification times into N_OSO. The object names
@@ -6758,8 +6765,8 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
         keyed_command = coff_published_command(command, output, published)
     link_format = "unified.coff-link.v2" if native == COFF else "unified.native-link.v1"
     key = content_key({"format": link_format, "command": keyed_command,
-                       "compiler": [str(compiler), digest_file(compiler)],
-                       "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
+                       "compiler": [str(compiler), tool_digest(compiler, digests)],
+                       "linker": [str(Path(linker).resolve()), tool_digest(Path(linker).resolve(), digests)] if linker else None,
                        "environment": environment, **({"linking": linking, "umask": umask()} if native == ELF else {})})
     def receipt_for_outputs():
         record = {"key": key, "output": digest_file(dest)}

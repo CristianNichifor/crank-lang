@@ -9,6 +9,9 @@ after it, to discovery, module checks, indexing and collection by method.
 Each open entry lists reused modules and exclusive check time per module.
 Cold means no previous module in this store. Other checks distinguish changed
 source, changed import targets and invalidation below an unchanged module.
+Each opening also splits its BufferStore._check time by module and by subphase
+(parse, load, declare, check, lower, infer, keep, other) under "checks". Both
+splits are exclusive and sum to that method's time in "module checks".
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -159,6 +162,31 @@ def breakdown(report):
             yield f"{method.capitalize()} — {label}", elapsed
 
 
+def _check_subphases():
+    """What one module check calls, in its order. The rest of a check is "other"."""
+    from crank_lang.incremental import module_unit
+
+    return (("parse", BufferStore, "_parse"), ("load", module_unit.ModuleUnit, "discover"),
+            ("declare", module_unit.CheckedModule, "_declare"), ("check", module_unit.ModuleUnit, "check"),
+            ("lower", module_unit, "_lower_owned_fresh"), ("infer", module_unit.CheckedModule, "_infer"),
+            ("keep", module_unit.CheckedModule, "keep"))
+
+
+def check_breakdown(report):
+    """BufferStore._check of each opening by subphase, then by module, largest first.
+
+    Either list alone sums to that method's exclusive time, so never add both.
+    These rows explain a row of breakdown() and are not part of it.
+    """
+    for number, opening in enumerate(report.get("stdio", {}).get("opens", ()), 1):
+        for window, found in opening.get("checks", {}).items():
+            label = f"Open {number} (stdio) — {opening['document']} — {window} — module checks"
+            for kind, rows in (("subphase", found["subphases"]),
+                               ("module", {name: row["ms"] for name, row in found["modules"].items()})):
+                for name, ms in sorted(rows.items(), key=lambda row: -row[1]):
+                    yield f"{label} — {kind} {name}", ms
+
+
 def comparison(base, candidate):
     profiles = [replay["projects"]["formatter"]["cold_profile"] for replay in (base, candidate)]
     if profiles[0].get("edit_kind", "comment") != profiles[1].get("edit_kind", "comment"):
@@ -233,17 +261,57 @@ def trace_opens(workload):
     so work after the entry opening can delay the import opening. Idle "other"
     includes the quiet wait. The server disables automatic collection for the
     session, so its explicit gc.collect calls account for collection time.
+
+    A module check can request a dependency's check while it loads imports.
+    "checks" charges each module and each subphase only its own time, less any
+    traced call below it, so the parts of a check sum to its exclusive time.
+    A subphase outside a module check is not timed and reads no clock.
     """
     from inspect import getattr_static
     from crank_lang.tooling import lsp_server
     from crank_lang.tooling.lsp_index import IndexStore
 
     opens, stack = [], []
-    active, opened = None, False
+    active, opened, place = None, False, None
     handle, idle = lsp_server.Server.handle, lsp_server._idle
+    # checking: subphase time of each module check in progress, innermost last.
+    # below: elapsed time of the timed calls under each timed call in progress.
+    checking, below = [], []
+
+    def checked(path, own, other, subphases):
+        opening, window = place
+        found = opening.setdefault("checks", {}).setdefault(
+            window, {"calls": 0, "ms": 0.0, "subphases": {}, "modules": {}})
+        module = found["modules"].setdefault(_module_name(Path(path), workload),
+                                             {"calls": 0, "ms": 0.0, "subphases": {}})
+        subphases["other"] = other
+        for row in (found, module):
+            row["calls"] += 1
+            row["ms"] += own / 1e6
+            for name, spent in subphases.items():
+                row["subphases"][name] = row["subphases"].get(name, 0.0) + spent / 1e6
+
+    def subphase(label, owner, name):
+        original = getattr(owner, name)
+
+        def measured(*args, **kwargs):
+            if not checking:
+                return original(*args, **kwargs)
+            row = checking[-1]
+            below.append(0)
+            begin = perf_counter_ns()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                elapsed = perf_counter_ns() - begin
+                row[label] = row.get(label, 0) + elapsed - below.pop()
+                below[-1] += elapsed
+
+        return patch.object(owner, name, measured)
 
     def observe(window, name, call, *args):
-        nonlocal active
+        nonlocal active, place
+        place = opens[-1], window
         active = opens[-1][window] = {"total_ms": 0.0, "phases": {}}
         stack.append(0)
         begin = perf_counter_ns()
@@ -271,11 +339,14 @@ def trace_opens(workload):
 
     def trace(phase, owner, name):
         original = getattr(owner, name)
+        module_check = owner is BufferStore and name == "_check"
 
         def measured(*args, **kwargs):
             if active is None:
                 return original(*args, **kwargs)
             stack.append(0)
+            below.append(0)
+            if module_check: checking.append({})
             begin = perf_counter_ns()
             try:
                 return original(*args, **kwargs)
@@ -283,21 +354,30 @@ def trace_opens(workload):
                 elapsed = perf_counter_ns() - begin
                 own = elapsed - stack.pop()
                 stack[-1] += elapsed
+                inner = below.pop()
+                if below: below[-1] += elapsed
                 row = active["phases"].setdefault(phase, {}).setdefault(
                     f"{owner.__name__}.{name}", {"calls": 0, "ms": 0.0})
                 row["calls"] += 1
                 row["ms"] += own / 1e6
+                # The same two clock readings serve the phase and the module.
+                if module_check: checked(args[1], own, elapsed - inner, checking.pop())
 
         static = isinstance(getattr_static(owner, name), staticmethod)
         return patch.object(owner, name, staticmethod(measured) if static else measured)
 
-    with (patch.object(lsp_server.Server, "handle", request), patch.object(lsp_server, "_idle", rest),
+    from contextlib import ExitStack
+
+    with (ExitStack() as hooks,
+          patch.object(lsp_server.Server, "handle", request), patch.object(lsp_server, "_idle", rest),
           trace("discovery", BufferStore, "_start"), trace("discovery", lsp_server.OverlayLoader, "discover"),
           trace("module checks", BufferStore, "_check"), trace("module checks", lsp_server.OverlayLoader, "check"),
           trace("indexing", IndexStore, "index"), trace("indexing", IndexStore, "_recheck"),
           trace("indexing", lsp_server.Server, "_index_declarations"),
           trace("indexing", lsp_server.Server, "_index_imports"),
           trace("gc", lsp_server.gc, "collect")):
+        for hook in _check_subphases():
+            hooks.enter_context(subphase(*hook))
         yield opens
 
 
