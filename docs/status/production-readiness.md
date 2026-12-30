@@ -973,7 +973,9 @@ python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py t
 
 Compare integer and floating-point masks against scalar results on x86-64 and AArch64. Check
 that v128 modules retain call targets, typed errors and debug locations.
-[Vector lowering](../reference/simd-int.md) remains opt-in. The structural
+Hosted native x64 and ARM64 builds and hosted Direct Wasm builds use
+[packed lowering](../../SPEC.md#explicit-simd) for supported operations
+by default. Use `--scalar` for comparison. The structural
 decoder does not authorize instruction weights for the performance gate.
 
 ```sh
