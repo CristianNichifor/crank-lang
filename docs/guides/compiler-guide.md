@@ -226,6 +226,12 @@ supported C records by value, or take slices of those records. Each module
 must declare the complete layout that its own imports use. In a dependency,
 keep the layout private and out of the signatures that other modules use.
 
+The [Zstandard example](../../examples/native-c-zstd/README.md) can keep
+its checked modules between saves. Add `--watch --watch-compiler incremental`
+to its build command. A stream helper in `core:io` can accept a `task.Cancel`
+and call `task.check` without starting a worker. A linked program that
+spawns tasks still needs the whole call graph checked.
+
 Records behind pointers, opaque records, `pub` layouts in dependencies and
 different layouts with one C name still need a whole-program check. So
 does a dependency layout whose generated C name would differ from that of

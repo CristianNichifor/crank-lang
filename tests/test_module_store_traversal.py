@@ -87,6 +87,7 @@ class ForeignUsesTests(unittest.TestCase):
 
     def refused(self, source, spellings=(), tasks=False):
         self.store.sources[self.path] = source
+        self.store.texts = {self.path: source}
         self.store.tasks = {self.path} if tasks else set()
         try: self.store._check_foreign_uses(self.path, list(spellings))
         except WholeProgram as reason: return str(reason)
@@ -107,6 +108,8 @@ class ForeignUsesTests(unittest.TestCase):
             self.assertEqual(self.refused("plain\n", [("local", None), (name, None)]), "C interface")
         self.assertIsNone(self.refused("plain\n", [("base:cleanup", None), ("local", None)]))
         self.assertEqual(self.refused("plain\n", tasks=True), "C interface")
+        for form in ("spawn jobs, work()", "task_scope jobs = executor {}"):
+            self.assertEqual(self.refused("task.check(cancel) " + form, tasks=True), "C interface")
         self.assertIsNone(self.refused("plain\n"))
 
 

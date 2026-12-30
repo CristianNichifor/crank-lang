@@ -103,6 +103,29 @@ def _names_word(word, source):
     return word in source and re.search(rf"\b{word}\b", source) is not None
 
 
+def _check_linked_tokens(source, tasks):
+    """Keep foreign pointers and task creation on the whole-program path.
+
+    A comment in base:task names CFn. Stripping // by regex would also
+    strip real pointers following a string containing // on the same line.
+    Use the frontend lexer only for modules with candidate spellings.
+    """
+    from crank_lang.frontend.frontend import lex
+    if not tasks and not any(_names_word(name, source) for name in _POINTER_WORDS): return
+    tokens, diagnostics = lex(source)
+    if diagnostics: raise WholeProgram("C interface")
+    words = [token.text for token in tokens if token.kind not in {"space", "nl", "comment"}]
+    if tasks and "task" not in words: raise WholeProgram("C interface")
+    for i, word in enumerate(words):
+        if word in _POINTER_WORDS: raise WholeProgram("C interface")
+        if not tasks: continue
+        # core:io can poll an existing token without spawning a worker.
+        # Other task and clock forms still need global reachability checks.
+        if word in {"spawn", "task_scope", "time"}: raise WholeProgram("C interface")
+        if word == "task" and (words[i + 1] != "." or words[i + 2] not in {"Cancel", "Error", "check"}):
+            raise WholeProgram("C interface")
+
+
 @dataclass
 class Checked:
     diagnostics: list
@@ -136,6 +159,7 @@ class ModuleStore:
         self.modules, self.named, self.permissions = {}, None, None
         self._request_loader = None
         self.modules_checked = False  # whether the current request finished without a fault
+        self._linked_tokens = {}  # path -> last text digest and task marker admitted for C imports
         self.tasks = set()  # files parsed here that use a form of task.* or time.*
         self._owners = None, None  # ordered roots and resolved imports, unambiguous file owners
         self._library_uses = None, None  # (graph version, file owners), uses by library
@@ -346,9 +370,11 @@ class ModuleStore:
         return self._follow(path, spellings, loader)
 
     def _check_foreign_uses(self, path, spellings):
-        if path in self.tasks or any(name in _POINTER_MODULES for name, _ in spellings): raise WholeProgram("C interface")
-        source = self.sources[path]
-        if any(_names_word(name, source) for name in _POINTER_WORDS): raise WholeProgram("C interface")
+        if any(name in _POINTER_MODULES for name, _ in spellings): raise WholeProgram("C interface")
+        key = self.texts[path], path in self.tasks
+        if self._linked_tokens.get(path) != key:
+            _check_linked_tokens(self.sources[path], path in self.tasks)
+            self._linked_tokens[path] = key
 
     def _follow(self, path, spellings, loader):
         # Links and files may have changed since the last request, so every import is resolved again.

@@ -3834,7 +3834,9 @@ license = "MIT"
   accept slices of those records when it declares their complete layouts.
   A dependency must keep its layout private. Layouts used across modules,
   changes in generated layout names, records behind pointers, opaque records
-  and slices of booleans require whole-program checking. The ordinary
+  and slices of booleans require whole-program checking. With C imports,
+  a module can poll an existing cancellation token with `task.check`.
+  Spawning tasks still requires checking the whole call graph. The ordinary
   compiler handles unsupported interfaces, conflicting C symbols and linked
   projects with permission tables. Both paths retain the same input checks
   and link order.
