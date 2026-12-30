@@ -10,6 +10,7 @@ guards against synchronous reentry into the same instance.
 """
 from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages, is_id
 from crank_lang.frontend.error_handlers import failure_code
+from crank_lang.frontend.generic_data import vector_block_lanes
 from crank_lang.frontend.range_loops import continues_loop
 from crank_lang.semantics.liveness import expression_children
 from crank_lang.ir import bounds_audit
@@ -67,10 +68,28 @@ def v128_op(opcode):
     return b"\xfd" + uleb(opcode)
 
 
-def v128_wrapping_add(bits, result, left, right):
-    """Both loads precede the store, even when the destination overlaps an input."""
+def v128_at(access, offset):
+    """Replace the zero memory offset, retaining the original alignment hint."""
+    return access if not offset else access[:-1] + uleb(offset)
+
+
+def v128_result(result, values, store_op=V128_STORE):
+    """Stack address/value pairs before storing, including across chunk boundaries.
+
+    Evaluating the high half before writing either half preserves snapshots
+    even if an output overlaps the source at a different offset.
+    """
+    code = b"".join(result + value for value in values)
+    return code + b"".join(v128_at(store_op, 16 * i) for i in reversed(range(len(values))))
+
+
+def v128_wrapping_add(bits, result, left, right, chunks=1):
     opcode = {8: 0x6e, 16: 0x8e, 32: 0xae, 64: 0xce}[bits]
-    return result + left + V128_LOAD + right + V128_LOAD + v128_op(opcode) + V128_STORE
+    values = []
+    for i in range(chunks):
+        read = v128_at(V128_LOAD, i * 16)
+        values.append(left + read + right + read + v128_op(opcode))
+    return v128_result(result, values)
 
 
 # SIMD128 arithmetic on the bundled specializations. pmin keeps the first
@@ -223,6 +242,12 @@ def packed_simd_body(emitter):
     integer = backend.experimental_v128 and lane in INTEGER_TYPES
     floating = backend.experimental_float_v128 and lane in V128_FLOAT_LANES
     if not (integer or floating):
+        return None
+
+    # Packed arithmetic, reductions and lane-mask shuffles below operate on
+    # one register. Wider vectors use the bundled lane loops. Compact masks
+    # still occupy exactly one u32, including all 32 byte-lane flags.
+    if not compact and shape.size != vector_block_lanes(shape.elem):
         return None
 
     body = None
@@ -2435,9 +2460,11 @@ class MemoryEmitter(FunctionEmitter):
                 return emit_io(self, node, into=destination) + OP["drop"]
         return self.transfer(destination, node, ty)
 
-    def simd_v128(self, node, lane, operands):
+    def simd_v128(self, node, shape, operands):
         """Keep vectors on the operand stack only, with the same snapshot ABI."""
         operation = node.value
+        lane = shape.elem.name
+        lanes_per_chunk = vector_block_lanes(shape.elem)
         if lane in INTEGER_TYPES:
             integer = INTEGER_TYPES[lane]
             splat, extract, replace, ne = V128_INTEGER_LANES[integer.bits]
@@ -2445,28 +2472,38 @@ class MemoryEmitter(FunctionEmitter):
                 extract += 1  # extract_lane_u immediately follows extract_lane_s
         else:
             splat, extract, replace, ne = V128_FLOAT_LANES[lane]
+        chunks = shape.size // lanes_per_chunk
         first = local_get(operands[0])
+        if operation in {"extract", "replace"}:
+            chunk, index = divmod(node.attrs["lane"], lanes_per_chunk)
         if operation == "extract":
-            return first + V128_LOAD + v128_op(extract) + bytes([node.attrs["lane"]])
+            return first + v128_at(V128_LOAD, 16 * chunk) + v128_op(extract) + bytes([index])
         if operation in {"equal", "not_equal"}:
-            # Reduce the lane mismatch mask to a scalar boolean.
-            code = first + V128_LOAD + local_get(operands[1]) + V128_LOAD + v128_op(ne) + v128_op(0x53)
-            return code + OP["i32.eqz"] if operation == "equal" else code
+            # Merge the per-lane mismatch masks before testing for any bit.
+            code = b""
+            for i in range(chunks):
+                read = v128_at(V128_LOAD, 16 * i)
+                code += first + read + local_get(operands[1]) + read + v128_op(ne)
+                if i:
+                    code += v128_op(0x50)  # v128.or
+            return code + v128_op(0x53) + (OP["i32.eqz"] if operation == "equal" else b"")
 
         result = self.slot(node.attrs["resolved"])
-        if operation == "from_array":
-            code = result + first + V128_LOAD_ARRAY + V128_STORE
-        elif operation == "to_array":
-            code = result + first + V128_LOAD + V128_STORE_ARRAY
-        elif operation == "splat":
-            code = result + first + v128_op(splat) + V128_STORE
-        elif operation == "replace":
-            code = (result + first + V128_LOAD + local_get(operands[1])
-                    + v128_op(replace) + bytes([node.attrs["lane"]]) + V128_STORE)
-        elif operation == "wrapping_add":
-            code = v128_wrapping_add(INTEGER_TYPES[lane].bits, result, first, local_get(operands[1]))
+        if operation == "wrapping_add":
+            code = v128_wrapping_add(INTEGER_TYPES[lane].bits, result, first, local_get(operands[1]), chunks)
         else:
-            self.backend.fail(node, f"unsupported SIMD operation {operation}")
+            values = []
+            for i in range(chunks):
+                if operation == "splat":
+                    value = first + v128_op(splat)
+                elif operation in {"from_array", "to_array", "replace"}:
+                    value = first + v128_at(V128_LOAD_ARRAY if operation == "from_array" else V128_LOAD, 16 * i)
+                    if operation == "replace" and i == chunk:
+                        value += local_get(operands[1]) + v128_op(replace) + bytes([index])
+                else:
+                    self.backend.fail(node, f"unsupported SIMD operation {operation}")
+                values.append(value)
+            code = v128_result(result, values, V128_STORE_ARRAY if operation == "to_array" else V128_STORE)
         return code + result
 
     def simd(self, node):
@@ -2478,10 +2515,11 @@ class MemoryEmitter(FunctionEmitter):
         operation = node.value
         carrier = value_type(lane_type)
         code, operands = self.eager_slots(node.children)
-        if ((self.backend.experimental_v128 and lane_type.name in INTEGER_TYPES)
-                or (self.backend.experimental_float_v128 and lane_type.name in {"f32", "f64"})):
+        packed = ((self.backend.experimental_v128 and lane_type.name in INTEGER_TYPES)
+                  or (self.backend.experimental_float_v128 and lane_type.name in {"f32", "f64"}))
+        if packed and count * stride in (16, 32):
             self.backend.module.uses_simd128 = True
-            return code + self.simd_v128(node, lane_type.name, operands)
+            return code + self.simd_v128(node, shape, operands)
         if operation == "extract":
             return code + local_get(operands[0]) + load(lane_type, node.attrs["lane"] * stride)
         if operation in {"equal", "not_equal"}:
