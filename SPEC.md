@@ -1951,6 +1951,10 @@ change, its descriptor cannot. In the native build it may also be an
 argument of calls of the program's functions, which get a descriptor of their own.
 A copy `let j = i`, `mut j = i` or `j = i` of a usize name restates the upper
 bounds, limits and floors of `i` for `j`; from then on they rest on `j` alone.
+When checked subtraction of a positive literal K from a stable view's
+length succeeds and assigns the result to a usize local, the local and
+the next K − 1 positions lie within the view. A shorter view still traps
+at the subtraction. Assigning the length itself proves only an endpoint.
 A usize set to a literal L >= 1 has the floor `i >= L`, which survives every
 checked `i += x`; `s.len != 0`, or a false `s.len == 0`, gives a length of at least 1.
 Past `if c { i += k }` with no else, a fact `i + b < s.len` from before it and a
