@@ -10,11 +10,20 @@ on:
         description: Compare newline counts and split checksums (leave long_buffers off)
         type: boolean
         default: false
+      base:
+        description: Optional base revision for an additional 12-pass matched record trial
+        type: string
+        required: false
   pull_request:
     branches: [dev]
     paths:
       - .github/workflows/simd-scan.yml
       - benchmarks/simd-scan/main.crk
+      - crank_lang/backends/c/simd_mask.py
+      - core/simd_mask.crk
+      - tests/test_simd_native_masks.py
+      - tests/test_simd_scan_pairs.py
+      - tools/bench/simd_scan_pairs.py
       - tools/bench/simd_scan.py
       - tools/bench/simd_scan_capture.py
       - tests/test_simd_scan.py
@@ -55,6 +64,26 @@ jobs:
           fi
           python3 -m tools.bench.simd_scan "${options[@]}" --capture-dir simd-scan-code \
             --output simd-scan.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Check out the comparison compiler
+        if: github.event_name == 'pull_request' || inputs.base != ''
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        id: baseline
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
+          path: comparison-base
+      - name: Compare both compilers on identical record scans
+        if: github.event_name == 'pull_request' || inputs.base != ''
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.baseline.outputs.commit }}
+          CRANK_TASK_RUNNER: ${{ runner.environment }}
+        run: |
+          mv comparison-base "$RUNNER_TEMP/scan-base"
+          options=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then options+=(--smoke); fi
+          python3 -m tools.bench.simd_scan_pairs "${options[@]}" \
+            --base "$RUNNER_TEMP/scan-base" --base-sha "$BASE_SHA" \
+            --output simd-scan-code/matched --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: simd-scan-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
