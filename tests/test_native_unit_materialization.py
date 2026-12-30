@@ -83,7 +83,11 @@ class NativeUnitMaterializationTests(unittest.TestCase):
             with patch.object(native_build, "dependency_identity", return_value=[]), \
                     patch.object(native_build, "tool_identity", return_value={"tool": "test"}), \
                     patch.object(native_build, "run", side_effect=fake_run):
-                first = native_build.build_objects(Emitter(), output, ["cc", "-o", "program"])
+                emitter = Emitter()
+                first = native_build.build_objects(emitter, output, ["cc", "-o", "program"])
+                self.assertEqual(emitter.native_objects.reused, 0)
+                self.assertEqual(emitter.native_objects.digests,
+                                 {str(path): native_build.digest_file(path) for path in first})
 
                 self.assertEqual(events, [
                     ("compile", "runtime"), ("materialize", "alpha"),
@@ -119,7 +123,11 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                     self.assertEqual(unit["key"], expected_key)
                 events.clear()
 
-                second = native_build.build_objects(Emitter(), output, ["cc", "-o", "program"])
+                second = native_build.build_objects(emitter, output, ["cc", "-o", "program"])
+                self.assertEqual(emitter.native_objects.command, tuple(expected_command))
+                self.assertEqual(emitter.native_objects.reused, len(second))
+                self.assertEqual(emitter.native_objects.digests,
+                                 {str(path): native_build.digest_file(path) for path in second})
 
                 self.assertEqual(first, second)
                 self.assertEqual(events, [])  # No materialization or compiler calls on a warm build.

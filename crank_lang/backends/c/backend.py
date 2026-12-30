@@ -6450,9 +6450,7 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
             native_artifact, debug_dir=output, native_lto=native_lto, target_cpu=target_cpu)
         verify_sources()
         validate_runtime()
-        cache_report = json.loads((Path(staging) / ".native-cache" / "build.json").read_text())
-        native_objects_reused = sum(bool(unit.get("reused"))
-                                    for unit in cache_report.get("units", ()))
+        native_objects_reused = emitter.native_objects.reused
         output.mkdir(parents=True, exist_ok=True)
         # Source/compiler guards precede both persistent-cache and artifact
         # publication. Compilation/link failures leave the destination intact.
@@ -6464,17 +6462,11 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     return _with_build_facts(emitter, output, artifacts, source_inputs), native_objects_reused
 
 
-def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto,
+def _record_native_facts(emitter, output, links, hardening, native_artifact, optimize, native_lto,
                          macho_output=None, debug_options=()):
     """Keep the tool, flags and hardening of this native build for build.json."""
     from crank_lang.backends.c.build_facts import native_facts
-    from crank_lang.backends.c.native_build import FORMAT
-    try:
-        # The command of every object as build_objects ran it, with the options it adds.
-        cached = json.loads((output / ".native-cache" / "build.json").read_text())
-        if cached.get("format") == FORMAT: command = cached["command"]
-    except (OSError, ValueError, KeyError):
-        pass
+    command = emitter.native_objects.command
     if macho_output is not None:
         # Keep the effective install name and object arguments in build.json.
         # The mirror and its prefix flag are transport details of this link.
@@ -6657,7 +6649,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             if TOOLS[0] is not None: TOOLS[0].ran(archiver)
             member = shutil.copyfile(built, Path(members) / "module.o")
             subprocess.run([archiver, "rcsD", str(archive), str(member)], check=True, capture_output=True, text=True, timeout=60)
-        _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
+        _record_native_facts(emitter, output, [], hardening, native_artifact, optimize, native_lto)
         return [archive]
     links = []
     macho_output = (getattr(emitter, "reproduce_output", None) or debug_dir or output) if native == MACHO else None
@@ -6710,9 +6702,17 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
     with phase("link"):
+        # Staged Linux links can hit the last published receipt after an edit
+        # that left the generated units unchanged. Keep LTO links separate
+        # until their plugin inputs and temporary paths are accounted for.
+        published = debug_dir if native in (COFF, MACHO) else None
+        generated = None
+        if native == ELF and debug_dir is not None and native_lto == "none" and emitter.native_linking:
+            published, generated = debug_dir, emitter.native_objects.digests
+
         def link(command):
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
-                                 published=debug_dir if native in (COFF, MACHO) else None, link_cwd=link_cwd,
+                                 published=published, link_cwd=link_cwd, generated=generated,
                                  linking=getattr(emitter, "native_linking", None),
                                  digests=getattr(emitter, "native_digests", None))
         if len(links) > 1:
@@ -6733,7 +6733,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # Both -g and -gline-tables-only produce a PDB beside each image.
         # Publish it with the image before the staging folder is removed.
         artifacts.extend([image.with_suffix(".pdb") for image in artifacts])
-    _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto,
+    _record_native_facts(emitter, output, links, hardening, native_artifact, optimize, native_lto,
                          macho_output, debug_options)
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
@@ -6766,7 +6766,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None, digests=None):
+def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None, digests=None, generated=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
@@ -6778,6 +6778,8 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
     whose inputs are not known is done again. digests has the tool binaries
     that this build has already read (native_build.tool_digest): the links of
     one build read the compiler and the linker once, the next build reads them again.
+    A staged Linux link also supplies generated, mapping its object paths to the
+    digests taken by the current object validation or compilation.
     """
     import os
     from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, ELF, LINK_ENV, MACHO, TOOL_ENV, LinkInputs, compiler_limit,
@@ -6814,12 +6816,14 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
                 compiler_process.run([*command[:at], *options, *command[at:]], check=True, capture_output=True, text=True,
                                      timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
+    if native == ELF and published is not None and (not generated or not linking): return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     environment = {name: os.environ.get(name) for name in TOOL_ENV}
     if link_env is not None:
         environment["ZERO_AR_DATE"] = link_env["ZERO_AR_DATE"]
     if native == ELF: environment |= {name: os.environ.get(name) for name in LINK_ENV}
     linker = shutil.which(native.system_linker)
+    if linker: linker = Path(linker).resolve()
     keyed_command = command
     if native == MACHO and published is not None:
         # Keep fresh and reused ld64 inputs identical in the receipt. The
@@ -6833,13 +6837,20 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
             elif word == mirror or word.startswith(str(output) + os.sep):
                 word = str(published) + word[len(str(output)):]
             keyed_command.append(word)
+    elif native == ELF and published is not None:
+        # Only relocate objects validated by build_objects and the destination.
+        # Include the bytes observed this build. A recompiled object can have
+        # a new digest under the same name after a unit-specific include edit.
+        keyed_command = [[str(published / ".native-cache" / Path(word).name), generated[word]]
+                         if word in generated else word for word in command]
+        keyed_command[command.index("-o") + 1] = str(published / dest.name)
     elif published is not None:
         from crank_lang.backends.c.native_build import coff_published_command
         keyed_command = coff_published_command(command, output, published)
     link_format = "unified.coff-link.v2" if native == COFF else "unified.native-link.v1"
     key = content_key({"format": link_format, "command": keyed_command,
                        "compiler": [str(compiler), tool_digest(compiler, digests)],
-                       "linker": [str(Path(linker).resolve()), tool_digest(Path(linker).resolve(), digests)] if linker else None,
+                       "linker": [str(linker), tool_digest(linker, digests)] if linker else None,
                        "environment": environment, **({"linking": linking, "umask": umask()} if native == ELF else {})})
     def receipt_for_outputs():
         record = {"key": key, "output": digest_file(dest)}
@@ -6859,8 +6870,10 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
                 # A failed build must never modify the last good image or PDB.
                 for path in images:
                     original = Path(published) / path.name
+                    if native == ELF and original.lstat().st_mode != receipt["mode"]:
+                        raise ValueError("published image mode changed")
                     shutil.copyfile(original, path)
-                    if native == MACHO:
+                    if native in (ELF, MACHO):
                         path.chmod(original.stat().st_mode & 0o777)
             inputs = receipt.pop("inputs", None)
             if receipt == receipt_for_outputs() and (native != ELF or inputs is not None and LinkInputs.unchanged(inputs)):
