@@ -48,6 +48,17 @@ class ImmutableBindingHints(unittest.TestCase):
         self.assertIn("for mut x in", found.hint)
         self.assertNotIn("instead of let", found.hint)
 
+    def test_loop_element_shadowing_the_collection_needs_a_new_name(self):
+        source = "fn main() { mut xs = [2]i32 { 1, 2 } for xs in xs { xs = 0 } }"
+        hint = e110(source).hint
+        self.assertIn("different name", hint)
+        self.assertNotIn("for mut xs in", hint)
+        self.assertEqual(compile_source(source.replace("for xs in xs { xs", "for mut x in xs { x"))[3], [])
+
+    def test_copy_name_avoids_existing_binding(self):
+        hint = e110("fn update(n: i32) { let local = n n += 1 } fn main() {}").hint
+        self.assertIn("mut local_copy = n", hint)
+
     def test_local_hints_are_unchanged(self):
         # The editor's "Make local binding mutable" action matches this hint exactly.
         self.assertEqual(e110("fn main() { let x = 1 x = 2 }\n").hint, "Declare 'x' with mut instead of let.")

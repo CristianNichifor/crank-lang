@@ -71,6 +71,15 @@ class MidpointHintTests(unittest.TestCase):
         self.assertNotIn("let mid =", hint)
         self.assertIn("let middle = k / 2", hint)
 
+    def test_module_symbols_and_namespaces_are_not_suggested(self):
+        source = ('import "base:mem" as mid\nfn middle() {}\n' + HELPERS
+                  + f"fn f({PARAMETERS}) {{ " + split("0..k / 2", "k / 2..") + " }" + MAIN)
+        diagnostics = compile_source(source)[3]
+        self.assertEqual([d.code for d in diagnostics], ["E112"])
+        self.assertIn("let split_at = k / 2", diagnostics[0].hint)
+        fixed = source.replace("k / 2", "split_at").replace("stamp(mut", "let split_at = k / 2 stamp(mut")
+        self.assertEqual(compile_source(fixed)[3], [])
+
     def test_no_let_is_suggested_where_binding_would_not_help(self):
         for body in (
             [split("0..k / 2", "k..")],                               # not one shared bound
