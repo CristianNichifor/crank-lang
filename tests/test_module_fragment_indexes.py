@@ -113,7 +113,7 @@ class FragmentIndexTests(unittest.TestCase):
         for marker in search.markers:
             self.assertEqual(search.has(marker), any(marker in text for text in bodies))
 
-    def test_runtime_and_definition_scans_require_exact_text_and_the_same_names(self):
+    def test_runtime_and_definition_scans_require_exact_text_and_matching_references(self):
         store = SimpleNamespace(sources={}, keep_lowered=SimpleNamespace())
         runtime, definition = "void run() { call(); }", "typedef int number;"
         named = {"call": "first", "number": "int"}
@@ -141,8 +141,8 @@ class FragmentIndexTests(unittest.TestCase):
         self.assertNotIn(runtime, store.keep_lowered.c.support)
         changed = dict(named, call="second")
         scanned, answers = request(runtime + " ", [definition], changed)
-        self.assertEqual(scanned, [runtime + " ", definition, "body"])
-        self.assertEqual(answers[0], {"second"})
+        self.assertEqual(scanned, [runtime + " ", "body"])
+        self.assertEqual(answers, [{"second"}, {"int"}, set()])
         self.recorder.environment = None
         self.recorder.support = ()
         self.assertEqual(request(runtime + " ", [definition], changed)[0], [runtime + " ", definition, "body"])
