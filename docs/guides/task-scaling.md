@@ -184,6 +184,13 @@ The last column compares the capped policy against itself with one participant.
 | x64 | 2.945 | 2.281 | 2.263 | 1.30× | 0.83× |
 | ARM64 | 3.157 | 1.299 | 1.344 | 2.35× | 1.52× |
 
+In the [#491 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176173),
+cap 128 again beat adaptive at four participants, by 1.33× on x64
+and 1.93× on ARM64. On x64 the capped median was 2.070 ms versus
+1.656 ms with one participant. On ARM64 the one-participant samples
+were 2.694, 2.584 and 1.502 ms. The apparent 3.25× speedup over that
+noisy baseline needs a longer run.
+
 With 65,536 jobs, adaptive grain 4,096 puts 265,216 of 326,656 rounds
 in the first claim. A cap of 128 lowers the largest claim to 32,768
 rounds (10.03%). Moving the same expensive jobs to every 64th position
