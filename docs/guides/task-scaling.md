@@ -109,6 +109,13 @@ one mean the cap helped. Every adaptive grain here exceeds the cap, so this
 case measures a grain of 128 at every setting. It does not show that 128
 suits other workloads.
 
+The `uneven_grain.rows` table compares all three policies at each
+participant count, including the sequential control. Use `ns_per_scope`
+to compare complete scopes and `largest_claim_share` to see how much
+work a single claim contains. Per-claim and per-job figures divide the
+elapsed time by the number of claims and jobs. They include parallel
+execution and cannot measure dispatch latency in isolation.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
