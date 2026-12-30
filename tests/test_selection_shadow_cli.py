@@ -99,6 +99,26 @@ test "independent" { assert(3 == 3) }
         self.assertEqual(data["tests"][1]["reason"], "unchanged")
         self.assertEqual(data["missed_failures"], [])
 
+    def test_escaping_closures_keep_their_callers_for_both_representations(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        for filename, expected in (("closures-escaping.crk", 23), ("closures-escaping-move.crk", 12)):
+            with self.subTest(filename=filename):
+                report = self.source.with_name(filename + ".json")
+                self.source.write_text((examples / filename).read_text() +
+                                       f'\ntest "escaping caller" {{ assert_equal(exercise() catch -1, {expected}) }}\n'
+                                       'test "independent" { assert(3 == 3) }\n')
+                for _ in range(2):
+                    result = self.invoke(report)
+                    self.assertTrue(result["ok"], result)
+                    self.assertIn("PASS escaping caller", result["output"])
+                    self.assertIn("PASS independent", result["output"])
+                data = json.loads(report.read_text())
+                self.assertEqual(data["executed"], ["escaping caller", "independent"])
+                self.assertEqual(data["selected"], ["escaping caller"])
+                self.assertIn("closure", data["tests"][0]["always"])
+                self.assertEqual(data["tests"][1]["reason"], "unchanged")
+                self.assertEqual(data["missed_failures"], [])
+
     def test_never_replace_a_source_or_unrelated_file(self):
         self.report.write_text('{"keep": 42}')
         for path in (self.source, self.report):

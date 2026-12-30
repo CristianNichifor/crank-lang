@@ -30,15 +30,15 @@ when a test fails. A compilation failure produces no new prediction.
 | `mode`, `reason` | `all` for a conservative full selection, or `affected` with `compare` for a comparison against the preceding run |
 | `selected`, `executed` | Predicted names and actual names in declaration order. An empty prediction still executes every test. |
 | `failed`, `missed_failures` | Actual interpreter failure lines and those the prediction missed. Investigate every miss, even if the previous run passed. |
-| `context` | Fingerprint of the Python compiler, driver, runtime, platform, execution limits, lock, module names and record and context definitions |
+| `context` | Fingerprint of the Python compiler, driver, runtime, platform, execution limits, lock, module names, closure environment mappings, record and context definitions |
 | `tests` | One row per test with its zero-based `index`, `name`, lowered function `dependencies`, transitive `digest`, `always` reasons and selection `reason` |
 | `report_digest` | Checksum of the other report fields |
 
 A cold run, a previous failure, a changed context or a changed test inventory
 selects everything. The corresponding reasons are `cold`, `previous-failure`,
 `context` and `inventory`. Foreign providers give `foreign`. Imported summaries,
-closure environments, task owners missing from the function table and
-unrepresentable IR give `unsupported`.
+incomplete closure environment tables, missing closure constructors or bodies,
+task owners missing from the function table and unrepresentable IR give `unsupported`.
 If the interpreter rejects a program before execution there is no report.
 When analysis is unavailable the context and row digests are null.
 
@@ -51,12 +51,26 @@ in either snapshot gets `external` and stays selected. Only `unchanged`
 predicts omission. A clean comparison is evidence about that particular run.
 It cannot prove that skipping tests would be safe.
 
-## Tasks and changes in imported modules
+## Escaping closures and tasks
+
+A test that reaches a generated closure constructor, lifted body, entry
+adapter or dispatcher gets `closure` in its `always` list. This includes
+dispatchers narrowed to one target. The analysis keeps the caller selected
+while unrelated tests can receive `unchanged`. A change to a capture layout
+or to the mapping between signatures and environments resets the context
+for every test.
+
+The [CLI regression](../../tests/test_selection_shadow_cli.py) checks this
+distinction with both [copied captures](../../examples/closures-escaping.crk)
+and [moved buffers](../../examples/closures-escaping-move.crk). On a second
+unchanged run, only the caller is predicted and both tests execute.
 
 The analysis follows lowered worker calls. A test that can reach a function
 with a spawn gets `task` in its `always` list and stays selected. A separate
 test can still receive `unchanged`. After removing the last reachable spawn,
 the old snapshot keeps the caller selected for one more comparison.
+
+## Changes in imported modules
 
 The [interpreter CLI regression](../../tests/test_selection_shadow_cli.py)
 uses two tests. One calls a function in a module that imports a second

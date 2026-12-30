@@ -86,6 +86,45 @@ class ShadowSelectionTests(unittest.TestCase):
         self.ir.task_functions.add("missing")
         self.assertEqual(self.measure()["reason"], "unsupported")
 
+    def add_closures(self):
+        for i, kind in enumerate(("type", "enum")):
+            signature, env = f"ClosureFn_{i}", f"ClosureEnv_{i}"
+            self.ir.records[signature] = Node(kind, TOKEN, signature, attrs={"closure_value": True})
+            self.ir.records[env] = Node("type", TOKEN, env)
+            self.ir.closure_environments[signature] = (env,)
+            for role in ("body", "make", "call"):
+                name = f"closure_{role}_{i}"
+                self.ir.functions[name] = fn(name)
+
+    def test_closure_creation_dispatch_and_environment_invalidation(self):
+        self.add_closures()
+        for helper in ("closure_entry_0", "closure_call_0_only_0", "closure_make_1", "closure_body_1"):
+            with self.subTest(helper=helper):
+                self.ir.functions[helper] = fn(helper)
+                self.ir.functions["middle"].children = [call(helper)]
+                self.measure()
+                warm = self.measure()
+                self.assertEqual(warm["selected"], ["one"])
+                self.assertIn("closure", warm["tests"][0]["always"])
+                self.assertEqual(warm["tests"][1]["reason"], "unchanged")
+        self.ir.functions["middle"].children.clear()
+        self.assertEqual(self.measure()["selected"], ["one"])
+        self.assertEqual(self.measure()["selected"], [])
+        self.ir.records["ClosureEnv_0"].children.append(Node("field", TOKEN, "new_capture"))
+        self.assertEqual(self.measure()["reason"], "context")
+        self.ir.closure_environments["ClosureFn_1"] = ("ClosureEnv_0",)
+        self.assertEqual(self.measure()["reason"], "unsupported")
+
+    def test_incomplete_or_unrecognized_closure_metadata_falls_back(self):
+        self.add_closures()
+        for table in ({}, {"ClosureFn_0": ["ClosureEnv_0"], "ClosureFn_1": ("ClosureEnv_1",)},
+                      {"ClosureFn_0": ("missing",), "ClosureFn_1": ("ClosureEnv_1",)}):
+            with self.subTest(table=table), patch.object(self.ir, "closure_environments", table):
+                self.assertEqual(self.measure()["reason"], "unsupported")
+        self.ir.functions.pop("closure_body_0")
+        self.assertEqual(self.measure()["reason"], "unsupported")
+        self.assertEqual(self.measure()["selected"], ["one", "two"])
+
     def test_failed_or_unclassified_observation_is_never_hidden(self):
         self.measure()
         error = failure_line(self.cases[1], "trap", "interpreter")
