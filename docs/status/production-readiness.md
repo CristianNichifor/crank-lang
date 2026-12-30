@@ -55,7 +55,10 @@ at `74a919b64`. Each result applies to the named workload and host.
 - [Sustained KV edits and reversals](https://github.com/CristianNichifor/crank-lang/actions/runs/52665967599)
   through C emission took 126.7 ms at the median on x64, with a range
   of 122.0–134.0 ms across 18 samples. Repeat across hosts given the
-  157.8 ms median in the prior run.
+  157.8 ms median in the prior run. In the separate paired controls,
+  all 36 edits and reversals on each host met 200 ms. The candidate
+  met the 1% cold overhead goal in three of six x64 rounds and five of
+  six ARM64 rounds. Both controls classified the result as unresolved.
 - [Paired Direct Wasm trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52665967514)
   against #486 gave intervals spanning parity for large log-summary,
   split-once and sort on both architectures. The separate comparison
