@@ -11,7 +11,7 @@ empty. The folder is trusted: digests find damage, not a deliberate forgery.
 from crank_lang.backends.c.compiler_process import run, stop_all, worker
 from crank_lang.support.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import functools
 from hashlib import sha256
@@ -186,6 +186,14 @@ def tool_identity(compiler):
     }
 
 
+class _ToolDigests(dict):
+    """The executable and shared library links can request the same linker concurrently."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = threading.Lock()
+
+
 def tool_digest(path, seen=None):
     """digest_file of a tool binary, which one build reads at most once.
 
@@ -195,11 +203,13 @@ def tool_digest(path, seen=None):
     """
     path = str(path)
     if seen is None: return digest_file(path)
-    digest = seen.get(path)
-    if digest is None:
-        # Two links may ask at once. Both then read the same bytes, and either answer is kept.
-        digest = seen[path] = digest_file(path)
-    return digest
+    # Only the two link workers share this lock. Leave failed reads out of
+    # the table so the next caller still tries the file for itself.
+    with seen.lock if isinstance(seen, _ToolDigests) else nullcontext():
+        digest = seen.get(path)
+        if digest is None:
+            digest = seen[path] = digest_file(path)
+        return digest
 
 
 def rule_prerequisites(rule, inputs):
@@ -847,8 +857,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                         linker = _driver_linker_path(selected)
                     else:
                         linker = Path(option.split("=", 1)[1])
-                    link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
-                                               "binary": digest_file(linker.resolve())}
+                    resolved = linker.resolve()
+                    link_identity["linker"] = {"path": str(linker), "resolved_path": str(resolved),
+                                               "binary": digest_file(resolved)}
             with phase("native tool identity"):
                 _wait_for_compilers((pending_identity,))
                 compiler_identity = pending_identity.result()
@@ -858,7 +869,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             raise
     emitter.native_tool = compiler_identity  # build.json names the Clang of this build
     # The binaries that this build has read once. Its links ask tool_digest and do not read them again.
-    emitter.native_digests = digests = {}
+    emitter.native_digests = digests = _ToolDigests()
     for tool, place in ((compiler_identity, "path"), (link_identity.get("linker"), "resolved_path")):
         if isinstance(tool, dict) and isinstance(tool.get(place), str) and isinstance(tool.get("binary"), str):
             digests[tool[place]] = tool["binary"]
