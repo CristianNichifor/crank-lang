@@ -25,6 +25,8 @@ from tools.profiling import wasm_instruction_profile as profiler
 WORKLOADS = ('log-summary', 'group-by', 'config-check', 'kv', 'hash-mix', 'split-once', 'sort')
 ENGINES = ('direct-wasm', 'clang-wasm')
 PAIRS = 4
+PARENT_WORKLOADS = ('sort', 'split-once', 'log-summary', 'group-by')
+PARENT_ORDER = ('parent', 'candidate') * 5
 DYNAMIC_COLUMNS = {'frame_setup': 'Frame setup', 'sp_get': 'SP reads', 'sp_set': 'SP writes',
                    'call': 'Calls', 'load': 'Loads', 'store': 'Stores', 'copy_bytes': 'Bytes copied',
                    'fill_bytes': 'Bytes filled', 'arithmetic': 'Arithmetic'}
@@ -70,12 +72,25 @@ def build(workload, engine, dest):
     return binary, names, stack_global
 
 
-def build_base(dest):
-    """Run in the PR base checkout. Only the candidate harness measures work."""
-    for workload in WORKLOADS:
+def direct_sources():
+    """Hash Crank sources and project metadata in the workloads and bundled libraries."""
+    roots = [programs.ROOT / 'base', programs.ROOT / 'core']
+    roots.extend(programs.source_path(name).parent for name in PARENT_WORKLOADS)
+    return programs.file_hashes(path for root in roots for pattern in ('*.crk', 'crank.toml', 'crank.lock')
+                                for path in root.rglob(pattern))
+
+
+def build_base(dest, *, direct_only=False):
+    """Run in the PR base or first parent checkout. Only the candidate harness measures work."""
+    if direct_only:
+        dest.mkdir(parents=True, exist_ok=True)
+        programs.write_json(dest / 'sources.json', direct_sources())
+    workloads = PARENT_WORKLOADS if direct_only else WORKLOADS
+    engines = ('direct-wasm',) if direct_only else ENGINES
+    for workload in workloads:
         folder = dest / workload
         folder.mkdir(parents=True)
-        for engine in ENGINES:
+        for engine in engines:
             _, names, stack = build(workload, engine, folder)
             programs.write_json(folder / engine / 'indices.json', {'names': names, 'stack_global': stack})
 
@@ -132,8 +147,30 @@ def ratios(engines):
     return [d / c for d, c in zip(direct, clang, strict=True)]
 
 
-def measure(base_modules=None):
+def measure_parent(parent, candidate, case):
+    """Use a fresh schedule so the Direct / Clang samples never serve as revision timings."""
+    baseline = base_profile(parent, 'direct-wasm', case)
+    folders = {'parent': parent, 'candidate': candidate}
+    samples = {'parent': [], 'candidate': []}
+    for first in PARENT_ORDER:
+        second = 'candidate' if first == 'parent' else 'parent'
+        for revision in (first, second):
+            _, times = programs.execute(folders[revision], 'direct-wasm', case, {'node': 'node'})
+            value = times['guest_ms']
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'{revision}: invalid Direct guest time')
+            samples[revision].append(value)
+    return {'parent': baseline, 'first': list(PARENT_ORDER), 'guest_ms': samples,
+            'paired': programs.paired(samples['parent'], samples['candidate'], programs.SEED)}
+
+
+def measure(base_modules=None, *, direct_parent=None):
     workloads = {}
+    comparisons = {}
+    if direct_parent is not None:
+        sources = direct_sources()
+        if not sources or sources != json.loads((direct_parent / 'sources.json').read_text(encoding='utf-8')):
+            raise ValueError('Direct parent and candidate workload or library sources differ')
     for workload in WORKLOADS:
         print(f'Profiling {workload}/large', flush=True)
         case = large_case(workload)
@@ -161,8 +198,14 @@ def measure(base_modules=None):
                     engines[key]['guest_ms'].append(value)
             workloads[workload] = {'input': case.metadata(), 'engines': engines,
                                    'guest_ratios': ratios(engines)}
-    return {'matched_base': base_modules is not None, 'workloads': workloads, 'simd_model': profiler.DEFAULT_SIMD_MODEL,
-            'node_flags': programs.NODE_FLAGS, 'first_engine': [ENGINES[i % 2] for i in range(PAIRS)]}
+            if direct_parent is not None and workload in PARENT_WORKLOADS:
+                comparisons[workload] = measure_parent(direct_parent / workload, dest, case)
+    report = {'matched_base': base_modules is not None, 'workloads': workloads, 'simd_model': profiler.DEFAULT_SIMD_MODEL,
+              'node_flags': programs.NODE_FLAGS, 'first_engine': [ENGINES[i % 2] for i in range(PAIRS)]}
+    if direct_parent is not None:
+        report['direct_parent'] = comparisons
+        report['direct_source_sha256'] = sources
+    return report
 
 
 def validate_profile(result):
@@ -191,11 +234,34 @@ def validate_kv(metadata, result, matched):
         raise ValueError('missing or inconsistent KV file evidence')
 
 
+def validate_parent(report):
+    comparisons = report['direct_parent']
+    sources = report['direct_source_sha256']
+    if (not isinstance(sources, dict) or not sources
+            or any(not isinstance(value, str) or len(value) != 64 for value in sources.values())):
+        raise ValueError('missing Direct source hashes')
+    if report['matched_base'] or set(comparisons) != set(PARENT_WORKLOADS):
+        raise ValueError('expected a manual Direct comparison of all four workloads')
+    for workload, row in comparisons.items():
+        validate_profile(row['parent'])
+        samples = row['guest_ms']
+        if (row['first'] != list(PARENT_ORDER) or set(samples) != {'parent', 'candidate'}
+                or any(len(values) != len(PARENT_ORDER) for values in samples.values())
+                or any(type(t) not in (int, float) or not math.isfinite(t) or t <= 0
+                       for values in samples.values() for t in values)):
+            raise ValueError(f'{workload}: invalid Direct revision samples')
+        paired = programs.paired(samples['parent'], samples['candidate'], programs.SEED)
+        if row['paired'] != paired or any(not math.isfinite(r) or r <= 0 for r in paired['ratios']):
+            raise ValueError(f'{workload}: inconsistent Direct revision ratios')
+
+
 def validate(report):
     """Reject partial evidence before publishing a comparison."""
     try:
         if set(report['workloads']) != set(WORKLOADS):
             raise ValueError('incomplete workloads')
+        if 'direct_parent' in report:
+            validate_parent(report)
         for workload, row in report['workloads'].items():
             engines = row['engines']
             if (set(engines) != set(ENGINES) or row['input']['bytes'] <= 0
@@ -219,6 +285,31 @@ def validate(report):
         raise ValueError(f'incomplete profile: {exc}') from exc
 
 
+def parent_summary(report):
+    lines = ['', '### Direct Wasm against the first parent', '',
+             'Both compilers build the candidate workload and libraries. Ten new guest pairs per workload. '
+             'Ratios divide candidate by parent within each pair. '
+             'Below 1 favors the candidate. Each order has five pairs. The 95% bootstrap interval '
+             'estimates the median ratio on this host.', '',
+             '| Workload | Parent ms | Candidate ms | Ratio | 95% interval | Parent first | Candidate first | '
+             'Candidate faster | Same module | Byte change | Instruction change |',
+             '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+    for workload in PARENT_WORKLOADS:
+        row = report['direct_parent'][workload]
+        candidate = report['workloads'][workload]['engines']['direct-wasm']
+        same = 'yes' if candidate['sha256'] == row['parent']['sha256'] else 'no'
+        size = candidate['static']['module_bytes'] - row['parent']['static']['module_bytes']
+        instructions = candidate['dynamic']['total'] - row['parent']['dynamic']['total']
+        samples, paired = row['guest_ms'], row['paired']
+        low, high = paired['interval95']
+        ratios = paired['ratios']
+        lines.append(f"| {workload} | {median(samples['parent']):.2f} | {median(samples['candidate']):.2f} | "
+                     f"{paired['median_ratio']:.3f} | {low:.3f}–{high:.3f} | "
+                     f"{median(ratios[::2]):.3f} | {median(ratios[1::2]):.3f} | "
+                     f"{paired['candidate_faster_rounds']}/{len(ratios)} | {same} | {size:+d} | {instructions:+d} |")
+    return lines
+
+
 def summary(report):
     lines = ['## Large Wasm workloads', '',
              'Guest time is the median of four fresh instances. Ratios are median paired Direct / Clang times.',
@@ -233,6 +324,8 @@ def summary(report):
             lines.append(f"| {workload} | {key} | {median(result['guest_ms']):.2f} | {ratio} | "
                          f"{result['static']['module_bytes']} | {result['dynamic']['total']} | "
                          f"{result['dynamic']['call']} | `{top}` |")
+    if 'direct_parent' in report:
+        lines.extend(parent_summary(report))
     if report['matched_base']:
         lines.extend(['', '### Executed instructions on identical inputs', '',
                       '| Workload | Engine | Base | Candidate | Change |',
@@ -270,14 +363,19 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--build-base', action='store_true')
     modes.add_argument('--base-modules', type=Path)
+    modes.add_argument('--build-direct-parent', action='store_true')
+    modes.add_argument('--direct-parent-modules', type=Path)
     args = parser.parse_args()
     out = args.output_dir
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         parser.error('run via the Wasm application evidence workflow')
-    if args.build_base:
-        build_base(out)
+    if ((args.build_direct_parent or args.direct_parent_modules)
+            and os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'):
+        parser.error('Direct parent comparison requires manual dispatch')
+    if args.build_base or args.build_direct_parent:
+        build_base(out, direct_only=args.build_direct_parent)
         return
-    report = measure(args.base_modules)
+    report = measure(args.base_modules, direct_parent=args.direct_parent_modules)
     validate(report)
     out.mkdir(parents=True, exist_ok=True)
     programs.write_json(out / 'profiles.json', report)

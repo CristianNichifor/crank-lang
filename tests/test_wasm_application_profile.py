@@ -272,6 +272,111 @@ class WasmApplicationProfileTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     profile.validate(report)
 
+    def parent_run(self):
+        target = self.enterContext(tempfile.TemporaryDirectory())
+        parent = Path(target)
+        cases = {workload: replace(CASE, data=workload.encode()) for workload in profile.PARENT_WORKLOADS}
+        parent_builds = []
+        order = {workload: [] for workload in cases}
+        candidate_calls = Counter()
+
+        def build(workload, key, folder):
+            if folder.parent == parent:
+                parent_builds.append((workload, key))
+                binary = b'parent'
+            else:
+                binary = b'candidate'
+            path = programs.artifact(folder, key)
+            path.parent.mkdir()
+            path.write_bytes(binary)
+            return binary, None, 0
+
+        def execute(folder, key, case, tools):
+            if key != 'direct-wasm' or case.data.decode() not in cases:
+                return timed(folder, key, case, tools)
+            workload = case.data.decode()
+            self.assertIs(case, cases[workload])
+            revision = programs.artifact(folder, key).read_bytes().decode()
+            if revision == 'parent':
+                self.assertEqual(folder, parent / workload)
+                value = 10
+            else:
+                candidate_calls[workload] += 1
+                if candidate_calls[workload] <= profile.PAIRS:
+                    return timed(folder, key, case, tools)
+                value = 8 if candidate_calls[workload] % 2 == 1 else 14
+            order[workload].append(revision)
+            return {}, {'guest_ms': value}
+
+        with (patch('builtins.print'), patch.object(profile, 'build', side_effect=build),
+              patch.object(profile, 'large_case', side_effect=lambda name: cases.get(name, fixture(name))),
+              patch.object(wasm, 'run_main', side_effect=lambda binary, data, **kw:
+                           recorded(KV_CASE if data == KV_CASE.data else CASE, consumed=len(data))),
+              patch.object(programs, 'execute', side_effect=execute)):
+            profile.build_base(parent, direct_only=True)
+            report = profile.measure(direct_parent=parent)
+        self.assertCountEqual(parent_builds, [(name, 'direct-wasm') for name in
+                                              ('sort', 'split-once', 'log-summary', 'group-by')])
+        for calls in order.values():
+            self.assertEqual(calls, ['parent', 'candidate', 'candidate', 'parent'] * 5)
+        return json.loads(json.dumps(report, allow_nan=False))
+
+    def test_parent_timing_runs_fresh_pairs_in_both_orders_using_candidate_cases(self):
+        report = self.parent_run()
+        profile.validate(report)
+        self.assertFalse(report['matched_base'])
+        self.assertEqual(set(report['direct_parent']), set(profile.PARENT_WORKLOADS))
+        for name, row in report['direct_parent'].items():
+            candidate = report['workloads'][name]
+            self.assertEqual(candidate['guest_ratios'], [1.5] * 4)
+            self.assertEqual(candidate['engines']['direct-wasm']['sha256'], programs.digest(b'candidate'))
+            self.assertEqual(row['parent']['sha256'], programs.digest(b'parent'))
+            self.assertEqual(row['paired']['ratios'], [0.8, 1.4] * 5)
+        self.assertIn('| sort | 10.00 | 11.00 | 1.100 | 0.800–1.400 | 0.800 | 1.400 | 5/10 | no | +0 | +0 |',
+                      profile.summary(report))
+
+    def test_parent_comparison_rejects_missing_or_inconsistent_evidence(self):
+        report = self.parent_run()
+        row = report['direct_parent']['sort']
+        for target, key, wrong in (
+            (report, 'matched_base', True),
+            (report, 'direct_parent', {'sort': row}),
+            (report, 'direct_source_sha256', {}),
+            (row, 'first', ['parent'] * 10),
+            (row['guest_ms'], 'candidate', [1.0] * 9),
+            (row['guest_ms'], 'parent', [float('nan')] * 10),
+            (row['guest_ms'], 'parent', [0] * 10),
+            (row['parent'], 'sha256', ''),
+            (row['paired'], 'median_ratio', 0.75),
+        ):
+            with self.subTest(key=key), patch.dict(target, {key: wrong}):
+                with self.assertRaises(ValueError):
+                    profile.validate(report)
+
+    def test_parent_source_mismatch_fails_before_building_or_timing(self):
+        sources = profile.direct_sources()
+        for path in ('applications/log_summary/entry.crk', 'core/bytes.crk', 'base/iter.crk', 'core/mem.crk',
+                     'benchmarks/programs/sort/main.crk', 'benchmarks/programs/split-once/main.crk',
+                     'benchmarks/programs/group-by/main.crk'):
+            self.assertIn(str(Path(path)), sources)
+        with (tempfile.TemporaryDirectory() as folder, patch.object(profile, 'build') as build,
+              patch.object(programs, 'execute') as execute):
+            for path in ('applications/log_summary/entry.crk', 'core/bytes.crk'):
+                with self.subTest(path=path):
+                    programs.write_json(Path(folder) / 'sources.json', {**sources, str(Path(path)): '0' * 64})
+                    with self.assertRaisesRegex(ValueError, 'sources differ'):
+                        profile.measure(direct_parent=Path(folder))
+            build.assert_not_called()
+            execute.assert_not_called()
+
+    def test_parent_modes_require_manual_dispatch(self):
+        for mode in (['--build-direct-parent'], ['--direct-parent-modules', 'modules']):
+            with (self.subTest(mode=mode), patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_EVENT_NAME='pull_request'),
+                  patch.object(sys, 'argv', ['profile', '--output-dir', 'out', *mode]), patch.object(sys, 'stderr'),
+                  self.assertRaises(SystemExit) as failure):
+                profile.main()
+            self.assertEqual(failure.exception.code, 2)
+
     def test_incomplete_measurements_are_refused(self):
         report, _ = synthetic_measurement()
         profile.validate(report)
@@ -314,7 +419,15 @@ class WasmApplicationProfileTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/wasm-application-evidence.yml').read_text(encoding='utf-8')
         self.assertIn('workflow_dispatch:', workflow)
         self.assertIn('include_arm64:', workflow)
-        self.assertIn("""fromJSON(inputs.include_arm64 && '["x64","arm64"]' || '["x64"]')""", workflow)
+        self.assertIn('compare_parent:', workflow)
+        self.assertIn('fetch-depth: ${{ inputs.compare_parent && 2 || 1 }}', workflow)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.compare_parent", workflow)
+        self.assertIn('git worktree add --detach "$RUNNER_TEMP/base" HEAD^1', workflow)
+        self.assertIn('restore --source="$GITHUB_SHA" --worktree', workflow)
+        self.assertIn('base core applications/log_summary benchmarks/programs/{sort,split-once,group-by}', workflow)
+        self.assertIn('--build-direct-parent', workflow)
+        self.assertIn('--direct-parent-modules "$RUNNER_TEMP/modules"', workflow)
+        self.assertIn("""fromJSON((inputs.include_arm64 || inputs.compare_parent) && '["x64","arm64"]' || '["x64"]')""", workflow)
         self.assertIn("matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04'", workflow)
         self.assertIn("github.run_attempt }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}", workflow)
         self.assertIn('fail-fast: false', workflow)
