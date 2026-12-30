@@ -8,7 +8,7 @@ from unittest.mock import patch
 from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.wasm_code import decode_structure
-from crank_lang.frontend.modules import compile_path
+from crank_lang.frontend.modules import ModuleLoader, compile_path
 from crank_lang.ir import pass_verify
 import test_wasm_binary as wasm
 
@@ -80,8 +80,9 @@ export extern "C" fn probe() -> u32 {
         selected = {}
         original = memory.packed_slice_body
 
-        def observe(emitter, name, params, result):
-            body = original(emitter, name, params, result)
+        def observe(emitter, params, result):
+            body = original(emitter, params, result)
+            name = emitter.fn.value.split('__')[1]
             if body is not None:
                 selected[name, params[0].attrs["type"].elem.name] = decode_structure(body)
             return body
@@ -114,6 +115,34 @@ class DirectSliceTests(unittest.TestCase):
         self.assertFalse(selected)
         if shutil.which("node"):
             wasm.EngineTests().run_module(module, "assert.equal(e.probe(), 42);")
+
+    def test_changed_bundled_source_keeps_its_own_behavior(self):
+        # Overlay the real module in memory. Its canonical path, specialization
+        # identity, error type and parameter types are unchanged in every case.
+        original = ModuleLoader.read_source
+        bundled = Path(__file__).resolve().parents[1] / "core/simd_slice.crk"
+        changes = (
+            ("width <= length - offset", "width < length - offset", set()),
+            ("offset <= length and", "offset < length and", set()),
+            ("lanes[i] = data[offset + i]", "lanes[i] = data[offset]", {"store"}),
+            ("out[offset + i] = lanes[i]", "out[offset + i] = lanes[0]", {"load"}),
+            ("if !fits(out.len, offset, N) { fail Error.OutOfRange }",
+             "if !fits(out.len, offset, N) { return }", {"load"}),
+            ("!fits(data.len, offset, N)", "true", {"store"}),
+        )
+        for before, after, expected in changes:
+            def overlay(loader, path):
+                text = original(loader, path)
+                if path.resolve() == bundled:
+                    self.assertIn(before, text)
+                    return text.replace(before, after)
+                return text
+
+            with self.subTest(change=before), patch.object(ModuleLoader, "read_source", overlay):
+                module, selected = generate()
+                self.assertEqual({name for name, lane in selected}, expected)
+                if before == "width <= length - offset" and shutil.which("node"):
+                    wasm.EngineTests().run_module(module, "assert.equal(e.copy(2n, 2n, 10n), 91);")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_overlap_typed_errors_argument_order_and_float_bits(self):

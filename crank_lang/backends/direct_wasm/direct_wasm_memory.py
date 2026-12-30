@@ -207,32 +207,26 @@ def packed_float_reduction(name, shape, vector_local):
     return code + extract
 
 
-def packed_slice_body(emitter, name, params, result):
+def packed_slice_body(emitter, params, result):
     """Checked core:simd_slice access over the ordinary error-result ABI."""
-    from crank_lang.frontend.frontend import core_module_path
+    from crank_lang.backends.shared.simd_slice import transfer
     backend = emitter.backend
-    writing = name == "store"
-    if (backend.trap_reports or backend.line_table or backend.dwarf_slots is not None
-            or len(params) != (3 if writing else 2) or result.name != "error"
-            or emitter.ires != writing or (result.elem == VOID) != writing
-            or any(p.attrs.get("readonly") or p.attrs["mutable"] != (writing and i == 0)
-                   for i, p in enumerate(params))):
+    if backend.trap_reports or backend.line_table or backend.dwarf_slots is not None:
         return None
-    error = backend.ir.records.get(result.size.name)
-    if (not error or core_module_path(error.token) != "simd_slice" or emitter.carries_data(result)
-            or [v.value for v in error.children] != ["OutOfRange"]):
+    plan = transfer(emitter.fn, backend.ir)
+    if plan is None:
         return None
+    count, writing = plan
+    if emitter.ires != writing or emitter.carries_data(result):
+        return None
+    error = backend.ir.records[result.size.name]
     vector = params[2].attrs["type"] if writing else result.elem
-    record = backend.ir.records.get(vector.name)
-    shape = record.attrs.get("simd_shape") if record else None
-    if (not shape or params[0].attrs["type"] != Ty("slice", shape.elem)
-            or params[1].attrs["type"] != Ty("usize")):
-        return None
-    enabled = ((backend.experimental_v128 and shape.elem.name in INTEGER_TYPES)
-               or (backend.experimental_float_v128 and shape.elem.name in V128_FLOAT_LANES))
+    element = params[0].attrs["type"].elem
+    enabled = ((backend.experimental_v128 and element.name in INTEGER_TYPES)
+               or (backend.experimental_float_v128 and element.name in V128_FLOAT_LANES))
     width = emitter.layout(vector).size
-    stride = emitter.layout(shape.elem).size
-    if not enabled or width not in (16, 32) or width != stride * shape.size:
+    stride = emitter.layout(element).size
+    if not enabled or width not in (16, 32) or width != stride * count:
         return None
     if not writing:
         output = local_get(0)
@@ -255,7 +249,7 @@ def packed_slice_body(emitter, name, params, result):
     # Compare in usize before scaling or narrowing. The first comparison
     # rejects offsets past the end even when Wasm's subtraction wraps.
     invalid = (offset + length + OP["i64.gt_u"] + length + offset + OP["i64.sub"]
-               + const(shape.size, "i64") + OP["i64.lt_u"] + OP["i32.or"])
+               + const(count, "i64") + OP["i64.lt_u"] + OP["i32.or"])
     failure = const(failure_code(backend.ir.records, result, error.children[0].attrs["message"]), "i32")
     address = data + indexed_offset(offset, stride) + OP["i32.add"]
     setup, pointer = emitter.capture(address, Ty("u32"))
@@ -287,7 +281,7 @@ def packed_simd_body(emitter):
     name = match[1]
     params, result = fn.attrs["params"], fn.attrs["return"]
     if name in {"load", "store"} and core_module_path(fn.token) == "simd_slice":
-        return packed_slice_body(emitter, name, params, result)
+        return packed_slice_body(emitter, params, result)
     if not params or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params):
         return None
     types = [p.attrs["type"] for p in params]
