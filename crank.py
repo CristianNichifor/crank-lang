@@ -4,7 +4,6 @@ from contextlib import ExitStack
 from pathlib import Path
 import argparse
 import io
-import json
 import os
 import re
 import sys
@@ -16,6 +15,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
     gc.disable()
 
 ROOT = Path(__file__).resolve().parent
+
+def json_text(value, **options):
+    """Plain checks need no JSON encoder."""
+    import json
+    return json.dumps(value, **options)
 
 def subprocess_errors(name):
     """A subprocess exception class as the tuple of an except clause, which a check need not import the module to name.
@@ -141,7 +145,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                         refused = report["refused"] = {library: {} for library in report["libraries"]}
                         for library, use, fault in refusals(typed, permissions, libraries):
                             refused[library][use] = fault.diagnostic.hint
-                output.append(json.dumps(report, indent=2, sort_keys=True))
+                output.append(json_text(report, indent=2, sort_keys=True))
             elif action in {"run", "test"}:
                 from crank_lang.interpreter.runtime import Interpreter, Result
                 vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
@@ -221,8 +225,8 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     result["coverage"] = line_coverage.report(sites, name)
                     output.extend(line_coverage.render(result["coverage"]))
             elif action == "check": output.append("Type and access checks passed.")
-            elif action == "ast": output.append(json.dumps(ast.dump(), indent=2))
-            elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
+            elif action == "ast": output.append(json_text(ast.dump(), indent=2))
+            elif action == "ir": output.append(json_text(typed.dump(), indent=2))
             elif action == "effects": pass
             else: raise ValueError(f"Unknown action {action}")
             if action in {"run", "test"}: result["steps"] = vm.steps
@@ -299,7 +303,7 @@ def doc_view(args, *, platform=None):
     examples = [{"file": example.file, "line": example.line, "actions": list(example.actions), **details}
                 for example, details in attached]
     if args.json:
-        print(json.dumps({"ok": not diagnostics, "items": items, "diagnostics": diagnostics, "examples": examples}))
+        print(json_text({"ok": not diagnostics, "items": items, "diagnostics": diagnostics, "examples": examples}))
     else:
         for fault in diagnostics: print(item_doc_message(fault), file=sys.stderr)
         print(f"{len(items)} item doc blocks checked, {len(diagnostics)} errors, {len(examples)} examples")
@@ -323,7 +327,7 @@ def bundled_module_arguments(args):
                 setattr(args, option, str(bundled_file(spelling, args.target)))
     except Fault as fault:
         if args.command == "doc" and args.json:
-            print(json.dumps({"ok": False, "items": [], "diagnostics": [fault_issue(fault)], "examples": []}))
+            print(json_text({"ok": False, "items": [], "diagnostics": [fault_issue(fault)], "examples": []}))
         else:
             print(fault_text(fault), file=sys.stderr)
         return 1
@@ -359,7 +363,7 @@ def print_json(args, result):
     The names in functions are numbered across the whole program, so a check of the edited modules cannot
     give them. Under --cache on they are null for every answer: the shape must not depend on what was cached."""
     if args.command == "check" and args.cache == "on": result["functions"] = None
-    print(json.dumps(result))
+    print(json_text(result))
 
 def show_failures(failed):
     if failed: print(f"{len(failed)} failed:", *failed, sep="\n")
@@ -522,7 +526,7 @@ def profile(args):
         from crank_lang.tooling import compiler_phase_report
         reports.append(compiler_phase_report.profile_compiler(args.file, memory=args.memory))
         render = compiler_phase_report.render
-    if args.json: print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    if args.json: print(json_text(reports[0] if len(reports) == 1 else reports, indent=2))
     else: print("\n\n".join(render(report) for report in reports))
     return 0
 
@@ -1165,7 +1169,7 @@ def run_command(folders, words=None, stored=None):
             except (Fault, OSError, ValueError) as error:
                 issue = f"error[{error.diagnostic.code}]: {error}" if isinstance(error, Fault) else str(error)
                 if getattr(args, "json", False):
-                    print(json.dumps(dict(ok=False, members=[], diagnostics=[issue])))
+                    print(json_text(dict(ok=False, members=[], diagnostics=[issue])))
                     return 1
                 return refused(issue)
         if args.command in ("new", "init"):
@@ -1182,7 +1186,7 @@ def run_command(folders, words=None, stored=None):
                 # check, run and test report it as any other early failure, in the handlers below.
                 if args.command != "doc" or not getattr(args, "json", False):
                     raise
-                print(json.dumps(dict(ok=False, diagnostics=[str(error)], items=[], examples=[])))
+                print(json_text(dict(ok=False, diagnostics=[str(error)], items=[], examples=[])))
                 return 1
             if recorder is not None and recorder.repeat(): return 0
         if args.command in ("api", "doc"):
@@ -1398,7 +1402,7 @@ def run_command(folders, words=None, stored=None):
             return bounds_report(args.file, as_json=args.json)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
-            print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
+            print(json_text([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
 
         def build_once(args, *, quiet=False, compiler_jobs=1, reproduce_output=None):
             # The build never reads the AST and lowers the checker once.
@@ -1668,7 +1672,7 @@ def run_command(folders, words=None, stored=None):
             if as_json:
                 result["output"] += "".join(heard).splitlines()
                 result["failed"], result["ok"] = failed, not (failed or status)
-                print(json.dumps(result))
+                print(json_text(result))
                 return 1 if failed or status else 0
             show_failures(failed)
             return also_doc_examples(args, 1 if failed or status else 0)

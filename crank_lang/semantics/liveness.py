@@ -4,8 +4,6 @@ IDs distinguish shadowed names. Loop liveness is solved to a fixed point, and
 pending deferred expressions remain live through their scope's cleanup boundary.
 """
 from bisect import bisect_left, insort
-import hashlib
-import json
 
 from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import Node, expression_children
@@ -80,6 +78,8 @@ class Bindings:
     def _prefix_for_identity(identity):
         if type(identity) is not tuple or not _primitive(identity):
             raise ValueError("Stable function identity must be a tuple")
+        import hashlib
+        import json
         encoded = json.dumps(identity, separators=(",", ":"), ensure_ascii=True).encode("ascii")
         return (1 << 256) | int.from_bytes(hashlib.sha256(encoded).digest(), "big")
 
