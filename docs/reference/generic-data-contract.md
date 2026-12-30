@@ -52,9 +52,11 @@ An alias of a concrete record or enum application can be the explicit
 type argument to a generic function or the element type of
 `buffer.reserve`. For example, after `type Row = Pair(u32, u32)`,
 `buffer.reserve(Row, mut heap, 8)` uses the same element type as
-`buffer.reserve(Pair(u32, u32), mut heap, 8)`. An imported alias uses
-the template and arguments resolved in its declaring module. See the
-[checker ID trial](../design/distinct-types-design.md#checker-id-trial).
+`buffer.reserve(Pair(u32, u32), mut heap, 8)`. It can also appear inside
+another explicit argument such as `Pair(Row, u32)`. An imported alias
+keeps the template and arguments resolved in its declaring module.
+A `comptime Row: Type` parameter hides the alias inside its declaration.
+See the [checker ID trial](../design/distinct-types-design.md#checker-id-trial).
 
 ## Values and storage
 

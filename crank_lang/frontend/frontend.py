@@ -1839,7 +1839,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
 
     def substitute_type(ty, token, shadowed=frozenset()):
         if not isinstance(ty, Ty): return ty
-        if ty.name in aliases and ty.elem is None and ty.size is None and not ty.args:
+        if ty.name in aliases and ty.name not in shadowed and ty.elem is None and ty.size is None and not ty.args:
             return alias(ty.name, token)
         if ty.elem is None and ty.size is None and not ty.args: return ty
         elem = substitute_type(ty.elem, token, shadowed) if ty.elem is not None else None
@@ -1887,6 +1887,12 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         item_docs["constants"].update(constants)
         item_docs["aliases"].update(resolved_aliases)
     def rewrite(value, shadowed):
+        # A declaration's type parameters hide matching aliases in the
+        # signature and the body. Value bindings leave the type scope alone.
+        if aliases and value.kind in {"fn", "type", "enum"}:
+            params = value.attrs.get("type_params", ()) or value.attrs.get("params", ())
+            shadowed = shadowed | {p.value for p in params
+                                   if p.value in aliases and p.attrs.get("type") == Ty("Type")}
         return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, value.token, hidden), shadowed)
 
     kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS] + hidden
