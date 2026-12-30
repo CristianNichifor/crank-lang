@@ -58,7 +58,8 @@ class ShardedReaders(unittest.TestCase):
                 self.assertEqual(window["verified_before"], readers.SIZE)
                 self.assertEqual(window["verified_after"], readers.SIZE)
                 self.assertEqual([row["readers"] for row in window["by_shard"]], [64 // count] * count)
-                self.assertEqual(sum(row["verified_replies"] for row in window["by_shard"]), window["verified_replies"])
+                for key in ("verified_replies", "skipped_ticks", "late_replies", "in_window_replies"):
+                    self.assertEqual(sum(row[key] for row in window["by_shard"]), window[key])
                 self.assertEqual(window["server_after"]["rss_bytes"], 100 * count)
                 for active in readers.READERS:
                     groups = [slot // (readers.SIZE // count) for slot in readers.slots(active)]

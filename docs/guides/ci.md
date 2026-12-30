@@ -705,6 +705,47 @@ the windows to inspect, keeping the earliest tie. The summary adds CPU
 times across windows. `max_observed_rss_bytes` is the maximum across the
 before and after snapshots and can miss peaks between them.
 
+##### Separate connection setup, driver delays and service work
+
+Use the single-process sweep first. Compare 64, 256 and 1,024 readers
+at the same occupancy. Then use alternating pairs to check whether a
+difference at 1,024 readers holds in both orders.
+
+1. Inspect stage `admission` alongside `tranches`. It sums bind, connect,
+   elapsed and CPU times for the connection batches. The server CPU figure
+   covers the target process during each batch. Seeding and occupancy
+   probes run separately. The accept loop can still finish work after
+   connect returns.
+2. Check `tasks` on each window. The driver and each server have separate
+   Linux main-thread CPU time, runnable wait and scheduling counts from
+   `/proc/PID/schedstat`. These readings bracket the event loop, including
+   its 100 ms lead-in and final drain. They exclude the descriptor walks
+   in `resources`, occupancy probes and report processing. Missing or
+   decreasing counters stay unmeasured. Two lifetime zeros for runnable
+   wait leave `runqueue_ms` unknown. High runnable wait on either side
+   points to host scheduling pressure.
+3. Compare `send_schedule` with `outstanding`. The latter measures how
+   many GETs were between send start and verified reply at each instant.
+   Its mean and p95 weight time, including idle periods. It also reports
+   the maximum and idle fraction. Exchanges stop counting at the window
+   edge even when verification finishes later. The driver retains start
+   offsets for this calculation and discards them before publishing.
+4. Read `median_window_costs` per cohort or `comparison.metrics` for
+   pairs. Compare `median_window_p95_us` and
+   `median_window_replies_per_second` across cohorts. Each shard keeps
+   separate skipped tick and late reply counts.
+   CPU microseconds per verified reply include late replies.
+   Compare summed server CPU with `busiest_server_cpu_ms` to spot a
+   disproportionately busy shard. Server totals require all shards.
+   Aggregate metrics require measurements across every window or pair.
+
+If sends fall behind while outstanding depth stays low, inspect driver
+CPU and runnable wait first. If sends stay on time while depth, p95
+latency and service CPU rise together, investigate service queueing.
+Outstanding requests also include replies waiting for the driver to
+read them. These figures cannot isolate time in an internal server queue.
+Check response counts and run order before drawing conclusions.
+
 ## macOS and Windows
 
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build

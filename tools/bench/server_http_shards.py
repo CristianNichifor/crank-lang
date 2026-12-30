@@ -45,6 +45,7 @@ from statistics import median
 import tempfile
 
 from tools.bench import server_capacity as capacity
+from tools.bench import server_http_costs as costs
 from tools.bench import server_http_occupancy as occupancy
 from tools.bench import server_http_readers as readers
 from tools.bench import server_scale as scale
@@ -121,7 +122,9 @@ def attribute(window, results):
             raise AssertionError(f"shard {row['shard']}: {len(group)} of {window['readers']} readers")
         samples = [elapsed for _, times in group for elapsed in times]
         seconds = [sum(counts) for counts in zip(*(reader["replies_per_second"] for reader, _ in group))]
+        opportunities = len(group) * http.WINDOW_SECONDS * http.SECOND // readers.TICK_NS
         row.update(readers=len(group), verified_replies=len(samples), in_window_replies=sum(seconds),
+                   skipped_ticks=opportunities - len(samples), late_replies=len(samples) - sum(seconds),
                    replies_per_second=seconds, latency_us=http.percentiles(samples))
         try:
             row["resources"] = readers.resource_changes(row, "server", row["size"])
@@ -138,7 +141,8 @@ def measure_window(services, peers, window, save):
     for row, (child, _) in zip(rows, services):
         row["server_before"] = scale.snapshot(child.pid)
     window["driver_before"] = scale.snapshot(os.getpid())
-    results = asyncio.run(readers.traffic(peers, window["readers"]))
+    with costs.tasks(window, [child.pid for child, _ in services]):
+        results = asyncio.run(readers.traffic(peers, window["readers"]))
     for row, (child, _) in zip(rows, services):
         row["server_after"] = scale.snapshot(child.pid)
     window["driver_after"] = scale.snapshot(os.getpid())
@@ -154,6 +158,7 @@ def measure_window(services, peers, window, save):
 
 def measure(services, peers, sources, stage, save):
     populate(services, peers, sources, stage, save)
+    costs.admission(stage)
     readers.run_cohorts(stage, save, lambda window: measure_window(services, peers, window, save))
     share = share_of(stage["size"], len(services))
     for row, (child, _) in zip(stage["by_shard"], services):
@@ -212,6 +217,9 @@ def compare(single, sharded):
                           "server_cpu_ms": cohort["server"]["cpu_ms"],
                           "server_rss_bytes": cohort["server"]["max_observed_rss_bytes"],
                           "driver_core_share": round(cohort["driver"]["cpu_ms"] / available_ms, 4)}
+            for key in ("median_window_costs", "median_window_p95_us", "median_window_replies_per_second"):
+                if key in cohort:
+                    pair[name][key] = cohort[key]
             if "send_schedule" in cohort:
                 pair[name]["send_schedule"] = cohort["send_schedule"]
         pairs.append(pair)
@@ -251,6 +259,11 @@ def observe(stage):
            "server_rss_bytes": cohort["server"]["max_observed_rss_bytes"],
            "driver_core_share": round(cohort["driver"]["cpu_ms"] / window_ms, 4),
            "driver_rss_bytes": cohort["driver"]["max_observed_rss_bytes"]}
+    run.update(costs.metrics(window))
+    if "replies_per_second" in window:
+        run["replies_per_second"] = window["replies_per_second"]
+    if "admission" in stage:
+        run.update({f"admission_{key}": value for key, value in stage["admission"].items()})
     timing = window.get("send_schedule")
     if timing and timing["late_us"]:
         # Measured send lateness, apart from the latency figures above.

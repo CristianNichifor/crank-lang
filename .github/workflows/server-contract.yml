@@ -63,6 +63,7 @@ on:
       - tests/test_server_capacity.py
       - tests/test_server_service.py
       - tests/test_server_http_occupancy.py
+      - tests/test_server_http_costs.py
       - tests/test_server_http_readers.py
       - tests/test_server_http_shards.py
       - tests/test_server_http_pairs.py
@@ -71,6 +72,7 @@ on:
       - applications/kv/log/**
       - tools/bench/server_service.py
       - tools/bench/server_http_occupancy.py
+      - tools/bench/server_http_costs.py
       - tools/bench/server_http_readers.py
       - tools/bench/server_http_shards.py
       - tools/bench/server_capacity.py
@@ -182,7 +184,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards tests.test_server_http_pairs
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards tests.test_server_http_pairs tests.test_server_http_costs
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
