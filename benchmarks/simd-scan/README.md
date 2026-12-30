@@ -85,3 +85,18 @@ the candidate. Compare like sizes and offsets on each architecture.
 The measurements include one host call per buffer and reuse warm data.
 They exclude allocation, filling and compilation. They do not measure
 cold-memory bandwidth or prove that a particular SIMD instruction ran.
+
+## Before optimizing checked transfers
+
+The [12-pass hosted run](https://github.com/CristianNichifor/crank-lang/actions/runs/52780145700)
+on `edd7deec0` measured these medians in nanoseconds per short scan.
+All four exports returned the expected sum on both hosts.
+
+| Host | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | ---: | ---: | ---: | ---: |
+| x64 | 6.86 | 21.51 | 28.42 | 30.04 |
+| ARM64 | 9.34 | 35.02 | 33.81 | 70.31 |
+
+The existing word scan won on both hosts. Keep that implementation for
+short prefixes. The four-block control measures grouped loads and mask
+assembly. It cannot predict how native 512-bit code would perform.
