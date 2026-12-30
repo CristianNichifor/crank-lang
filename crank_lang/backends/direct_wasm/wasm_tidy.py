@@ -17,6 +17,7 @@ can run is removed or moved:
 - byte masks made redundant by an unsigned range guard on a loaded byte;
 - unsigned left-shift overflow guards on zero-extended loads with enough spare bits;
 - signed i32 range checks and sign extensions of the low word of an i64;
+- adjacent writes of the same value to two otherwise unwritten locals;
 - writes of a local that no instruction reads.
 
 It then drops unused locals and groups the others by type, since
@@ -33,7 +34,7 @@ from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
                                                        LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
                                                        MEMORY_FILL, RETURN, UNREACHABLE, Unsupported, _encode_u32,
-                                                       _leb, _matching_end, _signed_leb, _stack_effect, decode)
+                                                       _leb, _matching_end, _signed_leb, _stack_effect, coalesce_tee_copies, decode)
 
 _OPENERS = (BLOCK, LOOP, IF)
 _STRUCTURE = frozenset((BLOCK, LOOP, IF, END, BR, BR_IF, BR_TABLE))
@@ -570,6 +571,8 @@ def tidy(code, params, results, locals_, arity):
     if b'\x42\x01\x7c\x21' in code and b'\x6c' in code and b'\xa7' in code:
         from crank_lang.backends.direct_wasm.wasm_induction import reduce_products
         instructions = reduce_products(instructions)
+    if len(locals_) > 1:
+        instructions = coalesce_tee_copies(instructions, params)
     return _compact_locals(instructions, params, locals_)
 
 
