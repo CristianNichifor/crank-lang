@@ -307,8 +307,9 @@ class _Recorder(_FragmentRecorder):
     def __init__(self, backend, held, contents):
         super().__init__(backend, held.fragments, held.environment, contents)
         self.emitted_functions, self.reason, self.tables = [], None, None
-        self.texts = {}  # key of a fragment of this request -> its text as generate() has it
-        self.reused = set()  # keys of the kept texts that this request used
+        # Only a hit needs its own text here. A newly captured fragment
+        # already holds plain text and cannot reuse an old name lookup.
+        self.reused = {}  # key of a hit -> its unpacked text
         self.support = ()
         self.previous_layouts, self.layout_types, self.layout_hits = held.layouts, (), 0
         self.previous_records = contents.records if isinstance(contents, _Contents) else held.records
@@ -450,8 +451,7 @@ class _Recorder(_FragmentRecorder):
         if found is not None:
             REASONS["kept"] += 1
             text = unpacked(found.text)
-            self.texts[self._hit_key] = text
-            self.reused.add(self._hit_key)
+            self.reused[self._hit_key] = text
             return found if text is found.text else type(found)(text, found.helpers, found.uses_process, found.uses_network, found.markers)
         name = function.value
         if self.environment is None: reason = "a mode that keeps no text"
@@ -481,7 +481,6 @@ class _Recorder(_FragmentRecorder):
             reason = "read the whole of a table" if self._functions.whole else "read a function without a canonical form"
         elif pending is not None:
             fragment = self.staged[pending[0]]
-            self.texts[pending[0]] = body.text
             dependencies = fragment.dependencies
             if FORGET:
                 dependencies = tuple(pair for pair in dependencies if "dependencies" not in FORGET
@@ -539,10 +538,16 @@ class Emission:
         # One function or type more or less changes the table, but only the
         # texts that hold a changed name need another scan.
         if recorder.environment is not None and (changes := _name_changes(held.named, named)) is not None:
-            known = held.support.copy()
-            known.update((recorder.texts[key], held.names[key]) for key in recorder.reused if key in held.names)
-            if any(changes):
-                known = {text: names for text, names in known.items() if _names_hold(text, names, changes)}
+            changed = any(changes)
+            known = ({text: names for text, names in held.support.items() if _names_hold(text, names, changes)}
+                     if changed else held.support.copy())
+            # An empty set is a complete answer. Probe once per hit and
+            # validate before inserting, without rebuilding the whole index.
+            lookup = held.names.get
+            for key, text in recorder.reused.items():
+                names = lookup(key)
+                if names is None: continue
+                if not changed or _names_hold(text, names, changes): known[text] = names
             transaction.previous_references = named, known
         return _EmissionTransaction.references(transaction, named, scan)
 
@@ -586,13 +591,17 @@ class Emission:
         contents = transaction.contents
         digests = contents.digests
         kept = KeptC()
-        texts, (kept.named, found) = recorder.texts, transaction.staged_references
+        kept.named, found = transaction.staged_references
         remaining = PLAIN_BYTES
         for key, fragment in recorder.staged.items():
             body = fragment.body
+            # Read the plain text before packing. Only a previously
+            # packed hit needs the request's decompressed copy.
+            kind = type(body.text)
+            text = recorder.reused[key] if kind is bytes else body.text
             # As before, newly emitted text stays plain until first reuse.
             # Keep a bounded share plain thereafter. Packed bodies stay packed.
-            if type(body.text) is str and PACK and key in recorder.reused:
+            if kind is str and PACK and key in recorder.reused:
                 size = getsizeof(body.text)
                 if size <= remaining:
                     remaining -= size
@@ -600,14 +609,14 @@ class Emission:
                     body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network, body.markers)
                     fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
             kept.fragments[key] = fragment
-            names = found.get(texts[key])
+            names = found.get(text)
             if names is not None: kept.names[key] = names
         # Give the runtime first choice. Skip an oversized text without
         # displacing smaller definitions, and retain only this request.
         remaining = SUPPORT_BYTES
         for text in recorder.support:
-            if text not in found or text in kept.support: continue
-            names = found[text]
+            names = found.get(text)
+            if names is None or text in kept.support: continue
             size = getsizeof(text) + getsizeof(names)
             if size <= remaining:
                 remaining -= size
