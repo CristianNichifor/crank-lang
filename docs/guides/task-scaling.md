@@ -16,7 +16,7 @@ build with either `task.sequential()` or `task.parallel(host)` and
 Each host builds five binaries. A one-character command-line argument selects
 the workload. Digits select the first seven cases in table order, starting at
 zero. The shared cases use `f` for fixed and `a` for adaptive, with `u` and `v`
-for their uneven counterparts. Tiny and coarse retain their
+for their uneven counterparts and `w` for uneven bounded. Tiny and coarse retain their
 original work sizes. The selector and chunk helper change the generated code
 and add argument handling to each process. Compare these cases within the
 new run when assessing scheduling changes.
@@ -26,7 +26,7 @@ new run when assessing scheduling changes.
 | Tiny | 8,192 | 1 | 1 |
 | Short | 4,096 | 1 | 64 |
 | Medium | 1,024 | 1 | 512 |
-| Long | 256 | 1 | 4,096 |
+| Long | 240 | 1 | 4,096 |
 | Heavy | 64 | 1 | 16,384 |
 | Coarse | 16 | 1 | 125,000 |
 | Batched | 128 | 64 | 1 |
@@ -34,6 +34,11 @@ new run when assessing scheduling changes.
 | Adaptive | 1 | Variable, grain from participant hint | 1 |
 | Uneven fixed | 1 | Variable, grain 64 | 256 for the first 1,024 jobs, then 1 |
 | Uneven adaptive | 1 | Variable, grain from participant hint | 256 for the first 1,024 jobs, then 1 |
+| Uneven bounded | 1 | Variable, adaptive grain capped at 128 | 256 for the first 1,024 jobs, then 1 |
+
+Long ran 256 scopes before the bounded case was added. The smaller count keeps
+the whole sweep below its 40-million-round limit. Compare its time per scope,
+not its total time, with older runs.
 
 Each binary runs once to warm up and three times for timing per workload,
 rotating the starting row between passes. Every invocation must succeed and print the
@@ -83,9 +88,9 @@ All shared cases are excluded from the crossover calculation.
 ### Compare grains on uneven work
 
 The uneven cases repeat that comparison with the same 65,536 seeds and
-grains. The first 1,024 jobs run 256 rounds each and the rest run one, for
-326,656 rounds in total. The driver requires both cases to match in job
-count, `total_rounds` and verified sum. `uneven_adaptive_speedup` divides
+grains, then add a bounded grain. The first 1,024 jobs run 256 rounds each
+and the rest run one, for 326,656 rounds in total. The driver requires all
+three cases to match in job count, `total_rounds` and verified sum. `uneven_adaptive_speedup` divides
 the uneven fixed median by the uneven adaptive median at each setting.
 `rounds_per_job` is `null` because it varies.
 
@@ -94,7 +99,15 @@ over 16 claims. Every adaptive grain in this sweep is at least 2,048, so
 the first claim takes them all and one participant runs them. This layout
 deliberately stresses coarse grains. It does not represent work whose
 expensive jobs are scattered. Uneven work has about five times the rounds of
-the uniform shared cases, so compare the two uneven cases with each other.
+the uniform shared cases, so compare the uneven cases with each other.
+
+The bounded case passes a maximum of 128 to
+[`work.bounded_batch`](../reference/work.md#limit-the-claim-size-for-uneven-work),
+which splits the expensive jobs over eight claims. `uneven_bounded_speedup`
+divides the uneven adaptive median by the uneven bounded median. Values above
+one mean the cap helped. Every adaptive grain here exceeds the cap, so this
+case measures a grain of 128 at every setting. It does not show that 128
+suits other workloads.
 
 ### Interpret pool eligibility
 

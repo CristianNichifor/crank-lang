@@ -38,7 +38,10 @@ class TaskScalingTests(unittest.TestCase):
         self.assertEqual(control.partition("fn main(")[0], parallel.partition("fn main(")[0])
         self.assertEqual(control.count("try spawn tasks"), 24)
         self.assertEqual(parallel.count("print(try shared(executor, ref jobs))"), 2)
-        self.assertEqual(parallel.count("print(try shared_uneven(executor, ref jobs))"), 2)
+        self.assertEqual(parallel.count("print(try shared_uneven(executor, ref jobs))"), 3)
+        self.assertEqual(parallel.count("let jobs = try work.bounded_batch(65536, 4, 128)"), 1)
+        self.assertEqual(parallel.count("print(work.bounded_grain(65536, 4, 128))"), 1)
+        self.assertIn("work.bounded_batch(65536, 1, 128)", control)
         self.assertEqual(parallel.count("let jobs = try work.batch(65536, 64)"), 2)
         self.assertEqual(parallel.count("let jobs = try work.adaptive_batch(65536, 4)"), 2)
         self.assertIn(f"if index < {scaling.HEAVY_JOBS} {{ return {scaling.HEAVY_ROUNDS} }}", parallel)
@@ -133,10 +136,13 @@ class TaskScalingTests(unittest.TestCase):
             selector = command[1]
             number = counts.get((selector, key), 0)
             counts[selector, key] = number + 1
-            ticks[0] += durations[key] * (100, 1, 9, 2)[number] // (2 if selector in ("1", "a", "v") else 1)
-            expected = scaling.uneven_reference(16) if selector in ("u", "v") else scaling.reference(2, 1)
+            divisor = {"1": 2, "a": 2, "v": 2, "w": 4}.get(selector, 1)
+            ticks[0] += durations[key] * (100, 1, 9, 2)[number] // divisor
+            expected = scaling.uneven_reference(16) if selector in ("u", "v", "w") else scaling.reference(2, 1)
             if selector in ("f", "u"):
                 return b"64\n" + expected
+            if selector == "w":
+                return {"control": b"3\n", "1": b"3\n", "2": b"2\n"}.get(key, b"1\n") + expected
             if selector in ("a", "v"):
                 grain = {"control": 4, "1": 4, "2": 2, "4": 1, "8": 1}[key]
                 return f"{grain}\n".encode() + expected
@@ -145,7 +151,7 @@ class TaskScalingTests(unittest.TestCase):
         host = {"cpu_model": "synthetic", "logical_cpus": 8, "available_cpus": 4}
         with tempfile.TemporaryDirectory() as folder, patch.object(scaling, "hosted", return_value=True), \
                 patch.object(scaling, "runner", return_value=host), patch.object(scaling, "CASES", {"tiny": (2, 1, 1), "batched": (1, 1, 2)}), \
-                patch.object(scaling, "invoke", side_effect=invoke), \
+                patch.object(scaling, "invoke", side_effect=invoke), patch.object(scaling, "MAX_GRAIN", 3), \
                 patch.object(scaling.time, "perf_counter_ns", side_effect=lambda: ticks[0]):
             output, summary = Path(folder) / "report.json", Path(folder) / "summary.md"
             summary.write_text("before\n")
@@ -160,7 +166,13 @@ class TaskScalingTests(unittest.TestCase):
             self.assertEqual(adaptive["pool_eligible_sites"], 8)
             self.assertIn("| adaptive (grain 4)", summary.read_text())
             self.assertEqual(report["uneven_adaptive_speedup"], report["batch_speedup"])
-            fixed, uneven = (report["cases"][name] for name in scaling.UNEVEN)
+            fixed, uneven, bounded = (report["cases"][name] for name in scaling.UNEVEN)
+            self.assertEqual(report["uneven_bounded_speedup"], report["batch_speedup"])
+            self.assertEqual([row["grain"] for row in bounded["rows"]], [3, 3, 2, 1, 1])
+            self.assertEqual(bounded["verified_sum"], fixed["verified_sum"])
+            self.assertEqual(bounded["pool_eligible_sites"], 7)
+            self.assertIn("| uneven-bounded (grain 3)", summary.read_text())
+            self.assertIn("adaptive grain versus a maximum of 3", summary.read_text())
             self.assertEqual(uneven["verified_sum"], fixed["verified_sum"])
             self.assertNotEqual(uneven["verified_sum"], case["verified_sum"])
             self.assertEqual((uneven["jobs"], uneven["total_rounds"]), (16, 4096))

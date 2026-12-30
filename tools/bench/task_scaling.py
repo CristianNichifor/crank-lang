@@ -18,13 +18,16 @@ CASES = {
     "tiny": (8192, 1, 1),
     "short": (4096, 64, 1),
     "medium": (1024, 512, 1),
-    "long": (256, 4096, 1),
+    "long": (240, 4096, 1),
     "heavy": (64, 16384, 1),
     "coarse": (16, 125_000, 1),
     "batched": (128, 1, 64),
 }
 SHARED = {"fixed": "f", "adaptive": "a"}
-UNEVEN = {"uneven-fixed": "u", "uneven-adaptive": "v"}
+UNEVEN = {"uneven-fixed": "u", "uneven-adaptive": "v", "uneven-bounded": "w"}
+FIXED_GRAIN = 64
+# Largest claim in the bounded case. It splits the leading heavy jobs into eight claims.
+MAX_GRAIN = 128
 # Leading jobs and their rounds in uneven_rounds of the benchmark. Others take one round.
 HEAVY_JOBS, HEAVY_ROUNDS = 1024, 256
 THREADS = (None, 1, 2, 4, 8)
@@ -81,6 +84,13 @@ def uneven_total(count):
     return heavy * HEAVY_ROUNDS + count - heavy
 
 
+def expected_grain(name, count, threads):
+    if name.endswith("fixed"):
+        return FIXED_GRAIN
+    adaptive = 1 + (count - 1) // (4 * (threads or 1))
+    return min(adaptive, MAX_GRAIN) if name.endswith("bounded") else adaptive
+
+
 def program(threads):
     # Reuse the entire benchmark up to its standalone entry point. One build
     # per executor setting keeps the matrix independent of the number of cases.
@@ -98,10 +108,12 @@ def program(threads):
         lines.append(f"        '{index}' {{ print(try workload(executor, {scopes}, {rounds}, {batch})) }}")
     count = CASES["tiny"][0] * 8
     for name, selector in (SHARED | UNEVEN).items():
-        fixed = name.endswith("fixed")
-        grain = "64" if fixed else f"work.adaptive_grain({count}, {threads or 1})"
-        plan = (f"work.batch({count}, 64)" if fixed
-                else f"work.adaptive_batch({count}, {threads or 1})")
+        if name.endswith("fixed"):
+            grain, plan = str(FIXED_GRAIN), f"work.batch({count}, {FIXED_GRAIN})"
+        else:
+            kind = "bounded" if name.endswith("bounded") else "adaptive"
+            sizing = f"{count}, {threads or 1}" + (f", {MAX_GRAIN}" if kind == "bounded" else "")
+            grain, plan = f"work.{kind}_grain({sizing})", f"work.{kind}_batch({sizing})"
         function = "shared_uneven" if name in UNEVEN else "shared"
         lines += [f"        '{selector}' {{", f"            let jobs = try {plan}",
                   f"            print({grain})", f"            print(try {function}(executor, ref jobs))",
@@ -183,7 +195,7 @@ def comparisons(cases):
         if any(cases["tiny"][field] != cases[name][field] for name in ("batched", *SHARED)):
             raise ValueError(f"batch comparison differs in {field}")
     for field in ("jobs", "total_rounds", "verified_sum"):
-        if cases["uneven-fixed"][field] != cases["uneven-adaptive"][field]:
+        if any(cases["uneven-fixed"][field] != cases[name][field] for name in UNEVEN):
             raise ValueError(f"uneven comparison differs in {field}")
 
     def ratios(base, candidate):
@@ -193,7 +205,8 @@ def comparisons(cases):
 
     return {"crossover_rounds": crossover, "batch_speedup": ratios("tiny", "batched"),
             "adaptive_speedup": ratios("fixed", "adaptive"),
-            "uneven_adaptive_speedup": ratios("uneven-fixed", "uneven-adaptive")}
+            "uneven_adaptive_speedup": ratios("uneven-fixed", "uneven-adaptive"),
+            "uneven_bounded_speedup": ratios("uneven-adaptive", "uneven-bounded")}
 
 
 def collect():
@@ -216,8 +229,7 @@ def collect():
         for name, selector in (SHARED | UNEVEN).items():
             uneven = name in UNEVEN
             expected = weighted if uneven else uniform
-            grains = {n: 64 if name.endswith("fixed") else 1 + (count - 1) // (4 * (n or 1))
-                      for n in THREADS}
+            grains = {n: expected_grain(name, count, n) for n in THREADS}
             rows = measure(binaries, selector, expected, 1, deadline, grains)
             result["cases"][name] = {
                 "scopes": 1, "tasks_per_scope": 8, "rounds_per_task": None,
@@ -267,6 +279,11 @@ def summary(report):
         for label, ratio in report[key].items():
             executor = label if label == "sequential" else f"parallel {label}"
             lines.append(f"- {executor} — {ratio:.2f}×")
+    lines += ["", f"### Uneven shared batch, adaptive grain versus a maximum of {MAX_GRAIN}", "",
+              "Each ratio divides the adaptive median by the bounded median for the same uneven work.", ""]
+    for label, ratio in report["uneven_bounded_speedup"].items():
+        executor = label if label == "sequential" else f"parallel {label}"
+        lines.append(f"- {executor} — {ratio:.2f}×")
     return "\n".join(lines) + "\n"
 
 

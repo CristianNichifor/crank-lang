@@ -82,6 +82,7 @@ fn shared(executor: task.Executor, jobs: ref work.Batch) -> Error!i64 {
 }
 
 // The expensive jobs come first, so a coarse grain can put them all in one claim.
+// The bounded case caps the claim size with work.bounded_batch to split them.
 fn uneven_rounds(index: i64) -> i64 {
     if index < 1024 { return 256 }
     return 1

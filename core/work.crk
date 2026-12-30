@@ -67,6 +67,19 @@ export fn adaptive_batch(count: u32, participants: u32) -> Error!Batch {
     return batch(count, adaptive_grain(count, participants))
 }
 
+/// Adaptive sizing capped at a maximum claim size, for inputs with uneven costs.
+/// A zero maximum gives zero, which batch and result_batch reject as ZeroGrain.
+export fn bounded_grain(count: u32, participants: u32, maximum: u32) -> u32 {
+    let grain = adaptive_grain(count, participants)
+    if grain > maximum { return maximum }
+    return grain
+}
+
+/// Choose a capped grain once. Claims, cancellation and ownership match batch.
+export fn bounded_batch(count: u32, participants: u32, maximum: u32) -> Error!Batch {
+    return batch(count, bounded_grain(count, participants, maximum))
+}
+
 // A successful compare-exchange reserves the entire half-open interval.
 // Empty means exhausted or cancelled. No caller waits for another worker.
 export fn claim(jobs: ref Batch) -> Chunk {
@@ -206,5 +219,48 @@ test "adaptive plans use the ordinary claim and cancellation protocol" {
     assert_equal(claim(ref stopped).end, 1073741824)
     assert(cancel(ref stopped))
     assert_equal(claimed(ref stopped), 1073741824)
+    assert_equal(claim(ref stopped).end, 0)
+}
+
+fn refused_bound(count: u32) -> bool {
+    let bad = bounded_batch(count, 2, 0) catch |why| { return why == Error.ZeroGrain }
+    return false
+}
+
+test "bounded grain caps the adaptive size and never raises it" {
+    assert_equal(bounded_grain(17, 2, 2), 2)
+    assert_equal(bounded_grain(17, 2, 3), 3)
+    assert_equal(bounded_grain(17, 2, 4), 3)
+    assert_equal(bounded_grain(16, 0, 1), 1)
+    assert_equal(bounded_grain(0, 0, 5), 1)
+    assert_equal(bounded_grain(4294967295, 1, 64), 64)
+    assert_equal(bounded_grain(4294967295, 1, 4294967295), 1073741824)
+    assert_equal(bounded_grain(4294967295, 4294967295, 4294967295), 1)
+    assert_equal(bounded_grain(17, 2, 0), 0)
+}
+
+test "bounded plans reject a zero maximum, even for an empty range" {
+    assert(refused_bound(7))
+    assert(refused_bound(0))
+    let empty = try bounded_batch(0, 8, 4)
+    assert_equal(claim(ref empty).end, 0)
+}
+
+test "bounded plans limit every claim and keep cancellation" {
+    let jobs = try bounded_batch(17, 1, 2)
+    mut next: u32 = 0
+    while next < 17 {
+        let range = claim(ref jobs)
+        assert_equal(range.start, next)
+        assert(range.end > range.start)
+        assert(range.end - range.start <= 2)
+        next = range.end
+    }
+    assert_equal(claimed(ref jobs), 17)
+    assert_equal(claim(ref jobs).end, 0)
+    let stopped = try bounded_batch(4294967295, 1, 64)
+    assert_equal(claim(ref stopped).end, 64)
+    assert(cancel(ref stopped))
+    assert_equal(claimed(ref stopped), 64)
     assert_equal(claim(ref stopped).end, 0)
 }

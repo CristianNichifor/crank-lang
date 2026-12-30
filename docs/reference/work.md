@@ -67,6 +67,32 @@ test "divide 17 inputs among two participants" {
 [Native task scaling](../guides/task-scaling.md) compares this heuristic
 with an explicit grain for equal work on hosted runners.
 
+### Limit the claim size for uneven work
+
+When neighboring inputs can be expensive, an adaptive chunk may hold all of
+them and leave one worker busy after the others finish. Use
+`work.bounded_batch(count, participants, maximum)` to cap the adaptive size.
+The cap never raises the grain, and claims behave as they do for `work.batch`.
+
+Choose the maximum from the cost of your inputs. A smaller cap spreads
+expensive neighbors over more claims and adds atomic operations. It cannot
+split a single expensive input. A zero maximum returns `work.Error.ZeroGrain`.
+For `work.result_batch`, pass the size from `work.bounded_grain`, which takes
+the same arguments. It returns zero for a zero maximum, and the batch
+constructor then reports the error.
+
+```crk test
+import "core:work"
+
+test "cap each claim at two inputs" {
+    assert_equal(work.adaptive_grain(17, 2), 3)
+    assert_equal(work.bounded_grain(17, 2, 2), 2)
+    assert_equal(work.bounded_grain(17, 2, 8), 3)
+    let jobs = try work.bounded_batch(17, 2, 2)
+    assert_equal(work.claim(ref jobs).end, 2)
+}
+```
+
 ## Lifetime and cancellation
 
 - `work.batch(count, grain)` covers `0..count` with two `u32` arguments.
