@@ -317,6 +317,86 @@ def emission_row(profile):
     return [*exclusive, nested, root["exclusive_ns"], total], counts
 
 
+def _profile_answers(samples, edits):
+    # Timed requests, original, edit and undo, both pass directions,
+    # repaired edit and both body directions.
+    return 2 * samples * (1 + len(edits)) + 1 + (2 + 3 + 2) * len(edits)
+
+
+def _phase_costs(profile):
+    """Charge each event once, even if a named pass runs more than once."""
+    events = profile["events"]
+    ids = {event["id"] for event in events}
+    children = defaultdict(list)
+    for event in events:
+        children[event["parent_id"]].append(event)
+    if (None in ids or len(ids) != len(events)
+            or sorted(e["phase"] for e in children[None]) != ["C emission", "module request"]):
+        raise ValueError("Expected distinct event IDs and both KV profile roots")
+    pending = children[None].copy()
+    costs = defaultdict(int)
+    visited = 0
+    while pending:
+        event = pending.pop()
+        visited += 1
+        nested = children[event["id"]]
+        exclusive = event["exclusive_ns"]
+        if (event["error"] or type(exclusive) is not int or exclusive < 0 or type(event["inclusive_ns"]) is not int
+                or exclusive + sum(child["inclusive_ns"] for child in nested) != event["inclusive_ns"]):
+            raise ValueError(f"Unreconciled phase {event['phase']}")
+        costs[event["phase"]] += exclusive
+        pending.extend(nested)
+    if visited != len(events):
+        raise ValueError("Disconnected profile events")
+    # Require the same C scopes and fragment accounting as --profiles.
+    emission_row(profile)
+    return costs
+
+
+def describe_paired_profiles(report):
+    """Compare the two instrumented KV trees from one sustained job."""
+    workers = report["projects"]["kv"]
+    arms = ("base", "candidate")
+    rounds = report["rounds"]
+    if (report["failures"] or not (report["emit_c"] and report["profile_passes"] and report["profile_bodies"])
+            or rounds < 1 or report["samples"] < 1 or set(workers) != set(arms)
+            or any(len(workers[arm]) != rounds for arm in arms)):
+        raise ValueError("Expected successful paired KV C profiles")
+    edits = private.APP_EDITS["kv"]
+    expected = _profile_answers(report["samples"], edits)
+    lines = ["## Paired KV phase costs", "",
+             "Instrumented replay in exclusive milliseconds. Change is candidate minus base. "
+             "Repeated phases are summed. Totals use unrounded times.", ""]
+    for turn in range(rounds):
+        order = arms[::-1] if turn % 2 else arms
+        pair = []
+        for arm in arms:
+            worker = workers[arm][turn]
+            if (worker["failures"] or worker["answers_compared"] != expected
+                    or (worker["round"], worker["position"]) != (turn + 1, order.index(arm) + 1)
+                    or set(worker["passes"]) != set(edits)):
+                raise ValueError(f"Invalid {arm} KV replay in round {turn + 1}")
+            pair.append(worker["passes"])
+        for edit in edits:
+            if any([row["direction"] for row in passes[edit]] != ["new", "old"] for passes in pair):
+                raise ValueError(f"Expected edit then undo for {edit}")
+            for index, direction in enumerate(("edit", "undo")):
+                base, candidate = (_phase_costs(passes[edit][index]) for passes in pair)
+                label = f"{edit} {direction}, round {turn + 1}"
+                if base.keys() != candidate.keys():
+                    raise ValueError(f"Incompatible phase names for {label}")
+                lines.extend([f"### {label}", "",
+                              "| Phase | Base | Candidate | Change |",
+                              "| --- | ---: | ---: | ---: |"])
+                rows = [(phase, base[phase], candidate[phase])
+                        for phase in sorted(candidate, key=lambda name: (-candidate[name], name))]
+                rows.append(("Total", sum(base.values()), sum(candidate.values())))
+                for phase, left, right in rows:
+                    lines.append(f"| {phase} | {left / 1e6:.3f} | {right / 1e6:.3f} | {(right - left) / 1e6:+.3f} |")
+                lines.append("")
+    return "\n".join(lines)
+
+
 def describe_profiles(report):
     """Check only the candidate breakdown. A base compiler can predate the phase scopes."""
     if report["failures"] or not (report["emit_c"] and report["profile_passes"] and report.get("profile_bodies")):
@@ -330,10 +410,7 @@ def describe_profiles(report):
         workers = report["projects"].get(name, {}).get("candidate", [])
         if not workers or len(workers) != report["rounds"]:
             raise ValueError(f"Missing candidate rounds for {name}")
-        # In addition to timed requests, check the original, edit and undo,
-        # both pass directions, a repaired edit and both body directions.
-        timed = 2 * report["samples"] * (1 + len(edits))
-        expected = timed + 1 + (2 + 3 + 2) * len(edits)
+        expected = _profile_answers(report["samples"], edits)
         for turn, worker in enumerate(workers, 1):
             if worker["answers_compared"] != expected:
                 raise ValueError(f"{name} round {turn} did not verify all {expected} answers")
@@ -430,6 +507,7 @@ def main():
     mode.add_argument("--paired-kv", type=Path, help="Validate the two matched CI rounds from paired.json")
     mode.add_argument("--kv-control", nargs=2, type=Path, metavar=("COMPARISON", "CONTROL"),
                       help="Compare six matched rounds with six candidate-only rounds")
+    mode.add_argument("--paired-profiles", type=Path, help="Compare KV phase costs from paired-profiles.json")
     mode.add_argument("--profiles", type=Path, help="Validate and summarize a separate C profile JSON report")
     args = parser.parse_args()
     try:
@@ -438,6 +516,12 @@ def main():
             return 0
         if args.paired_kv:
             print(describe_paired_kv(json.loads(args.paired_kv.read_text(encoding="utf-8"))), end="")
+            return 0
+        if args.paired_profiles:
+            try:
+                print(describe_paired_profiles(json.loads(args.paired_profiles.read_text(encoding="utf-8"))), end="")
+            except (KeyError, TypeError) as error:
+                raise ValueError(f"Malformed paired profile: {error}") from error
             return 0
         if args.profiles:
             print(describe_profiles(json.loads(args.profiles.read_text(encoding="utf-8"))), end="")

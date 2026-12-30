@@ -215,6 +215,23 @@ revision and host in `host.txt`. Compare the two revisions within each job.
   Earlier runs such as [#452](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
   stored the instrumented pair in `private-edits-paired-*`.
 
+### Compare phase costs for the same edit
+
+In the root of a checkout, point the following command at a downloaded
+sustained artifact. It reads the saved profiles without running the workload.
+
+```sh
+python3 tools/bench/private_edit_evidence.py --paired-profiles ARTIFACT/paired-profiles.json
+```
+
+Read each file, direction and round separately. The largest candidate
+cost is first. Positive changes mean the candidate spent more time in that
+phase. The comparison sums exclusive time for repeated phase names and
+checks the totals against the module request and C emission event trees.
+The row for each enclosing phase covers only its own work. The tool rejects
+missing passes, incompatible phase names and incomplete verification.
+Use the paired timing job to assess latency. Profiling adds overhead.
+
 ### Reading the 200 ms store target
 
 Each six-round comparison reports the two revisions separately. For each
