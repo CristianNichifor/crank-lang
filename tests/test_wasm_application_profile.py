@@ -309,6 +309,11 @@ class WasmApplicationProfileTests(unittest.TestCase):
     def test_workflow_runs_the_comparison_and_retains_failed_evidence(self):
         workflow = (ROOT / '.github/workflows/wasm-application-evidence.yml').read_text(encoding='utf-8')
         self.assertIn('workflow_dispatch:', workflow)
+        self.assertIn('include_arm64:', workflow)
+        self.assertIn("""fromJSON(inputs.include_arm64 && '["x64","arm64"]' || '["x64"]')""", workflow)
+        self.assertIn("matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04'", workflow)
+        self.assertIn("github.run_attempt }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}", workflow)
+        self.assertIn('fail-fast: false', workflow)
         self.assertIn('pull_request:', workflow)
         self.assertIn('tests/test_wasm_application_profile.py', workflow)
         self.assertIn('tools/bench/profile_wasm_applications.py --output-dir', workflow)
