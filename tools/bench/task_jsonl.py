@@ -15,7 +15,7 @@ POLICIES = {"serial": "s", "indexed": "i", "adaptive": "a", "cap-64": "l",
             "cap-128": "c", "cap-256": "h", "bytes": "b"}
 CAPS = {"cap-64": 64, "cap-128": 128, "cap-256": 256}
 LAYOUTS = ("uniform", "prefix", "spread")
-REPEATS = 42  # Six complete rotations of seven policies.
+REPEATS = 42  # Each of seven policies follows each other policy seven times.
 ROWS = 16_384
 STRIDE = 64
 
@@ -86,11 +86,21 @@ def sample(binary, policy, source, deadline, expected, *, cancel=False):
     return {"prepare_ns": prep, "run_ns": run, "total_ns": prep + run, "wall_ns": wall}
 
 
-def trial(binary, lines, source, deadline):
-    expected = reference(lines)
+def measured_orders():
+    """Balance positions and ordered neighbors, including transitions between rounds."""
     policies = list(POLICIES)
+    n = len(policies)
+    # Seven is prime. Each nonzero stride visits every policy. Shifting the
+    # start by twice that stride makes round boundaries advance by 3 * stride,
+    # also a permutation of all nonzero strides.
+    return [[policies[(2 * turn + slot) * stride % n] for slot in range(n)]
+            for stride in range(1, n) for turn in range(n)]
+
+
+def trial(binary, lines, source, deadline, *, smoke=False):
+    expected = reference(lines)
     results = {p: {"claim_bytes": partition_sizes(lines, p), "participants": 1 if p in ("serial", "indexed") else 4,
-                   "samples": []} for p in policies}
+                   "samples": []} for p in POLICIES}
     # Cancellation probes are correctness checks only. The first claim must
     # finish and no worker may acquire another after cancellation.
     for policy, entry in results.items():
@@ -110,13 +120,20 @@ def trial(binary, lines, source, deadline):
         sample(binary, policy, source, deadline, (*prefix_expected, 1), cancel=True)
         entry["cancelled_after_rows"] = len(prefix)
 
-    for turn in range(REPEATS + 1):
-        first = turn % len(policies)
-        for policy in policies[first:] + policies[:first]:
+    data = {"records": len(lines), "bytes": sum(map(len, lines)), "verified_sum": expected[0],
+            "verified_ordered_sum": expected[1], "policies": results}
+    # Close the cycle with a warmup in the final measured order. This puts
+    # the correct predecessor immediately before the first measured sample.
+    orders = measured_orders()
+    for policy in orders[-1]:
+        sample(binary, policy, source, deadline, (*expected, len(results[policy]["claim_bytes"])))
+    if smoke:
+        return data
+    for order in orders:
+        for policy in order:
             entry = results[policy]
             measured = sample(binary, policy, source, deadline, (*expected, len(entry["claim_bytes"])))
-            if turn:
-                entry["samples"].append(measured)
+            entry["samples"].append(measured)
     for row in results.values():
         samples = row["samples"]
         row["median_ns"] = {key: median(s[key] for s in samples) for key in samples[0]}
@@ -128,13 +145,15 @@ def trial(binary, lines, source, deadline):
             baseline = results[control]["samples"]
             row[name] = {key: median(a[key] / b[key] for a, b in zip(baseline, samples, strict=True))
                          for key in ("total_ns", "wall_ns")}
-    return {"records": len(lines), "bytes": sum(map(len, lines)), "verified_sum": expected[0],
-            "verified_ordered_sum": expected[1], "policies": results}
+    return data
 
 
-def collect():
+def collect(*, smoke=False):
     deadline = time.monotonic() + 480
-    report = {"runner": tasks.runner(), "participants": 4, "warmups": 1, "repeats": REPEATS, "layouts": {}}
+    report = {"runner": tasks.runner(), "participants": 4, "warmups": 0 if smoke else 1,
+              "repeats": 0 if smoke else REPEATS, "layouts": {}, "smoke": smoke}
+    if not smoke:
+        report["measured_orders"] = measured_orders()
     with tempfile.TemporaryDirectory(prefix="task-jsonl-") as directory:
         folder = Path(directory)
         effects = json.loads(tasks.invoke([*tasks.CRANK, "effects", SOURCE], deadline, 30))
@@ -148,12 +167,16 @@ def collect():
             path = folder / "input.jsonl"
             path.write_bytes(b"".join(lines))
             with path.open("rb") as source:
-                report["layouts"][layout] = trial(folder / "native/program", lines, source, deadline)
+                report["layouts"][layout] = trial(folder / "native/program", lines, source, deadline, smoke=smoke)
     return report
 
 
 def summary(report):
     host = report["runner"]
+    if report.get("smoke"):
+        return (f"## JSONL native correctness ({host['architecture']})\n\n"
+                f"Verified all seven policies and six cancellation probes on each of three "
+                f"{ROWS:,}-record layouts. No timing samples retained.\n")
     lines = ["## JSONL partition comparison", "",
              f"{host['architecture']} · {host['available_cpus']} available CPUs · up to four participants",
              "Total includes row indexing, partitioning and execution. Wall includes process startup and stdin. "
@@ -176,12 +199,13 @@ def summary(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--smoke", action="store_true", help="verify full-size inputs once without timing comparisons")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args(argv)
     if not tasks.hosted():
         parser.error("requires a GitHub-hosted Linux runner")
-    report = collect()
+    report = collect(smoke=args.smoke)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:
         file.write(summary(report))
