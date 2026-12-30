@@ -2,6 +2,14 @@ module core.simd_int
 
 import "base:simd"
 
+/// Sum all unsigned bytes, widening each lane before addition.
+export fn sum_bytes(comptime N: usize, a: simd.Vector(u8, N)) -> u64 {
+    let lanes = simd.to_array(a)
+    mut total: u64 = 0
+    for i in 0..N { total += lanes[i] as u64 }
+    return total
+}
+
 /// Subtract corresponding lanes modulo the integer lane width.
 export fn wrapping_sub(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
     mut lanes = simd.to_array(a)
@@ -40,4 +48,33 @@ export fn saturating_mul(comptime T: Type, comptime N: usize, a: simd.Vector(T, 
     let right = simd.to_array(b)
     for i in 0..N { lanes[i] = int.saturating_mul(lanes[i], right[i]) }
     return simd.from_array(lanes)
+}
+
+test "byte sums widen before adding both halves" {
+    let a = simd.splat(u8, 16, 0)
+    let b = simd.splat(u8, 32, 0)
+    assert_equal(sum_bytes(a), 0)
+    assert_equal(sum_bytes(b), 0)
+    assert_equal(sum_bytes(simd.splat(u8, 16, 255)), 4080)
+    assert_equal(sum_bytes(simd.splat(u8, 32, 255)), 8160)
+    assert_equal(sum_bytes(simd.replace(a, 15, 255)), 255)
+    assert_equal(sum_bytes(simd.replace(simd.replace(b, 0, 1), 31, 255)), 256)
+}
+
+test "wide arithmetic wraps and saturates independently in the last lane" {
+    let a = simd.replace(simd.splat(i16, 16, 3), 15, -32768)
+    let b = simd.splat(i16, 16, -1)
+    let wrapped = wrapping_mul(a, b)
+    let clipped = saturating_mul(a, b)
+    assert_equal(simd.extract(wrapped, 15), -32768)
+    assert_equal(simd.extract(clipped, 15), 32767)
+    assert_equal(simd.extract(clipped, 8), -3)
+
+    let zeros = simd.splat(u8, 32, 0)
+    let increment = simd.replace(zeros, 31, 1)
+    let limit = wrapping_sub(zeros, increment)
+    assert_equal(simd.extract(limit, 31), 255)
+    assert_equal(simd.extract(limit, 30), 0)
+    assert(saturating_sub(zeros, increment) == zeros)
+    assert(saturating_add(limit, increment) == limit)
 }
