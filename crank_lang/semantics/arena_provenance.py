@@ -163,6 +163,17 @@ def at(pv, path):
     return project(pv, path)
 
 
+def slab_at(pv, path):
+    """Only the slab of this place, without collecting every nested owner.
+
+    An enum borrow may select more than one variant. Keep the full
+    projection for those paths so overlapping alternatives still join.
+    """
+    for part in path:
+        if type(part) is tuple: return frozenset(at(pv, path).get(SLAB, ()))
+    return frozenset(pv.get(path + SLAB, ()))
+
+
 def payload_path(node):
     """The path from an enum to what enum_take or enum_borrow reads of it: a choice for an arm of several variants."""
     if 'layouts' in node.attrs and node.kind == 'enum_borrow':
@@ -375,13 +386,18 @@ class ArenaProvenance:
 
     def annotate(self, identity, node):
         if not self.enforce: return
-        value = self.values.get(identity, Value())
-        if self.ir.task_functions: self.sources[identity] = {(self.function_node.value, atom) for atom in value.atoms()}
-        roots = self.concrete_roots(value.atoms())
+        value = self.values.get(identity)
+        if value is None or not (value.pv or value.backing):
+            if self.ir.task_functions: self.sources[identity] = set()
+            return
+        atoms = value.atoms()
+        if self.ir.task_functions: self.sources[identity] = {(self.function_node.value, atom) for atom in atoms}
+        roots = self.concrete_roots(atoms)
         if roots:
             previous = set(self.info[identity].get('arena_roots', ()))
-            self.info[identity]['arena_roots'] = sorted(previous | roots)
-            node.attrs['arena_roots'] = sorted(previous | roots)
+            ordered = sorted(previous | roots)
+            self.info[identity]['arena_roots'] = ordered
+            node.attrs['arena_roots'] = ordered.copy()
         if value.pv and _MARKS[0]:
             self.info[identity]['owner_provenance'] = describe(value.pv)
             node.attrs['owner_provenance'] = describe(value.pv)
@@ -444,19 +460,23 @@ class ArenaProvenance:
             identity = node.attrs.get('binding')
             if identity is None: return None
             self.read[identity] = self.tick
-            return self.aliases.get(identity, Place(identity, (), self.values.get(identity, Value()).backing))
+            alias = self.aliases.get(identity)
+            if alias is not None: return alias
+            value = self.values.get(identity)
+            return Place(identity, (), value.backing if value is not None else frozenset())
         if node.kind in {'member', 'index', 'enum_borrow'}:
             parent = self.place(node.children[0])
             if parent is None: return None
             base = node.children[0].attrs['resolved']
             self.read[parent.binding] = self.tick
-            pv = at(self.values.get(parent.binding, Value()).pv, parent.path)
             backing = parent.backing
             if node.kind == 'member': part = ('field', node.value)
             elif node.kind == 'enum_borrow': part = payload_path(node)
             else:
                 part = ELEMENT
-                if base.name == 'buffer': backing |= frozenset(pv.get(SLAB, ()))
+                if base.name == 'buffer':
+                    value = self.values.get(parent.binding)
+                    if value is not None: backing |= slab_at(value.pv, parent.path)
             return Place(parent.binding, parent.path + part, backing)
         return None
 
@@ -475,19 +495,19 @@ class ArenaProvenance:
             if node.kind in {'member', 'index', 'enum_borrow'}:
                 base = self.operand(node.children[0])
                 roots = self.address(node.children[0]) | base.backing
-                part = ('field', node.value) if node.kind == 'member' else payload_path(node) if node.kind == 'enum_borrow' else ELEMENT
-                projected = at(base.pv, part)
                 if node.kind == 'index' and node.children[0].attrs['resolved'].name == 'buffer':
                     roots |= frozenset(base.pv.get(SLAB, ()))
                 if node.attrs['resolved'].name in {'buffer', 'ByteBuilder'}:
-                    roots |= frozenset(projected.get(SLAB, ()))
+                    part = ('field', node.value) if node.kind == 'member' else payload_path(node) if node.kind == 'enum_borrow' else ELEMENT
+                    roots |= slab_at(base.pv, part)
                 return roots
             return frozenset()
         self.read[location.binding] = self.tick
-        pv = at(self.values.get(location.binding, Value()).pv, location.path)
         ty = node.attrs.get('resolved', VOID)
         roots = location.backing
-        if ty.name in {'buffer', 'ByteBuilder'}: roots |= frozenset(pv.get(SLAB, ()))
+        if ty.name in {'buffer', 'ByteBuilder'}:
+            value = self.values.get(location.binding)
+            if value is not None: roots |= slab_at(value.pv, location.path)
         return roots
 
     def substitute_atoms(self, atoms, actuals):
@@ -603,11 +623,13 @@ class ArenaProvenance:
                 location = self.aliases[identity]
                 self.read[location.binding] = self.tick
                 value = Value(at(self.values.get(location.binding, Value()).pv, location.path), location.backing)
-            else: value = self.values.get(identity, Value())
+            else: value = self.values.get(identity) or Value()
             self.observe(value)  # Deferred reads use the place's backing too.
             if self.enforce and arena_operand and self.ir.task_functions:
                 self.call_allocators[id(node)] |= {(self.function_node.value, atom) for atom in value.atoms()}
-            return Value(value.pv, value.backing if ty.name == 'slice' or borrowed_type(ty) else frozenset())
+            # Binding updates replace Values rather than mutating them.
+            if not value.backing or ty.name == 'slice' or borrowed_type(ty): return value
+            return Value(value.pv)
         if kind == 'deref':
             value = self.operand(node.children[0])
             # Value reads copy scalars/arrays; taking this place's address below
