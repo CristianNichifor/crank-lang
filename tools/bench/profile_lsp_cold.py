@@ -176,7 +176,8 @@ def _check_subphases():
 
 # Calls inside one subphase that the compiler marks with no phase: subphase, part, module, name.
 _DETAILS = (("check", "generic data", "crank_lang.frontend.generic_data", "GenericData.run"),
-            ("check", "traits", "crank_lang.frontend.traits", "index"))
+            ("check", "traits", "crank_lang.frontend.traits", "index"),
+            ("lower", "mutual recursion", "crank_lang.semantics.self_recursion", "mutual_recursion"))
 
 
 def _check_details():
