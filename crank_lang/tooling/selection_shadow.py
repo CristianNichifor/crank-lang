@@ -119,12 +119,30 @@ def _body(function, known):
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
-    if not reads: return _digest(body), reasons
+    shape = _unlocated(body)
+    if not reads: return _digest(body), reasons, _digest(shape)
     tables = _tables(function, known)
     # Each read in the dump needs one understood table. A missing, extra or
     # unreadable one keeps the caller selected.
     if len(tables) != reads or None in tables: reasons.add("static-table")
-    return _digest([body, tables]), reasons
+    return _digest([body, tables]), reasons, _digest([shape, tables])
+
+
+_POSITION = ("line", "column", "start", "end")
+
+
+def _unlocated(value):
+    """A node dump without positions. The file name and all other content stay.
+
+    This only labels a difference that already selects the test. It never
+    decides selection, because traps and failure lines report positions.
+    """
+    if isinstance(value, dict):
+        node = "kind" in value and all(key in value for key in _POSITION)
+        return {key: _unlocated(item) for key, item in value.items() if not (node and key in _POSITION)}
+    if isinstance(value, list):
+        return [_unlocated(item) for item in value]
+    return value
 
 
 def _cases(ir, selected):
@@ -148,6 +166,7 @@ def _cases(ir, selected):
             reasons.update(uses)
         rows.append({"index": case.index, "name": case.name, "dependencies": names,
                      "digest": _digest([(name, bodies[name][0]) for name in names]),
+                     "shape": _digest([(name, bodies[name][2]) for name in names]),
                      "always": sorted(reasons)})
     return rows
 
@@ -239,7 +258,12 @@ def _compare(entry, typed, selected, failed, steps, memory_limit, previous):
         if reason == "compare":
             old = previous["tests"][case.index]
             if row["always"] or old["always"]: why = "external"
-            elif row["digest"] != old["digest"]: why = "changed"
+            elif row["digest"] != old["digest"]:
+                why = "changed"
+                # Both outcomes stay selected. A report written before
+                # shapes existed gives no basis for the distinction.
+                if isinstance(old.get("shape"), str):
+                    row["change"] = "moved" if row["shape"] == old["shape"] else "edited"
             else: why = "unchanged"
         row["reason"] = why
         if why != "unchanged":

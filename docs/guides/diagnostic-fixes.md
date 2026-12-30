@@ -26,9 +26,15 @@ entry-file error and rechecks the edited program successfully with the same
 source dependencies. A clean check cannot establish that the edit matches
 your intent. Review changes to mutation, ownership and error propagation.
 
-Eligible editor actions cover specific cases of E103, E107, E110, E111,
+Eligible editor actions cover specific cases of E101, E103, E107, E110, E111,
 E151, E160, E170, E228, E295, E360 and E714. These include [qualified calls
 and reference field borrows](editor-projects.md#choose-a-quick-fix).
+
+For an unknown name (E101), the edit replaces the name with the spelling in
+the hint, such as `totl` with `total`. Crank offers it only when the two
+differ by one inserted, deleted, changed or swapped character and no other
+name in the file is equally close. The check still requires a clean result
+after the replacement. A hint without an edit remains a suggestion to review.
 Multiple errors, ambiguous repairs, changes
 across files and plain text hints have no edit. Target-specific sources and
 checks with explicit targets, collection overrides, unlocked imports, strict

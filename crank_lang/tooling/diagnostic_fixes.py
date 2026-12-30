@@ -3,11 +3,11 @@ import hashlib
 import io
 from pathlib import Path
 
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Fault, lex
 from crank_lang.frontend.target_files import file_target
 
 
-_SUPPORTED = {"E103", "E107", "E110", "E111", "E151", "E160", "E170", "E228", "E295", "E360", "E714"}
+_SUPPORTED = {"E101", "E103", "E107", "E110", "E111", "E151", "E160", "E170", "E228", "E295", "E360", "E714"}
 
 
 def attach_fix(args, result, source):
@@ -30,6 +30,25 @@ def attach_fix(args, result, source):
     except (Fault, OSError, ValueError, RecursionError):
         # The input or its imports can disappear or become unreadable during analysis.
         return
+
+
+def _name_typo(source, diagnostic, start, end, replacement):
+    """The hinted name is one typo from the unknown one and no other name in the file is."""
+    from .lsp_field import _one_typo
+    from .lsp_server import _SUGGESTION, short_name
+
+    token, old = diagnostic.token, source[start:end]
+    suggestion = _SUGGESTION.fullmatch(diagnostic.hint or "")
+    if (not suggestion or short_name(suggestion.group(1)) != replacement
+            or (token.start, token.end, token.text) != (start, end, old)
+            or not diagnostic.message.startswith(("Unknown name ", "Unknown function "))
+            or not _one_typo(old, replacement)):
+        return False
+    tokens, faults = lex(source)
+    if faults or not any(t.kind == "id" and (t.start, t.end) == (start, end) for t in tokens):
+        return False
+    # The hint names the closest spelling only. Another equally close name is a second repair.
+    return not any(t.kind == "id" and t.text != replacement and _one_typo(old, t.text) for t in tokens)
 
 
 def _checked_edit(entry, source, issue):
@@ -74,6 +93,12 @@ def _checked_edit(entry, source, issue):
     if server._range(lines, start, end) != edit["range"] or source[start:end] == replacement:
         return
     edited = source[:start] + replacement + source[end:]
+    if diagnostics[0].code == "E101":
+        # The editor offers the hinted spelling without a recheck. Check it here.
+        if not _name_typo(source, diagnostics[0], start, end, replacement):
+            return
+        server.verified = None
+        server.analyse_overlay(path, {**server.documents, path: edited})
     if server.verified != {path: edited}:
         return
     return {"title": action["title"], "file": path, "start": start, "end": end,
