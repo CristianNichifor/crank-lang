@@ -5,7 +5,8 @@ types that an exported declaration names, since importers depend on their layout
 What the compiler infers from a body is a comment below the declaration. --json
 prints the whole interface (crank_lang/semantics/module_interface.py), which
 also has the bodies that importers compile themselves. --contracts-only
-projects public source declarations and adjacent documentation separately.
+projects public source declarations and adjacent documentation separately,
+with the impl blocks whose trait and type importers can name.
 """
 import difflib
 import json
@@ -178,12 +179,16 @@ def api_text(source, interface=None):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
+_IMPL_SUBJECTS = {"type", "enum", "trait", "context", "type_alias"}
+
+
 def _contract_tokens(node, tokens):
-    if node.kind in {"fn", "trait"}:
+    if node.kind in {"fn", "trait", "impl"}:
         return _without_bodies(tokens)
     if node.kind == "const":
         # Initializers can name private constants or contain large data tables.
-        return tokens[:next(i for i, t in enumerate(tokens) if t.text == "=")]
+        # A missing "=" must not end the _contracts generator with StopIteration.
+        return tokens[:next((i for i, t in enumerate(tokens) if t.text == "="), len(tokens))]
     if (node.kind != "type" or node.attrs.get("distinct")
             or not any(field.attrs.get("private") for field in node.children)):
         return tokens
@@ -215,15 +220,32 @@ def _contracts(source):
     docs = {t.line: t.text[3:].removeprefix(" ") for t in parser.lossless
             if t.kind == "comment" and t.text.startswith("///")
             and not lines[t.line - 1][:t.col - 1].strip()}
+    def public(node, tokens):
+        return tokens[0].text in {"pub", "export"} and not node.attrs.get("export_core")
+
+    # An impl has no pub of its own: importers see it when every local name
+    # of its header is public, as with a public type that is Equal or MustConsume.
+    local = {node.value: public(node, tokens) for node, tokens in parser.spans
+             if node.kind in _IMPL_SUBJECTS and isinstance(node.value, str)}
     for node, tokens in parser.spans:
-        if tokens[0].text not in {"pub", "export"} or node.attrs.get("export_core"):
+        name = node.value
+        if node.kind == "impl":
+            end = next((i for i, t in enumerate(tokens) if i > 1 and t.text in {"{", "from"}), len(tokens))
+            # The name after a dot belongs to the imported namespace, not to this file.
+            named = [local[t.text] for i, t in enumerate(tokens[1:end], 1)
+                     if t.kind == "id" and t.text in local and tokens[i - 1].text != "."]
+            if not named or not all(named):
+                continue
+            # One line, also when the header is written on several.
+            name = " ".join(_text(source, tokens[1:end]).split())
+        elif not public(node, tokens):
             continue
         line = tokens[0].line - 1
         attached = []
         while line in docs:
             attached.append(docs[line])
             line -= 1
-        yield dict(kind=node.kind, name=node.value, docs="\n".join(reversed(attached)),
+        yield dict(kind=node.kind, name=name, docs="\n".join(reversed(attached)),
                    declaration=_text(source, _contract_tokens(node, tokens)))
 
 

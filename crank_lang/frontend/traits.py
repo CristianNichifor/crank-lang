@@ -127,6 +127,52 @@ def source_name(name):
     return re.sub(r"\bm\d+__", "", str(name))
 
 
+def _parameter_text(p, self_type=None):
+    ty = p.attrs["type"] if self_type is None else _subst(p.attrs["type"], self_type)
+    mode = "mut " if p.attrs["mutable"] else "ref " if p.attrs.get("readonly") else ""
+    return f"{'comptime ' if p.attrs['comptime'] else ''}{p.value}: {mode}{source_name(ty)}"
+
+
+def signature_text(fn, name=None, self_type=None, skip=0):
+    """A method signature as the source writes it; self_type, when given, replaces Self."""
+    text = f"fn {name or fn.value}({', '.join(_parameter_text(p, self_type) for p in fn.attrs['params'][skip:])})"
+    result = fn.attrs["return"] if self_type is None else _subst(fn.attrs["return"], self_type)
+    if result is not None and result != VOID:
+        text += f" -> {'mut ' if fn.attrs.get('mut_return') else ''}{source_name(result)}"
+    using = fn.attrs.get("using")
+    if isinstance(using, str): text += f" using {using}"
+    elif isinstance(using, (list, tuple)) and using: text += " using " + ", ".join(map(str, using))
+    return text
+
+
+def _difference(have_fn, want_fn, self_type, names, fixed):
+    """The first place where an impl method departs from the signature its trait requires."""
+    (have, have_return, have_using), (want, want_return, want_using) = _shape(have_fn, self_type), _shape(want_fn, self_type)
+    if len(have) != len(want):
+        return f"it takes {len(have)} parameter{'' if len(have) == 1 else 's'} where the trait takes {len(want)}"
+    for i, (a, b) in enumerate(zip(have, want)):
+        if a[1:] != b[1:] or not _same(a[0], b[0], names, fixed):
+            return (f"parameter {i + 1} is {_parameter_text(have_fn.attrs['params'][i])} where the trait has "
+                    f"{_parameter_text(want_fn.attrs['params'][i])}")
+    if not _same(have_return, want_return, names, fixed):
+        spell = lambda ty: "nothing" if ty is None or ty == VOID else source_name(ty)
+        return f"it returns {spell(have_return)} where the trait returns {spell(want_return)}"
+    if have_using != want_using: return "its using clause differs from the trait's"
+    return ""
+
+
+def signature_mismatch(trait, name, have_fn, want_fn, self_type, names=(), fixed=None):
+    """E221 that spells the required signature, the impl it is for and the first difference."""
+    fixed = dict(fixed or {})
+    already = ", ".join(f"{key} = {source_name(value)}" for key, value in fixed.items())
+    hint = f"{trait}.{name} is declared as {signature_text(want_fn, name)}."
+    difference = _difference(have_fn, want_fn, self_type, names, fixed)
+    if difference: hint += f" In the impl for {source_name(self_type)}, {difference}."
+    if already: hint += f" Other methods of this impl already fix {already}."
+    return Diagnostic("E221", f"{name} does not match the signature in trait {trait}", have_fn.token, hint,
+                      notes=((f"Trait {trait} declares {name} here", want_fn.token),))
+
+
 def impl_self_type(fn):
     """The Self type of an impl function: the head of its impl."""
     return fn.attrs["trait_self"]
@@ -669,8 +715,10 @@ def expand(nodes, diagnostics, attrs):
                                           n.token, notes=missing_method_notes(required, missing)))
         associated = {}
         for name, m in provided.items():
+            fixed = dict(associated)  # a failed comparison may leave half of its bindings behind
             if not conforms(_shape(m, self_type), _shape(required[name], self_type), trait.attrs["types"], associated):
-                report("E221", f"{name} does not match the signature in trait {n.value}", m.token); continue
+                diagnostics.append(signature_mismatch(n.value, name, m, required[name], self_type,
+                                                      trait.attrs["types"], fixed)); continue
             m.attrs["trait_impl"] = (n.value, name)
             _finish_method(m, n, self_type)
             out.append(m)
@@ -1142,13 +1190,67 @@ def dispatch_call(checker, tag, mapping, site):
     return name, bindings
 
 
+def _candidate_bound(checker, trait, ty):
+    """(impl, parameter, bound, argument) for the impl of trait whose head matches ty but whose own bound fails."""
+    for fns in checker.trait_methods.values():
+        for fn in fns:
+            if fn.attrs["trait_impl"][0] != trait: continue
+            found = match_impl(checker, fn, ty)
+            if found is None: continue
+            for name, bounds in fn.attrs.get("bounds", {}).items():
+                for bound in bounds if name in found else ():
+                    if not implements(checker, bound, found[name]): return fn, name, bound, found[name]
+            return None
+    return None
+
+
+def _requirer(checker, fn):
+    """The function whose bound a call has to prove, as the source names it."""
+    if fn.attrs.get("trait_dispatch"):
+        trait, method = fn.attrs["trait_dispatch"]
+        return f"{source_name(trait)}.{method}" if method else source_name(trait)
+    if fn.attrs.get("trait_impl"):
+        trait, method = fn.attrs["trait_impl"]
+        return f"{source_name(trait)}.{method} for {show(checker, impl_self_type(fn))}"
+    return source_name(fn.value)
+
+
+def unmet_bound(checker, trait, ty, lead=""):
+    """(hint, notes) for E223: which trait, supertrait or bound of a candidate impl the type ty misses.
+
+    source_name() drops module prefixes, so two traits of one name read alike in the
+    message. The notes point at the declarations that were actually compared."""
+    parts, notes = [lead] if lead else [], []
+    def declared(each):
+        dispatcher = checker.trait_dispatch.get((each, ""))
+        if dispatcher is not None and dispatcher.token is not None:
+            notes.append((f"Trait {source_name(each)} declared here", dispatcher.token))
+    if ty.name in getattr(checker, "generics", ()):
+        declared(trait)
+        parts.append(f"{ty.name} is a type parameter without the bound {ty.name}: {source_name(trait)}")
+        return ". ".join(parts) + ".", tuple(notes)
+    missing = next((each for each in implied(checker, [trait]) if not _has_impl(checker, each, ty)), trait)
+    if missing != trait:
+        parts.append(f"{show(checker, ty)} has no impl of {source_name(missing)}, a supertrait of {source_name(trait)}")
+    declared(missing)
+    candidate = None if task_property(checker, missing) else _candidate_bound(checker, missing, ty)
+    if candidate is not None:
+        fn, name, bound, argument = candidate
+        parts.append(f"The impl of {source_name(missing)} for {show(checker, impl_self_type(fn))} requires "
+                     f"{name}: {source_name(bound)}, and {show(checker, argument)} does not implement {source_name(bound)}")
+        notes.append((f"Candidate impl of {source_name(missing)} declared here", fn.token))
+    return (". ".join(parts) + "." if parts else ""), tuple(notes)
+
+
 def check_bound(checker, fn, param, ty, site):
     """A call proves every bound of the callee for its type argument."""
     for trait in fn.attrs.get("bounds", {}).get(param.value, []):
         if not implements(checker, trait, ty):
             property = task_property(checker, trait)
-            checker.fail("E223", task_property_breaker(checker, property, ty) if property else
-                         f"{show(checker, ty)} does not implement {source_name(trait)}", site)
+            if property: checker.fail("E223", task_property_breaker(checker, property, ty), site)
+            hint, notes = unmet_bound(checker, trait, ty,
+                                      f"{_requirer(checker, fn)} requires {param.value}: {source_name(trait)}")
+            raise Fault("E223", f"{show(checker, ty)} does not implement {source_name(trait)}", site.token, hint, notes=notes)
 
 
 def _type_node(ty, token, site):
@@ -1227,7 +1329,12 @@ def resolve_call(checker, n):
     if actual.name in checker.generics:
         if checker.current.attrs.get("bounds", {}).get(actual.name) is None: return
         found = [trait for trait in bound_traits(checker, actual.name) if trait in dispatch]
-        if not found: checker.fail("E225", f"{method} is not provided by the bounds of {actual.name}", n)
+        if not found:
+            held = ", ".join(map(source_name, bound_traits(checker, actual.name))) or "none"
+            wanted = " or ".join(f"{actual.name}: {source_name(trait)}" for trait in sorted(dispatch))
+            checker.fail("E225", f"{method} is not provided by the bounds of {actual.name}", n,
+                         f"{method} is declared by {' or '.join(sorted(map(source_name, dispatch)))}; "
+                         f"the bounds of {actual.name} give {held}. Add {wanted} to the where clause.")
         n.children = [Node("name", callee.token, dispatch[found[0]].value),
                       Node("name", callee.token, actual.name), *operands]
         return
@@ -1238,7 +1345,10 @@ def resolve_call(checker, n):
             n.children = [Node("name", callee.token, dispatcher.value),
                           _type_node(_application(checker, actual), callee.token, n), *operands]
             return
-        checker.fail("E223", f"{show(checker, actual)} does not implement {' or '.join(sorted(map(source_name, dispatch)))}", n)
+        hint, notes = unmet_bound(checker, owner.value, actual, f"{source_name(owner.value)}.{method} is called on "
+                                  f"{show(checker, actual)}") if len(dispatch) == 1 else ("", ())
+        raise Fault("E223", f"{show(checker, actual)} does not implement {' or '.join(sorted(map(source_name, dispatch)))}",
+                    n.token, hint, notes=notes)
     fn, found = matches[0]
     # Direct calls bypass the dispatcher's Self bound. The impl function
     # checks its own bounds, but a supertrait can constrain the same

@@ -241,6 +241,34 @@ def write_out_instances(probe):
 
 # ----------------------------------------------------------------- probe pass
 
+def _escaping_mode(checker, name):
+    """The mode an escaping closure can take the local with: move for an owner,
+    copy for anything else. Only hints read it, so it never fails itself."""
+    from crank_lang.frontend.frontend import Fault
+    for scope in reversed(checker.scopes):
+        ty = getattr(scope.get(name), "ty", None)
+        if isinstance(ty, Ty):
+            try: return "move" if checker.owns_value(ty) or _mentions_own(ty) else "copy"
+            except Fault: return "copy"
+    return "copy"
+
+
+def _head_with(literal, name, mode):
+    """The head of the literal with the capture of name written in mode."""
+    captures = ", ".join(f"{mode if c.value == name else c.attrs['mode']} {c.value}" for c in literal.attrs["captures"])
+    params = ", ".join(p.value for p in literal.attrs["params"])
+    return f"fn [{captures}]({params}) {{ ... }}"
+
+
+def _mode_hint(checker, literal, name):
+    """What to write for a ref or mut capture, which an escaping closure cannot hold."""
+    mode = _escaping_mode(checker, name)
+    why = (f"{name} is an owner, so the closure takes it and drops it with its environment" if mode == "move"
+           else f"the closure keeps its own copy of {name}, so later changes to {name} are not seen")
+    return (f"Escaping closures own their environment: capture with copy or move. Here write {_head_with(literal, name, mode)}: "
+            f"{why}. A closure that is only called during the call can stay a ref fn argument and borrow {name}.")
+
+
 def check_creation(checker, n):
     """Type `closure_in(arena, literal)` in the probe pass; return !own fn."""
     callee, *args = n.children
@@ -258,14 +286,15 @@ def check_creation(checker, n):
     for capture in literal.attrs["captures"]:
         mode = capture.attrs["mode"]
         if capture.value in seen:
-            checker.fail("E235", f"Duplicate capture {capture.value}", capture)
+            checker.fail("E235", f"Duplicate capture {capture.value}", capture,
+                         f"Name {capture.value} once in the capture list: one mode holds it for the whole closure.")
         seen.add(capture.value)
         if not any(capture.value in scope for scope in checker.scopes):
             checker.fail("E235", f"Capture {capture.value} is not a local of the enclosing function", capture,
                          "Only enclosing locals and parameters can be captured.")
         if mode not in ESCAPING_MODES:
             checker.fail("E232", f"An escaping closure cannot capture with {mode}", capture,
-                         "Escaping closures own their environment: capture with copy or move.")
+                         _mode_hint(checker, literal, capture.value))
         ty = checker.lookup(capture.value, capture).ty
         if ty.name in checker.dyn_views or checker.exclusive_record(ty):
             checker.fail("E171", "A borrowed trait view cannot be captured", capture)
@@ -277,12 +306,16 @@ def check_creation(checker, n):
         # An own fn is an owner even while the probe types it as plain data.
         owner = checker.owns_value(ty) or _mentions_own(ty)
         if mode == "copy" and owner:
-            checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with move.")
+            checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture,
+                         f"Capture it with move: {_head_with(literal, capture.value, 'move')}. The closure then owns "
+                         f"{capture.value} and drops it with its environment, so {capture.value} cannot be used after this line.")
         if mode == "move" and _mentions_signature(ty, literal):
             checker.fail("E232", f"A closure cannot own {capture.value}, a closure of its own signature", capture,
                          "The environment would contain itself; call it before creating this closure or pass it as an argument.")
         if mode == "move" and not owner:
-            checker.fail("E232", f"move capture of {capture.value} needs an owner", capture, "Capture it with copy.")
+            checker.fail("E232", f"move capture of {capture.value} needs an owner", capture,
+                         f"Capture it with copy: {_head_with(literal, capture.value, 'copy')}. "
+                         f"{capture.value} is a {ty}, which owns nothing to move.")
         captures.append((capture.value, mode, ty))
     params = literal.attrs["params"]
     bare = next((p for p in params if p.attrs["type"] is None), None)
@@ -292,12 +325,15 @@ def check_creation(checker, n):
     declared = seen | {p.value for p in params}
     for p in params:
         if p.value in seen:
-            checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
+            checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p,
+                         f"Rename the parameter, or remove {p.value} from the capture list if the body means the argument.")
     bound, read = body_names(literal.children, into_literals=True)
     declared |= bound
     for m in read:
         if m.value not in declared and any(m.value in scope for scope in checker.scopes):
-            checker.fail("E229", f"Closure uses {m.value} without capturing it", m, capture_hint(literal, m.value))
+            # An owner can only be moved in: [copy name] would be the next error, E232.
+            checker.fail("E229", f"Closure uses {m.value} without capturing it", m,
+                         capture_hint(literal, m.value, _escaping_mode(checker, m.value)))
     _refuse_type_parameters(checker, literal, captures, declared, read)
     _check_body(checker, literal, captures)
     for value, mode, ty in captures:

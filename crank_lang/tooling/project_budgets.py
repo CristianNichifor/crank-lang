@@ -32,6 +32,30 @@ class _Spans(Parser):
         return self.functions, self.unsafe
 
 
+# file -> (source, functions, unsafe blocks). One entry per file, replaced when its text changes.
+_MEASURED = {}
+_MEASURED_FILES = 4096
+
+
+def _measure(file, source):
+    """(functions, unsafe blocks) of one source file, parsed once while its text stays the same.
+
+    Each target of a multi-target check and each round of check --watch asks
+    for the same files again. A failed measurement is not kept."""
+    held = _MEASURED.get(file)
+    if held is not None and (held[0] is source or held[0] == source):
+        return held[1], held[2]
+    if "fn" not in source and "unsafe" not in source:
+        # Neither a function nor an unsafe block can be written without its keyword.
+        functions, unsafe = (), 0
+    else:
+        functions, unsafe = _Spans(source, file=file, _lossless=False).measure()
+        functions = tuple(functions)
+    if len(_MEASURED) >= _MEASURED_FILES and file not in _MEASURED: _MEASURED.clear()
+    _MEASURED[file] = source, functions, unsafe
+    return functions, unsafe
+
+
 def _retained(checker, files):
     """Use crank bounds' single-site rule, even for multiple generic instances."""
     from crank_lang.backends.c.backend import CBackend
@@ -68,17 +92,25 @@ def apply_budgets(entry, checker, sources, result, *, as_json=False, target=None
         if value > limits[key]:
             violations.append(dict(key=key, actual=value, limit=limits[key], **place))
 
+    want_lines, want_functions = "max-file-lines" in limits, "max-function-lines" in limits
+    want_unsafe = "max-unsafe-blocks" in limits
     unsafe = 0
     for file in files:
         source = sources[file]
-        if "max-file-lines" in limits:
+        shown = None
+        if want_lines:
+            shown = _shown(file)
             lines = source.count("\n") + int(bool(source) and not source.endswith("\n"))
-            record("max-file-lines", lines, file=_shown(file))
-        if "max-function-lines" in limits or "max-unsafe-blocks" in limits:
-            functions, blocks = _Spans(source, file=file, _lossless=False).measure()
+            record("max-file-lines", lines, file=shown)
+        # An unsafe count alone needs no parse of a file that never spells the keyword.
+        if want_functions or want_unsafe and "unsafe" in source:
+            functions, blocks = _measure(file, source)
             unsafe += blocks
-            for name, line, length in functions:
-                record("max-function-lines", length, file=_shown(file), line=line, function=name)
+            if want_functions and functions:
+                # One shown path per file, not one per function.
+                if shown is None: shown = _shown(file)
+                for name, line, length in functions:
+                    record("max-function-lines", length, file=shown, line=line, function=name)
     record("max-unsafe-blocks", unsafe)
     if "max-retained-checks" in observed:
         record("max-retained-checks", _retained(checker, set(files)))

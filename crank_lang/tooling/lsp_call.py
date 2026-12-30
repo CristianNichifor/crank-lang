@@ -7,6 +7,10 @@ from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import Fault, lex
 
 
+_CLOSE = re.compile(r"[ \t]*\)")
+# The checker's E110 for a mut operand that is not a place, such as mut view(x).
+_NOT_A_PLACE = "Mutable access requires a variable, field, or element"
+
 def _try_site(program, diagnostic):
     """E151 points to the statement. E103 points to the call's opening parenthesis."""
     token = diagnostic.token
@@ -73,6 +77,36 @@ def _move_site(program, token):
                and arg.token.end == token.end for arg in operands):
             return True
     return False
+
+
+def _storage_edit(program, token, source):
+    """mut view(name) -> mut name. A mut []T parameter borrows the named storage itself."""
+    for outer in nodes_of(program):
+        if outer.kind != "call":
+            continue
+        for arg in outer.children[1:]:
+            if arg.kind != "prefix" or arg.value != "mut" or len(arg.children) != 1:
+                continue
+            call = arg.children[0]
+            if call.kind != "call" or (call.token.start, call.token.end) != (token.start, token.end):
+                continue
+            if len(call.children) != 2:
+                return None
+            head, place = call.children
+            if (head.kind != "name" or head.value != "view" or place.kind != "name"
+                    or place.token.kind != "id"):
+                return None
+            start, name = head.token.start, source[place.token.start:place.token.end]
+            # Delete only "view(" and ")" around one written name. A comment, a line
+            # break or any other operand between them is kept by declining.
+            if (source[start:call.token.end] != "view(" or name != place.value
+                    or source[call.token.end:place.token.start].strip(" \t")):
+                return None
+            closing = _CLOSE.match(source, place.token.end)
+            if closing is None:
+                return None
+            return start, closing.end(), "Pass storage without view", name
+    return None
 
 
 def _function_edit(program, diagnostic, source):
@@ -150,9 +184,11 @@ def call_actions(server, params):
     if analysis.sources.get(path) != source or len(found) != 1:
         return []
     diagnostic = found[0]
-    remove = propagate = False
+    remove = propagate = storage = False
     if diagnostic.code == "E110":
-        if not diagnostic.message.startswith("Cannot mutate immutable binding "):
+        # A string literal has the same message with a hint: its bytes stay read-only.
+        storage = diagnostic.message == _NOT_A_PLACE and not diagnostic.hint
+        if not storage and not diagnostic.message.startswith("Cannot mutate immutable binding "):
             return []
     elif diagnostic.code == "E111":
         # Aliases and intrinsics without a named parameter also report E111.
@@ -204,7 +240,12 @@ def call_actions(server, params):
     # Check the original syntax, before specialization or lowering rewrites arguments.
     try:
         program = server.parse_cache.parse(Path(path), source)
-        if diagnostic.code == "E110":
+        if storage:
+            candidate = _storage_edit(program, token, source)
+            if candidate is None:
+                return []
+            start, end, title, replacement = candidate
+        elif diagnostic.code == "E110":
             keyword = _local_let(program, diagnostic, source, analysis.index, path)
             if keyword is None:
                 return []
@@ -243,6 +284,8 @@ def call_actions(server, params):
                 return []
         if checked.sources != {**analysis.sources, path: edited}:
             return []
-    edit = {"range": server._range(lines, start, end), "newText": replacement}
+    if storage and checked.sources != {**analysis.sources, path: edited}:
+        return []
+    edit ={"range": server._range(lines, start, end), "newText": replacement}
     return [{"title": title, "kind": "quickfix", "diagnostics": [current],
              "edit": {"changes": {uri: [edit]}}}]

@@ -81,7 +81,7 @@ def _walk(function):
 
 
 def _direct_effects(ir, function, drops):
-    origins, reasons, targets = {}, set(), dict(drops.of_function(function))
+    origins, reasons, targets = {}, set(), {}
 
     def observe(flag, reason, node):
         origins.setdefault(flag, (reason, node.token))
@@ -93,6 +93,12 @@ def _direct_effects(ir, function, drops):
 
     if function.value in getattr(ir, 'imported', {}):
         unknown('imported-function-body-unavailable', function)
+    for target, node in drops.of_function(function).items():
+        if target in ir.functions:
+            targets[target] = node
+        else:
+            # A Cleanup body outside the program is no vertex of the call graph: it fails closed here.
+            unknown('cleanup-body-unavailable:' + target, node)
     for parameter in function.attrs.get('params', ()):
         if (_owned(parameter.attrs.get('type'), ir) and not
                 (parameter.attrs.get('readonly') or parameter.attrs.get('mutable'))):
@@ -182,11 +188,11 @@ def _callers(calls):
     return reverse
 
 
-def _first_paths(flag, seeds, reverse):
-    """function -> the callee through which it first reaches flag, None where it observes flag itself."""
+def _first_paths(observers, reverse):
+    """function -> the callee through which it first reaches the observers, None for an observer itself."""
     # Breadth-first from direct observations makes the first discovered
     # path a shortest call chain, including implicit Cleanup calls.
-    following = {name: None for name, (direct, _) in seeds.items() if flag in direct}
+    following = dict.fromkeys(observers)
     pending = deque(following)
     while pending:
         target = pending.popleft()
@@ -195,6 +201,28 @@ def _first_paths(flag, seeds, reverse):
                 following[caller] = target
                 pending.append(caller)
     return following
+
+
+def _path_finder(seeds, reverse, flags):
+    """flag -> its first paths, for each of flags. The result of a flag is shared and must not be changed.
+
+    The seeds are read once for all flags. A search depends only on the functions that
+    observe the flag themselves and on their order, so flags observed by the same functions,
+    as may_foreign and may_unknown always are, are answered by one search.
+    """
+    observers = {flag: [] for flag in flags}
+    for name, (direct, _) in seeds.items():
+        for flag in direct:
+            if flag in observers:
+                observers[flag].append(name)
+    searched = {}
+
+    def first_paths(flag):
+        key = tuple(observers[flag])
+        if key not in searched:
+            searched[key] = _first_paths(key, reverse)
+        return searched[key]
+    return first_paths
 
 
 def _reached_origins(ir, roots, flags):
@@ -222,9 +250,10 @@ def _reached_origins(ir, roots, flags):
         direct, reasons, calls[name] = scans[name]
         seeds[name] = direct, reasons
     reverse, source_file = _callers(calls), _source_files(ir)
+    first_paths = _path_finder(seeds, reverse, flags)
     found = {name: {} for name in sorted(roots) if name in seeds}
     for flag in flags:
-        following = _first_paths(flag, seeds, reverse)
+        following = first_paths(flag)
         for name, witnesses in found.items():
             if name not in following:
                 continue
@@ -271,10 +300,12 @@ def compute_function_effects(ir, *, origins=True, roots=None):
         visited.update(path)
 
     source_file = _source_files(ir)
+    # The cycle witnesses above are seeds too, so the finder reads the seeds only now.
+    first_paths = _path_finder(seeds, reverse, _FLAGS)
     result = {name: {'version': 1, **dict.fromkeys(_FLAGS, False)} for name in seeds}
     effectful = set()
     for flag in _FLAGS:
-        following = _first_paths(flag, seeds, reverse)
+        following = first_paths(flag)
         effectful.update(following)
         # A callee precedes its callers in breadth-first order, so a caller's
         # chain extends a finished one. Each summary gets a list of its own.

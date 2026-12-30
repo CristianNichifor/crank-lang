@@ -988,16 +988,28 @@ def foreign_header_probe(declarations, c_records, headers, *, untagged=()):
     return "\n".join([*lines, body]) + "\n"
 
 
+_TYPOGRAPHIC_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
+# A struct tag that the headers do not define, as Clang and GCC each report it.
+_UNDEFINED_STRUCT = r"(?:incomplete (?:definition of )?type|invalid use of undefined type) 'struct (\w+)'"
+
+
+def _plain_quotes(diagnostics):
+    """Compiler output with ASCII quotes: GCC writes ‘name’ in a UTF-8 locale, Clang 'name'."""
+    return diagnostics.translate(_TYPOGRAPHIC_QUOTES)
+
+
 def foreign_header_mismatches(diagnostics):
-    """Readable mismatches from the probe's compiler output, one per error."""
+    """Readable mismatches from the probe's compiler output, one per error; Clang's wording or GCC's."""
     import re
     found = []
-    for line in diagnostics.splitlines():
+    for line in _plain_quotes(diagnostics).splitlines():
         if "error:" not in line: continue
         message = line.split("error:", 1)[1].strip()
         assertion = re.search(r'"?([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))? (size|alignment|offset|type)"?$', message)
-        member = re.search(r"no member named '(\w+)' in '(?:struct )?(\w+)'", message)
-        missing = re.search(r"incomplete type 'struct (\w+)'", message)
+        member = re.search(r"no member named '(?P<field>\w+)' in '(?:struct )?(?P<record>\w+)'", message)
+        # GCC names the struct first.
+        member = member or re.search(r"'(?:struct )?(?P<record>\w+)' has no member named '(?P<field>\w+)'", message)
+        missing = re.search(_UNDEFINED_STRUCT, message)
         conflict = re.search(r"conflicting types for '(\w+)'", message)
         if "static assert" in message and assertion:
             record, field, what = assertion.groups()
@@ -1005,7 +1017,7 @@ def foreign_header_mismatches(diagnostics):
         elif missing:
             found.append(f"struct {missing.group(1)} is not defined in the header")
         elif member:
-            found.append(f"{member.group(2)}.{member.group(1)} is not a field of the header's struct {member.group(2)}")
+            found.append(f"{member['record']}.{member['field']} is not a field of the header's struct {member['record']}")
         elif conflict:
             found.append(f"{conflict.group(1)} is declared with a different signature in the header")
         else:
@@ -1029,11 +1041,12 @@ def run_foreign_header_probe(compiler, declarations, c_records, headers, directo
     # "typedef struct { ... } Name;" gives C no tag "struct Name". The layout is the same, so such a
     # record is compared under its typedef name; a name that is no typedef either stays "not defined".
     tags = {declared_c_name(name) for name in c_records}
-    untagged = set(re.findall(r"incomplete (?:definition of )?type 'struct (\w+)'", result.stderr)) & tags
+    untagged = set(re.findall(_UNDEFINED_STRUCT, _plain_quotes(result.stderr))) & tags
     if untagged:
         again = compiled(foreign_header_probe(declarations, c_records, headers, untagged=untagged))
         if again.returncode == 0: return
-        if not re.search(r"unknown type name|undeclared identifier", again.stderr):
+        # Clang: "use of undeclared identifier 'Name'"; GCC: "'Name' undeclared".
+        if not re.search(r"unknown type name|undeclared identifier|'\w+' undeclared", _plain_quotes(again.stderr)):
             mismatches = foreign_header_mismatches(again.stderr) or [again.stderr.strip()]
     raise ValueError("error[E213]: generated C declarations do not match --foreign-header:\n  "
                      + "\n  ".join(mismatches))
