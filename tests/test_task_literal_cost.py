@@ -52,16 +52,42 @@ class LiteralTaskCostTests(unittest.TestCase):
         self.assertTrue(tasks.small(tasks.functions["sum"], call, 2))
         self.assertFalse(tasks.small(tasks.functions["sum"], call, 8))
 
+    def test_literal_spawn_pricing_is_local_to_this_call(self):
+        program = Parser(leaf("x..=end", param="x: usize, end: usize"), file="leaf.crk").program()
+        tasks = task_forms._Rewriter(program)
+        function = tasks.functions["sum"]
+        expected = cost(leaf("7..=10", param="x: usize, end: usize"))
+        call = Parser("sum(7, 10)", file="leaf.crk").expr()
+        self.assertEqual(tasks.spawn_cost(function, call), expected)
+        for text, file in (("sum(7, stop)", "leaf.crk"), ("sum(7, 10)", "other.crk"),
+                           ("sum(7, 900)", "leaf.crk"), ("sum(7, 10 as usize)", "leaf.crk")):
+            with self.subTest(text=text, file=file):
+                self.assertEqual(tasks.spawn_cost(function, Parser(text, file=file).expr()), task_forms.UNBOUNDED_COST)
+        self.assertEqual(TaskFacts(program).of(function), {"cost": task_forms.TASK_SUBMIT_COST})
+        self.assertEqual(tasks.spawn_cost(function, call), expected)
+
+    def test_local_bindings_and_indirect_work_are_not_spawn_arguments(self):
+        plain = leaf("0..x")
+        for source in (plain.replace("for i", "let x = 2000 for i"),
+                       plain.replace("for i", "x = 2000 for i"),
+                       leaf("0..n"), leaf("0..x", param="x: mut usize"),
+                       leaf("0..x", body="n += other(i)"),
+                       leaf("0..x", body="task.request_cancel(tasks)")):
+            with self.subTest(source=source):
+                tasks = task_forms._Rewriter(Parser(source).program())
+                self.assertEqual(tasks.spawn_cost(tasks.functions["sum"], Parser("sum(4)").expr()),
+                                 task_forms.UNBOUNDED_COST)
+
     def test_rewrite_keeps_cancellation_before_cost_and_dynamic_peers_on_pool(self):
         self.addCleanup(_TASK_FORMS_PARSED.__setitem__, 0, _TASK_FORMS_PARSED[0])
         source = leaf() + "\n" + leaf("0..x").replace("sum(", "spin(") + """
-fn demo(executor: task.Executor) -> Error!void {
+fn demo(executor: task.Executor, n: usize) -> Error!void {
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
         let short = try spawn tasks, sum(1)
-        let first = try spawn tasks, spin(2)
-        let second = try spawn tasks, spin(3)
+        let first = try spawn tasks, spin(n)
+        let second = try spawn tasks, spin(n + 1)
         task.request_cancel(tasks)
-        let stopped = try spawn tasks, sum(4)
+        let stopped = try spawn tasks, spin(4)
     }
 }"""
         tasks = task_forms._Rewriter(Parser(source).program())

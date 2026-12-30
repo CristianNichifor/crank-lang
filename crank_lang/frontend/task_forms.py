@@ -121,7 +121,32 @@ def _node_cost(node):
     return _NODE_COST.get(node.kind, _DEFAULT_NODE_COST)
 
 
-def _literal_loop_cost(function, loop, limit):
+def _range_bound(bound, function, loop, call):
+    """Integer literal here or at the direct spawn of this scalar leaf.
+
+    A module interface records one static cost, independent of call arguments.
+    Restrict substitution to the spawn's own file so changing a dependency's
+    loop cannot leave a cached caller with a different placement decision.
+    """
+    if bound.kind == "name":
+        if call is None or call.token.file != function.token.file or bound.value == loop.value:
+            return None
+        # The task pass runs before binding resolution. Reject a shadowed
+        # parameter and require the loop to be a top-level statement.
+        for statement in function.children:
+            if statement is loop: break
+            if statement.kind == "bind" and statement.value == bound.value: return None
+            if statement.kind == "assign" and statement.children[0].value == bound.value: return None
+        else: return None
+        for param, argument in zip(function.attrs["params"], call.children[1:]):
+            if param.value == bound.value:
+                bound = argument
+                break
+    if bound.kind == "literal" and type(bound.value) is int: return bound.value
+    return None
+
+
+def _literal_loop_cost(function, loop, limit, call):
     """Price a single straight-line range in a scalar leaf, before lowering.
 
     Check the entire function, including statements outside the loop. A call
@@ -129,9 +154,11 @@ def _literal_loop_cost(function, loop, limit):
     these and all other control flow on the ordinary unbounded path.
     """
     if loop.kind != "for" or len(loop.children) != 2: return UNBOUNDED_COST
-    start, end = loop.children
-    if any(n.kind != "literal" or type(n.value) is not int for n in (start, end)): return UNBOUNDED_COST
-    trips = end.value - start.value + int(bool(loop.attrs.get("inclusive")))
+    start = _range_bound(loop.children[0], function, loop, call)
+    if start is None: return UNBOUNDED_COST
+    end = _range_bound(loop.children[1], function, loop, call)
+    if end is None: return UNBOUNDED_COST
+    trips = end - start + int(bool(loop.attrs.get("inclusive")))
     # Restrict the estimate to tiny loops even when node weights are low.
     if not 1 <= trips <= 16: return UNBOUNDED_COST
     if function.attrs["return"] not in _SCALAR_ELEMENTS: return UNBOUNDED_COST
@@ -1089,7 +1116,7 @@ class _Rewriter:
             if not is_ref_fn_param(param): continue
             if argument.kind == "closure": extra.extend(argument.children)
             elif argument.kind == "name" and argument.value in self.functions: extra.append(self.functions[argument.value])
-        return self.static_cost(function, extra, limit)
+        return self.static_cost(function, extra, limit, call=call)
 
     def small(self, function, call, batch=1):
         """Whether the spawn's static cost is below submit_cost(batch), so running it at the spawn
@@ -1097,7 +1124,7 @@ class _Rewriter:
         limit = submit_cost(batch)
         return self.spawn_cost(function, call, limit) < limit
 
-    def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST):
+    def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST, *, call=None):
         """Estimated cycles of one call and its callees. Recursion and loops other than
         one small literal range in a scalar leaf have unbounded cost."""
         cost, seen, pending = 0, set(), [function, *extra]
@@ -1110,7 +1137,7 @@ class _Rewriter:
                 node = self.written.get(node.value, node)
             if node.kind in _LOOPS:
                 if extra or len(seen) != 1: return UNBOUNDED_COST
-                return _literal_loop_cost(self.written.get(function.value, function), node, limit)
+                return _literal_loop_cost(self.written.get(function.value, function), node, limit, call)
             cost += _node_cost(node)
             if cost >= limit: return cost
             if (node.kind == "call" and node.children[0].kind in {"name", "member"} and node.children[0].value in self.functions
