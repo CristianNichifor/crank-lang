@@ -4818,15 +4818,13 @@ class Checker(ViewTypes):
     def field_path(self, n):
         # The root name and the field names leading from it up to the first
         # index or deref. Past an index, places are not statically distinct.
-        chain = []
-        while True:
-            if n.kind == "prefix" and n.value == "mut": n = n.children[0]
-            elif n.kind in {"member", "index", "slice", "deref"}: chain.append(n); n = n.children[0]
-            else: break
         path = []
-        for node in reversed(chain):
-            if node.kind != "member": break
-            path.append(node.value)
+        while True:
+            if n.kind == "member": path.append(n.value)
+            elif n.kind in {"index", "slice", "deref"}: path.clear()
+            elif n.kind != "prefix" or n.value != "mut": break
+            n = n.children[0]
+        path.reverse()
         return n, tuple(path)
     def root_type(self, n):
         base, _ = self.field_path(n)
@@ -4844,15 +4842,15 @@ class Checker(ViewTypes):
         # Field paths name disjoint places when they differ at their first
         # divergence; an empty path is the whole root and overlaps everything.
         return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
-    def lent_apart(self, n):
-        """Whether a field path of n's root reaches no more than its own part of it.
+    def lent_apart(self, base):
+        """Whether a field path of this root reaches no more than its own part of it.
 
         A view or reference field never points into the record that holds it, and what a
         reference shows holds no view (docs/reference/stored-views.md), so no write of a
         sibling field changes, moves or frees what it shows. What a mut []T field can write is reached by no other
         field either: origins.py refuses such a record (check_fields) and a new view
         in it, and its fields are fixed when it is made (E245)."""
-        ty = self.root_type(n)
+        ty = base.attrs.get("resolved")
         return isinstance(ty, Ty) and self.ask_type(Checker._fields_apart, ty)
     def _fields_apart(self, ty):
         if self.view_free(ty): return True
@@ -4878,11 +4876,13 @@ class Checker(ViewTypes):
         # () when the argument may reach the whole root (lent_apart). An index
         # operand that reads the root is done before the callee starts, so it holds
         # nothing, but one that calls could change the root first.
+        if n.kind not in {"member", "index", "slice", "deref", "prefix"}: return ()
         base, path = self.field_path(n)
-        if base.kind != "name" or not path or not self.lent_apart(n): return ()
-        node = n.children[0] if n.kind == "prefix" else n
+        if base.kind != "name" or not path or not self.lent_apart(base): return ()
+        node = n
         while node is not base:
-            if any((base.value in self.read_roots(c) or self.mentions(c, base.value)) and not self.plain_operand(c) for c in node.children[1:]): return ()
+            if len(node.children) > 1 and any((base.value in self.read_roots(c) or self.mentions(c, base.value))
+                                              and not self.plain_operand(c) for c in node.children[1:]): return ()
             node = node.children[0]
         return path
     def shown_places(self, n):
