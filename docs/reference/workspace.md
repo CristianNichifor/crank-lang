@@ -57,6 +57,10 @@ so one run names each missing or stale lockfile. It exits 0 when every
 selected lockfile is current, 1 when one is missing or stale and 2 when
 a member cannot be checked. With `--json`, the report has the same shape
 as for `doc`, and each `result` is the member's `crank.lock.check` object.
+If a checker cannot start or its JSON report disagrees with its exit
+status, the member receives an `error` result with a diagnostic. The
+workspace keeps earlier results, checks the remaining members and exits
+2. Fix the checker failure before deciding which pins need updating.
 
 `run` and `test` default to the interpreter. `run` executes each selected member
 without guest arguments and with standard input closed to new data.
