@@ -97,7 +97,7 @@ class Kept:
 
 
 class Keeping:
-    """ModuleStore.keep_lowered: the three places where the store and its units ask."""
+    """ModuleStore.keep_lowered: information needed to join a module check."""
 
     def __init__(self, *, include_tests=True):
         self.include_tests = include_tests
@@ -109,6 +109,14 @@ class Keeping:
 
     def facts(self): return self.provenance, self.made_at
 
+    def parse(self, path, source):
+        """Record declaration ends while the parser still has the token stream."""
+        from crank_lang.frontend.modules import _parse_module
+        ends = {}
+        program = _parse_module(path, source, _declaration_ends=ends)
+        self.spans[path] = _spans(program, source, ends)
+        return program
+
     def started(self, store):
         """Before the first module of a request: the entry may have another first declaration now."""
         parsed = store.parsed.get(store.entry)
@@ -117,7 +125,10 @@ class Keeping:
             self.made_at = place.file, place.line, place.col, place.start, place.end, place
         self._forget(store, "lowered again: first declaration of the entry")
         # Only a file that was parsed has another text: its declarations may have moved under the copies of them.
-        spans = self.spans = {file: _spans(program, store.sources[file]) for file, program in store.parsed.items()}
+        spans = self.spans
+        for file, program in store.parsed.items():
+            # A parse cache may have supplied the tree without end positions.
+            if file not in spans: spans[file] = _spans(program, store.sources[file])
         moved = [path for path, module in store.modules.items()
                  if _copy_moved(module.kept.places, spans)] if spans else []
         for path in moved: del store.modules[path]
@@ -164,14 +175,21 @@ def _names_authority(source):
     return any(word in source for word in _AUTHORITY_WORDS) and _AUTHORITY.search(source) is not None
 
 
-def _spans(program, source):
-    """(line, column, offset) of each declaration and method -> the text from there to the next one.
+def _spans(program, source, ends=None):
+    """Fingerprint each declaration at its (line, column, offset).
 
-    Equal texts at equal places have equal tokens, so a copy made from that declaration is still current."""
+    For top-level functions and records, stop at the parser's closing token.
+    Ignore edits after it, including comments about the next declaration.
+    Hold through to the next declaration when the end is unknown.
+    """
+    if ends is None: ends = {}
     tokens = [part.token for node in program.children for part in (node, *(child for child in node.children if type(child) is Node and child.kind == "fn"))]
     tokens.sort(key=lambda token: token.start)
-    return {(token.line, token.col, token.start): hash(source[token.start:after.start if after is not None else len(source)])
-            for token, after in zip(tokens, [*tokens[1:], None])}
+    spans = {}
+    for token, after in zip(tokens, [*tokens[1:], None]):
+        end = ends.get(token.start, after.start if after else len(source))
+        spans[token.line, token.col, token.start] = hash(source[token.start:end])
+    return spans
 
 
 def _copy_moved(places, spans):
