@@ -29,6 +29,7 @@ class CollectionGraphScaleTests(unittest.TestCase):
         with patch.object(graph._Origins, "__getitem__", side_effect=AssertionError("eager chain")):
             result = graph.collection_graph(app)
             self.assertTrue(result.ok)
+            self.assertEqual(graph.validated_union(result), result.roots)
             self.assertIn("n31", result.origins)
             self.assertEqual(list(result.origins), sorted(result.roots))
             self.assertEqual(result.edges[-1], ("n31", "n0"))
