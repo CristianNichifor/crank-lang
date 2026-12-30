@@ -305,13 +305,19 @@ class LinkInputs:
                 and all(cls.state(path) == state for path, state in inputs["files"].items()))
 
 
-def cached_object_valid(object_path, receipt_path, key, name=None):
+def cached_object_valid(object_path, receipt_path, key, name=None, known=None):
+    """Whether an object is the one that its receipt describes.
+
+    known has the digests of the headers that this build has read, which are not read again. Only an absolute
+    path is looked up: a relative one starts at the folder of the object, which may not be the one of the scan."""
+    def included(path):
+        return known and os.path.isabs(path) and known.get(path) or digest_file(object_path.parent / path)
     try:
         receipt = json.loads(receipt_path.read_text())
         return (receipt["format"] == FORMAT and receipt["key"] == key
                 and receipt["object"] == digest_file(object_path)
                 and (TOOLS[0] is None or name not in OWN_INCLUDES or "includes" in receipt)
-                and all(digest_file(object_path.parent / path) == digest for path, digest in receipt.get("includes", ())))
+                and all(included(path) == digest for path, digest in receipt.get("includes", ())))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -902,7 +908,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 source = body if name in {"runtime", "program", "stack watch"} else include + body
                 key = unit_key(stable_name, source)
                 canonical_object = canonical_cache / (key + ".o")
-                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name)
+                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name, known)
                 entry = {"name": name, "key": key, "reused": reused,
                          "canonical": canonical_object, "future": None}
                 entries.append(entry)
