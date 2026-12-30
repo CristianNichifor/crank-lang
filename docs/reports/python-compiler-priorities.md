@@ -6,6 +6,26 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #493
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954401)
+compared `a32a05e83` with the PR test tree `eb2b82a3e` on a Xeon 6975P-C.
+These are medians in milliseconds from five fresh references-first sessions
+per project and revision. The total includes opening, the first edit and
+both navigation requests in each session.
+
+| Project | Open, base → candidate | First navigation | Total | Candidate undo |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 1,519.4 → 1,515.6 | 64.3 → 48.9 | 1,604.2 → 1,585.4 | 20.2 |
+| Build tool | 1,201.7 → 1,174.6 | 76.6 → 68.0 | 1,338.7 → 1,302.0 | 52.3 |
+| KV | 705.5 → 692.2 | 54.1 → 45.3 | 791.5 → 769.4 | 27.9 |
+
+All 15 sessions on each revision met both the 200 ms navigation target
+and the 75 ms undo diagnostics target. The slowest candidate undo took
+53.4 ms. Every opening median remains above 500 ms. Repeat on ARM64 and
+check that reusing imports on consecutive opens preserves diagnostics
+when a dependency has an unsaved change.
+
 ## Follow-up on #492
 
 The [x64 watch and editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52760704132)
