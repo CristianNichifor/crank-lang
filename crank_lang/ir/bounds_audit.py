@@ -183,8 +183,43 @@ def assigned(function, node, prior, views, claims, *, target=None):
             for relation, first, slack, *others in prior:
                 if len(others) == 1 and (first, others[0]) in ((left, right), (right, left)):
                     allowed.add((relation, dest, slack))
+    if value.kind == "binary" and value.value in {"+", "-"}:
+        allowed |= _shifted(node, value, dest, prior)
     if not allowed.issuperset(claims):
         invalid()
+
+
+def _shifted(node, value, dest, prior):
+    """Bounds on `dest` after a checked `name + c` or `name - c`, read from the typed RHS.
+
+    The replay moves the endpoints of the source name by the literal in the
+    program. It never consults the producer that proposed the claim."""
+    base, amount = value.children
+    if (base.kind != "name" or amount.kind != "literal" or type(amount.value) is not int or amount.value <= 0
+            or any(getattr(item.attrs.get("resolved"), "name", None) != "usize" for item in (value, base, amount))):
+        return set()
+    source = base.attrs.get("binding")
+    if source is None or source == dest:
+        return set()
+    down = value.value == "-"
+    allowed = set()
+    if down and node.kind == "bind":
+        allowed.add((("atmost", source), dest, 0))
+    for relation, subject, slack, *others in prior:
+        if subject != source or others:
+            continue
+        if isinstance(relation, tuple):
+            tag, endpoint = relation
+            if tag in {"limit", "lower"} and slack == 0:
+                moved = endpoint - amount.value if down else endpoint + amount.value
+                if 0 < moved < 2**64:
+                    allowed.add(((tag, moved), dest, 0))
+        else:
+            # source + slack < length, with dest = source -/+ amount.
+            room = slack + amount.value if down else slack - amount.value
+            if room >= -1:
+                allowed.add((relation, dest, room))
+    return allowed
 
 
 def element(function, index, view, facts, proposal, *, target=None):

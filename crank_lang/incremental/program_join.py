@@ -300,10 +300,12 @@ def _check_import_names(ir):
     # Preserve its global C namespace checks, including generated names
     # such as the trap hook. Leave repeated declarations (which may or
     # may not have matching ABI annotations) to the whole checker.
-    from crank_lang.frontend.c_interop import validate_header_names
+    from crank_lang.frontend.c_interop import validate_header_names, validate_import_records
     from crank_lang.frontend.frontend import Fault
     symbols = {fn.attrs["c_symbol"]: (None, fn) for fn in ir.foreign_functions.values()}
     if len(symbols) != len(ir.foreign_functions): raise Unsupported("C interface")
+    # Each module saw its own layouts. The header has one struct of a name.
+    if any(validate_import_records(ir.foreign_functions.values(), ir.records)): raise Unsupported("C interface")
     exports = ir.exports
     if symbols.keys() & exports.keys(): raise Unsupported("C interface")
     if exports:
@@ -315,6 +317,17 @@ def _check_import_names(ir):
             raise Unsupported("C interface") from error
 
 
+def _loader_numbers(store):
+    """file -> the number that ModuleLoader gives it now: depth first, implicit imports included."""
+    numbers, pending = {}, [store.entry]
+    while pending:
+        path = pending.pop()
+        if path in numbers: continue
+        numbers[path] = len(numbers)
+        pending.extend(reversed(store.modules[path].direct))
+    return numbers
+
+
 def join(store):
     """The ProgramIR of the program of store, from its kept modules."""
     if not store.modules_checked: raise Unsupported("no successful module check")
@@ -323,22 +336,33 @@ def join(store):
     entry = modules[-1]
     kept = [module.kept for module in modules]
     functions, source = {}, {}
-    with_imports = []
-    for held in kept:
+    with_imports, placed = [], None
+    dependency_records = getattr(store, "dependency_records", False)
+    for module, held in zip(modules, kept):
+        number = store.numbers[module.path]
+        # An importer that took in a layout of another module may also need its C interface.
+        if dependency_records and any(record.attrs.get("c_layout") and record.attrs.get("module_id") != number
+                                            for record in held.ir.records.values()):
+            raise Unsupported("C interface")
         if getattr(held.ir, "growing", None): raise Unsupported("growing chain of copies")
         if None in getattr(held.ir, "requests", ()): raise Unsupported("copy asked outside a function")
         if held.ir.native_providers or getattr(held.ir, "c_inputs", ()): raise Unsupported("C interface")
         if held.ir.foreign_functions:
             layouts = None
-            if store.record_imports and held is entry.kept:
+            if store.record_imports and (held is entry.kept or dependency_records):
                 # The discovery table used source spellings. Recheck
-                # lowered signatures against this entry's current layouts.
+                # lowered signatures against this module's current layouts.
                 from crank_lang.incremental.module_store import _entry_layouts
                 local = [record for record in held.ir.records.values()
-                         if record.attrs.get("c_layout") and record.attrs.get("module_id") == 0]
+                         if record.attrs.get("c_layout") and record.attrs.get("module_id") == number]
                 if local:
                     layouts = _entry_layouts(local, held.ir.foreign_functions.values(), exported=bool(held.ir.exports))
                     if layouts is None: raise Unsupported("C interface")
+                    if held is not entry.kept:
+                        # CBackend writes struct m1__Point into module.c. A store keeps
+                        # its numbers when imports change, and a fresh build does not.
+                        if placed is None: placed = _loader_numbers(store)
+                        if placed.get(module.path) != number: raise Unsupported("C interface")
             if (not store.scalar_imports or store.permissions is not None
                     or (held is not entry.kept and not store.dependency_imports)
                     or held.ir.source_native_only_token is None

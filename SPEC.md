@@ -1951,6 +1951,11 @@ change, its descriptor cannot. In the native build it may also be an
 argument of calls of the program's functions, which get a descriptor of their own.
 A copy `let j = i`, `mut j = i` or `j = i` of a usize name restates the upper
 bounds, limits and floors of `i` for `j`; from then on they rest on `j` alone.
+For checked addition or subtraction of a positive literal, a distinct
+usize destination inherits the source's bounds shifted by that amount.
+An upper bound that leaves room for one more element before addition
+can therefore prove that the resulting index is valid. The arithmetic
+still traps on overflow or underflow.
 When checked subtraction of a positive literal K from a stable view's
 length succeeds and assigns the result to a usize local, the local and
 the next K − 1 positions lie within the view. A shorter view still traps
@@ -3767,10 +3772,11 @@ license = "MIT"
   exported trap and error helper names. A change to that option invalidates
   the watcher's module store so it checks symbol collisions again.
   Dependency imports can take scalar values or read-only or mutable slices
-  of numeric C scalars and return a scalar or void. The entry module can
-  also import functions that accept or return supported records by value
-  or accept slices of those records when it declares their complete layouts.
-  Records behind pointers, opaque records, layouts declared in dependencies
+  of numeric C scalars and return a scalar or void. Each module can also
+  import functions that accept or return supported records by value or
+  accept slices of those records when it declares their complete layouts.
+  A dependency must keep its layout private. Layouts used across modules,
+  changes in generated layout names, records behind pointers, opaque records
   and slices of booleans require whole-program checking. The ordinary
   compiler handles unsupported interfaces, conflicting C symbols and linked
   projects with permission tables. Both paths retain the same input checks

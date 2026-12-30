@@ -221,10 +221,15 @@ objects, bitcode, headers, link libraries or pinned `c-inputs.toml` files.
 The watcher rechecks the lock on each save and can follow private C
 functions into dependencies. It supports scalar arguments and numeric
 slices, including mutable slices, with scalar or void results. The entry
-module can also import functions that take or return supported C records
-by value, or take slices of those records. The entry must declare the
-complete layout. Records behind pointers, opaque records and layouts
-declared by dependencies still need a whole-program check.
+module and its dependencies can also import functions that take or return
+supported C records by value, or take slices of those records. Each module
+must declare the complete layout that its own imports use. In a dependency,
+keep the layout private and out of the signatures that other modules use.
+
+Records behind pointers, opaque records, `pub` layouts in dependencies and
+different layouts with one C name still need a whole-program check. So
+does a dependency layout whose generated C name would differ from that of
+a fresh build, for example after an edit reorders the imports.
 The backend still validates the
 link inputs on each build. A change to a foreign input can require a new
 link even when every Crank source file is unchanged.

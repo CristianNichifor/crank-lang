@@ -118,6 +118,7 @@ class ModuleStore:
     slice_imports = False
     record_imports = False
     dependency_imports = False
+    dependency_records = False  # private C value layouts of a dependency, for its own imports
     manifest_inputs = False
     c_inputs = ()
     _has_imports = False
@@ -232,7 +233,10 @@ class ModuleStore:
             path = pending.pop()
             if path in seen: continue
             seen.add(path)
-            pending += self._read(path, loader)
+            found = self._read(path, loader)
+            # The number of a module is part of the C name of its layouts,
+            # so number files in the order that ModuleLoader visits them.
+            pending += reversed([*found]) if self.dependency_records else found
             self.number(path)
         self.check_pins()
         # Names follow from the files and the imports alone, so they stay while both do.
@@ -273,6 +277,21 @@ class ModuleStore:
     def admits_import(self, node, records=None):
         return _value_interface(node, importing=True, slices=self.slice_imports, records=records)
 
+    def _admits_dependency(self, interface):
+        """Whether the C declarations of a module below the entry can stay in that module."""
+        if not (self.dependency_imports and self.scalar_imports): return False
+        declarations = [node for node in interface if "foreign" in node.attrs]
+        local = [node for node in interface if "foreign" not in node.attrs]
+        layouts = None
+        if local:
+            # Exports and importable layouts belong to more than one module.
+            if (not (self.record_imports and self.dependency_records)
+                    or any("c_export" in node.attrs or node.attrs.get("export") for node in local)):
+                return False
+            layouts = _entry_layouts(local, declarations)
+            if layouts is None: return False
+        return all(self.admits_import(node, layouts) for node in declarations)
+
     def _read(self, path, loader):
         asked(path)
         if not self.exists(path): raise WholeProgram("missing module")
@@ -292,13 +311,11 @@ class ModuleStore:
             interface = [node for node in program.children if not _FOREIGN.isdisjoint(node.attrs)]
             if interface:
                 # The permission walk starts at main and tests, so it
-                # cannot cover C callers. Layouts and exports stay local
-                # to the entry even when dependencies may import symbols.
+                # cannot cover C callers. Exports stay local to the entry,
+                # and a layout to the module that declares it.
                 if self.permissions is not None: raise WholeProgram("C interface")
                 if path != self.entry:
-                    if not (self.dependency_imports and self.scalar_imports and
-                            all(map(self.admits_import, interface))):
-                        raise WholeProgram("C interface")
+                    if not self._admits_dependency(interface): raise WholeProgram("C interface")
                 elif self.entry_exports:
                     declarations = [node for node in interface if "foreign" in node.attrs]
                     if declarations and not self.scalar_imports: raise WholeProgram("C interface")
