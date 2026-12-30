@@ -64,12 +64,13 @@ export extern "C" fn entry(start: usize) -> usize {
 """
 
 
-def emit(source):
+def emit(source, *, trap_reports=False):
     _, _, checker, diagnostics = compile_source(source)
     if diagnostics:
         raise AssertionError(diagnostics)
     with pass_verify.verification("direct-wasm"):
         backend = DirectWasmBackend(checker)
+        backend.trap_reports = trap_reports
         backend.generate()
     return backend.module
 
@@ -164,6 +165,30 @@ fn tail(data: []u8) -> usize {
 export extern "C" fn entry() -> usize { return tail("abc/de/fghijk") }
 """
         test_wasm_binary.EngineTests().run_module(emit(source), "assert.equal(e.entry(), 1004n);")
+
+    def test_trap_pool_only_reports_reachable_range_guards(self):
+        message = b"error[R004]: Range is outside its backing storage"
+        for bounds, guarded in (("0..data.len", False), ("0..stop", True), ("from..data.len", True)):
+            with self.subTest(bounds=bounds):
+                source = RANGE.replace("data[at..stop].len", f"at + data[{bounds}].len")
+                binary = emit(source, trap_reports=True).encode()
+                self.assertEqual(message in binary, guarded)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_fresh_binding_captures_base_before_a_bound_replaces_it(self):
+        source = """
+type Bits { data: []u8 }
+fn renew(b: mut Bits) -> usize {
+    b = Bits { data: "x" }
+    return 1
+}
+export extern "C" fn entry() -> usize {
+    mut b = Bits { data: "abc" }
+    mut rest = b.data[renew(mut b)..]
+    return rest.len * 1000 + (rest[0] as usize) + b.data.len
+}
+"""
+        test_wasm_binary.EngineTests().run_module(emit(source), "assert.equal(e.entry(), 2099n);")
 
     def test_bad_cache_is_detected(self):
         with patch.object(memory.MemoryEmitter, "cached_slice", return_value=(999, 998)), \

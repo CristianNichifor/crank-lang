@@ -2167,13 +2167,15 @@ class MemoryEmitter(FunctionEmitter):
         end = length if n.attrs.get("base_first") else self.index_value(stop)
         part, last = self.capture(end, Ty("i64"))
         code += part
-        failed = self.range_trap(n)
-        # A zero start is below every unsigned end. A cached length read
+        # A zero start is at most every unsigned end. A cached length read
         # from the same Wasm local cannot be above itself.
-        if not prefix:
-            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
-        if fields is None or end != length:
-            code += trap_if(local_get(last) + length + OP["i64.gt_u"], failed)
+        check_end = fields is None or end != length
+        if not prefix or check_end:
+            failed = self.range_trap(n)
+            if not prefix:
+                code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
+            if check_end:
+                code += trap_if(local_get(last) + length + OP["i64.gt_u"], failed)
         if prefix:
             data = local_get(fields[0]) if fields is not None else self.data(local_get(base), source_type)
             count = local_get(last)
