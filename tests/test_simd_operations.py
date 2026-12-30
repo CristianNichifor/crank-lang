@@ -145,7 +145,9 @@ fn main() {
 
     def test_reject_invalid_operands(self):
         for expression, expected in (
-            ('simd.splat(i32, 8, 1)', 'E385'),
+            ('simd.splat(i32, 16, 1)', 'E385'),
+            ('simd.extract(simd.splat(i32, 8, 1), 8)', 'E386'),
+            ('simd.wrapping_add(a, simd.splat(i32, 8, 1))', 'E388'),
             ('simd.from_array([2]i32 { 1, 2 })', 'E385'),
             ('simd.from_array(1)', 'E103'),
             ('simd.from_array(view([4]i32 { 1, 2, 3, 4 }))', 'E103'),

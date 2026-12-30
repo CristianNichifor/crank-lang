@@ -621,14 +621,15 @@ def _walk_names(nodes, scope, visit):
         if n.kind in _STATEMENT_BINDERS: scope = scope | dict.fromkeys(_statement_bindings(n), True)
 
 
-def _validate_vector_alias(loader, target, lanes, token):
+def _validate_vector_alias(loader, target, token):
     if target.name == "@simd.Vector":
-        if lanes.get(target.elem) != target.size:
+        from crank_lang.frontend.generic_data import valid_vector_shape
+        if not valid_vector_shape(target):
             loader.error("E385", f"Unsupported SIMD shape {target}", token)
     if target.elem is not None:
-        _validate_vector_alias(loader, target.elem, lanes, token)
+        _validate_vector_alias(loader, target.elem, token)
     for argument in target.args:
-        _validate_vector_alias(loader, argument, lanes, token)
+        _validate_vector_alias(loader, argument, token)
 
 
 class ModuleLoader:
@@ -1323,12 +1324,10 @@ class ModuleLoader:
                     if target is not None:
                         vector_aliases[symbol] = target
         if any(module_name == "base:simd" for module_name, *_ in namespaces.values()):
-            from crank_lang.frontend.generic_data import _SIMD_LANES
-
             for alias, target in program.attrs.get("vector_aliases", {}).items():
                 target = substitute_constant_sizes(target, constant_imports, program.token)
                 target = ty(target, program, frozenset())
-                _validate_vector_alias(self, target, _SIMD_LANES, program.token)
+                _validate_vector_alias(self, target, program.token)
                 if target.name == "@simd.Vector":
                     vector_aliases[alias] = target
         # An exported alias names its target in this module's spelling.

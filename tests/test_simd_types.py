@@ -8,6 +8,7 @@ import unittest
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Fault, Ty
+from crank_lang.frontend.generic_data import vector_block_lanes
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
 from crank_lang.semantics.ownership import owns
@@ -48,28 +49,32 @@ class SimdTypeTests(unittest.TestCase):
                 self.assertEqual(diagnostics[0].code, code, diagnostics)
 
     def test_all_shapes_are_distinct_copyable_and_aligned(self):
-        fields = '\n'.join(f'{element}_lanes: simd.Vector({element}, {count})'
-                           for element, count in SHAPES)
+        shapes = [(element, lanes * blocks, 16 * blocks)
+                  for blocks in (1, 2) for element, lanes in SHAPES]
+        fields = '\n'.join(f'{element}_{count}: simd.Vector({element}, {count})'
+                           for element, count, _ in shapes)
         ir = self.checked(IMPORT + 'type Shapes {\n' + fields + '\n}\n'
                           'fn copy(x: Shapes) -> Shapes { let y = x let z = x return y }\n'
                           'fn main() {}\n')
         types = [field.attrs['type'] for field in ir.records['Shapes'].children]
-        self.assertEqual(len(set(types)), len(SHAPES))
+        self.assertEqual(len(set(types)), len(shapes))
         layouts = BackendLayouts(ir.records)
-        for ty, shape in zip(types, SHAPES):
+        for ty, shape in zip(types, shapes, strict=True):
             with self.subTest(shape=shape):
                 self.assertFalse(owns(ty, ir.records))
+                declared = ir.records[ty.name].attrs["simd_shape"]
+                self.assertEqual(vector_block_lanes(declared.elem) * (shape[2] // 16), declared.size)
                 lane_field, = ir.records[ty.name].children
                 self.assertTrue(lane_field.attrs['private'])
                 self.assertEqual(lane_field.attrs['type'], Ty('array', Ty(shape[0]), shape[1]))
                 for target in ('native64', 'wasm32'):
                     layout = layouts.layout(ty, target)
-                    self.assertEqual((layout.size, layout.alignment), (16, 16))
+                    self.assertEqual((layout.size, layout.alignment), (shape[2], 16))
         for target in ('native64', 'wasm32'):
             layout = layouts.layout(Ty('Shapes'), target)
-            self.assertEqual((layout.size, layout.alignment), (160, 16))
+            self.assertEqual((layout.size, layout.alignment), (480, 16))
             self.assertEqual([field.offset for field in layout.fields],
-                             list(range(0, 160, 16)))
+                             list(range(0, 160, 16)) + list(range(160, 480, 32)))
 
     def test_aliases_imported_constants_and_generic_identity(self):
         source = """import "base:simd" as lanes
@@ -95,6 +100,19 @@ pub fn identity(comptime T: Type, comptime N: usize, x: simd.Vector(T, N)) -> si
 """,
         })
 
+    def test_wide_alias_and_inferred_lane_count(self):
+        self.checked(IMPORT + """import dims.{WIDTH}
+type Wide = simd.Vector(u8, WIDTH * 2)
+fn last(comptime T: Type, comptime N: usize, v: simd.Vector(T, N)) -> T {
+    return simd.extract(v, N - 1)
+}
+fn take(bytes: [32]u8) -> u8 {
+    let v: Wide = simd.from_array(bytes)
+    return last(v)
+}
+fn main() {}
+""", {'dims.crk': 'pub const WIDTH: usize = 16\n'})
+
     def test_project_generic_vector_remains_an_ordinary_type(self):
         self.checked(IMPORT + """import "project:ordinary"
 type Vector(comptime T: Type, comptime U: Type) { x: T, y: U }
@@ -108,13 +126,18 @@ fn main() {}
         for element, count in (
             ('bool', 16), ('usize', 2),
             ('Nominal', 4), ('Record', 4), ('Buffer(u8)', 4),
-            ('i8', 8), ('i16', 4), ('i32', 0), ('u32', 8),
-            ('i64', 4), ('f32', 2), ('f64', 4), ('i32', -1), ('i32', 'bool'),
+            ('i8', 8), ('i16', 4), ('i32', 0), ('u32', 12),
+            ('i64', 3), ('f32', 2), ('f64', 5), ('i32', -1), ('i32', 'bool'),
         ):
             with self.subTest(element=element, count=count):
                 self.rejected(IMPORT + 'distinct type Nominal = i32\ntype Record { x: i32 }\n'
                               f'fn unused(v: simd.Vector({element}, {count})) {{}}\n'
                               'fn main() {}\n', 'E385')
+
+    def test_512_bit_shapes_remain_unsupported(self):
+        for lane, count in SHAPES:
+            with self.subTest(lane=lane):
+                self.rejected(IMPORT + f'type Bad = simd.Vector({lane}, {count * 4})\nfn main() {{}}\n', 'E385')
 
     def test_invalid_shape_in_unused_alias_and_record(self):
         for decl in ('type Bad = simd.Vector(i32, 99)',
@@ -143,7 +166,7 @@ fn main() {}
 
     def test_equal_size_shapes_are_not_assignable_or_castable(self):
         for left, right in (('i32, 4', 'u32, 4'), ('i32, 4', 'f32, 4'),
-                            ('i16, 8', 'i64, 2')):
+                            ('i16, 8', 'i64, 2'), ('u8, 32', 'i16, 16')):
             for expr in ('v', f'v as simd.Vector({right})'):
                 with self.subTest(left=left, right=right, expr=expr):
                     self.rejected(IMPORT +
@@ -215,8 +238,10 @@ fn main() {}
             'export extern "C" fn host(v: simd.Vector(i32, 4)) -> simd.Vector(i32, 4) { return pass(v) }',
             'extern "C" type Foreign { v: simd.Vector(i32, 4) }\nextern "C" fn foreign(v: Foreign);',
         ):
-            with self.subTest(declaration=declaration):
-                self.rejected(IMPORT + declaration + '\nfn main() {}\n', 'E389')
+            for width in (4, 8):
+                signature = declaration.replace("i32, 4", f"i32, {width}")
+                with self.subTest(declaration=signature):
+                    self.rejected(IMPORT + signature + '\nfn main() {}\n', 'E389')
 
 
 if __name__ == '__main__':

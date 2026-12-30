@@ -23,9 +23,9 @@ def _instance_number(identity):
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
-# Only fixed-width integer lanes participate in the 128-bit vector ABI.
-_SIMD_LANES = {Ty(name): 128 // row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
-_SIMD_LANES.update({Ty("f32"): 4, Ty("f64"): 2})
+# One 128-bit block per lane type. A portable vector holds one or two blocks.
+_LANES_PER_BLOCK = {Ty(name): 128 // row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
+_LANES_PER_BLOCK.update({Ty("f32"): 4, Ty("f64"): 2})
 _ATOMIC_CELL_TYPE = re.compile(r"(^|_)AtomicCell$")
 # What the task forms put before the name of the function that a spawn runs (task_forms.wrapper).
 _SPAWNED = re.compile(r"\b(?:__task_spawn_(?:(?:signalled|tracked)_checked|signalled|tracked|checked|plain|deadline)_)+")
@@ -39,6 +39,17 @@ _BARE_LEAVES = frozenset({"name", "literal"})
 _STORAGE_ATTRIBUTES = frozenset((*_STORAGE_TYPES, *_STORAGE_NESTED, "fields"))
 _MAX_DISPLAY_LENGTH = 4096
 _NO_NAMES = frozenset()
+
+
+def vector_block_lanes(element):
+    """Number of lanes per 128-bit block for a checked SIMD element type."""
+    return _LANES_PER_BLOCK[element]
+
+
+def valid_vector_shape(shape):
+    """Check a concrete vector after alias resolution or specialization."""
+    lanes = _LANES_PER_BLOCK.get(shape.elem)
+    return lanes is not None and shape.size in (lanes, 2 * lanes)
 
 
 def _dyn_marks(declaration):
@@ -537,7 +548,7 @@ class GenericData(ViewTypes):
 
     @staticmethod
     def valid_vector_elements():
-        return _SIMD_LANES.keys()
+        return _LANES_PER_BLOCK.keys()
 
     def vector(self, shape, node, mapping, symbolic):
         element = self.resolve(shape.elem, node, mapping, symbolic)
@@ -551,7 +562,7 @@ class GenericData(ViewTypes):
             return shape
         if self.depends(element, symbolic):
             return shape
-        if _SIMD_LANES.get(element) != length:
+        if not valid_vector_shape(shape):
             self.fail("E385", f"Unsupported SIMD shape {shape}", node)
         identity = ("@simd.Vector", shape)
         if identity in self.instances:
