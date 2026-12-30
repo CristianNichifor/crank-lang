@@ -69,6 +69,23 @@ class ShadowSelectionTests(unittest.TestCase):
         self.measure()
         self.assertEqual(self.measure()["selected"], ["one"])
 
+    def test_keep_only_task_callers_and_recheck_after_last_spawn_removed(self):
+        self.measure()
+        self.ir.task_functions.add("middle")
+        self.assertEqual(self.measure()["selected"], ["one"])
+        same = self.measure()
+        self.assertEqual(same["selected"], ["one"])
+        self.assertIn("task", same["tests"][0]["always"])
+        self.assertEqual(same["tests"][1]["reason"], "unchanged")
+        self.ir.task_functions.clear()
+        self.assertEqual(self.measure()["selected"], ["one"])
+        self.assertEqual(self.measure()["selected"], [])
+        self.ir.functions["middle"].children[0].attrs["task_spawn"] = ("handle", 1)
+        self.measure()
+        self.assertEqual(self.measure()["selected"], ["one"])
+        self.ir.task_functions.add("missing")
+        self.assertEqual(self.measure()["reason"], "unsupported")
+
     def test_failed_or_unclassified_observation_is_never_hidden(self):
         self.measure()
         error = failure_line(self.cases[1], "trap", "interpreter")

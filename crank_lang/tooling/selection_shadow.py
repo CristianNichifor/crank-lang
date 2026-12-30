@@ -42,6 +42,9 @@ def _body(function):
         value = pending.pop()
         if isinstance(value, dict):
             if value.get("indirect"): reasons.add("indirect")
+            # Spawns are direct worker calls after lowering. The owner
+            # table is authoritative, but retain the marker independently.
+            if "task_spawn" in value or "task_parallel" in value: reasons.add("task")
             if "static_table" in value or value.get("kind") == "static_table": reasons.add("static-table")
             pending.extend(value.values())
         elif isinstance(value, list):
@@ -55,7 +58,11 @@ def _cases(ir, selected):
         root = ir.tests[case.index].value
         if root not in ir.functions: raise ValueError("unresolved test function")
         names = sorted(graph.reachable([root]))
+        # A task owner invalidates the rows that can reach it, including
+        # through cleanup and references. An indirect caller remains
+        # selected even if its workers cannot be identified statically.
         reasons = set()
+        if not ir.task_functions.isdisjoint(names): reasons.add("task")
         for name in names:
             if name not in bodies:
                 bodies[name] = _body(ir.functions[name])
@@ -71,7 +78,7 @@ def _cases(ir, selected):
 def _snapshot(ir, selected, steps, memory_limit):
     if ir.foreign_functions or ir.native_providers or getattr(ir, "c_inputs", ()):
         return None, [], "foreign"
-    if ir.imported or ir.closure_environments or ir.task_functions:
+    if ir.imported or ir.closure_environments or any(name not in ir.functions for name in ir.task_functions):
         return None, [], "unsupported"
     try:
         return _context(ir, steps, memory_limit), _cases(ir, selected), None

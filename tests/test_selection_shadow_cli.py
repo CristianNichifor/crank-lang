@@ -35,6 +35,70 @@ class SelectionCLI(unittest.TestCase):
             self.assertEqual(data["selected"], data["executed"] if cold else [])
             self.assertEqual(data["missed_failures"], [])
 
+    def test_transitive_edits_reversal_and_failure_run_both_cases(self):
+        leaf = self.source.with_name("leaf.crk")
+        self.source.with_name("middle.crk").write_text(
+            "import leaf.{seed}\npub fn adjusted() -> i32 { return seed() + 1 }\n")
+        self.source.write_text('''import middle.{adjusted}
+fn main() {}
+test "through middle" { assert(adjusted() <= 3) }
+test "independent" { assert(3 == 3) }
+''')
+        both = ["through middle", "independent"]
+
+        def check(value, selected, reason, *, fails=False):
+            leaf.write_text(f"pub fn seed() -> i32 {{ return {value} }}\n")
+            result = self.invoke(self.report)
+            self.assertEqual(result["ok"], not fails, result)
+            self.assertIn("PASS independent", result["output"])
+            self.assertIn(("FAIL" if fails else "PASS") + " through middle", result["output"])
+            data = json.loads(self.report.read_text())
+            self.assertEqual(data["executed"], both)
+            self.assertEqual(data["selected"], selected)
+            self.assertEqual(data["reason"], reason)
+            self.assertEqual(data["failed"], result["failed"])
+            self.assertEqual(data["missed_failures"], [])
+            return data["tests"]
+
+        original = check(1, both, "cold")
+        check(1, [], "compare")
+        changed = check(2, both[:1], "compare")
+        self.assertNotEqual(changed[0]["digest"], original[0]["digest"])
+        self.assertEqual(changed[1]["digest"], original[1]["digest"])
+        restored = check(1, both[:1], "compare")
+        self.assertEqual(restored[0]["digest"], original[0]["digest"])
+        check(4, both[:1], "compare", fails=True)
+        check(1, both, "previous-failure")
+        check(1, [], "compare")
+
+    def test_task_scope_keeps_its_caller_without_selecting_unrelated_test(self):
+        self.source.write_text('''fn double(n: i32) -> i32 { return 2 * n }
+
+fn total() -> task.Error!i32 {
+    mut sum = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, double(2)
+        let b = try spawn tasks, double(3)
+        sum = try task.join(move a) + try task.join(move b)
+    }
+    return sum
+}
+
+test "task caller" { assert_equal(total() catch -1, 10) }
+test "independent" { assert(3 == 3) }
+''')
+        for _ in range(2):
+            result = self.invoke(self.report)
+            self.assertTrue(result["ok"], result)
+            self.assertIn("PASS task caller", result["output"])
+            self.assertIn("PASS independent", result["output"])
+        data = json.loads(self.report.read_text())
+        self.assertEqual(data["executed"], ["task caller", "independent"])
+        self.assertEqual(data["selected"], ["task caller"])
+        self.assertIn("task", data["tests"][0]["always"])
+        self.assertEqual(data["tests"][1]["reason"], "unchanged")
+        self.assertEqual(data["missed_failures"], [])
+
     def test_never_replace_a_source_or_unrelated_file(self):
         self.report.write_text('{"keep": 42}')
         for path in (self.source, self.report):

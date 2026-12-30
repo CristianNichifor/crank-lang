@@ -37,7 +37,8 @@ when a test fails. A compilation failure produces no new prediction.
 A cold run, a previous failure, a changed context or a changed test inventory
 selects everything. The corresponding reasons are `cold`, `previous-failure`,
 `context` and `inventory`. Foreign providers give `foreign`. Imported summaries,
-closure environments, pooled tasks and unrepresentable IR give `unsupported`.
+closure environments, task owners missing from the function table and
+unrepresentable IR give `unsupported`.
 If the interpreter rejects a program before execution there is no report.
 When analysis is unavailable the context and row digests are null.
 
@@ -49,6 +50,31 @@ A test with host effects, unknown operations, indirect calls or static tables
 in either snapshot gets `external` and stays selected. Only `unchanged`
 predicts omission. A clean comparison is evidence about that particular run.
 It cannot prove that skipping tests would be safe.
+
+## Tasks and changes in imported modules
+
+The analysis follows lowered worker calls. A test that can reach a function
+with a spawn gets `task` in its `always` list and stays selected. A separate
+test can still receive `unchanged`. After removing the last reachable spawn,
+the old snapshot keeps the caller selected for one more comparison.
+
+The [interpreter CLI regression](../../tests/test_selection_shadow_cli.py)
+uses two tests. One calls a function in a module that imports a second
+module. The other has no dependency on either module. It checks the
+following sequence while both tests run on every row.
+
+| Change to the second module | Expected selection | Observed outcome required by the test |
+| --- | --- | --- |
+| First run | Both | Both pass |
+| No change | Neither | Both pass |
+| Change a return value | Caller only | Both pass |
+| Restore the original value | Caller only | Both pass |
+| Change the value to break the assertion | Caller only | Caller fails, independent test passes |
+| Repair the assertion input | Both after the previous failure | Both pass |
+| No further changes | Neither | Both pass |
+
+Every step checks for an empty `missed_failures` list, including the
+intentional failure.
 
 ## Keeping evidence
 
