@@ -291,6 +291,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Capability effects: enforced OS authority](design/capability-effects-design.md)
 - [Cleanup: one rule for destruction, defer and drop](design/cleanup-design.md)
 - [Closures](design/closures-design.md)
+- [Transitive collections from local manifests](design/collection-graph-proposal.md)
 - [Concurrency: structured tasks and cancellation (phase 4 design)](design/concurrency-design.md)
 - [Concurrency lessons from Erlang/OTP and Go](design/concurrency-lessons.md)
 - [Core depth: derive, dyn, unsafe aliasing and Wasm threads](design/core-depth-design.md)
