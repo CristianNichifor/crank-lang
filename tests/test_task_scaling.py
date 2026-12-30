@@ -31,22 +31,49 @@ class TaskScalingTests(unittest.TestCase):
                          "CPU implementer 0x41 CPU part 0xd49")
 
     def test_control_and_parallel_share_kernel(self):
-        control = scaling.program(5, 23, False)
-        parallel = scaling.program(5, 23, True)
-        self.assertIn("try workload(task.sequential(), 5, 23)", control)
-        self.assertIn("try workload(task.parallel(host), 5, 23)", parallel)
+        control = scaling.program(False)
+        parallel = scaling.program(True)
+        self.assertIn("let executor = task.sequential()", control)
+        self.assertIn("let executor = task.parallel(host)", parallel)
         self.assertEqual(control.partition("fn main(")[0], parallel.partition("fn main(")[0])
         self.assertEqual(control.count("try spawn tasks"), 8)
-        self.assertNotIn("catch", parallel)
+        self.assertNotIn("catch -1", parallel)
+        self.assertIn("catch fail Error.Usage", parallel)
+        self.assertIn("mix(base + offset + 1, rounds)", parallel)
+        for i, (scopes, rounds, batch) in enumerate(scaling.CASES.values()):
+            self.assertIn(f"'{i}' {{ print(try workload(executor, {scopes}, {rounds}, {batch})) }}", parallel)
         self.assertEqual(scaling.reference(1, 0), b"0\n")
         self.assertEqual(scaling.reference(1, 1),
                          f"{sum(x ^ (x >> 7) for x in range(48271, 9 * 48271, 48271))}\n".encode())
+
+    def test_bounded_work_and_seed_equivalence(self):
+        self.assertLessEqual(len(scaling.CASES), 10)
+        rounds = sum(scopes * 8 * rounds * batch for scopes, rounds, batch in scaling.CASES.values())
+        self.assertLess(rounds, 40_000_000)
+        for case in ("tiny", "batched"):
+            scopes, rounds, batch = scaling.CASES[case]
+            self.assertEqual((scopes * 8 * batch, rounds), (65536, 1))
+        self.assertGreater(scaling.CASES["batched"][2], 1)
+
+    def test_crossover_requires_a_sustained_win_and_excludes_batches(self):
+        def case(rounds, speeds, batch=1):
+            return {"rounds_per_task": rounds, "jobs_per_task": batch, "jobs": 64,
+                    "rounds_per_job": rounds // batch, "verified_sum": 42,
+                    "rows": [{"threads": n, "speedup_vs_one": speed, "median_ns": 10}
+                             for n, speed in zip((2, 4, 8), speeds)]}
+        cases = {"tiny": case(1, [2, 2, 2]), "middle": case(16, [1, 2, 2]),
+                 "coarse": case(128, [2, 2, .5]), "batched": case(64, [.5, .5, .5], 64)}
+        self.assertEqual(scaling.comparisons(cases)["crossover_rounds"], {"2": 128, "4": 1, "8": None})
+        for field in ("jobs", "rounds_per_job", "verified_sum"):
+            with self.subTest(field=field), patch.dict(cases["batched"], {field: 0}):
+                with self.assertRaisesRegex(ValueError, field):
+                    scaling.comparisons(cases)
 
     def test_mismatch_and_timeout_fail_closed(self):
         binaries = dict.fromkeys(scaling.THREADS, "fake")
         with patch.object(scaling, "invoke", side_effect=[b"42\n"] * 5 + [b"41\n"]):
             with self.assertRaisesRegex(ValueError, "expected"):
-                scaling.measure(binaries, b"42\n", 1, 0)
+                scaling.measure(binaries, "0", b"42\n", 1, 0)
         with patch.object(subprocess, "run") as run:
             with self.assertRaises(TimeoutError):
                 scaling.invoke(["fake"], -1, 1)
@@ -59,27 +86,30 @@ class TaskScalingTests(unittest.TestCase):
         durations = {"control": 20, "1": 24, "2": 16, "4": 8, "8": 6}
 
         def invoke(command, deadline, limit):
-            if len(command) > 1:
+            if len(command) > 2:
                 if command[2] == "effects":
                     return json.dumps({"tasks": [{"runs": "pool"}] * 6 + [{"runs": "caller"}] * 2})
                 builds.append(command)
                 return b""
             self.assertEqual(command[0].name, "program")
             key = command[0].parent.name.split("-")[1]
-            number = counts.get(key, 0)
-            counts[key] = number + 1
-            ticks[0] += durations[key] * (100, 1, 9, 2)[number]
+            selector = command[1]
+            number = counts.get((selector, key), 0)
+            counts[selector, key] = number + 1
+            ticks[0] += durations[key] * (100, 1, 9, 2)[number] // (int(selector) + 1)
             return b"0\n"
 
         host = {"cpu_model": "synthetic", "logical_cpus": 8, "available_cpus": 4}
         with tempfile.TemporaryDirectory() as folder, patch.object(scaling, "hosted", return_value=True), \
-                patch.object(scaling, "runner", return_value=host), patch.object(scaling, "CASES", {"tiny": (2, 0)}), \
+                patch.object(scaling, "runner", return_value=host), patch.object(scaling, "CASES", {"tiny": (2, 0, 1), "batched": (1, 0, 2)}), \
                 patch.object(scaling, "invoke", side_effect=invoke), \
                 patch.object(scaling.time, "perf_counter_ns", side_effect=lambda: ticks[0]):
             output, summary = Path(folder) / "report.json", Path(folder) / "summary.md"
             summary.write_text("before\n")
             scaling.main(["--output", str(output), "--summary", str(summary)])
-            case = json.loads(output.read_text())["cases"]["tiny"]
+            report = json.loads(output.read_text())
+            case = report["cases"]["tiny"]
+            self.assertEqual(report["batch_speedup"], {"sequential": 2, "1": 2, "2": 2, "4": 2, "8": 2})
             self.assertTrue(summary.read_text().startswith("before\n## Native task scaling"))
             self.assertIn("6/8", summary.read_text())
             self.assertIn("75.0%", summary.read_text())
