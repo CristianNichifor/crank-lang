@@ -147,7 +147,6 @@ class Bindings:
         """
         binding_of = self.env.get
         found = set()
-        callees = self.callees
         pending = [*node.children]
         extend = pending.extend
         for item in pending:  # grows while it is read
@@ -164,14 +163,6 @@ class Bindings:
                     found.add(attrs["binding"])
                 else:
                     self.unresolved.append(item)
-            if callees is not None:
-                if "body" in attrs or "else" in attrs:
-                    # Expressions with statement lists lie outside this
-                    # operand walk. Let the summary passes walk them.
-                    callees = None
-                elif kind == "call" and "indirect" not in attrs:
-                    callee = item.children[0].value
-                    if callee in self.ir.functions: callees.add(callee)
             if kind == "call" or "fields" in attrs:
                 extend(expression_children(item))
             elif item.children:
@@ -186,14 +177,29 @@ class Bindings:
         if node.kind != "name" and node.kind != "call" and "fields" not in node.attrs:
             self.collected[id(node)] = (node, found)
         else:
-            callees = None  # operands only, never the statement itself
-        # block() treats declarations specially and descends only into
-        # the body of a for loop. Do not retain partial edges if a future
-        # lowering adds another scope to one of these statements.
-        if callees is not None and node.kind in {"bind", "destructure", "for"}:
+            self.callees = None  # operands only, never the statement itself
+            return
+        if self.callees is not None:
+            self._collect_calls(node, pending)
+
+    def _collect_calls(self, node, operands):
+        # The completed binding worklist contains exactly the runtime
+        # operands, including fields. Read it only for module summaries,
+        # keeping the ordinary binding loop free of per-operand checks.
+        if node.kind in {"bind", "destructure", "for"}:
             if "else" in node.attrs or node.kind != "for" and "body" in node.attrs:
-                callees = None
-        self.callees = callees
+                self.callees = None
+                return
+        for item in operands:
+            attrs = item.attrs
+            if "body" in attrs or "else" in attrs:
+                # The binding walk cannot see scopes inside expressions.
+                # Decline the entire function, even its preceding calls.
+                self.callees = None
+                return
+            if item.kind == "call" and "indirect" not in attrs:
+                callee = item.children[0].value
+                if callee in self.ir.functions: self.callees.add(callee)
 
     def block(self, body):
         # Names of this block go to a copy, made at its first declaration.

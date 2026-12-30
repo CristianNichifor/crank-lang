@@ -838,6 +838,9 @@ class Lowerer:
                 self.ir.functions[fn.value] = fn
                 self.ir.tests.append(entry)
                 self.pending.append((fn, {}, False))
+            # A single body needs no mutual recursion graph. If specializing
+            # it adds another function, the ordinary walk handles both.
+            capture_calls = not audit and self._function_reuse is None and len(self.ir.functions) > 1
             while self.pending:
                 fn, mapping, source_replayed = self.pending.popleft()
                 if source_replayed:
@@ -860,7 +863,7 @@ class Lowerer:
                         self._self_recursive.add(fn.value)
                         continue
                 self._active_calls = None
-                if (not audit and self._function_reuse is None and not mapping and fn.value in self.checker.checked_bodies
+                if (capture_calls and not mapping and fn.value in self.checker.checked_bodies
                         and "test_name" not in fn.attrs):
                     self._active_calls = settled_calls[fn.value] = set()
                 try: self.node(fn, mapping)
