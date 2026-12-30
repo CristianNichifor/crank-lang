@@ -10,7 +10,7 @@ each runner. The table records the workflows from that qualification. See
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
 [#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458), [host coverage through #460](#host-coverage-through-460) and
-[evidence through #484](#evidence-through-484) for later changes.
+[evidence through #486](#evidence-through-486) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,32 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #486
+
+[PR #486](https://github.com/CristianNichifor/crank-lang/pull/486) merged
+at `c6b901467` with 47 passing checks.
+
+- [Formatter opening](https://github.com/CristianNichifor/crank-lang/actions/runs/52663283892)
+  took 2,350 ms at the median on both revisions. In a separate instrumented
+  replay, module checks took 2,184 ms of the first 2,377 ms and opening
+  the imported file took 20 ms. Median undo was 25.7 ms on the formatter,
+  76.8 ms on the build tool and 39.4 ms on KV.
+- [KV controls](https://github.com/CristianNichifor/crank-lang/actions/runs/52663284026)
+  met 200 ms on 36 of 36 x64 edits and reversals and 23 of 36 on ARM64.
+  The sustained x64 median was 157.8 ms. Both cold comparisons remain
+  unresolved at 1%. [Compiler instruction counts](https://github.com/CristianNichifor/crank-lang/actions/runs/52663283919)
+  fell by 0.54% for small checks and 0.67% for application Wasm emission.
+- [Uneven work](https://github.com/CristianNichifor/crank-lang/actions/runs/52663284168)
+  at four participants took 2.26 ms with fixed grain 64 and 1.96 ms with
+  adaptive grain on x64. ARM64 took 1.34 and 2.07 ms respectively.
+  The adaptive size put the entire expensive prefix in one claim.
+- The [earlier HTTP comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52660820016)
+  at `df267620f` used 100,000 loopback connections. With 1,024 paced readers,
+  p99 latency was 481 µs for one service and 466 µs for four independent
+  processes. Each process recovered its own 13 items. The single service
+  ran first, with one four-second window per configuration at that load.
+  Repeat in both orders before drawing conclusions about scaling.
 
 ## Evidence through #484
 

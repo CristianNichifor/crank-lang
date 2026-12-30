@@ -13,7 +13,7 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #484](docs/status/production-readiness.md#evidence-through-484).
+  and [results through #486](docs/status/production-readiness.md#evidence-through-486).
 - Every [design page](docs/README.md#design) starts with its status.
 
 Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
@@ -84,10 +84,10 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. [Undo now meets 75 ms](docs/status/production-readiness.md#editor-and-compiler-iteration)
-   on all three. Check first navigation and retained memory after close.
+   and KV. Start with [module checking](docs/status/production-readiness.md#evidence-through-486).
+   Repeat the 75 ms undo check across hosts and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
-   146.5 ms against a 150 ms goal, with a 223.4 ms maximum. Resolve the
+   157.8 ms against a 150 ms goal, with a 167.9 ms maximum. Resolve the
    1% cold overhead question with paired controls. Separate repeated C
    generation from native tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang
