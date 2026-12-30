@@ -37,7 +37,11 @@ C_MODULE_TYPES = {"Opaque": "Opaque"} | {name.removeprefix(C_INTRINSIC_PREFIX): 
 
 def contains_vector(ty, records):
     """Whether a type or one of its component types is a SIMD vector."""
-    seen, pending = set(), [ty]
+    return _contains_vector(ty, records, set())
+
+
+def _contains_vector(ty, records, seen):
+    pending = [ty]
     while pending:
         part = pending.pop()
         if not isinstance(part, Ty) or part in seen:
@@ -45,6 +49,8 @@ def contains_vector(ty, records):
         seen.add(part)
         record = records.get(part.name)
         if part.name == "@simd.Vector" or (record is not None and record.attrs.get("simd_shape") is not None):
+            # An early exit leaves the pending types unclassified.
+            seen.clear()
             return True
         pending.extend(part.args)
         pending.append(part.elem)
@@ -55,17 +61,20 @@ def contains_vector(ty, records):
 
 def validate_vector_boundaries(checker):
     """E389 covers foreign and C-export signatures, including nested fields and views."""
+    # The record table stays fixed across every signature and field here.
+    # A completed walk proves every visited type free of vectors.
+    seen = set()
     for fn in checker.functions.values():
         if fn.attrs.get("foreign") or fn.attrs.get("c_export"):
             for param in fn.attrs["params"]:
-                if contains_vector(param.attrs["type"], checker.records):
+                if _contains_vector(param.attrs["type"], checker.records, seen):
                     checker.fail("E389", "A SIMD vector cannot cross the C ABI", param)
-            if contains_vector(fn.attrs["return"], checker.records):
+            if _contains_vector(fn.attrs["return"], checker.records, seen):
                 checker.fail("E389", "A SIMD vector cannot cross the C ABI", fn)
     for record in checker.records.values():
         if record.attrs.get("c_layout"):
             for field in record.children:
-                if contains_vector(field.attrs["type"], checker.records):
+                if _contains_vector(field.attrs["type"], checker.records, seen):
                     checker.fail("E389", "A SIMD vector cannot occur in a C-layout type", field)
 
 
@@ -161,25 +170,42 @@ def c_function_type(fn):
 
 def c_field_layout(ty, c_records, visiting=()):
     """(size, alignment) under the C rules of a 64-bit native target, or None."""
+    return _c_field_layout(ty, c_records, set(visiting), {})
+
+
+def _c_field_layout(ty, c_records, active, known):
     if ty.name in C_SCALAR_TYPES and not ty.args and ty.elem is None:
         size = _SCALAR_LAYOUT[ty.name]
         return size, size
     if is_c_pointer(ty) or is_c_function(ty): return POINTER_LAYOUT
     if ty.name == "array" and isinstance(ty.size, int) and ty.size > 0:
-        element = c_field_layout(ty.elem, c_records, visiting)
+        element = _c_field_layout(ty.elem, c_records, active, known)
         return element and (element[0] * ty.size, element[1])
+    if ty.name in active: return None
+    cached = known.get(ty.name)
+    if cached is not None: return cached
     record = c_records.get(ty.name)
-    if record is None or record.attrs.get("c_opaque") or ty.name in visiting: return None
-    layout = c_record_layout(record, c_records, visiting + (ty.name,))
-    return layout and (layout[0], layout[1])
+    if record is None or record.attrs.get("c_opaque"): return None
+    active.add(ty.name)
+    layout = _c_record_layout(record, c_records, active, known)
+    active.remove(ty.name)
+    if layout is None: return None
+    # Field-specific alignment is applied by the parent after this lookup.
+    known[ty.name] = dimensions = layout[:2]
+    return dimensions
 
 
 def c_record_layout(record, c_records, visiting=None):
     """(size, alignment, offsets) of an extern "C" type, fields never reordered."""
-    visiting = visiting or (record.value,)
+    # Reuse completed records only within this layout query. A later
+    # editor check may resolve a name to different fields.
+    return _c_record_layout(record, c_records, set(visiting or (record.value,)), {})
+
+
+def _c_record_layout(record, c_records, active, known):
     offset, alignment, offsets = 0, 1, []
     for field in record.children:
-        layout = c_field_layout(field.attrs["type"], c_records, visiting)
+        layout = _c_field_layout(field.attrs["type"], c_records, active, known)
         if layout is None: return None
         size, align = layout
         align = max(align, field.attrs.get("align", 1))
