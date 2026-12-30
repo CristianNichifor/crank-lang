@@ -7182,8 +7182,10 @@ class Checker(ViewTypes):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
+                    midpoint = self.midpoint_hint(old_place, actual) if explicit and was_mut else None
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
-                              "Make an explicit value copy before the call." if explicit and was_mut
+                              midpoint if midpoint
+                              else "Make an explicit value copy before the call." if explicit and was_mut
                               else KEPT_VIEW if self.shows(actual) or not explicit and self.shows(old_place)
                               else "Bind the value with let before the call.")
             taken = None if explicit or readonly else want
@@ -7677,6 +7679,59 @@ class Checker(ViewTypes):
 
         start, end = stable(n.children[1]), stable(n.children[2])
         return (base, start, end) if start and end else None
+    def midpoint_hint(self, left, right):
+        """Advice for two adjacent slices of one base that meet at one unproven expression.
+
+        x[a..n / 2] beside x[n / 2..b] is refused because a rounded quotient has no affine
+        form, though both bounds are one value. Bound once to an immutable integer local it
+        is a plain symbol, and the same proof accepts the split. This only words the
+        refusal: nothing here is accepted.
+        """
+        if left.kind != "slice" or right.kind != "slice": return None
+        base = left.children[0]
+        if base.kind != "name" or right.children[0].kind != "name" or right.children[0].value != base.value:
+            return None
+
+        def text(e, nested=False):
+            # Only what a let can hold unchanged: integer literals, immutable integer
+            # names, this base's length and arithmetic on them. A call, a cast or a
+            # mutable read returns None, and the ordinary hint stays.
+            if e.kind == "literal":
+                return str(e.value) if type(e.value) is int and not e.attrs.get("byte") else None
+            if e.kind == "name":
+                binding = self.slice_binding(e.value)
+                if binding is None or binding.mutable or binding.ty.name not in LANGUAGE_INTEGERS: return None
+                return e.value
+            if e.kind == "member":
+                inner = e.children[0] if len(e.children) == 1 else None
+                if e.value != "len" or inner is None or inner.kind != "name" or inner.value != base.value: return None
+                return f"{base.value}.len"
+            if e.kind == "binary" and e.value in {"+", "-", "*", "/", "%"} and len(e.children) == 2:
+                parts = [text(child, True) for child in e.children]
+                if None in parts: return None
+                joined = f"{parts[0]} {e.value} {parts[1]}"
+                return f"({joined})" if nested else joined
+            return None
+
+        def same(a, b):
+            return (a.kind == b.kind and a.value == b.value and len(a.children) == len(b.children)
+                    and all(same(x, y) for x, y in zip(a.children, b.children)))
+
+        for low, high in ((left, right), (right, left)):
+            middle = low.children[2]
+            # A name is already a symbol and a literal a constant: binding either changes nothing.
+            if middle.kind != "binary" or not same(middle, high.children[1]): continue
+            shown = text(middle)
+            if shown is None: continue
+            # The outer bounds must be provable as they stand, or the bound local would not be enough.
+            outer = Node("slice", low.token, children=[base, low.children[1], high.children[2]])
+            if self.subslice_bounds(outer) is None: continue
+            local = next((name for name in ("mid", "middle", "split_at") if self.slice_binding(name) is None), None)
+            if local is None: continue
+            return (f"Both slices meet at {shown}, which is not proven equal to itself across two bounds. "
+                    f"Bind it once before the call with let {local} = {shown}, then write {local} as the end of one slice of "
+                    f"{base.value} and the start of the other.")
+        return None
     def shared_roots(self, n):
         """read_roots, and for a view-carrying record the roots it borrows from."""
         roots = self.read_roots(n)
