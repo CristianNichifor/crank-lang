@@ -48,6 +48,15 @@ def program(body):
         return checked(path)
 
 
+def emitted(target, body):
+    """The program `target` is asked to emit for `body`.
+
+    Direct Wasm tracks bounds only for views whose fields it caches, and by
+    default it caches only views read inside a loop. The `d != 0` guard adds
+    no bounds fact, so the proof still has to come from `body`."""
+    return program(f"while d != 0 {{ {body} }} return 0" if target == "direct-wasm" else body)
+
+
 def parts(body):
     """The probe's assignment under test, its returned index and its parameters."""
     fn = program(body).functions["probe"]
@@ -153,7 +162,7 @@ class LiteralOffsetBoundsTests(unittest.TestCase):
             for bodies, proven in ((dropped, True), (kept, False)):
                 for body in bodies:
                     with self.subTest(target=target, body=body):
-                        self.assertEqual(elided(backend, target, program(body)) > 0, proven)
+                        self.assertEqual(elided(backend, target, emitted(target, body)) > 0, proven)
 
     def test_both_backends_reject_inflated_slack(self):
         original = bounds_facts.copy_facts
@@ -166,7 +175,7 @@ class LiteralOffsetBoundsTests(unittest.TestCase):
             for body in (PREVIOUS, NEXT):
                 with self.subTest(target=target, body=body), patch.object(rules, "copy_facts", forged), \
                         self.assertRaisesRegex(IRInvariantError, REJECTED):
-                    elided(backend, target, program(body))
+                    elided(backend, target, emitted(target, body))
 
     def cases(self, bodies, data):
         return {name: f"\nfn f(data: {data}, start: usize) -> u8 {{ {body} }}\n" for name, body in bodies.items()}

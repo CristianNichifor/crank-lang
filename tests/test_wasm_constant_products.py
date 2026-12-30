@@ -98,8 +98,13 @@ class ConstantProductTests(unittest.TestCase):
             backend.audit_ir = True
             with mock.patch.object(direct_wasm, "tidy", record):
                 backend.generate()
-        scaled = const(0, "i64") + WRAP + const(4, "i32") + MUL
-        self.assertTrue(any(scaled in before for before, _ in bodies))
+        # An untyped literal index is an i32, which index_value() widens before
+        # indexed_offset() wraps it. The tidy pass must see through both.
+        scaled = const(0, "i32") + OP["i64.extend_i32_s"] + WRAP + const(4, "i32") + MUL
+        witnesses = [after for before, after in bodies if scaled in before]
+        self.assertTrue(witnesses, "no recorded body scales the literal index of sorted[0]")
+        for after in witnesses:
+            self.assertNotIn(scaled, after)
         for _, after in bodies:
             self.assertEqual(constant_products(after), 0)
 
