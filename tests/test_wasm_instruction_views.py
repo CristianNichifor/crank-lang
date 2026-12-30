@@ -2,7 +2,7 @@
 import unittest
 from unittest import mock
 
-from crank_lang.backends.direct_wasm import wasm_code as wasm
+from crank_lang.backends.direct_wasm import wasm_cells, wasm_code as wasm, wasm_temps
 
 
 class InstructionViews(unittest.TestCase):
@@ -50,3 +50,55 @@ class InstructionViews(unittest.TestCase):
             self.assertEqual(decoded.call_count, 1)
         for stage in (code, forwarded, result):
             self.assertEqual(wasm.decode(stage), wasm._decode(stage))
+
+    def test_unsupported_body_reuses_only_the_scalar_rejection(self):
+        prefix = b'\x20\x00\x1a' * 64
+        for extension in (b'\xfd\x0c' + bytes(16), b'\xfe\x10\x02\x00'):
+            code = prefix + extension + b'\x10\x01'
+            with self.subTest(extension=extension), mock.patch.object(wasm, '_decode', wraps=wasm._decode) as walk:
+                for data in (code, bytearray(code)):
+                    with self.assertRaisesRegex(wasm.Unsupported, f'Unsupported Wasm opcode 0x{extension[0]:02x}'):
+                        wasm.decode(data)
+                walk.assert_called_once_with(code)
+                rows = wasm.decode_structure(code)
+                self.assertEqual(rows[-1], [wasm.CALL, 1, b'\x10\x01'])
+                rows.clear()
+                self.assertEqual(wasm.decode_structure(code), wasm._decode(code, structural=True))
+                with self.assertRaises(wasm.Unsupported):
+                    wasm.decode(code)
+
+    def test_bad_structure_keeps_its_own_error_and_cache_stays_bounded(self):
+        for byte in range(10):
+            code = bytes((0x41, byte, 0xfd, 0x0c))
+            for _ in range(2):
+                with self.assertRaisesRegex(wasm.Unsupported, 'Truncated SIMD constant'):
+                    wasm.decode_structure(code)
+                with self.assertRaisesRegex(wasm.Unsupported, 'Unsupported Wasm opcode 0xfd'):
+                    wasm.decode(code)
+        self.assertLessEqual(len(wasm._DECODED), 8)
+
+    def test_structural_views_share_only_scalar_rows(self):
+        body = bytearray(b'\x20\x00\x1a')
+        view = wasm._instructions(body)
+        self.assertIs(wasm._structure(body), view)
+        wasm.decode_structure(body).clear()
+        body[1] = 3
+        self.assertEqual(wasm._structure(body)[0][1], 3)
+        self.assertEqual(view[0][1], 0)
+
+    def test_impossible_temporary_and_cell_rewrites_skip_decoding(self):
+        body = b'\x41\x00\x1a'
+        with mock.patch.object(wasm, '_decode', side_effect=AssertionError('unexpected decode')):
+            self.assertIs(wasm_temps.forward_temporaries(body), body)
+            self.assertIs(wasm_temps.join_temporaries(body), body)
+            self.assertIs(wasm_temps.float_offsets(body), body)
+            self.assertEqual(wasm_temps.narrow_extended_locals(body, 0, ('i64',)), (body, ('i64',)))
+            self.assertEqual(wasm_cells.reuse_cells(body, 0), (body, ()))
+
+    def test_opcode_bytes_inside_a_constant_do_not_change_it(self):
+        body = b'\x44\x20\x21\x22\xac\xad\x6a\x11\x00\x1a'
+        self.assertIs(wasm_temps.forward_temporaries(body), body)
+        self.assertIs(wasm_temps.join_temporaries(body), body)
+        self.assertIs(wasm_temps.float_offsets(body), body)
+        self.assertEqual(wasm_temps.narrow_extended_locals(body, 0, ('i64',)), (body, ('i64',)))
+        self.assertEqual(wasm_cells.reuse_cells(body, 0), (body, ()))

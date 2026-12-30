@@ -30,7 +30,7 @@ store and no other load is changed, so traps keep their order.
 """
 from crank_lang.backends.shared.wasm_binary import local_get, local_tee
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP,
-                                                       Unsupported, _remember, _small_const, _stack_effect, decode)
+                                                       Unsupported, _remember, _small_const, _stack_effect, _instructions)
 from crank_lang.backends.direct_wasm.wasm_frame import _LOAD_WIDTH, _STORE_WIDTH, _memarg, _store_address
 from crank_lang.backends.direct_wasm.wasm_ranges import _MEMORY, _loop_writes
 
@@ -43,9 +43,13 @@ _LOADED = {0x2a: 'f32', 0x2b: 'f64', **dict.fromkeys((0x28, *range(0x2c, 0x30)),
 
 def reuse_cells(code, first_local, arity=None):
     """(code, value types of the locals added from index first_local on)."""
+    # A repeated load must read its base with local.get. An opcode byte
+    # inside an immediate can only cause an extra scan.
+    if LOCAL_GET not in code:
+        return code, ()
     try:
-        instructions = decode(code)
-        if any([item[0] == _CALL_INDIRECT for item in instructions]):
+        instructions = _instructions(code)
+        if _CALL_INDIRECT in code and any(item[0] == _CALL_INDIRECT for item in instructions):
             return code, ()  # _loop_writes() does not count what it may write
         edits, added = _reuse(instructions, first_local, arity)
     except Unsupported:
@@ -171,11 +175,11 @@ def _reuse(instructions, first_local, arity):
         if len(found) == 1 and found[0][1] != regions[site] and found[0][1][1] == regions[site][1]:
             continue
         item, local = instructions[site], first_local + len(added)
-        tee, loaded = decode(local_tee(local)), item[0] in _LOAD_WIDTH
+        tee, loaded = _instructions(local_tee(local)), item[0] in _LOAD_WIDTH
         added.append(_LOADED[item[0] if loaded else _READS_BACK[item[0]]])
         edits[site] = [item, *tee] if loaded else [*tee, item]
         for at, _ in found:
-            edits[at - 1], edits[at] = (), decode(local_get(local))
+            edits[at - 1], edits[at] = (), _instructions(local_get(local))
     return edits, added
 
 

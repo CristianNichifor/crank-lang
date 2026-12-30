@@ -5,8 +5,8 @@ from collections import Counter
 from unittest import mock
 
 from crank_lang.backends.shared.wasm_binary import OP, const, global_get, global_set, local_get, local_set, local_tee, memory_op
-from crank_lang.backends.direct_wasm import wasm_frame
-from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode
+from crank_lang.backends.direct_wasm import wasm_code, wasm_frame
+from crank_lang.backends.direct_wasm.wasm_code import Unsupported, _decode, decode
 
 VOID = b"\x40"
 # Local 1 is the frame of 32 bytes, local 0 the stack pointer to restore.
@@ -114,10 +114,12 @@ class ForwardFrameCellsRounds(unittest.TestCase):
     def test_code_is_decoded_once_however_many_rounds_change_it(self):
         for body in BODIES[:5]:
             code = FRAME + body + LEAVE
-            with mock.patch.object(wasm_frame, "decode", side_effect=decode) as decoded:
+            wasm_code._DECODED.clear()
+            with mock.patch.object(wasm_code, "_decode", wraps=_decode) as decoded:
                 result = wasm_frame.forward_frame_cells(code)
-            self.assertNotEqual(result, code)
-            self.assertEqual(decoded.call_count, 1)
+                self.assertNotEqual(result, code)
+                self.assertEqual(decode(result), _decode(result))
+            decoded.assert_called_once_with(code)
 
     def test_a_round_that_stops_keeps_the_rounds_before_it(self):
         code = FRAME + BODIES[0] + LEAVE

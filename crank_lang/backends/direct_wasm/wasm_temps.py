@@ -28,7 +28,7 @@ from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, FOLD_LIMIT,
                                                        GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE,
                                                        LOOP, RETURN, UNREACHABLE, Unsupported, _encode_u32, _leb,
-                                                       _remember, _small_const, _stack_effect, decode)
+                                                       _instructions, _remember, _small_const, _stack_effect, decode)
 
 _CONTROL = frozenset((BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN, UNREACHABLE))
 _CALL_INDIRECT, _MEMORY_GROW = 0x11, 0x40
@@ -86,8 +86,10 @@ def forward_temporaries(code):
 
     The value is held back when its write is seen and put down again, with
     the write, in front of the first instruction that stops the move."""
+    if LOCAL_SET not in code or LOCAL_GET not in code:
+        return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     reads = Counter([local for op, local, _ in instructions if op == LOCAL_GET])
@@ -184,8 +186,10 @@ def narrow_extended_locals(code, params, locals_):
     its upper half this way, the upper half stays zero even around a loop.
     The four instructions preserving it can go even when a full-width read
     requires keeping L as i64."""
+    if _EXTEND_U not in code and _EXTEND_S not in code:
+        return code, locals_
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code, locals_
     count = len(instructions)
@@ -260,6 +264,8 @@ def join_temporaries(code):
       of T the test reads the second operand too, which often lets S be T.
     - `local.tee T` of a temporary that nothing reads goes.
     Only locals change: no other instruction is added, removed or moved."""
+    if LOCAL_SET not in code and LOCAL_TEE not in code:
+        return code
     try:
         instructions = decode(code)
     except Unsupported:
@@ -434,8 +440,10 @@ def float_offsets(code):
     address of an element, so base + offset is an address inside the same
     object and adding c to it cannot wrap either (see fold_offsets). Nothing
     is reordered: base and offset are computed as before, c is not added."""
+    if _I32_ADD not in code:
+        return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     kept, changed = [], False
