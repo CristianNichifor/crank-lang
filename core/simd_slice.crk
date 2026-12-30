@@ -62,8 +62,10 @@ test "empty and short slices cannot supply a full floating point vector" {
     assert_equal(simd.to_array(value), [2]f64 { 2.5, 3.5 })
     let missing = load(f64, 2, out[0..0], 0) catch value
     assert(missing == value)
+    mut rejected = false
     store(f64, 2, mut out, 2, value) catch |why| {
-        assert(why == Error.OutOfRange)
+        rejected = why == Error.OutOfRange
     }
+    assert(rejected)
     assert_equal(out, [3]f64 { 1.5, 2.5, 3.5 })
 }
