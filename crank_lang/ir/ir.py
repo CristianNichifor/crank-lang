@@ -351,8 +351,14 @@ class Lowerer:
                 size = size.substitute(mapping, self.token)
                 if value.name != "@simd.Vector":
                     size = affine.concrete(size, self.token, affine.MAX_ARRAY)
-            ty = Ty(value.name, self.subst(value.elem, mapping), size,
-                    tuple(self.subst(argument, mapping) for argument in value.args))
+            elem = self.subst(value.elem, mapping) if value.elem is not None else None
+            # Preserve immutable wrappers around unchanged elements. Applied
+            # types and vectors still need resolution at this use site.
+            if type(value.args) is tuple and not value.args and value.name != "@simd.Vector":
+                if type(value) is Ty and elem is value.elem and size is value.size:
+                    return value
+                return Ty(value.name, elem, size)
+            ty = Ty(value.name, elem, size, tuple(self.subst(arg, mapping) for arg in value.args))
             return self.data.resolve(ty, Node("type_use", self.token), {}, frozenset()) if ty.args or ty.name == "@simd.Vector" else ty
         # A fresh container either way; only its Ty, list and dict members
         # can change, so the other members are kept without a call each.
