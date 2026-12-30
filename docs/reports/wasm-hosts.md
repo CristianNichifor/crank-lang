@@ -1,0 +1,66 @@
+# Direct and Clang Wasm on two hosts
+
+In the [30 December 2026 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52766085529)
+at `a32a05e83`, Direct took longer in all 24 pairs for sort, split-once
+and log-summary. The largest median gap was 42.3% on ARM64 log-summary.
+Group-by also favored Clang in all eight pairs. Direct produced smaller
+modules for all four workloads.
+
+## Large inputs
+
+The [x64 job](https://github.com/CristianNichifor/crank-lang/actions/runs/52766085529/job/163318725334)
+used an AMD EPYC 9V74. The [ARM64 job](https://github.com/CristianNichifor/crank-lang/actions/runs/52766085529/job/163318725873)
+used a Neoverse-N2. Both used Clang 22.1.8 and Node 24.11.1 with
+`--no-wasm-lazy-compilation`. Each engine's module hash, input and expected
+results matched across hosts.
+
+Each row gives median guest times in milliseconds for four fresh instances
+per engine. The ratio is the median of the four paired Direct / Clang times.
+The last two columns split the pairs by which engine ran first. Each covers
+two pairs. See the [offline comparison guide](../guides/wasm-host-comparison.md)
+for the first three workloads. The group-by rows use the same calculation
+on the `guest_ratios` array in each artifact's `profiles.json`.
+
+| Workload | Host | Direct ms | Clang ms | Ratio | Direct first | Clang first |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| sort | x64 | 78.10 | 60.29 | 1.294 | 1.330 | 1.218 |
+| sort | ARM64 | 74.36 | 59.94 | 1.237 | 1.247 | 1.232 |
+| split-once | x64 | 5.17 | 4.18 | 1.222 | 1.204 | 1.240 |
+| split-once | ARM64 | 4.06 | 3.66 | 1.161 | 1.099 | 1.165 |
+| log-summary | x64 | 87.10 | 72.48 | 1.196 | 1.299 | 1.173 |
+| log-summary | ARM64 | 91.81 | 64.15 | 1.423 | 1.443 | 1.419 |
+| group-by | x64 | 112.90 | 92.79 | 1.277 | 1.148 | 1.345 |
+| group-by | ARM64 | 123.98 | 90.94 | 1.364 | 1.367 | 1.364 |
+
+## Where to look next
+
+Separate instrumented executions of the same modules gave identical guest
+instruction counts on both hosts. These counts locate work. They cannot
+explain the cost of each instruction after Node compiles it.
+
+| Workload | Direct bytes | Clang bytes | Direct instructions | Clang instructions |
+| --- | ---: | ---: | ---: | ---: |
+| sort | 3,502 | 14,037 | 711,482,363 | 653,680,085 |
+| split-once | 3,040 | 9,070 | 20,677,061 | 18,998,276 |
+| log-summary | 37,061 | 105,987 | 1,269,615,520 | 910,904,466 |
+| group-by | 10,142 | 27,410 | 943,332,799 | 874,836,798 |
+
+- **Log-summary.** Inspect how `add_line` handles parser results. It accounted
+  for 25,547,840 of Direct's 25,624,868 bytes copied by `memory.copy`.
+  Clang copied 21,541 bytes across the whole run. Test whether a result can
+  stay in place without changing aliasing or error behavior.
+- **Sort.** Direct executed 92 fewer loads and 1,065 fewer stores than Clang
+  across the whole run, alongside 34,856,667 more local operations and
+  27,036,167 more control instructions. Inspect the loops in `parse` and
+  `piece_count` before targeting load elimination.
+- **Split-once.** The iterator advance and `split_once` each ran 32,768 times
+  with zero frame setup instructions. Examine result stores and call
+  boundaries. Direct executed 365,989 stores across the run and Clang 108.
+- **Group-by.** Direct entered `hash_bytes_unstable` a million times and
+  `bytes_equal` 981,621 times. Measure the effect of specializing these hot
+  calls before expanding the general inlining budget.
+
+This run compares two backends at one revision. It cannot establish a change
+against an earlier compiler. For each experiment, time the original and
+modified Direct modules in both orders on each host, retain the output
+checks, and check small inputs and module size before adopting the change.

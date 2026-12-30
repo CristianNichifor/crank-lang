@@ -305,6 +305,21 @@ class _CaptureStore(BufferStore):
     capture_only = None
     stop = None
 
+    def __init__(self, entry, buffers):
+        super().__init__(entry, buffers)
+        self.parsed_helpers = {}  # path -> decoded text digest and helper names
+
+    def _parse(self, path):
+        program = super()._parse(path)
+        # Capture the result before the checker rewrites the only tree.
+        # The index may join a different set of files, so retain names
+        # per source rather than a program-wide answer.
+        if self.capture_sources is not None and not self.held[path][3].isdisjoint(TEXT_INTRINSICS):
+            try: names = error_text_uses(program, words=self.held[path][3])
+            except NeedsWhole: pass  # Leave a shadowed name to ordinary analysis.
+            else: self.parsed_helpers[path] = self.texts[path], frozenset(names)
+        return program
+
     def clear_capture(self):
         super().clear_capture()
         self.capture_only = None
@@ -326,6 +341,9 @@ class _CaptureStore(BufferStore):
             return answer
         finally:
             self.capture_sources = self.capture_only = None
+            if self.parsed_helpers:
+                self.parsed_helpers = {path: pair for path, pair in self.parsed_helpers.items()
+                                       if self.texts.get(path) == pair[0]}
             if answer is None or self.found is not None:
                 self.captured.clear()
 
@@ -487,6 +505,7 @@ class SiblingStore(BufferStore):
             self.index = IndexStore()
             self.index.sound = sound
             self.index.texts = sibling.index.texts
+            self.index.naming = sibling.index.naming.copy()
 
 
 class SiblingReferenceStore(SiblingStore, ReferenceStore):
@@ -535,6 +554,7 @@ class IndexStore:
             part = self.sound[str(path)] = copy(held)
             part.module = module
         self.texts = source.texts
+        self.naming = source.naming.copy()
 
     def _texts(self, store, stop):
         # Keep names for the current text of each file, dropping past edits
@@ -547,10 +567,13 @@ class IndexStore:
                 self.naming[held[2]] = previous[held[2]]
             elif held[2] not in self.naming:
                 if stop is not None and stop(): raise Superseded
-                names = store.parse_cache.cached_error_text_uses(path, held[2]) if store.parse_cache is not None else None
+                parsed = store.parsed_helpers.get(path) if isinstance(store, _CaptureStore) else None
+                names = parsed[1] if parsed is not None and parsed[0] == held[2] else None
+                if names is None and store.parse_cache is not None:
+                    names = store.parse_cache.cached_error_text_uses(path, held[2])
                 if names is None:
                     names = error_text_uses(ModuleStore._parse(store, path))
-                self.naming[held[2]] = names
+                self.naming[held[2]] = frozenset(names)
             found |= self.naming[held[2]]
         return frozenset(found)
 

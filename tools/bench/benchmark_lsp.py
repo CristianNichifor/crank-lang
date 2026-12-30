@@ -551,7 +551,7 @@ def first_navigation_coverage(name, project, rounds):
     return sum(value <= 200 for value in values), max(values)
 
 
-def navigation_and_undo(name, project, rounds):
+def _undo_timings(name, project, rounds):
     """Match the first and following edit in each process before taking medians."""
     first = _references_first_timings(name, project, rounds)
     sessions = [project["semantic_references_first"], *project.get("references_first_repeats", [])]
@@ -561,7 +561,18 @@ def navigation_and_undo(name, project, rounds):
         if any(value is None or not isfinite(value) or value < 0 for value in (undo, again)):
             raise ValueError(f"{name}: invalid undo timing")
         rows.append((undo, again, edit + navigation + undo + again))
+    return rows
+
+
+def navigation_and_undo(name, project, rounds):
+    rows = _undo_timings(name, project, rounds)
     return tuple(statistics.median(column) for column in zip(*rows))
+
+
+def undo_coverage(name, project, rounds):
+    """Count undo diagnostics delivered within 75 ms, excluding navigation."""
+    values = [row[0] for row in _undo_timings(name, project, rounds)]
+    return sum(value <= 75 for value in values), max(values)
 
 
 def compare_first_edits(base, candidate, *, semantic=False, split=False, references_first=False):

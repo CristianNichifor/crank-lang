@@ -6,6 +6,35 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #492
+
+The [x64 watch and editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52760704132)
+compared `70307d3ef` with `6057e1315` on a Xeon 6975P-C. The base has
+the same files as the #491 candidate. Each row gives medians in
+milliseconds over five references-first sessions per revision.
+
+| Project | Base open | Candidate open | Base navigation | Candidate navigation | Candidate undo edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1,471.9 | 1,486.6 | 61.5 | 62.5 | 19.0 |
+| Build tool | 1,170.0 | 1,186.9 | 75.3 | 75.8 | 54.9 |
+| KV | 687.6 | 700.9 | 130.2 | 53.7 | 28.2 |
+
+KV first navigation took 59% less time on the candidate. The references
+request alone fell from 129.7 to 53.3 ms. Across the full KV sequence
+(open, edit, navigation, undo and navigation again), the median sum per
+session fell from 912.0 to 847.7 ms. The incremental watch trial was
+nearly unchanged at 108.47 versus 108.19 ms from save to running across
+five samples.
+
+Both revisions met 200 ms on all 15 first navigation samples. The same
+base tree took 216.4 ms for KV on the #491 EPYC 7763 runner. Repeat on
+a slower host to confirm the KV target and the build tool’s 75 ms undo
+target. All three openings were slightly slower than their paired bases
+and remained above 500 ms. In a separate formatter open, lowering took
+611.2 ms and checking 445.0 ms. Start with arena provenance (145.7 ms)
+and origins (104.9 ms), then measure opening and first navigation together
+to catch work shifted to the first request.
+
 ## Follow-up on #491
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52754176073)

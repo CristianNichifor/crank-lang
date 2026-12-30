@@ -131,6 +131,13 @@ class EditorSampleTests(unittest.TestCase):
         project = dict(semantic_references_first=session, references_first_repeats=[
             dict(session, edit_ms=50, undo_edit_ms=300), dict(session, edit_ms=500, undo_edit_ms=20)])
         self.assertEqual(bench.navigation_and_undo("kv", project, 3), (300, 2000, 4520))
+        self.assertEqual(bench.undo_coverage("kv", project, 3), (1, 1000))
+        session["undo_edit_ms"] = 75
+        self.assertEqual(bench.undo_coverage("kv", project, 3), (2, 300))
+        session["undo_edit_ms"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "undo"):
+            bench.undo_coverage("kv", project, 3)
+        session["undo_edit_ms"] = 75
         del session["undo_navigation_ms"]
         with self.assertRaisesRegex(ValueError, "undo"):
             bench.navigation_and_undo("kv", project, 3)

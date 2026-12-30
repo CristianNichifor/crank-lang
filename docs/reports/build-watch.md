@@ -83,6 +83,14 @@ project on copies of formatter, build_tool and KV. It runs when its drivers
 change or on manual dispatch. The artifact includes the host, commit, raw
 watch samples and editor results. Timing has no pass threshold.
 
+Set `include_arm64` on a manual run to compare the selected revision with
+its first parent on both Linux x64 and ARM64. Each runner replays the
+same applications on both compilers. Compare revisions within a runner.
+The summary counts how many of five fresh sessions deliver undo diagnostics
+within 75 ms, excluding the following navigation. Artifacts identify the
+architecture and include both revisions. Default manual runs measure only
+the selected revision on x64. Pull requests compare with the base on x64.
+
 For each project the editor moves an imported declaration, introduces a
 syntax error and repairs the file. It closes the buffer after one more
 invalid edit to test restoration from disk. Diagnostics, definitions and

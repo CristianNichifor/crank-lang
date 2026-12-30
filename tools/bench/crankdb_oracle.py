@@ -1,4 +1,4 @@
-"""Independent output oracle for the CrankDB wide PAX scan."""
+"""Independent output oracle for the CrankBase wide PAX scan."""
 
 COLUMNS = 1500
 CHUNK_ROWS = 65536

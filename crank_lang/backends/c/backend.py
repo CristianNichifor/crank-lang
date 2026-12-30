@@ -5515,8 +5515,7 @@ void crank_run_guarded(void (*test)(void)) {
         unit_of = {fn.value: name for name, parts in native_modules.items() for fn, _, _ in parts}
         pinned = set(self.external_functions) | self.native_shared_functions | runtime_references.union(entry_references, *needs.values())
         shared = pinned - inlined
-        for caller, names in references.items():
-            shared |= {callee for callee in names if unit_of.get(callee, unit_of[caller]) != unit_of[caller]}
+        _share_cross_unit_calls(shared, references, unit_of)
         # Each unit is compiled alone (no LTO by default), so a call into another
         # unit cannot be inlined. A small leaf that other units call is instead
         # defined static inline in each unit that calls it: every caller can
@@ -5573,25 +5572,8 @@ void crank_run_guarded(void (*test)(void)) {
         needs |= {name: references[name] if name in references else referenced(body) for name, (_, body) in inline_functions.items()}
         if measure: measure("native references and linkage")
         def prologue(names, given=frozenset()):
-            """What a text that refers to names needs before it and given does not hold.
-
-            The order follows from the needs alone, never from the order in which
-            the program made the definitions."""
-            declared, bodies, seen = [], [], set(given)
-            def need(names):
-                for name in sorted(names - seen, key=lambda name: self.function_symbols.get(name, name)):
-                    if name in seen: continue
-                    seen.add(name)
-                    need(needs.get(name, frozenset()))
-                    if name in inline_functions:
-                        declaration, body = inline_functions[name]
-                        if declaration: declared.append(declaration)
-                        bodies.append(body)
-                    elif name in definitions or name in shared_signatures:
-                        declared.append(definitions.get(name) or shared_signatures[name])
-            try: need(names)
-            finally: need = None  # its own closure cell would keep the program until a full collection
-            return "".join(text + "\n" for text in declared + bodies), seen
+            return _native_prologue(names, given, needs, inline_functions, definitions,
+                                    shared_signatures, self.function_symbols)
         pointers = '_Static_assert(sizeof(void *) == 8 && _Alignof(void *) == 8, "unsupported pointer ABI");'
         scalars = [line for ty in self.layout_types() if ty not in self.types and ty.name not in self.small_integers
                    for line in self.layout_assertion(ty, "native64")]
@@ -5619,6 +5601,56 @@ void crank_run_guarded(void (*test)(void)) {
         source = self.with_debug_lines(source)
         if measure: measure("source assembly")
         return source, manifest
+
+def _share_cross_unit_calls(shared, references, unit_of):
+    """Only references to functions in other units require external linkage."""
+    lookup = unit_of.get
+    for caller, names in references.items():
+        local = unit_of[caller]
+        for name in names:
+            if lookup(name, local) != local:
+                shared.add(name)
+
+
+def _native_prologue(names, given, needs, inline_functions, definitions, shared_signatures, symbols):
+    """Emit dependencies before users and inline bodies after declarations.
+
+    Most leaves refer to themselves or to types already declared. Skip their
+    set difference and sort. Only branching dependencies need symbol order.
+    """
+    declared, bodies, seen = [], [], set(given)
+    def symbol(name): return symbols.get(name, name)
+    def schedule(names):
+        remaining = names - seen
+        if len(remaining) < 2:
+            pending.extend(remaining)
+        else:
+            pending.extend(reversed(sorted(remaining, key=symbol)))
+
+    pending = []
+    schedule(names)
+    while pending:
+        item = pending.pop()
+        if type(item) is tuple:
+            # Return to the declaration after its dependencies.
+            name, = item
+        else:
+            name = item
+            if name in seen: continue
+            seen.add(name)
+            children = needs.get(name)
+            if children and not children.issubset(seen):
+                pending.append((name,))
+                schedule(children)
+                continue
+        if name in inline_functions:
+            declaration, body = inline_functions[name]
+            if declaration: declared.append(declaration)
+            bodies.append(body)
+        elif name in definitions or name in shared_signatures:
+            declared.append(definitions.get(name) or shared_signatures[name])
+    return "".join(text + "\n" for text in declared + bodies), seen
+
 
 _DECLARED_TYPES = re.compile(r"\buni_(?:type|cfn)_\w+").findall
 # Only function symbols use u_ in a native unit's name table. Looking

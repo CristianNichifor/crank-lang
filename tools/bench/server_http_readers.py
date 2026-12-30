@@ -95,6 +95,28 @@ def send_schedule(rows, raw, skipped):
             "exchange_ticks": skipped - late_ticks - unsent}
 
 
+def paced_latency(raw, results):
+    """Match send lateness to its own exchange after the timed window.
+
+    A scheduled send can wake a little early. As in send_schedule, give
+    that send zero delay. A skipped send has no exchange to measure.
+    """
+    paced = [delay + elapsed for delays, (_, times) in zip(raw, results, strict=True)
+             for delay, elapsed in zip(delays, times, strict=True)]
+    if not paced:
+        return None
+    latency = http.percentiles(paced)
+    # percentiles retains nanosecond precision. Include ties at the cutoff.
+    cutoff = round(latency["p99"] * 1000)
+    tail = delayed = 0
+    for delays, (_, times) in zip(raw, results, strict=True):
+        for delay, elapsed in zip(delays, times, strict=True):
+            if delay + elapsed >= cutoff:
+                tail += 1
+                delayed += delay > elapsed
+    return {"latency_us": latency, "tail_replies": tail, "tail_send_delay_longer": delayed}
+
+
 def slots(count):
     # Larger cohorts retain the smaller cohort and add peers between them.
     return [i * SIZE // count for i in range(count)]
@@ -130,6 +152,9 @@ def summarize(window, results):
     if schedule is not None:
         # Evidence only. It never fails a window or changes its counts.
         window["send_schedule"] = schedule
+        paced = paced_latency(raw, results)
+        if paced is not None:
+            window["paced"] = paced
     for row, times in results:
         counts = row["replies_per_second"]
         if len(counts) != http.WINDOW_SECONDS or min(counts) < 1:
@@ -192,6 +217,8 @@ def cohort_summary(count, windows, expected):
             "max_late_us": max(each["late_us"]["p100"] for each in timing),
             **{field: sum(each[field] for each in timing)
                for field in ("late_send_ticks", "unsent_final_ticks", "exchange_ticks")}}
+    if all("paced" in row for row in windows):
+        summary["median_window_paced_p99_us"] = median(row["paced"]["latency_us"]["p99"] for row in windows)
     for name in ("server", "driver"):
         summary[name] = {
             "cpu_ms": round(sum(row["resources"][name]["cpu_ms"] for row in windows), 3),

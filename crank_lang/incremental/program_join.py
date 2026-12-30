@@ -119,16 +119,16 @@ class Keeping:
         # Only a file that was parsed has another text: its declarations may have moved under the copies of them.
         spans = self.spans = {file: _spans(program, store.sources[file]) for file, program in store.parsed.items()}
         moved = [path for path, module in store.modules.items()
-                 if any(file in spans and (held is None or any(spans[file].get(place) != text for place, text in held.items()))
-                        for file, held in module.kept.places.items())]
+                 if _copy_moved(module.kept.places, spans)] if spans else []
         for path in moved: del store.modules[path]
         COUNTS["lowered again: a copy of a declaration that moved"] += len(moved)
         # The only guess here: check_program() corrects it, and COUNTS shows the second lowering.
         if self.provenance is None: self.provenance = any(_names_authority(source) for source in store.sources.values())
 
     def _forget(self, store, reason):
-        facts = self.facts()[:2]
-        stale = [path for path in store.modules if self.under.get(path, facts)[:2] != (facts[0], facts[1] and facts[1][:5])]
+        facts = self.facts()
+        expected = facts[0], facts[1] and facts[1][:5]
+        stale = [path for path in store.modules if self.under.get(path, facts)[:2] != expected]
         for path in stale: del store.modules[path]
         if stale: COUNTS[reason] += 1
         self.under = {path: held for path, held in self.under.items() if path in store.modules}
@@ -172,6 +172,19 @@ def _spans(program, source):
     tokens.sort(key=lambda token: token.start)
     return {(token.line, token.col, token.start): hash(source[token.start:after.start if after is not None else len(source)])
             for token, after in zip(tokens, [*tokens[1:], None])}
+
+
+def _copy_moved(places, spans):
+    """Look up edited files in the copied declarations, or vice versa on broad edits."""
+    small, large = (spans, places) if len(spans) < len(places) else (places, spans)
+    for file in small:
+        if file not in large: continue
+        held = places[file]
+        if held is None: return True  # the copy depends on the whole file
+        current = spans[file]
+        for place, text in held.items():
+            if current.get(place) != text: return True
+    return False
 
 
 def _places(copies, path, store):

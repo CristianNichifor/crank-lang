@@ -1,4 +1,4 @@
-# CrankDB v0.1, a wide-table database workload
+# CrankBase v0.1, a wide-table database workload
 
 Status: proposal.
 
@@ -8,7 +8,7 @@ Status: proposal.
 
 Can a writer commit small batches while readers scan a consistent snapshot
 of a 1,500-column table within a fixed working set? This is the hybrid
-transactional and analytical processing (HTAP) question for CrankDB. Start
+transactional and analytical processing (HTAP) question for CrankBase. Start
 with one machine, one writer and integer columns. Measure the effect of
 compaction on both commit latency and scan throughput. Distribution, general
 SQL and a stable storage format are outside this experiment. **v0.1 names
@@ -22,9 +22,9 @@ The names describe the application. Crank's `hosted`, `bounded` and
 
 | Milestone | Proposed entry | Evidence to advance |
 | --- | --- | --- |
-| CrankDB-Col | `col/main.crk` | Read-only analytics matches a row scan. A separate bulk loader publishes whole generations. |
-| CrankDB-Row | `row/main.crk` | Indexed lookups and durable batches agree with a simple model through crashes. |
-| CrankDB-Hybrid | `hybrid/main.crk` | Scans and updates share a snapshot rule through concurrent compaction. |
+| CrankBase Column | `engine/column/main.crk` | Read-only analytics matches a row scan. A separate bulk loader publishes whole generations. |
+| CrankBase Row | `engine/row/main.crk` | Indexed lookups and durable batches agree with a simple model through crashes. |
+| CrankBase Hybrid | `engine/hybrid/main.crk` | Scans and updates share a snapshot rule through concurrent compaction. |
 
 Share a kernel for schema checks, key comparison, byte decoding, predicates
 and aggregates. Keep it independent of either physical layout and all host
@@ -55,18 +55,11 @@ size follows from that experiment.
 ## Ownership and trust
 
 Keep the small reproducer, comparison programs, independent oracle and
-compiler regression tests in `crank-lang`. Keeping an engine prototype
-under `applications/` would let one commit test both compiler and engine.
-A separate `CristianNichifor/crankdb` repository would let the engine,
-file format, clients and recovery corpus evolve on their own schedule.
-If split, pin both revisions and the corpus digest in each qualification
-run. Keep compiler tests runnable offline without a database checkout.
-
-Repository placement and licensing remain open decisions.
-[Crank's license](../../LICENSE) offers Apache-2.0 OR MIT for original work
-here. Options for a separate engine include matching that choice, selecting
-one of those licenses or reviewing a different license separately. Track
-the provenance and notices of any reused files.
+compiler regression tests in `crank-lang`. The [CrankBase repository](https://github.com/CristianNichifor/crankbase)
+owns the engine and its [licensing policy](https://github.com/CristianNichifor/crankbase/blob/main/LICENSE).
+The compiler workload retains its original paths and [Crank terms](../../LICENSE).
+Keep compiler tests runnable offline without a database checkout. Pin both
+revisions and the corpus digest when qualifying the engine.
 
 The zero-dependency goal covers engine code written in Crank with the
 bundled runtime and library. Record the compiler, native C toolchain, OS
@@ -94,11 +87,13 @@ Keep the source for rollback until the switch is durable. Changing an entry
 file or flipping a tag cannot migrate data. Test refused opens and crashes
 during conversion as well as successful round trips.
 
-## 1. CrankDB-Col
+## 1. CrankBase Column
 
 CrankScope compares the [hosted Crank scan](../../benchmarks/bench_wide_htap.crk)
 with [C and Rust peers](../../benchmarks/crankdb/). On Linux,
 `python3 tools/bench/crankdb.py --profile smoke` tests 257 rows.
+The [hosted smoke comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52760704223)
+verified the three native implementations at page boundaries.
 The [driver](../../tools/bench/crankdb.py) also offers `chunk` (65,537 rows)
 and `full` (100 million). It times whole native processes including startup,
 generation, selection, scanning and output. It generates columns directly.
@@ -197,7 +192,7 @@ products, match the query, data distribution, result, durability, cache
 state, concurrency and resource limits on named versions. Treat market
 demand as a separate question for users with reproducible workloads.
 
-## 2. CrankDB-Row
+## 2. CrankBase Row
 
 Use the [table store](../../applications/table_store/README.md) as a recovery
 test precedent. Serialize updates by key in atomic batches with increasing
@@ -235,7 +230,7 @@ visible batch is whole, a second recovery agrees, and the rebuilt index
 agrees with a full row scan. Replay traces on disk with process kills.
 Record filesystem and device assumptions separately from simulation.
 
-## 3. CrankDB-Hybrid
+## 3. CrankBase Hybrid
 
 Pin an immutable cold generation, sealed hot segments and a committed
 sequence for each reader. For each key take the newest visible version

@@ -296,7 +296,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Concurrency: structured tasks and cancellation (phase 4 design)](design/concurrency-design.md)
 - [Concurrency lessons from Erlang/OTP and Go](design/concurrency-lessons.md)
 - [Core depth: derive, dyn, unsafe aliasing and Wasm threads](design/core-depth-design.md)
-- [CrankDB v0.1, a wide-table database workload](design/crankdb-design.md)
+- [CrankBase v0.1, a wide-table database workload](design/crankdb-design.md)
 - [Design order, interface locks and diagnostic registry](design/design-order.md)
 - [Distinct types: zero-cost nominal wrappers](design/distinct-types-design.md)
 - [Cleanup values in core: proposed lookup contract](design/drop-values-in-core-design.md)
@@ -399,6 +399,7 @@ Experiments and their measurements.
 
 - [Borrowed access and explicit copying](reports/borrowing-benchmark.md)
 - [Python compiler performance and cleanup](reports/python-compiler-priorities.md)
+- [Paired Direct and Clang Wasm results on x64 and ARM64](reports/wasm-hosts.md)
 - [Native watch and editor save latency](reports/build-watch.md)
 - [Native gzip and SQLite streaming](reports/native-streaming.md)
 - [KV private edits through hosted C](reports/private-edit-c-profile.md)

@@ -27,13 +27,16 @@ class NeedsWhole(Exception):
         self.later = later
 
 
-def error_text_uses(tree):
+def error_text_uses(tree, *, words=None):
     """Program-wide error helpers named by this unmodified parse tree."""
     from crank_lang.frontend.error_handlers import _TEXT_NAMING_KINDS, TEXT_INTRINSICS, _values_found
 
     if any(node.value in TEXT_INTRINSICS for node in tree.children):
         raise NeedsWhole  # a declaration shadows a helper name
-    return _values_found(tree.children, _TEXT_NAMING_KINDS, TEXT_INTRINSICS)
+    # A store has already searched for these spellings. Limit the walk to
+    # candidates present in this source so it can stop after the last hit.
+    wanted = TEXT_INTRINSICS if words is None else words.intersection(TEXT_INTRINSICS)
+    return _values_found(tree.children, _TEXT_NAMING_KINDS, wanted)
 
 
 class EditorParseCache(ParseCache):

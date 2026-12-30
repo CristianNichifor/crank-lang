@@ -7770,10 +7770,16 @@ class Checker(ViewTypes):
         return None
     def shared_roots(self, n):
         """read_roots, and for a view-carrying record the roots it borrows from."""
-        roots = self.read_roots(n)
-        for r in list(roots):
-            binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
-            if binding is not None: roots |= binding.view_sources or frozenset()
+        return self.with_view_sources(self.read_roots(n))
+    def with_view_sources(self, roots):
+        # Resolve each written name once. Only the original names are looked
+        # up, even when a borrowed source shadows an unrelated outer name.
+        for name in tuple(roots):
+            for scope in reversed(self.scopes):
+                binding = scope.get(name)
+                if binding is not None:
+                    if binding.view_sources: roots.update(binding.view_sources)
+                    break
         return roots
     def fixed_place(self, n, ty):
         """Whether a mut argument is a name or a field path without an index, passed as the address of
@@ -7867,35 +7873,49 @@ class Checker(ViewTypes):
         return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in operand_nodes(n))
     def mentioned_roots(self, n):
         """shared_roots of every name in n, index operands included."""
-        roots, pending = set(), [n]
+        names, pending = set(), [n]
         while pending:
             item = pending.pop()
-            if item.kind == "name": roots |= self.shared_roots(item)
+            if item.kind == "name" and item.value: names.add(item.value)
             pending.extend(operand_nodes(item))
-        return roots
+        return self.with_view_sources(names)
     def report_order(self, n, roots):
         """roots in a stable order for diagnostics: the names written in n, in
         source order, then the roots they borrow from, in declaration order."""
         if len(roots) < 2: return roots
         written = []
+        remaining = set(roots)
         pending = [n]
-        while pending:
+        while pending and len(remaining) > 1:
             node = pending.pop()
             root = self.root(node)
             if root:
-                if root not in written: written.append(root)
+                if root in remaining:
+                    written.append(root)
+                    remaining.remove(root)
                 continue
             pending.extend(reversed(node.children))
+        # One remaining root must come last regardless of declaration order.
+        if len(remaining) == 1: return written + list(remaining)
         declared = {name: i for i, name in enumerate(name for scope in self.scopes for name in scope)}
-        rank = {r: i for i, r in enumerate(written)}
-        return sorted(roots, key=lambda r: (rank.get(r, len(rank)), declared.get(r, len(declared)), r))
+        return written + sorted(remaining, key=lambda r: (declared.get(r, len(declared)), r))
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}
-        result, children = set(), n.children
-        # The name of a function is no storage.
-        if n.kind == "call" and children and children[0].kind == "name" and self.slice_binding(children[0].value) is None: children = children[1:]
-        for c in children: result |= self.read_roots(c)
+        if not n.children: return set()
+        # Accumulate into a single set. A place contributes its root, not
+        # the operands of its indexes. mentioned_roots handles those separately.
+        result, pending = set(), [n]
+        while pending:
+            node = pending.pop()
+            children = node.children
+            # The name of a function is no storage.
+            if node.kind == "call" and children and children[0].kind == "name" and self.slice_binding(children[0].value) is None:
+                children = children[1:]
+            for child in children:
+                root = self.root(child)
+                if root: result.add(root)
+                elif child.children: pending.append(child)
         return result
 
 def compile_source(source):

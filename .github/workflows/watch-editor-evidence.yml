@@ -1,6 +1,11 @@
 name: watch and editor evidence
 on:
   workflow_dispatch:
+    inputs:
+      include_arm64:
+        description: Compare this revision with its first parent on x64 and ARM64
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -28,8 +33,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   compare:
-    name: native watch and project edits (x64)
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.include_arm64 && '["x64","arm64"]' || '["x64"]') }}
+    name: native watch and project edits (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       PYTHONUNBUFFERED: '1'
@@ -86,11 +95,13 @@ jobs:
                     f"{navigation['first_ms']} | {navigation['later']['median_ms']} |")
           PY
       - name: Replay saves and editor requests with the base compiler
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.include_arm64
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          if [[ -z "$BASE_SHA" ]]; then BASE_SHA=$(git rev-parse HEAD^); fi
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          echo "$BASE_SHA" > "$RUNNER_TEMP/measurements/base-sha.txt"
           # Both servers must see the same application sources, including
           # unopened importers whose reference locations move when tests change.
           projects=(applications/formatter applications/build_tool applications/kv)
@@ -118,7 +129,7 @@ jobs:
           import json, os
           from pathlib import Path
           from tools.bench.profile_lsp_cold import check_breakdown, comparison
-          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians, first_navigation_coverage, navigation_and_undo
+          from tools.bench.benchmark_lsp import compare_first_edits, compare_projects, compare_startup, references_first_medians, first_navigation_coverage, navigation_and_undo, undo_coverage
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Open through first valid edit in ms (base → candidate)")
@@ -173,6 +184,14 @@ jobs:
               old, new = [navigation_and_undo(name, report["projects"][name], 5) for report in (base, candidate)]
               print(f"| {name} | " + " | ".join(f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)) + " |")
           print()
+          print("### Undo diagnostics within 75 ms")
+          print("Excludes navigation. Counts are advisory.")
+          print("| Project | Base within target | Candidate within target | Base slowest ms | Candidate slowest ms |")
+          print("| --- | ---: | ---: | ---: | ---: |")
+          for name in base["projects"]:
+              old, new = [undo_coverage(name, report["projects"][name], 5) for report in (base, candidate)]
+              print(f"| {name} | {old[0]}/5 | {new[0]}/5 | {old[1]:.2f} | {new[1]:.2f} |")
+          print()
           print("### Cold formatter breakdown in ms")
           print("Separate in-process run. The edit precedes the first definition and references requests.")
           print("| Stage | Base | Candidate |")
@@ -203,7 +222,7 @@ jobs:
           python tools/bench/profile_lsp_navigation.py --output "$RUNNER_TEMP/measurements/navigation.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare navigation locations and workspace analysis on the base revision
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.include_arm64
         shell: bash
         run: |
           cd "$RUNNER_TEMP/base"
@@ -223,7 +242,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
-          name: watch-editor-${{ github.run_id }}-${{ github.run_attempt }}
+          name: watch-editor-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/measurements/
           if-no-files-found: error
           retention-days: 30

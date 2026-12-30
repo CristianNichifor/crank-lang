@@ -527,6 +527,8 @@ class Origins:
                 if identity != through and not self.redirects[identity][1]:
                     result.update(self.redirects[identity][0])
         if not self.views: return result
+        # The target is the same for every view pinned by this write.
+        path_known = False
         for identity in self.live & self.views.keys() & self.active:
             if identity == through: continue
             # A view-carrying record pins its sources whether or not its
@@ -535,7 +537,12 @@ class Origins:
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
                     and not (identity in self.ref_places and self.beside_ref(identity, node))):
                 held, known = self.pinned_by(identity, alone), self.current(self.view_places, identity)
-                if known and (place := self.access_path(node)) is not None: held = held - self.apart(known, place[1:])
+                if known:
+                    if not path_known:
+                        place = self.access_path(node)
+                        path = place[1:] if place is not None else None
+                        path_known = True
+                    if path is not None: held = held - self.apart(known, path)
                 result.update(held)
                 if holders is not None and held: holders[identity] = held
         return result
@@ -840,7 +847,8 @@ class Origins:
                 if self.enforce and not roots <= self.active:
                     self.fail("E171", "A redirected slice must still refer to live backing storage", node)
             else:
-                roots = set(self.views.get(identity, {identity}))
+                held = self.views.get(identity)
+                roots = {identity} if held is None else set(held)
             # check_read finds nothing to compare without one of these.
             if self.task_loans or self.enforce and (exclusive or self.locks or self.iterations):
                 self.check_read(roots, exclusive, node)
@@ -1874,6 +1882,31 @@ class Origins:
             self.enforce = False
         return self.analyze_function(function), False
 
+    def summary_callees(self, function):
+        """Functions whose return origins this summary can depend on.
+
+        Edge order is immaterial: scc_order uses declaration order. Calls
+        and field literals need expression_children to select runtime
+        operands. Every other node already has them in children.
+        """
+        found = set()
+        pending = list(function.children)
+        pop, extend = pending.pop, pending.extend
+        while pending:
+            node = pop()
+            attrs, children = node.attrs, node.children
+            if node.kind == "call":
+                name = children[0].value
+                if "indirect" not in attrs and name in self.summaries:
+                    found.add(name)
+                children = expression_children(node)
+            elif "fields" in attrs:
+                children = expression_children(node)
+            if children: extend(children)
+            if "body" in attrs: extend(attrs["body"])
+            if "else" in attrs: extend(attrs["else"])
+        return found
+
     def run(self):
         """Summaries first, then every check. A summary starts as nothing known and only grows. The
         functions of a recursive group are read together against the summaries of the round before,
@@ -1881,22 +1914,7 @@ class Origins:
 
         One reading gives both the summary and the checks where the summaries it used are the final
         ones (read_once). A later round reads only the functions that call one whose summary grew."""
-        callees = {name: set() for name in self.summaries}
-
-        def find_calls(node, caller):
-            if node.kind == "call" and "indirect" not in node.attrs and node.children[0].value in self.summaries:
-                callees[caller].add(node.children[0].value)
-            for child in expression_children(node):
-                find_calls(child, caller)
-            for key in ("body", "else"):
-                for child in node.attrs.get(key, ()):
-                    find_calls(child, caller)
-
-        try:
-            for name in self.summaries:
-                for node in self.ir.functions[name].children:
-                    find_calls(node, name)
-        finally: find_calls = None  # its own closure cell would keep the program until a full collection
+        callees = {name: self.summary_callees(self.ir.functions[name]) for name in self.summaries}
         iterations = 0
         checked = set()  # functions that passed every check against final summaries
         for group in scc_order(self.summaries, callees):
