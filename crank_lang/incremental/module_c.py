@@ -114,7 +114,7 @@ def _record_entries(records, previous):
 
 class _Contents(_FunctionContents):
     """_FunctionContents in which a function of a kept module is known by itself, and any other by its content."""
-    __slots__ = ("joined", "prior", "named", "records", "_cleanup_records", "_cleanup_key")
+    __slots__ = ("joined", "prior", "named", "records", "_record_table", "_declarations", "_cleanup_key")
 
     def __init__(self, previous, held, functions):
         super().__init__(previous)
@@ -125,17 +125,30 @@ class _Contents(_FunctionContents):
         self.prior = held.digests
         self.named = None
         self.records = held.records
-        self._cleanup_records = self._cleanup_key = None
+        self._record_table = self._declarations = self._cleanup_key = None
+
+    def declarations(self, records):
+        """Share ordered digests between setup, body replay and linkage in one request.
+
+        Pruning may replace the IR while keeping its immutable record table.
+        A different table, even with the same names, needs its own ordered walk.
+        """
+        if self._record_table is not records:
+            entries = _record_entries(records, self.records)
+            if entries is None: return None
+            self.records = entries
+            self._declarations = [(name, entry[1]) for name, entry in entries.items()]
+            self._record_table, self._cleanup_key = records, None
+        return self._declarations
 
     def cleanup_key(self, records):
         """Cleanup reachability also reads nested fields and the selected drop functions."""
-        if self._cleanup_records is not records:
-            entries = _record_entries(records, self.records)
-            if entries is None: return None
-            key = _content(tuple((name, entry[1]) for name, entry in entries.items()))
+        declarations = self.declarations(records)
+        if declarations is None: return None
+        if self._cleanup_key is None:
+            key = _content(tuple(declarations))
             if key is None: return None
-            self.records = entries
-            self._cleanup_records, self._cleanup_key = records, key[0]
+            self._cleanup_key = key[0]
         return self._cleanup_key
 
     def digest(self, function):
@@ -312,7 +325,7 @@ class _Recorder(_FragmentRecorder):
         self.reused = {}  # key of a hit -> its unpacked text
         self.support = ()
         self.previous_layouts, self.layout_types, self.layout_hits = held.layouts, (), 0
-        self.previous_records = contents.records if isinstance(contents, _Contents) else held.records
+        self.previous_records = held.records
         self.records = {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
 
@@ -386,10 +399,15 @@ class _Recorder(_FragmentRecorder):
             REASONS["a mode that keeps no text"] += 1
             return None
         if "facts" in FORGET: return ()
-        entries = _record_entries(ir.records, self.previous_records)
-        if entries is None: return None
-        self.records = entries
-        declarations = [(name, entry[1]) for name, entry in entries.items()]
+        if isinstance(self._contents, _Contents):
+            declarations = self._contents.declarations(ir.records)
+            if declarations is None: return None
+            self.records = self._contents.records
+        else:
+            entries = _record_entries(ir.records, self.previous_records)
+            if entries is None: return None
+            self.records = entries
+            declarations = [(name, entry[1]) for name, entry in entries.items()]
         # Compare declaration order and all program-wide facts on every edit.
         facts = _content((declarations, ir.closure_environments, sorted(ir.must_consume),
                           sorted(ir.must_close), ir.module_names, ir.made_names))
