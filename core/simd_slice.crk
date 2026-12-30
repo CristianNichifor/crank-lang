@@ -1,0 +1,69 @@
+module core.simd_slice
+
+import "base:simd"
+
+pub error Error { OutOfRange = "slice does not contain a full vector at this offset" }
+
+// Offsets count elements. Check before adding a lane index or writing any lane.
+fn fits(length: usize, offset: usize, width: usize) -> bool {
+    return offset <= length and width <= length - offset
+}
+
+/// Copy N elements starting at any element boundary.
+export fn load(comptime T: Type, comptime N: usize, data: []T, offset: usize) -> Error!simd.Vector(T, N) {
+    if !fits(data.len, offset, N) { fail Error.OutOfRange }
+    mut lanes = simd.to_array(simd.splat(T, N, data[offset]))
+    for i in 1..N { lanes[i] = data[offset + i] }
+    return simd.from_array(lanes)
+}
+
+/// Replace N elements. A short destination is left unchanged.
+export fn store(comptime T: Type, comptime N: usize, out: mut []T, offset: usize, value: simd.Vector(T, N)) -> Error!void {
+    if !fits(out.len, offset, N) { fail Error.OutOfRange }
+    let lanes = simd.to_array(value)
+    for i in 0..N { out[offset + i] = lanes[i] }
+}
+
+test "unaligned load and store preserve neighboring lanes" {
+    let source = [6]u32 { 10, 11, 12, 13, 14, 15 }
+    let value = try load(u32, 4, source, 1)
+    mut out = [6]u32 { repeat 42 }
+    try store(u32, 4, mut out, 1, value)
+    assert_equal(out, [6]u32 { 42, 11, 12, 13, 14, 42 })
+}
+
+test "load copies lanes before an overlapping wide store" {
+    mut values = [10]u32 { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }
+    let value = try load(u32, 8, values, 1)
+    try store(mut values[0..], 2, value)
+    assert_equal(values, [10]u32 { 0, 1, 1, 2, 3, 4, 5, 6, 7, 8 })
+}
+
+test "validate every lane before writing even at the largest offset" {
+    mut values = [8]u32 { repeat 7 }
+    let before = values
+    let fill = simd.splat(u32, 8, 41)
+    let invalid = [3]usize { 1, 8, 18446744073709551615 }
+    for offset in invalid {
+        let missing = load(u32, 8, values, offset) catch fill
+        assert(missing == fill)
+        mut rejected = false
+        store(u32, 8, mut values, offset, fill) catch |why| {
+            rejected = why == Error.OutOfRange
+        }
+        assert(rejected)
+        assert_equal(values, before)
+    }
+}
+
+test "empty and short slices cannot supply a full floating point vector" {
+    mut out = [3]f64 { 1.5, 2.5, 3.5 }
+    let value = try load(f64, 2, out, 1)
+    assert_equal(simd.to_array(value), [2]f64 { 2.5, 3.5 })
+    let missing = load(f64, 2, out[0..0], 0) catch value
+    assert(missing == value)
+    store(f64, 2, mut out, 2, value) catch |why| {
+        assert(why == Error.OutOfRange)
+    }
+    assert_equal(out, [3]f64 { 1.5, 2.5, 3.5 })
+}
