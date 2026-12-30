@@ -138,19 +138,26 @@ def content_key(value):
     return sha256(_canonical(value)).hexdigest()
 
 
-def _unit_keys(base):
-    """Reuse the toolchain and dependency prefix within this build only.
+def _unit_keys(base, include=""):
+    """Hash the canonical base, name and source without joining the C text.
 
-    Match content_key({"base": base, "name": name, "source": source}) byte
-    for byte. Sorted keys put base first. Join the two JSON objects at
-    their braces without copying the (potentially large) source again.
+    A module's source is include + body. JSON escapes each character
+    independently, so the two encoded strings can share one pair of
+    quotes. A cache hit never needs the combined translation unit.
     """
     prefix = sha256(_canonical({"base": base})[:-1])
-    prefix.update(b",")
+    prefix.update(b',"name":')
+    source = b',"source":'
+    included = source + _canonical(include)[:-1]
 
-    def key(name, source):
+    def key(name, body, prepend=False):
         digest = prefix.copy()
-        digest.update(memoryview(_canonical({"name": name, "source": source}))[1:])
+        # A standalone string needs no sorting or object separators.
+        digest.update(json.dumps(name).encode())
+        digest.update(included if prepend else source)
+        encoded = json.dumps(body).encode()
+        digest.update(memoryview(encoded)[1:] if prepend else encoded)
+        digest.update(b"}")
         return digest.hexdigest()
 
     return key
@@ -878,10 +885,10 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         if "linker" in link_identity: TOOLS[0].ran(link_identity["linker"]["path"])
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
-    unit_key = _unit_keys(base)
+    include = f'#include "{header.name}"\n'
+    unit_key = _unit_keys(base, include)
     if shared is not None: shared.prepare(command, compiler_identity, dependencies, cache)
     sharing = shared is not None and shared.reason is None
-    include = f'#include "{header.name}"\n'
     # Keep only references to module bodies here. Concatenating every source
     # up front retains a second full copy of the emitted C while objects are
     # compiled one at a time.
@@ -942,8 +949,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             for name, stable_name, body in units:
                 if stop.is_set():
                     break  # a sequential build would not reach later units
-                source = body if name in {"runtime", "program", "stack watch"} else include + body
-                key = unit_key(stable_name, source)
+                prepend = name not in {"runtime", "program", "stack watch"}
+                key = unit_key(stable_name, body, prepend)
                 canonical_object = canonical_cache / (key + ".o")
                 # The scan ran in cache. A unit with its own includes lists the common header by its bare name.
                 reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name, known,
@@ -953,6 +960,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 entries.append(entry)
                 if reused:
                     continue
+                source = include + body if prepend else body
                 # Debug info and bitcode hold this name. The key depends on the machine; the text does not.
                 source_path = cache / (content_key([stable_name, source]) + ".c")
                 entry["source"], entry["source_existed"] = source_path, source_path.exists()
