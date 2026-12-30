@@ -38,6 +38,35 @@ Pass `task.parallel(host)` for a native thread pool or the opt-in
 A single participant may claim the entire range. Never wait for a peer
 to claim a chunk or use a chunk as proof of a mutable borrow.
 
+## Choose a grain from a participant hint
+
+Use `work.adaptive_batch(count, participants)` when the number of inputs
+varies and you have an estimate of how many participants can work on them.
+Include the caller. A hint of zero means the caller alone. The hint does
+not start threads or query the machine.
+
+The experimental heuristic aims for four chunks per participant. It rounds
+the quotient up and always returns at least one, even for an empty batch.
+The size stays fixed as workers claim chunks. Use `work.adaptive_grain`
+to get the same size for `work.result_batch`. Keep using `work.batch` to
+choose an exact grain, for example when jobs have uneven costs or a
+smaller chunk helps workers notice cancellation sooner.
+
+```crk test
+import "core:work"
+
+test "divide 17 inputs among two participants" {
+    assert_equal(work.adaptive_grain(17, 2), 3)
+    let jobs = try work.adaptive_batch(17, 2)
+    let first = work.claim(ref jobs)
+    assert_equal(first.start, 0)
+    assert_equal(first.end, 3)
+}
+```
+
+[Native task scaling](../guides/task-scaling.md) compares this heuristic
+with an explicit grain for equal work on hosted runners.
+
 ## Lifetime and cancellation
 
 - `work.batch(count, grain)` covers `0..count` with two `u32` arguments.

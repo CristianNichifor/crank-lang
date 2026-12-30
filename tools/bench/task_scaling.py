@@ -23,6 +23,7 @@ CASES = {
     "coarse": (16, 125_000, 1),
     "batched": (128, 1, 64),
 }
+SHARED = {"fixed": "f", "adaptive": "a"}
 THREADS = (None, 1, 2, 4, 8)
 REPEATS = 3
 CRANK = [sys.executable, str(ROOT / "crank")]
@@ -64,13 +65,13 @@ def reference(scopes, rounds):
     return f"{total}\n".encode()
 
 
-def program(parallel):
+def program(threads):
     # Reuse the entire benchmark up to its standalone entry point. One build
     # per executor setting keeps the matrix independent of the number of cases.
     body, marker, _ = SOURCE.read_text().partition("fn main(")
     if not marker:
         raise ValueError(f"{SOURCE} has no main")
-    executor = "task.parallel(host)" if parallel else "task.sequential()"
+    executor = "task.parallel(host)" if threads else "task.sequential()"
     lines = ["fn main(host: Host) -> Error!void {",
              "    mut heap = system_allocator()",
              "    let args = os.args(host, mut heap) catch fail Error.Usage",
@@ -79,6 +80,14 @@ def program(parallel):
              "    match args[0] {"]
     for index, (scopes, rounds, batch) in enumerate(CASES.values()):
         lines.append(f"        '{index}' {{ print(try workload(executor, {scopes}, {rounds}, {batch})) }}")
+    count = CASES["tiny"][0] * 8
+    for name, selector in SHARED.items():
+        grain = "64" if name == "fixed" else f"work.adaptive_grain({count}, {threads or 1})"
+        plan = (f"work.batch({count}, 64)" if name == "fixed"
+                else f"work.adaptive_batch({count}, {threads or 1})")
+        lines += [f"        '{selector}' {{", f"            let jobs = try {plan}",
+                  f"            print({grain})", "            print(try shared(executor, ref jobs))",
+                  "        }"]
     lines += ["        _ { fail Error.Usage }", "    }", "}", ""]
     return body + "\n".join(lines)
 
@@ -93,23 +102,26 @@ def invoke(command, deadline, limit):
 
 def build(folder, deadline):
     binaries = {}
-    for parallel in (False, True):
-        source = folder / ("parallel.crk" if parallel else "control.crk")
-        source.write_text(program(parallel))
-        if parallel:
+    eligible = {}
+    for threads in THREADS:
+        source = folder / f"case-{threads or 'control'}.crk"
+        source.write_text(program(threads))
+        if threads == 1:
             tasks = json.loads(invoke([*CRANK, "effects", source], deadline, 30))["tasks"]
-            if len(tasks) != 8:
-                raise ValueError(f"expected eight task sites, got {len(tasks)}")
-        for threads in (THREADS[1:] if parallel else THREADS[:1]):
-            destination = folder / f"native-{threads or 'control'}"
-            flags = ["--threads", str(threads)] if parallel else []
-            invoke([*CRANK, "build", source, "--target", "native", "--release", *flags, "-o", destination],
-                   deadline, 90)
-            binaries[threads] = destination / "program"
-    return binaries, sum(task["runs"] == "pool" for task in tasks)
+            for function in ("fan", "shared"):
+                sites = [task for task in tasks if task["function"] == function]
+                if len(sites) != 8:
+                    raise ValueError(f"expected eight task sites in {function}, got {len(sites)}")
+                eligible[function] = sum(site["runs"] == "pool" for site in sites)
+        destination = folder / f"native-{threads or 'control'}"
+        flags = ["--threads", str(threads)] if threads else []
+        invoke([*CRANK, "build", source, "--target", "native", "--release", *flags, "-o", destination],
+               deadline, 90)
+        binaries[threads] = destination / "program"
+    return binaries, eligible
 
 
-def measure(binaries, selector, expected, scopes, deadline):
+def measure(binaries, selector, expected, scopes, deadline, grains=None):
     samples = {n: [] for n in THREADS}
     # Rotate first position each pass to spread out timing drift.
     for turn in range(REPEATS + 1):
@@ -117,8 +129,9 @@ def measure(binaries, selector, expected, scopes, deadline):
             start = time.perf_counter_ns()
             output = invoke([binaries[n], selector], deadline, 15)
             elapsed = time.perf_counter_ns() - start
-            if output != expected:
-                raise ValueError(f"{binaries[n]} case {selector} expected {expected!r}, got {output[:128]!r}")
+            wanted = expected if grains is None else f"{grains[n]}\n".encode() + expected
+            if output != wanted:
+                raise ValueError(f"{binaries[n]} case {selector} expected {wanted!r}, got {output[:128]!r}")
             if turn:
                 samples[n].append(elapsed)
     baseline = median(samples[1])
@@ -129,6 +142,8 @@ def measure(binaries, selector, expected, scopes, deadline):
         rows.append({"executor": "parallel" if n else "sequential", "threads": n,
                      "samples_ns": times, "median_ns": duration, "ns_per_scope": duration / scopes,
                      "speedup_vs_one": speedup, "efficiency": speedup / n if n else None})
+        if grains is not None:
+            rows[-1]["grain"] = grains[n]
     return rows
 
 
@@ -146,14 +161,17 @@ def comparisons(cases):
             first = case["rounds_per_task"]
         crossover[str(n)] = first
 
-    tiny, batched = cases["tiny"], cases["batched"]
     for field in ("jobs", "rounds_per_job", "verified_sum"):
-        if tiny[field] != batched[field]:
+        if any(cases["tiny"][field] != cases[name][field] for name in ("batched", *SHARED)):
             raise ValueError(f"batch comparison differs in {field}")
-    before = {row["threads"]: row["median_ns"] for row in tiny["rows"]}
-    ratios = {str(row["threads"] or "sequential"): before[row["threads"]] / row["median_ns"]
-              for row in batched["rows"]}
-    return {"crossover_rounds": crossover, "batch_speedup": ratios}
+
+    def ratios(base, candidate):
+        before = {row["threads"]: row["median_ns"] for row in cases[base]["rows"]}
+        return {str(row["threads"] or "sequential"): before[row["threads"]] / row["median_ns"]
+                for row in cases[candidate]["rows"]}
+
+    return {"crossover_rounds": crossover, "batch_speedup": ratios("tiny", "batched"),
+            "adaptive_speedup": ratios("fixed", "adaptive")}
 
 
 def collect():
@@ -167,7 +185,18 @@ def collect():
             result["cases"][name] = {
                 "scopes": scopes, "tasks_per_scope": 8, "rounds_per_task": rounds * batch,
                 "jobs": scopes * batch * 8, "jobs_per_task": batch, "rounds_per_job": rounds,
-                "pool_eligible_sites": pooled, "verified_sum": int(expected), "rows": rows,
+                "pool_eligible_sites": pooled["fan"], "verified_sum": int(expected), "rows": rows,
+            }
+        tiny = result["cases"]["tiny"]
+        count = tiny["jobs"]
+        expected = f"{tiny['verified_sum']}\n".encode()
+        for name, selector in SHARED.items():
+            grains = {n: 64 if name == "fixed" else 1 + (count - 1) // (4 * (n or 1)) for n in THREADS}
+            rows = measure(binaries, selector, expected, 1, deadline, grains)
+            result["cases"][name] = {
+                "scopes": 1, "tasks_per_scope": 8, "rounds_per_task": None,
+                "jobs": count, "jobs_per_task": None, "rounds_per_job": 1,
+                "pool_eligible_sites": pooled["shared"], "verified_sum": int(expected), "rows": rows,
             }
     result.update(comparisons(result["cases"]))
     return result
@@ -181,8 +210,9 @@ def summary(report):
              "", "| Work | Pool eligible | Executor | Median ms | ns/scope | Speedup | Efficiency |",
              "| --- | ---: | --- | ---: | ---: | ---: | ---: |"]
     for name, case in report["cases"].items():
-        work = f"{name} ({case['rounds_per_task']:,} rounds)"
         for row in case["rows"]:
+            work = (f"{name} (grain {row['grain']:,})" if "grain" in row
+                    else f"{name} ({case['rounds_per_task']:,} rounds)")
             label = f"parallel {row['threads']}" if row["threads"] else "sequential"
             efficiency = f"{row['efficiency']:.1%}" if row["threads"] else "—"
             eligible = f"{case['pool_eligible_sites']}/8" if row["threads"] else "—"
@@ -196,6 +226,11 @@ def summary(report):
     lines += ["", f"### Tiny jobs batched {batch['jobs_per_task']} per task", "",
               f"Same {batch['jobs']:,} jobs. Ratios divide the unbatched median by the batched median.", ""]
     for label, ratio in report["batch_speedup"].items():
+        executor = label if label == "sequential" else f"parallel {label}"
+        lines.append(f"- {executor} — {ratio:.2f}×")
+    lines += ["", "### Shared batch, fixed grain 64 versus experimental adaptive grain", "",
+              "Each ratio divides the fixed median by the adaptive median for one scope.", ""]
+    for label, ratio in report["adaptive_speedup"].items():
         executor = label if label == "sequential" else f"parallel {label}"
         lines.append(f"- {executor} — {ratio:.2f}×")
     return "\n".join(lines) + "\n"

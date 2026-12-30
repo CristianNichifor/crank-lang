@@ -1,8 +1,10 @@
 // CPU-bound fan-out for the threaded native executor (crank build --threads N).
-// Each scope spawns eight effect-free scalar tasks; the result is identical
+// Each scope spawns eight tasks; the result is identical
 // for every thread count.
 
-error Error { include task.Error, Usage = "expected a task scaling case" }
+import "core:work"
+
+error Error { include task.Error, include work.Error, Usage = "expected a task scaling case" }
 
 fn mix(seed: i64, rounds: i64) -> i64 {
     mut x: i64 = seed
@@ -46,6 +48,35 @@ fn workload(executor: task.Executor, scopes: i64, rounds: i64, batch: i64) -> Er
     mut total: i64 = 0
     for index in 0..scopes {
         total += try fan(executor, index * 8, rounds, batch)
+    }
+    return total
+}
+
+fn drain(jobs: ref work.Batch) -> i64 {
+    mut total: i64 = 0
+    while true {
+        let range = work.claim(ref jobs)
+        if range.start == range.end { break }
+        for index in range.start..range.end {
+            total += mix((index as i64) + 1, 1)
+        }
+    }
+    return total
+}
+
+fn shared(executor: task.Executor, jobs: ref work.Batch) -> Error!i64 {
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, drain(ref jobs)
+        let b = try spawn tasks, drain(ref jobs)
+        let c = try spawn tasks, drain(ref jobs)
+        let d = try spawn tasks, drain(ref jobs)
+        let e = try spawn tasks, drain(ref jobs)
+        let f = try spawn tasks, drain(ref jobs)
+        let g = try spawn tasks, drain(ref jobs)
+        let h = try spawn tasks, drain(ref jobs)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+        total += try task.join(move e) + try task.join(move f) + try task.join(move g) + try task.join(move h)
     }
     return total
 }

@@ -5279,6 +5279,14 @@ The batch and other values containing inline atomic cells may be moved
 or borrowed. Copying an inline cell, including through private fields
 or bulk buffer operations, is forbidden.
 
+The opt-in `work.adaptive_grain(count, participants)` computes a positive
+`u32` grain from two `u32` arguments. The participant hint includes the
+caller and zero means one. The experimental heuristic rounds up the count
+divided by four times that hint, with a minimum grain of one.
+`work.adaptive_batch(count, participants)` passes that grain to
+`work.batch` once at creation. The hint grants no threads and does not
+change claim or cancellation semantics. Explicit grains remain unchanged.
+
 A `work.Team` wraps an existing executor. It grants no additional threads.
 Inside a task scope, `work.submit(move team, move plan)` transfers the team
 and a batch into a single pending submission. Workers borrow
