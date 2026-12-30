@@ -5,6 +5,7 @@ set -euo pipefail
 [[ "$RUNNER_OS" == Linux ]]
 windows=1
 shards=1
+pairs=1
 case "${1:-scale}" in
     scale)
         [[ "$CRANK_SCALE_RUNNER" == github-hosted && "$CRANK_SERVER_SCALE" == 1 ]]
@@ -20,6 +21,8 @@ case "${1:-scale}" in
         [[ "$windows" == 1 || "$windows" == 8 ]]
         shards=${CRANK_READER_SHARDS:-1}
         [[ "$shards" == 1 || ( "$windows" == 1 && ( "$shards" == 2 || "$shards" == 4 ) ) ]]
+        pairs=${CRANK_READER_PAIRS:-1}
+        [[ "$pairs" == 1 || ( "$shards" != 1 && ( "$pairs" == 2 || "$pairs" == 4 ) ) ]]
         report="$RUNNER_TEMP/http-readers/report.json"
         ;;
     *) exit 2 ;;
@@ -40,7 +43,7 @@ sudo -n /usr/bin/unshare --net -- /bin/sh -eu -c '
     elif [ "${11}" = readers ]; then
         hard=100200
         set -- CRANK_HTTP_READERS=true CRANK_SERVICE_RUNNER=github-hosted \
-            "$7" -m tools.bench.server_http_readers --output "$8" --windows "${12}" --shards "${13}"
+            "$7" -m tools.bench.server_http_readers --output "$8" --windows "${12}" --shards "${13}" --pairs "${14}"
     else
         hard=1000200
         set -- CRANK_SERVER_SCALE=1 CRANK_SCALE_RUNNER=github-hosted \
@@ -54,4 +57,4 @@ sudo -n /usr/bin/unshare --net -- /bin/sh -eu -c '
         GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID="$run" GITHUB_RUN_ATTEMPT="$attempt" PYTHONUNBUFFERED=1 \
         "$@"
 ' scale "$(id -u)" "$(id -g)" "$parent" "$HOME" "$PATH" "${LD_LIBRARY_PATH:-}" \
-    "$(command -v python)" "$report" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${1:-scale}" "$windows" "$shards"
+    "$(command -v python)" "$report" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${1:-scale}" "$windows" "$shards" "$pairs"

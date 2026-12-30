@@ -149,7 +149,7 @@ def run_cohorts(stage, save, measure_one):
     stage["windows"] = []
     stage["cohorts"] = []
     expected = stage.get("windows_per_cohort", 1)
-    for count in READERS:
+    for count in stage.get("reader_counts", READERS):
         start = len(stage["windows"])
         for number in range(1, expected + 1):
             window = {"size": SIZE, "readers": count, "number": number, "status": "running"}
@@ -200,12 +200,17 @@ def run(report, save):
     # The optional comparison shares this deadline with the baseline.
     with tempfile.TemporaryDirectory() as build, capacity.timeout(600):
         program = compile_service(Path(build))
-        occupancy.sweep(program, [stage], report, save, measure_stage=measure)
-        for other in sharded:
+        if report.get("pairs", 1) > 1:
             from tools.bench import server_http_shards as shards
 
-            shards.sweep(program, other, save)
-            report["comparison"] = shards.compare(stage, other)
+            shards.run_pairs(program, report, save)
+        else:
+            occupancy.sweep(program, [stage], report, save, measure_stage=measure)
+            for other in sharded:
+                from tools.bench import server_http_shards as shards
+
+                shards.sweep(program, other, save)
+                report["comparison"] = shards.compare(stage, other)
     report["status"] = "passed"
 
 
@@ -215,9 +220,13 @@ def main(argv=None):
     parser.add_argument("--windows", type=int, choices=(1, 8), default=1, help="windows per active reader cohort")
     parser.add_argument("--shards", type=int, choices=(1, 2, 4), default=1,
                         help="also run the same load across this many service processes, one window per cohort")
+    parser.add_argument("--pairs", type=int, choices=(1, 2, 4), default=1,
+                        help="repeat the --shards comparison in alternating order with only the largest cohort")
     args = parser.parse_args(argv)
     if args.shards > 1 and args.windows != 1:
         parser.error("the sharded comparison supports one window per cohort")
+    if args.pairs > 1 and args.shards == 1:
+        parser.error("repeated pairs require a sharded comparison")
     if (sys.platform != "linux" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("CRANK_SERVICE_RUNNER") != "github-hosted"
@@ -227,7 +236,12 @@ def main(argv=None):
               "stages": [{"size": SIZE, "status": "pending", "windows_per_cohort": args.windows}],
               "reader_counts": READERS,
               "window_seconds": http.WINDOW_SECONDS, "tick_ns": TICK_NS, "pipeline": 1}
-    if args.shards > 1:
+    if args.pairs > 1:
+        from tools.bench import server_http_shards as shards
+
+        report.update(pairs=args.pairs, reader_counts=shards.PAIR_READERS,
+                      stages=shards.pair_stages(args.pairs, args.shards))
+    elif args.shards > 1:
         report["stages"].append({"size": SIZE, "status": "pending", "shards": args.shards,
                                  "windows_per_cohort": args.windows})
 

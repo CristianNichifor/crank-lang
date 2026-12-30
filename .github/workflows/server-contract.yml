@@ -28,6 +28,11 @@ on:
         type: choice
         options: ['1', '2', '4']
         default: '1'
+      reader_pairs:
+        description: Repeat the reader_shards comparison in alternating order with 1024 readers only
+        type: choice
+        options: ['1', '2', '4']
+        default: '1'
       long_turnover:
         description: Run 32 HTTP windows at 10,000 slots on hosted Linux alone (leave other inputs off)
         type: boolean
@@ -60,6 +65,7 @@ on:
       - tests/test_server_http_occupancy.py
       - tests/test_server_http_readers.py
       - tests/test_server_http_shards.py
+      - tests/test_server_http_pairs.py
       - tests/test_http_service.py
       - applications/http_service/**
       - applications/kv/log/**
@@ -90,6 +96,9 @@ jobs:
         run: exit 1
       - name: Require the one-window reader trial for a sharded comparison
         if: (inputs.reader_shards == '2' || inputs.reader_shards == '4') && (!inputs.http_readers || inputs.reader_windows == '8')
+        run: exit 1
+      - name: Require a sharded comparison for repeated pairs
+        if: (inputs.reader_pairs == '2' || inputs.reader_pairs == '4') && inputs.reader_shards != '2' && inputs.reader_shards != '4'
         run: exit 1
       - name: Require a separate hosted Linux run for paced HTTP readers
         if: inputs.http_readers && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || inputs.http_occupancy || runner.environment != 'github-hosted')
@@ -173,7 +182,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards tests.test_server_http_pairs
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -214,6 +223,7 @@ jobs:
           CRANK_HTTP_READERS: ${{ inputs.http_readers }}
           CRANK_READER_WINDOWS: ${{ inputs.reader_windows || '1' }}
           CRANK_READER_SHARDS: ${{ inputs.reader_shards || '1' }}
+          CRANK_READER_PAIRS: ${{ inputs.reader_pairs || '1' }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
           mkdir -p "$RUNNER_TEMP/http-readers"

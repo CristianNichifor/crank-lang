@@ -56,7 +56,8 @@ now covers hosted Linux executables and shared libraries with supported
 explicit and pinned C providers. Changing `--library-name` starts a fresh
 check of the exported names. Private C imports with scalar or numeric
 slice arguments can reside in dependencies. Linked Linux watch also
-accepts supported record imports with layouts declared in the entry module.
+accepts supported record imports with layouts declared in the entry module
+or kept private to the importing dependency.
 Keep whole-program fallback for unsupported C interfaces
 and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
 records the comparison clients still needed to measure distinct cache
@@ -73,7 +74,8 @@ suite checks [generated functions](docs/guides/codegen-budgets.md) separately.
 input for replay.
 
 [Test selection](docs/guides/test-selection.md) tracks escaping closure
-callers while executing every interpreter test. Check the missed failures before
+callers and static table reads while executing every interpreter test.
+Use the summary tool to count missed failures across saved reports before
 considering any automatic skips. The [effect policy tool](docs/guides/effect-policy.md)
 reports possible effects without changing language rules. A
 [Zstandard filter](examples/native-c-zstd/README.md) exercises the native C
@@ -90,8 +92,9 @@ interface with borrowed slices and bounded buffers.
    generation from native tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang
    Wasm on both architectures. Retain the small-input cost and size limits.
-4. Compare fixed and adaptive grains on uneven work. Measure sustained
-   multicore HTTP latency and reader fairness separately from idle capacity.
+4. Compare fixed, adaptive and capped grains on uneven work. Repeat the
+   [HTTP process comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+   in both orders. Shared-port scaling and saturation throughput remain open.
 5. Extend C interoperability when a real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.

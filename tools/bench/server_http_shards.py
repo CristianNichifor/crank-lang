@@ -10,8 +10,12 @@ Limits of the comparison:
 - One Python event loop drives all readers and competes for the same CPUs. A
   high driver_core_share means the driver may hide a server difference.
 - Readers are paced, so equal reply counts do not show equal capacity.
-- The baseline always runs first, with one window per cohort. Host noise and
-  order effects are not separated from the effect of sharding.
+- By default the baseline runs first, with one window per cohort. Host noise
+  and order effects are not separated from the effect of sharding.
+- Repeated pairs alternate which side runs first, with a fresh service each
+  time. This balances run position and linear drift over an even number of
+  pairs. It does not remove host noise or uneven carryover between runs, and
+  two or four pairs are too few for a significance claim.
 - Fixed per-process memory and application budgets are repeated per shard.
   Summed RSS counts pages shared between processes more than once.
 """
@@ -20,6 +24,7 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import socket
+from statistics import median
 import tempfile
 
 from tools.bench import server_capacity as capacity
@@ -31,6 +36,8 @@ from tools.bench import server_service as http
 
 
 COUNTS = (2, 4)
+PAIR_READERS = readers.READERS[-1:]
+SIDES = ("single", "sharded")
 
 
 def share_of(size, shards):
@@ -186,3 +193,94 @@ def compare(single, sharded):
         pairs.append(pair)
     return {"shards": sharded["shards"], "available_cpus": sharded["available_cpus"],
             "order": ["single", "sharded"], "cohorts": pairs}
+
+
+def pair_stages(pairs, shards):
+    """Single first in odd pairs, sharded first in even pairs."""
+    stages = []
+    for pair in range(1, pairs + 1):
+        for side in SIDES if pair % 2 else SIDES[::-1]:
+            stage = {"size": readers.SIZE, "status": "pending", "windows_per_cohort": 1,
+                     "reader_counts": PAIR_READERS, "pair": pair, "side": side}
+            if side == "sharded":
+                stage["shards"] = shards
+            stages.append(stage)
+    return stages
+
+
+def observe(stage):
+    """The figures of one run, from its only window."""
+    if stage["status"] != "passed":
+        raise AssertionError(f"pair {stage['pair']}: {stage['side']} run did not pass")
+    (window,), (cohort,) = stage["windows"], stage["cohorts"]
+    if (window["readers"],) != PAIR_READERS:
+        raise AssertionError("cannot compare different reader loads")
+    window_ms = http.WINDOW_SECONDS * 1000
+    opportunities = window["readers"] * http.WINDOW_SECONDS * http.SECOND // readers.TICK_NS
+    latency = window["latency_us"]
+    return {"latency_p50_us": latency["p50"], "latency_p95_us": latency["p95"],
+            "latency_p99_us": latency["p99"], "latency_max_us": latency["p100"],
+            "in_window_replies": window["in_window_replies"], "late_replies": window["late_replies"],
+            "skipped_ticks": window["skipped_ticks"],
+            "skipped_share": round(window["skipped_ticks"] / opportunities, 6),
+            "server_cpu_ms": cohort["server"]["cpu_ms"],
+            "server_rss_bytes": cohort["server"]["max_observed_rss_bytes"],
+            "driver_core_share": round(cohort["driver"]["cpu_ms"] / window_ms, 4),
+            "driver_rss_bytes": cohort["driver"]["max_observed_rss_bytes"]}
+
+
+def spread(values):
+    return {"minimum": min(values), "median": median(values), "maximum": max(values)}
+
+
+def aggregate(stages):
+    """Summarize complete pairs. Percentiles stay per run and are never pooled."""
+    pairs = []
+    for first, second in zip(stages[::2], stages[1::2], strict=True):
+        sides = {stage["side"]: observe(stage) for stage in (first, second)}
+        if first["pair"] != second["pair"] or set(sides) != set(SIDES):
+            raise AssertionError("incomplete single and sharded pair")
+        pairs.append({"pair": first["pair"], "order": [first["side"], second["side"]], **sides,
+                      "difference": {name: round(sides["sharded"][name] - sides["single"][name], 6)
+                                     for name in sides["single"]}})
+    metrics = {}
+    for name in pairs[0]["difference"]:
+        changes = [pair["difference"][name] for pair in pairs]
+        metrics[name] = {side: spread([pair[side][name] for pair in pairs]) for side in SIDES}
+        metrics[name].update(
+            difference=spread(changes),
+            pairs_lower=sum(change < 0 for change in changes), pairs_higher=sum(change > 0 for change in changes),
+            # A gap between these two is evidence of an order effect or noise.
+            median_difference_by_first={
+                side: median(group) if (group := [pair["difference"][name] for pair in pairs
+                                                  if pair["order"][0] == side]) else None
+                for side in SIDES})
+    firsts = [pair["order"][0] for pair in pairs]
+    sharded = [stage for stage in stages if stage["side"] == "sharded"]
+    if len({stage["shards"] for stage in sharded}) != 1:
+        raise AssertionError("cannot combine different shard counts")
+    return {"shards": sharded[0]["shards"], "available_cpus": sharded[0]["available_cpus"],
+            "readers": PAIR_READERS[0], "completed_pairs": len(pairs),
+            "balanced_order": firsts.count("single") == firsts.count("sharded"),
+            "difference": "sharded minus single", "pairs": pairs, "metrics": metrics}
+
+
+def run_pairs(program, report, save):
+    """Run one service set at a time. The caller's deadline covers every pair."""
+    stages = report["stages"]
+    for position, stage in enumerate(stages, 1):
+        if stage["side"] == "sharded":
+            sweep(program, stage, save)
+        else:
+            # Each baseline keeps its own shutdown and restart evidence.
+            service = stage["service"] = {}
+            try:
+                occupancy.sweep(program, [stage], service, save, measure_stage=readers.measure)
+            except Exception as exc:
+                # Shutdown and restart can fail after measure marked the stage passed.
+                stage.update(status="unavailable" if isinstance(exc, capacity.Unavailable) else "failed",
+                             reason=str(exc))
+                raise
+        if position % 2 == 0:
+            report["comparison"] = aggregate(stages[:position])
+        save()
