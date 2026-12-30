@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       jsonl:
-        description: Compare JSONL partitioning including preparation (leave other options unchecked)
+        description: Compare seven JSONL policies and verify cancellation on three layouts (run alone)
         type: boolean
         default: false
   pull_request:
