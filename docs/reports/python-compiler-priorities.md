@@ -6,6 +6,33 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #489
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575902)
+compared `a21c47eb1` with `68091775e` in the same run. Both revisions
+met 200 ms on all 15 first navigation samples. Opening still exceeds
+500 ms on every project. The table gives medians in milliseconds over
+five references-first sessions per project.
+
+| Project | Base open | Candidate open | Base navigation | Candidate navigation | Candidate undo edit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1,526.8 | 1,567.4 | 61.3 | 62.8 | 18.6 |
+| Build tool | 1,174.0 | 1,218.9 | 76.1 | 77.8 | 56.2 |
+| KV | 681.7 | 717.0 | 131.9 | 134.8 | 29.1 |
+
+The candidate opened each project more slowly than its paired base.
+Comparing the candidate directly to the prior run would suggest the
+opposite. Keep the paired base and inspect lowering and checking first.
+The [imports workload](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575843)
+also used more compiler instructions for checking (+1.02%), C emission
+(+0.52%) and Wasm emission (+0.40%).
+
+The [sustained edit replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52675575733)
+had zero correctness or coverage failures. Median KV hosted C emission
+was 729.3 ms cold and 23.0 ms unchanged. Across 18 store edits and
+reversals it was 162.5 ms (160.7–170.7 ms), still above the 150 ms goal.
+This runner could not collect KV instruction counts.
+
 ## Follow-up on #488
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52670238925)
