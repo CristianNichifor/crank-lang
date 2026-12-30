@@ -495,6 +495,19 @@ def cacheable_buffer_parameter(fn, binding, index):
     return descriptor_untouched(fn, binding)
 
 
+def searched_slices(fn, index, shared):
+    """Immutable slice parameters used by both bytes_find and subslicing."""
+    searched = {call.children[1].attrs.get("binding") for call in index.uses
+                if call.kind == "call" and call.attrs.get("callee") == "bytes_find"
+                and len(call.children) == 4 and call.children[1].kind == "name"}
+    searched.intersection_update(shared)
+    if not searched:
+        return ()
+    return {node.children[0].attrs["binding"] for node in nodes(fn.children)
+            if node.kind == "slice" and node.children[0].kind == "name"
+            and node.children[0].attrs.get("binding") in searched}
+
+
 def loop_slice_bindings(fn, *, no_trap=False, buffer_indexes=None):
     """Find repeated slice reads and, optionally, buffer indexing in loops.
 
@@ -704,6 +717,13 @@ class MemoryEmitter(FunctionEmitter):
         self.shared_params = {p.attrs["binding"] for p in self.params
                               if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                               and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
+        # A scan and split can reuse the same stable caller snapshot,
+        # even if the scanning loop is inside the intrinsic.
+        self.search_slices = ()
+        if self.shared_params and "bytes_find" not in backend.ir.functions:
+            self.search_slices = searched_slices(fn, index, self.shared_params)
+            if self.search_slices:
+                loop_slices = loop_slices | self.search_slices
         quiet = not fn.attrs.get("using") and all(
             p.attrs.get("readonly") or not (p.attrs["mutable"] or is_aggregate(p.attrs["type"])) for p in self.params)
         self.quiet_refs = {p.attrs["binding"] for p in self.params
@@ -1931,6 +1951,18 @@ class MemoryEmitter(FunctionEmitter):
             index_audit.cache(self, binding, address, code)
         return code
 
+    def search_descriptor(self, source):
+        if source.kind != "name" or source.attrs.get("binding") not in self.search_slices:
+            return None
+        fields = self.cached_slice(source)
+        if self.backend.audit_ir:
+            from . import index_audit
+            index_audit.descriptor(self, source, fields)
+        return fields
+
+    def find_byte(self, args):
+        return super().find_byte(args, fields=self.search_descriptor(args[0]))
+
     def cached_descriptor(self, node, ty):
         if ty.name == "buffer" and node.kind == "name":
             return self.buffer_fields.get(node.attrs.get("binding"))
@@ -2691,15 +2723,23 @@ class MemoryEmitter(FunctionEmitter):
         if k == "slice":
             source, start, _ = n.children
             source_type = Ty("slice", n.children[0].attrs["resolved"].elem)
-            code, base = self.capture(self.borrow(source), source_type)
+            fields = self.search_descriptor(source)
+            if fields is None:
+                code, base = self.capture(self.borrow(source), source_type)
+                length = self.length(local_get(base), source_type)
+            else:
+                code, length = b"", local_get(fields[1])
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
-            part, last = self.capture(self.range_end(n, base, source_type), Ty("i64")); code += part
+            end = length if n.attrs.get("base_first") else self.index_value(n.children[2])
+            part, last = self.capture(end, Ty("i64")); code += part
             failed = self.range_trap(n)
             # Unsigned: a negative start is past every end that fits the length.
             code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
-            code += trap_if(local_get(last) + self.length(local_get(base), source_type) + OP["i64.gt_u"], failed)
+            code += trap_if(local_get(last) + length + OP["i64.gt_u"], failed)
             result = self.slot(ty)
-            code += result + self.element(local_get(base), source_type, local_get(first)) + memory_op("i32.store")
+            data = (self.cached_element(fields, source_type, local_get(first)) if fields is not None
+                    else self.element(local_get(base), source_type, local_get(first)))
+            code += result + data + memory_op("i32.store")
             code += (result + local_get(last) + local_get(first) + OP["i64.sub"]
                      + store(Ty("usize"), self.layout(ty).offset("len")))
             return code + result
