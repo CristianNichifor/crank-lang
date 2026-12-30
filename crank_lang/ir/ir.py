@@ -115,36 +115,44 @@ def _copy_template(original, known_tree=False):
     return result if len(set(containers)) == len(containers) else None
 
 
+def _validate_number(value, ty, token):
+    bounds = INTEGER_RANGES.get(ty.name)
+    if bounds is not None:
+        if not bounds[0] <= value <= bounds[1]:
+            raise Fault("E103", f"Literal is outside {ty} range", token)
+    elif not math.isfinite(float(value)):
+        raise Fault("E103", "Non-finite numeric literals are not supported", token)
+
+
 def _validate_literals(function):
-    def validate_literal(node):
-        if node.kind=="literal" and type(node.value) in {int,float}:
-            ty=node.attrs["resolved"]
-            if ty.name in INTEGER_RANGES:
-                low,high=INTEGER_RANGES[ty.name]
-                if not low<=node.value<=high: raise Fault("E103",f"Literal is outside {ty} range",node.token)
-            elif not math.isfinite(float(node.value)): raise Fault("E103","Non-finite numeric literals are not supported",node.token)
     # Preorder over children, body, else and fields, as the first failure reports.
-    pending=[function]
+    pending = [function]
+    pop, extend = pending.pop, pending.extend
     while pending:
-        node=pending.pop()
-        kind=node.kind
-        if kind=="prefix" and node.value=="-" and node.children[0].kind=="literal":
-            child=node.children[0]
-            signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
-            validate_literal(signed)
+        node = pop()
+        kind = node.kind
+        if kind == "name" and not node.children:
             continue
-        if kind=="name" and not node.children:
+        attrs = node.attrs
+        if kind == "literal":
+            value = node.value
+            if type(value) is int or type(value) is float:
+                _validate_number(value, attrs["resolved"], node.token)
+        elif kind == "prefix" and node.value == "-" and node.children[0].kind == "literal":
+            # The signed range belongs to the prefix. Check the value once,
+            # at the operand token, without copying or modifying its syntax.
+            child = node.children[0]
+            value = -child.value
+            if type(value) is int or type(value) is float:
+                _validate_number(value, attrs["resolved"], child.token)
             continue
-        if kind=="literal":
-            validate_literal(node)
-        attrs=node.attrs
         # Most nodes carry only "resolved": one test replaces three lookups.
         if not _LITERAL_NESTED_KEYS.isdisjoint(attrs):
-            if "fields" in attrs: pending.extend(reversed(attrs["fields"].values()))
-            if "else" in attrs: pending.extend(reversed(attrs["else"]))
-            if "body" in attrs: pending.extend(reversed(attrs["body"]))
-        children=node.children
-        if children: pending.extend(reversed(children))
+            if "fields" in attrs: extend(reversed(attrs["fields"].values()))
+            if "else" in attrs: extend(reversed(attrs["else"]))
+            if "body" in attrs: extend(reversed(attrs["body"]))
+        children = node.children
+        if children: extend(reversed(children))
 
 
 @dataclass(frozen=True)
