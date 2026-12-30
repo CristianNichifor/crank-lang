@@ -8,7 +8,7 @@ pub type Mask(comptime V: Type) { bits: u32 }
 fn flag(i: usize) -> u32 { return 1 as u32 << (i as u32) }
 
 // Every admitted shape has 1..32 lanes. A full mask shifts by zero.
-fn active_bits(lanes: usize) -> u32 { return int.max_value(u32) >> ((32 - lanes) as u32) }
+fn active_bits(comptime N: usize) -> u32 { return int.max_value(u32) >> ((32 - N) as u32) }
 
 fn make(comptime V: Type, bits: u32) -> Mask(V) { return Mask(V) { bits } }
 
@@ -47,19 +47,19 @@ export fn bitmask(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T,
 }
 
 export fn bit_and(comptime T: Type, comptime N: usize, a: Mask(simd.Vector(T, N)), b: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
-    return make(simd.Vector(T, N), bitmask(a) & bitmask(b))
+    return make(simd.Vector(T, N), (a.bits & b.bits) & active_bits(N))
 }
 
 export fn bit_or(comptime T: Type, comptime N: usize, a: Mask(simd.Vector(T, N)), b: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
-    return make(simd.Vector(T, N), bitmask(a) | bitmask(b))
+    return make(simd.Vector(T, N), (a.bits | b.bits) & active_bits(N))
 }
 
 export fn bit_xor(comptime T: Type, comptime N: usize, a: Mask(simd.Vector(T, N)), b: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
-    return make(simd.Vector(T, N), bitmask(a) ^ bitmask(b))
+    return make(simd.Vector(T, N), (a.bits ^ b.bits) & active_bits(N))
 }
 
 export fn bit_not(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
-    return make(simd.Vector(T, N), bitmask(mask) ^ active_bits(N))
+    return make(simd.Vector(T, N), ~mask.bits & active_bits(N))
 }
 
 export fn count(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> usize {
@@ -68,9 +68,9 @@ export fn count(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N
 
 /// Return the lowest matching lane, or N if no lane matches.
 export fn first(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> usize {
-    let bits = bitmask(mask)
-    if bits == 0 { return N }
-    return int.trailing_zeros(bits) as usize
+    // Set every inactive bit so the first one is at most N. For 32 lanes,
+    // trailing_zeros(0 as u32) already returns 32.
+    return int.trailing_zeros(mask.bits | ~active_bits(N)) as usize
 }
 
 export fn any(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> bool {
@@ -78,7 +78,7 @@ export fn any(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))
 }
 
 export fn all(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> bool {
-    return bitmask(mask) == active_bits(N)
+    return (~mask.bits & active_bits(N)) == 0
 }
 
 export fn select(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N)), a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
@@ -88,6 +88,19 @@ export fn select(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, 
         if (mask.bits & flag(i)) != 0 { result[i] = left[i] }
     }
     return simd.from_array(result)
+}
+
+test "inactive bits never count as a first match" {
+    let dirty = make(simd.Vector(u8, 16), 0x80000000)
+    let last = make(simd.Vector(u8, 16), 0xffff8000)
+    assert_equal(first(dirty), 16)
+    assert_equal(first(last), 15)
+    assert_equal(first(bit_or(dirty, last)), 15)
+    assert_equal(first(bit_and(dirty, last)), 16)
+    assert_equal(first(bit_not(dirty)), 0)
+    assert(all(bit_not(dirty)))
+    assert_equal(first(make(simd.Vector(f64, 2), 0xfffffffc)), 2)
+    assert_equal(first(make(simd.Vector(i32, 8), 0xffffffe0)), 5)
 }
 
 test "first match returns the lane count for an empty mask" {

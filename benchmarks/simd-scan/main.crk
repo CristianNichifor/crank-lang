@@ -130,3 +130,34 @@ test "prefix lengths 0, 33, 66, 32, 65, 31 and 64" {
     assert_equal(scan_256(7), 291)
     assert_equal(scan_4x128(7), 291)
 }
+
+// One scan over caller-owned storage. The host chooses the actual address
+// modulo 64 and prepares the input outside the timed call.
+export extern "C" fn long_word(data: []u8) -> usize {
+    return bytes.visible_ascii_end(data, 0)
+}
+
+export extern "C" fn long_128(data: []u8) -> usize {
+    return visible_end(16, data, 0) catch int.max_value(usize)
+}
+
+export extern "C" fn long_256(data: []u8) -> usize {
+    return visible_end(32, data, 0) catch int.max_value(usize)
+}
+
+export extern "C" fn long_4x128(data: []u8) -> usize {
+    return grouped_end(data, 0) catch int.max_value(usize)
+}
+
+test "native input scans return offsets relative to the borrowed slice" {
+    mut data = [132]u8 { repeat '~' }
+    data[0] = 0
+    data[131] = 255
+    let input = data[1..132]
+    assert_equal(long_word(input), 130)
+    assert_equal(long_128(input), 130)
+    assert_equal(long_256(input), 130)
+    assert_equal(long_4x128(input), 130)
+    assert_equal(long_256(data[1..65]), 64)
+    assert_equal(long_4x128(data[1..1]), 0)
+}

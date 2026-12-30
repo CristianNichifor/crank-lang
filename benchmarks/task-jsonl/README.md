@@ -25,3 +25,21 @@ task execution after reading stdin. Wall time also includes startup, input
 and exit. Reported medians are independent, so component medians may not sum
 to the median total. Claim bytes are predicted from input lengths. A worker
 can take several claims, and bytes only approximate parsing cost.
+
+## First hosted comparison
+
+The [40-round run](https://github.com/CristianNichifor/crank-lang/actions/runs/52780151827)
+on `edd7deec0` verified both layouts on each four-CPU host. Each speedup
+is the median of paired serial / policy ratios including preparation.
+
+| Host and layout | Adaptive | Cap 128 | By bytes | By bytes, whole process |
+| --- | ---: | ---: | ---: | ---: |
+| x64 prefix | 1.14× | 1.27× | 1.23× | 0.82× |
+| x64 spread | 1.27× | 1.25× | 1.23× | 0.82× |
+| ARM64 prefix | 1.40× | 1.78× | 1.71× | 1.38× |
+| ARM64 spread | 1.75× | 1.76× | 1.74× | 1.36× |
+
+For the prefix case, grouping by bytes reduced the largest claim from
+1,087,488 bytes under adaptive scheduling to 111,294. Cap 128 still
+finished sooner on both hosts. Every parallel policy lost to serial
+on x64 when measuring whole processes. Keep the existing scheduler API.

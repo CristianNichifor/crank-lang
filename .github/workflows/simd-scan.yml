@@ -1,6 +1,11 @@
 name: native SIMD scan
 on:
   workflow_dispatch:
+    inputs:
+      long_buffers:
+        description: Compare full scans by buffer size and alignment instead of moving short stops
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -31,9 +36,13 @@ jobs:
       - name: Verify native scans and compare matched passes
         env:
           CRANK_TASK_RUNNER: ${{ runner.environment }}
+          LONG_BUFFERS: ${{ inputs.long_buffers }}
         run: |
           options=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then options+=(--smoke); fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$LONG_BUFFERS" == true ]]; then
+            options+=(--long-buffers)
+          fi
           python3 -m tools.bench.simd_scan "${options[@]}" --output simd-scan.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

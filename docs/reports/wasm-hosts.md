@@ -84,3 +84,22 @@ loads while stores held at 365,989. Its module shrank by 23 bytes.
 Log-summary and group-by instruction totals were unchanged. The timing
 pairs in this run compare Direct with Clang at the candidate revision.
 They do not measure elapsed time saved over the base.
+
+## Paired compiler timings on #494
+
+The [two-host run](https://github.com/CristianNichifor/crank-lang/actions/runs/52775232684)
+compared Direct Wasm from `b41ec21b4` with its parent `735d339b6`.
+Both compiled the same candidate sources. Each cell gives the median
+candidate / parent guest time ratio over ten alternating pairs, followed
+by the within-host 95% bootstrap interval.
+
+| Large input | Xeon 6975P-C | Neoverse-V3 | Instructions removed |
+| --- | ---: | ---: | ---: |
+| log-summary | 0.974 (0.918–1.123) | 0.972 (0.968–0.984) | 4,790,172 |
+| group-by | 0.944 (0.868–1.005) | 0.986 (0.976–0.998) | 10,000,000 |
+
+Both changed modules won nine of ten ARM64 pairs. Neither x64 interval
+excluded equal time. The [instrumented comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642306)
+found 77,412 bytes copied in log-summary, down from 25,624,868. Group-by
+made 981,621 fewer calls. The change in work is larger than the elapsed
+time savings. Recheck on another host before generalizing the ratios.

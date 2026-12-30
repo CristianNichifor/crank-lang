@@ -4097,7 +4097,7 @@ class CBackend(NativeBoundsFacts):
                 self.failing = edge == "typed-error propagation"
                 self.destroy(action.value, action.ty)
                 self.failing = False
-    def block(self, body, initial=None, file_group=None):
+    def block(self, body, initial=None, file_group=None, *, simd_copy=None):
         old_env = self.env
         self.env = dict(old_env)
         if initial: self.env.update(initial)
@@ -4122,6 +4122,11 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"UNI_ASSUME({expression}.len <= UNI_OBJECT_SIZE_MAX);")
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
+        if simd_copy is not None:
+            from crank_lang.backends.c.simd_slice import emit_copy
+            self.stmt(body[0])
+            emit_copy(self, *simd_copy)
+            body = body[1:]
         previous_store = None
         single = deadline = None
         if self.task_file_cancel_experiment:
@@ -5122,7 +5127,15 @@ class CBackend(NativeBoundsFacts):
                 if self.task_file_pair_experiment and self.memory_limit is None:
                     self.file_groups = self.task_file_groups(fn)
                 vector_body = self._native_simd_int and self.native_simd_body(fn)
-                self.block(fn.children)
+                plan = None
+                if (self._native_simd and not vector_body and not self.audit_ir and not self.debug_lines
+                        and not self.no_trap and fn.attrs.get("specialization_identity")):
+                    from crank_lang.backends.c.simd_slice import transfer
+                    plan = transfer(fn, self.ir)
+                if plan is not None:
+                    self.block(fn.children, simd_copy=(fn.attrs["params"], plan))
+                else:
+                    self.block(fn.children)
                 if vector_body:
                     self.line("#endif")
                 if descriptors:
