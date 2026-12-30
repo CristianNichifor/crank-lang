@@ -17,7 +17,8 @@ class LiteralWordTests(unittest.TestCase):
         backend = SimpleNamespace(layouts=SimpleNamespace(layout=lambda *_: layout),
                                   ir=SimpleNamespace(call_parts=lambda _: ("load_little_endian", args)),
                                   trap=Mock(return_value=OP["unreachable"]))
-        emitter = SimpleNamespace(backend=backend, eager_slots=Mock(return_value=(b"", (0, 1))))
+        emitter = SimpleNamespace(backend=backend, view_fields=lambda _: None,
+                                  eager_slots=Mock(return_value=(b"", (0, 1))))
         code = FunctionEmitter.expr(emitter, call)
         emitter.eager_slots.assert_called_once_with([data, index])
         self.assertEqual(backend.trap.call_args.args[:2], (call, "R004"))

@@ -841,11 +841,8 @@ class MemoryEmitter(FunctionEmitter):
                               and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
         # A scan and split can reuse the same stable caller snapshot,
         # even if the scanning loop is inside the intrinsic.
-        self.search_slices = ()
         if self.shared_params and "bytes_find" not in backend.ir.functions:
-            self.search_slices = searched_slices(fn, index, self.shared_params)
-            if self.search_slices:
-                loop_slices = loop_slices | self.search_slices
+            loop_slices.update(searched_slices(fn, index, self.shared_params))
         quiet = not fn.attrs.get("using") and all(
             p.attrs.get("readonly") or not (p.attrs["mutable"] or is_aggregate(p.attrs["type"])) for p in self.params)
         self.quiet_refs = {p.attrs["binding"] for p in self.params
@@ -2074,8 +2071,9 @@ class MemoryEmitter(FunctionEmitter):
             index_audit.cache(self, binding, address, code)
         return code
 
-    def search_descriptor(self, source):
-        if source.kind != "name" or source.attrs.get("binding") not in self.search_slices:
+    def view_fields(self, source):
+        """Reuse only existing slice locals, never a borrowed buffer descriptor."""
+        if source.kind != "name" or source.attrs.get("binding") not in self.stable_views:
             return None
         fields = self.cached_slice(source)
         if self.backend.audit_ir:
@@ -2084,7 +2082,7 @@ class MemoryEmitter(FunctionEmitter):
         return fields
 
     def find_byte(self, args):
-        return super().find_byte(args, fields=self.search_descriptor(args[0]))
+        return super().find_byte(args, fields=self.view_fields(args[0]))
 
     def cached_descriptor(self, node, ty):
         if ty.name == "buffer" and node.kind == "name":
@@ -2154,7 +2152,7 @@ class MemoryEmitter(FunctionEmitter):
         ty = n.attrs["resolved"]
         source, start, stop = n.children
         source_type = Ty("slice", source.attrs["resolved"].elem)
-        fields = self.search_descriptor(source)
+        fields = self.view_fields(source)
         if fields is None:
             code, base = self.capture(self.borrow(source), source_type)
             length = self.length(local_get(base), source_type)

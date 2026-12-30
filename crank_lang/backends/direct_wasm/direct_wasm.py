@@ -1742,9 +1742,17 @@ class FunctionEmitter:
             if name == "load_little_endian":
                 row = INTEGER_TYPES[ty.name]
                 width = row.bits // 8
-                layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
-                code, (source, at) = self.eager_slots([args[0], args[2]])
-                length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
+                fields = self.view_fields(args[0])
+                if fields is None:
+                    layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
+                    code, (source, at) = self.eager_slots([args[0], args[2]])
+                    length = local_get(source) + memory_op("i64.load", offset=layout.offset("len"))
+                    data = local_get(source) + memory_op("i32.load", offset=layout.offset("data"))
+                else:
+                    # Only a plain name with a fixed descriptor can reach
+                    # here. The offset still runs once before either guard.
+                    code, (at,) = self.eager_slots([args[2]])
+                    data, length = map(local_get, fields)
                 offset = args[2].value if args[2].kind == "literal" else None
                 if type(offset) is int and 0 <= offset < 1 << 32:
                     # The end fits in i64 even at the largest wasm32 offset.
@@ -1758,7 +1766,7 @@ class FunctionEmitter:
                     code += local_get(at) + length + const(width, "i64") + OP["i64.sub"] + OP["i64.gt_u"] + OP["i32.or"]
                     access = local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"] + memory_op(row.wasm_load)
                 code += OP["if"] + BLOCK_VOID + self.backend.trap(n, "R004", f"{width}-byte word is outside its bytes") + OP["end"]
-                return code + local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + access
+                return code + data + access
             if name == "bytes_find": return self.find_byte(args)
             if name in NUMERIC_INTRINSICS: return self.numeric_intrinsic(name, args, ty, n)
             code = self.eager(args)
@@ -1774,6 +1782,10 @@ class FunctionEmitter:
             if name in {"assert", "assert_equal"}:
                 return code + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + self.backend.trap(n, "R010", "Assertion failed") + OP["end"]
         self.backend.fail(n, f"unsupported expression {n.kind}")
+
+    def view_fields(self, source):
+        """Only the memory emitter can cache an immutable slice descriptor."""
+        return None
 
     def find_byte(self, args, *, fields=None):
         """bytes_find: the first position of the byte at or after the start, or
