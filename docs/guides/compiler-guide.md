@@ -220,7 +220,12 @@ Eligible projects can reuse checked Crank modules with explicit foreign
 objects, bitcode, headers, link libraries or pinned `c-inputs.toml` files.
 The watcher rechecks the lock on each save and can follow private C
 functions into dependencies. It supports scalar arguments and numeric
-slices, including mutable slices, with scalar or void results. The backend still validates the
+slices, including mutable slices, with scalar or void results. The entry
+module can also import functions that take or return supported C records
+by value, or take slices of those records. The entry must declare the
+complete layout. Records behind pointers, opaque records and layouts
+declared by dependencies still need a whole-program check.
+The backend still validates the
 link inputs on each build. A change to a foreign input can require a new
 link even when every Crank source file is unchanged.
 

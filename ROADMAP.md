@@ -55,7 +55,9 @@ after a four-second window with twelve active readers.
 [Incremental watch](docs/guides/compiler-guide.md#build-on-every-save)
 now covers hosted Linux executables and shared libraries with supported
 explicit and pinned C providers. Private C imports with scalar or numeric
-slice arguments can reside in dependencies. Keep whole-program fallback for unsupported C interfaces
+slice arguments can reside in dependencies. Linked Linux watch also
+accepts supported record imports with layouts declared in the entry module.
+Keep whole-program fallback for unsupported C interfaces
 and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
 records the comparison clients still needed to measure distinct cache
 policies. Linux timed regular file reads can retry sequential and positioned
