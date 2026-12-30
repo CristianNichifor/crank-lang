@@ -64,3 +64,23 @@ This run compares two backends at one revision. It cannot establish a change
 against an earlier compiler. For each experiment, time the original and
 modified Direct modules in both orders on each host, retain the output
 checks, and check small inputs and module size before adopting the change.
+
+## Changes measured on #493
+
+The [x64 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954485)
+ran the same inputs through the merged test tree `eb2b82a3e` and its
+base `a32a05e83`. The table compares instrumented Direct modules.
+
+| Large input | Base instructions | Candidate instructions | Change |
+| --- | ---: | ---: | ---: |
+| sort | 711,482,363 | 699,961,813 | −11,520,550 |
+| split-once | 20,677,061 | 20,431,307 | −245,754 |
+| KV | 2,075,601,857 | 2,073,601,851 | −2,000,006 |
+
+Moving fixed scan distances outside the loop trades some entry and exit
+work for fewer instructions per iteration. Sort grew from 3,502 to 3,505
+bytes. Verify short scans separately. Split-once executed 109,224 fewer
+loads while stores held at 365,989. Its module shrank by 23 bytes.
+Log-summary and group-by instruction totals were unchanged. The timing
+pairs in this run compare Direct with Clang at the candidate revision.
+They do not measure elapsed time saved over the base.
