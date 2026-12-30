@@ -22,7 +22,7 @@ class MisspelledNameFix(unittest.TestCase):
         self.entry = Path(directory.name).resolve() / "main.crk"
 
     def check(self, source, *args, status=1):
-        self.entry.write_text(source)
+        self.entry.write_bytes(source.encode())
         output = io.StringIO()
         with redirect_stdout(output):
             code = crank.main(["check", str(self.entry), "--json", *args])
@@ -42,11 +42,18 @@ class MisspelledNameFix(unittest.TestCase):
         start = SOURCE.index("totl")
         self.assertEqual(issue["fix"], {
             "title": "Replace with total", "file": str(self.entry),
-            "revision": hashlib.sha256(SOURCE.encode()).hexdigest(),
+            "revision": hashlib.sha256(self.entry.read_bytes()).hexdigest(),
             "start": start, "end": start + 4, "expected": "totl", "replacement": "total"})
         self.assertEqual(self.entry.read_text(), SOURCE)
         fix = issue["fix"]
         self.assertEqual(self.check(SOURCE[:fix["start"]] + fix["replacement"] + SOURCE[fix["end"]:], status=0), [])
+
+    def test_crlf_revision_tracks_disk_bytes_and_offsets_use_normalized_text(self):
+        source = SOURCE.replace("\n", "\r\n")
+        issue, = self.check(source)
+        fix = issue["fix"]
+        self.assertEqual(fix["revision"], hashlib.sha256(source.encode()).hexdigest())
+        self.assertEqual(SOURCE[fix["start"]:fix["end"]], "totl")
 
     def test_diagnostic_is_unchanged_apart_from_the_edit(self):
         issue, = self.check(SOURCE)
