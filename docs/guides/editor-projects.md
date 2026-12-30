@@ -213,6 +213,16 @@ backend retains a bounds check. The server uses the current buffers and
 computes the report on demand. A missing hover can also mean the program
 could not be lowered.
 
+## Omit a buffer element type
+
+Choose **Omit inferred buffer.reserve element type** on a call such as
+`buffer.reserve(u8, mut space, capacity)` where the destination already
+determines the element type. The edit keeps `mut` explicit and produces
+`buffer.reserve(mut space, capacity)`. The editor checks the edited
+source in memory and compares the lowered calls. It keeps the original
+type if inference fails, the enclosing function is generic, the call is
+ambiguous or removing the type would discard a comment.
+
 ## Omit inferred comptime arguments
 
 Place the cursor on `keep(i32, x)` and choose **Omit inferred comptime

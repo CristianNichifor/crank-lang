@@ -25,7 +25,12 @@ and call overhead.
 
 ## Batch 1. Measure usable 128-bit operations
 
-Start with two independent applications. Compare today's implementation
+The [ASCII scan experiment](../../benchmarks/simd-scan/README.md) compares
+the current word scan, 128 bits, 256 bits and four grouped 128-bit loads.
+It covers moving stop positions on a short input. It cannot measure
+long-buffer throughput or predict the performance of a 512-bit instruction.
+
+For application qualification, start with two independent applications. Compare today's implementation
 with a plain scalar loop compiled with the usual optimizer, then one, two
 and four independent 128-bit blocks. This separates loop unrolling from
 instruction width. Include the cost of loading data and handling the tail.
