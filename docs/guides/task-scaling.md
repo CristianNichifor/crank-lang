@@ -13,8 +13,9 @@ with distinct seeds and joins all eight. Each row uses a native release
 build with either `task.sequential()` or `task.parallel(host)` and
 `--threads` set to 1, 2, 4 or 8. The caller counts as one participant.
 
-Each host builds five binaries. A one-digit command-line argument selects
-the workload in table order, starting at zero. Tiny and coarse retain their
+Each host builds five binaries. A one-character command-line argument selects
+the workload. Digits select the first seven cases in table order, starting at
+zero. The shared cases use `f` for fixed and `a` for adaptive. Tiny and coarse retain their
 original work sizes. The selector and chunk helper change the generated code
 and add argument handling to each process. Compare these cases within the
 new run when assessing scheduling changes.
@@ -28,6 +29,8 @@ new run when assessing scheduling changes.
 | Heavy | 64 | 1 | 16,384 |
 | Coarse | 16 | 1 | 125,000 |
 | Batched | 128 | 64 | 1 |
+| Fixed | 1 | Variable, grain 64 | 1 |
+| Adaptive | 1 | Variable, grain from participant hint | 1 |
 
 Each binary runs once to warm up and three times for timing per workload,
 rotating the starting row between passes. Every invocation must succeed and print the
@@ -56,6 +59,25 @@ sequentially and adds their results, reducing scope count by a factor of
 sums. For each executor setting, `batch_speedup` divides the tiny median
 by the batched median. Values above one mean batching helped. The
 crossover calculation excludes batched work.
+
+### Compare shared batch grains
+
+The fixed and adaptive cases each use one scope and eight tasks draining
+a shared [work batch](../reference/work.md#choose-a-grain-from-a-participant-hint).
+They process the same 65,536 one-round jobs as tiny. Fixed uses grain 64.
+Adaptive uses the requested thread count, or one for the sequential control.
+At 1, 2, 4 and 8 participants the experimental four-chunk heuristic gives
+grains of 16,384, 8,192, 4,096 and 2,048 respectively.
+
+Each run must print the expected grain and the independently verified sum.
+`adaptive_speedup` divides the fixed median by the adaptive median at each
+setting. Compare these two rows to isolate the grain choice. The batched
+case above also changes scope count and avoids the shared cursor. Workers
+may claim different amounts of work, so shared cases record `null` for
+`jobs_per_task` and `rounds_per_task` and report `grain` on each row.
+Both cases are excluded from the crossover calculation.
+
+### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
 [`crank effects`](../reference/function-effects.md#tasks). The static

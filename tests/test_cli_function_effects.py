@@ -46,16 +46,17 @@ fn odd(n: i64) -> Error!i64 {
     if n == 1 { fail Error.Odd }
     return count(n)
 }
-fn work(host: ref Host) -> Error!void {
+fn work(host: ref Host, limit: i64) -> Error!void {
     try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
-        let a = try spawn tasks, count(1)
-        let b = try spawn tasks, count(2)
+        let a = try spawn tasks, count(limit)
+        let b = try spawn tasks, count(limit)
         print("waits")
-        let c = try spawn tasks, count(3)
+        let c = try spawn tasks, count(limit)
         print("waits")
         let d = try spawn tasks, shown(4)
         let e = try spawn tasks, shorter(5)
         let tiny = try spawn tasks, fixed(5)
+        let local = try spawn tasks, count(4)
     }
     try task_scope quick = task.scope(task.parallel(host), task.Policy.fail_fast) {
         let f = try spawn quick, odd(6)
@@ -70,7 +71,7 @@ fn fixed(n: i64) -> i64 {
     for i in 0..4 { total += i as i64 }
     return total
 }
-fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }
+fn main(host: Host) { work(ref host, 1) catch |e| print(error_message(e)) }
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         tasks = {entry['task']: entry for entry in json.loads(result.stdout)['tasks']}
@@ -78,6 +79,8 @@ fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }
         self.assertEqual(tasks['a']['runs'], 'pool')
         self.assertEqual(tasks['tiny']['runs'], 'caller')
         self.assertEqual(tasks['tiny']['because'], tasks['e']['because'])
+        self.assertEqual(tasks['local']['runs'], 'caller')
+        self.assertEqual(tasks['local']['because'], tasks['e']['because'])
         self.assertEqual({name: tasks[name]['because'] for name in 'cdefgh'}, {
             'c': 'line 22 waits for it, and no other task is spawned before that',
             'd': 'it calls print on line 8',

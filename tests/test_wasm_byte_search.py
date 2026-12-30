@@ -16,13 +16,16 @@ def bodies(zero_start=False):
     # A descriptor at address zero holds data at +0, length at +8.
     layout = SimpleNamespace(offset={"data": 0, "len": 8}.__getitem__)
     layouts = SimpleNamespace(layout=lambda ty, target: layout)
-    slots = iter(range(3, 8))
+    slots = []
+    def allocate(ty):
+        slots.append("i64" if ty.name == "u64" else "i32")
+        return 2 + len(slots)
     start = SimpleNamespace(kind="literal", value=0) if zero_start else SimpleNamespace(kind="name")
     setup = const(0, "i64") + local_set(2) if zero_start else b""
     emitter = SimpleNamespace(backend=SimpleNamespace(layouts=layouts),
-                              eager_slots=lambda args: (setup, (0, 1, 2)), local=lambda ty: next(slots))
+                              eager_slots=lambda args: (setup, (0, 1, 2)), local=allocate)
     code = FunctionEmitter.find_byte(emitter, [SimpleNamespace(attrs={"resolved": None}), None, start])
-    locals_ = ("i64",) * 4 + ("i32",)
+    locals_ = tuple(slots)
     return (code, locals_), tidy(code, 3, 1, locals_, None)
 
 
@@ -64,6 +67,23 @@ class ByteSearchTests(unittest.TestCase):
 const assert = require("node:assert/strict");
 const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
 const view = new DataView(e.memory.buffer);
+// A nonzero padding word must never enter the wasm32 data address.
+view.setUint32(4, 0xffffffff, true);
+// Skip an earlier match and find the next one at the end of memory,
+// including every overlap between the last two words.
+for (let tail = 0; tail < 8; ++tail) {
+    const n = 3 + 16 + tail;
+    const data = new Uint8Array(view.buffer, view.byteLength - n);
+    view.setUint32(0, data.byteOffset, true);
+    view.setBigUint64(8, BigInt(n), true);
+    data.fill(0);
+    data[2] = data[n - 1] = 10;
+    for (const find of [e.original, e.tidied]) {
+        assert.equal(find(0, 10, 3n), BigInt(n - 1));
+        assert.equal(find(0, 10, 2n), 2n);
+        assert.equal(find(0, 10, 0x100000003n), BigInt(n));
+    }
+}
 for (let n = 0; n <= 65; ++n) {
     const data = new Uint8Array(view.buffer, view.byteLength - n);
     view.setUint32(0, data.byteOffset, true);

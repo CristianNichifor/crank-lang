@@ -18,6 +18,11 @@ on:
         description: Pace 64, 256 and 1024 HTTP readers at 100k occupancy on hosted Linux (leave other inputs off)
         type: boolean
         default: false
+      reader_windows:
+        description: Four-second windows per cohort for http_readers only
+        type: choice
+        options: ['1', '8']
+        default: '1'
       long_turnover:
         description: Run 32 HTTP windows at 10,000 slots on hosted Linux alone (leave other inputs off)
         type: boolean
@@ -73,6 +78,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ (inputs.long_turnover || inputs.http_occupancy || inputs.http_readers) && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
     steps:
+      - name: Require the reader trial for repeated reader windows
+        if: inputs.reader_windows == '8' && !inputs.http_readers
+        run: exit 1
       - name: Require a separate hosted Linux run for paced HTTP readers
         if: inputs.http_readers && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || inputs.http_occupancy || runner.environment != 'github-hosted')
         run: exit 1
@@ -194,6 +202,7 @@ jobs:
         timeout-minutes: 12
         env:
           CRANK_HTTP_READERS: ${{ inputs.http_readers }}
+          CRANK_READER_WINDOWS: ${{ inputs.reader_windows || '1' }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
           mkdir -p "$RUNNER_TEMP/http-readers"

@@ -6,7 +6,6 @@ declarations are importable; private helpers receive a module-qualified identity
 from pathlib import Path
 from collections import OrderedDict
 import copy
-import hashlib
 import os
 import re
 SOURCE_SUFFIX = ".crk"
@@ -140,6 +139,7 @@ class ParseCache:
         return copy.deepcopy(held)
 
     def _parse(self, path, source, *, item_docs=None):
+        import hashlib
         key = (str(path), hashlib.sha256(source.encode("utf-8")).digest())
         if key in self._entries and (item_docs is None or key in self._item_docs):
             try:

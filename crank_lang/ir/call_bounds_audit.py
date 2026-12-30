@@ -79,6 +79,10 @@ def _all_returns(fn, view, views, addresses, target, forward_ir):
                 kept |= bounds_facts.stepped_facts(step, facts, addresses)
                 facts = bounds_facts.facts_after_statement(step, kept, views, {}, written)
                 bounds_audit.learned(fn.value, step, kept, facts, target=target)
+                length = bounds_facts.length_fact(step, views)
+                if length is not None and length[1] not in addresses:
+                    bounds_audit.assigned(fn.value, step, kept, views, (length,), target=target)
+                    facts |= {length}
         return True, facts
 
     valid, remaining = walk(fn.children, frozenset(), ())

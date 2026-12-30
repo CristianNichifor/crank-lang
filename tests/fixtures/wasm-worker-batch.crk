@@ -10,9 +10,11 @@ fn toggle(value: u8, steps: u32) -> u8 {
 fn transform(executor: task.Executor, bytes: mut []u8) -> task.Error!void {
     let a = bytes[0]
     let b = bytes[1]
+    // An odd runtime count keeps both spawns eligible while toggling the low bit.
+    let steps = a as u32 | 1
     try task_scope group = task.scope(executor, task.Policy.join_all) {
-        let left = try spawn group, toggle(a, 1)
-        let right = try spawn group, toggle(b, 1)
+        let left = try spawn group, toggle(a, steps)
+        let right = try spawn group, toggle(b, steps)
         bytes[0] = try task.join(move left)
         bytes[1] = try task.join(move right)
     }

@@ -7,11 +7,10 @@ be attributed without changing compiler results or normal CLI output.
 from __future__ import annotations
 
 import gc
-import json
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 _local = threading.local()
@@ -31,6 +30,7 @@ class CompilerProfiler:
         self._next_id = 0
         self.stack = []
         if self.destination is not None:
+            import json
             self.destination.parent.mkdir(parents=True, exist_ok=True)
             try:
                 fd = os.open(self.destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -71,6 +71,7 @@ class CompilerProfiler:
         if self.destination is None or self._closed:
             return
         self.destination.parent.mkdir(parents=True, exist_ok=True)
+        import json
         payload = json.dumps({
             "format": self.FORMAT,
             "status": self.status,
@@ -119,14 +120,19 @@ class _Scope:
             self.profiler.stack[-1].child = (self.profiler.stack[-1].child or 0) + elapsed
 
 
-@contextmanager
+# No per-phase generator or stack frame when profiling is disabled.
+_inactive = nullcontext()
+
+
 def phase(name):
     profiler = getattr(_local, "profiler", None)
-    if profiler is None:
+    return _inactive if profiler is None else _record_phase(profiler, name)
+
+
+@contextmanager
+def _record_phase(profiler, name):
+    with profiler.scope(name):
         yield
-    else:
-        with profiler.scope(name):
-            yield
 
 
 @contextmanager

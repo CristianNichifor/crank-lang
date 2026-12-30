@@ -6,7 +6,6 @@ Emitted C names come from here instead: the number of a module becomes its path
 as imports spell it, and a made name becomes what it was made from. No name
 holds a directory of the machine.
 """
-from hashlib import sha256
 from pathlib import PurePosixPath
 import re
 
@@ -96,7 +95,8 @@ class StableNames:
 
     @staticmethod
     def digest(text):
-        return sha256(text.encode()).hexdigest()[:12]
+        import hashlib
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def in_name_order(ir, names):

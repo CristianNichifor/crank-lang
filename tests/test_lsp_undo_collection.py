@@ -114,3 +114,52 @@ class UndoCollection(unittest.TestCase):
         self.next_message(self.edit())
         self.collect.assert_called_once_with()
         self.assertFalse(self.server.deferred_young)
+
+    def full_change_with_workspace_navigation(self):
+        self.server.documents[str(self.path)] = "previous"
+        with patch.object(self.server, "_refresh_entries") as refresh:
+            self.server.handle(self.inbox.current)
+            refresh.assert_called_once()
+        self.assertEqual(self.server.documents[str(self.path)], "")
+        self.next_message({"method": REFERENCES, "id": 1})
+        for _ in range(lsp._COLLECT_AFTER):
+            self.server.count_garbage()
+        self.next_message({"method": DEFINITION, "id": 2})
+        self.assertEqual(self.server.uncollected, 2 * lsp._COLLECT_AFTER)
+        undo = self.edit()
+        undo["params"]["contentChanges"][0]["text"] = "previous"
+        return undo
+
+    def test_full_buffer_undo_after_workspace_navigation_still_rechecks(self):
+        undo = self.full_change_with_workspace_navigation()
+        self.next_message(undo)
+        with patch.object(self.server, "_refresh_entries") as refresh:
+            self.server.handle(undo)
+            refresh.assert_called_once_with({str(self.path)}, edited=(str(self.path),), typed=True)
+        self.assertEqual(self.server.documents[str(self.path)], "previous")
+        self.assertIsNone(self.server.before_edit)
+        self.navigate()
+        self.collect.assert_not_called()
+        with patch.object(self.inbox, "quiet", return_value=True), patch.object(self.server, "finish_analyses"):
+            lsp._idle(self.server, self.inbox)
+        self.collect.assert_called_once_with()
+
+    def test_same_length_followup_is_not_an_undo(self):
+        change = self.full_change_with_workspace_navigation()
+        change["params"]["contentChanges"][0]["text"] = "distinct"
+        self.next_message(change)
+        self.collect.assert_called_once_with(0)
+
+    def test_incremental_text_matching_the_old_buffer_is_not_a_full_undo(self):
+        change = self.full_change_with_workspace_navigation()
+        point = {"line": 0, "character": 0}
+        change["params"]["contentChanges"][0]["range"] = {"start": point, "end": point}
+        self.next_message(change)
+        self.collect.assert_called_once_with(0)
+
+    def test_full_undo_needs_room_for_the_next_edit_and_navigation(self):
+        undo = self.full_change_with_workspace_navigation()
+        self.server.uncollected = lsp._COLLECT_LATEST - lsp._COLLECT_AFTER
+        self.next_message(undo)
+        self.collect.assert_called_once_with(0)
+        self.assertIsNone(self.server.before_edit)

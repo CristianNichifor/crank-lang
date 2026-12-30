@@ -171,24 +171,6 @@ class GenericData(ViewTypes):
                     self.invalid_reference_target(node, reference, field, "dyn")
                 if part != VOID: pending.append((part, field))
 
-    def reference_argument_notes(self, ty):
-        """Trace one reference through by-value fields only on the E172 path."""
-        # Breadth first for the shortest path, in declaration order on ties.
-        parents, pending = {ty: None}, [ty]
-        for held in pending:
-            for field, part in self.value_fields(held):
-                if not isinstance(part, Ty): continue
-                if part.name == "ref":
-                    notes = [(f"Reference field {field.value} declared here", field.token)]
-                    while held != ty:
-                        held, via = parents[held]
-                        notes.append((f"Field {via.value} contains the reference", via.token))
-                    return tuple(reversed(notes))
-                if part.elem is None and part not in parents and self.holds_view(part):
-                    parents[part] = held, field
-                    pending.append(part)
-        return ()
-
     def check_argument(self, ty, parameters, node):
         if ty.name in _MACHINE_WORD_TYPES: return
         if ty.name == "@simd.Vector": return
@@ -216,7 +198,7 @@ class GenericData(ViewTypes):
             name = str(ty) if ty.args else self.display_type(ty, node)
             raise Fault("E172", f"{name} holds a reference and cannot be a type argument", node.token,
                         "Keep the record in a local or a parameter, or pass the values it refers to.",
-                        notes=self.reference_argument_notes(ty))
+                        notes=self.reference_notes(ty))
 
     def check_field_type(self, ty, parameters, node, view_ok=False):
         if ty.name == "@simd.Vector": return
@@ -297,7 +279,8 @@ class GenericData(ViewTypes):
         enum = declaration is not None and declaration.kind == "enum"
         for field, ty in fields:
             if enum and self.holds_reference(ty):
-                self.fail("E172", f"{ty} holds a reference and cannot be a payload", node or field)
+                name = str(ty) if ty.args else self.display_type(ty, node or field)
+                self.refuse_reference_payload(ty, name, node or field)
             held = self.stored_view(ty, node or field, field)
             if held is not None:
                 what = "enum" if self.view_enum(held) else "record"
@@ -343,7 +326,8 @@ class GenericData(ViewTypes):
                                 f"Only a view may be writable, as in {field.value}: mut []T or {field.value}: mut dyn Trait. "
                                 f"Write {field.value}: {ty} to store the value itself.")
                 if ty.name == "ref" and (declaration.kind != "type" or declaration.attrs.get("variant_record")):
-                    self.fail("E172", "Only a record can hold a reference", field)
+                    raise Fault("E172", "Only a record can hold a reference", field.token,
+                                "Keep the reference in a parameter or a local, or store the value itself.")
                 if declaration.kind != "enum" or ty != VOID:
                     self.check_field_type(ty, parameters, field, view_ok=True)
 

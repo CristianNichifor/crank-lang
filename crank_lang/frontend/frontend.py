@@ -3152,6 +3152,29 @@ class ViewTypes:
                 elif held.elem is None and self.holds_view(held): pending += [part for _, part in self.value_fields(held)]
             known[ty] = found
         return known[ty]
+    def reference_notes(self, ty):
+        """Trace one reference through by-value fields only when reporting a diagnostic."""
+        # Breadth first for the shortest path, in declaration order on ties.
+        parents, pending = {ty: None}, [ty]
+        for held in pending:
+            for field, part in self.value_fields(held):
+                if not isinstance(part, Ty): continue
+                if part.name == "ref":
+                    notes = [(f"Reference field {field.value} declared here", field.token)]
+                    while held != ty:
+                        held, via = parents[held]
+                        notes.append((f"Field {via.value} contains the reference", via.token))
+                    return tuple(reversed(notes))
+                if part.elem is None and part not in parents and self.holds_view(part):
+                    parents[part] = held, field
+                    pending.append(part)
+        return ()
+
+    def refuse_reference_payload(self, ty, shown, site):
+        raise Fault("E172", f"{shown} holds a reference and cannot be a payload", site.token,
+                    "Keep the borrowing record in a local or a parameter, or store the value itself in the payload.",
+                    notes=self.reference_notes(ty))
+
     def mut_view_record(self, ty):
         """A record with at least one writable slice field."""
         return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
@@ -3564,10 +3587,12 @@ class Checker(ViewTypes):
                 return fn.value
         if self.current is not None and self.current.attrs.get("base_equal"): return None
         shown = source_name(ty.name)
-        self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it", site,
-                  own_trait_hint(self, "Equal", "base:equal", ty, site, "== uses") or (
-                      f"Write impl Equal for {shown} by hand and compare what its references refer to." if self.holds_reference(ty)
-                      else f"Add impl Equal for {shown} from fields, or write the impl by hand."))
+        borrowed = self.holds_reference(ty)
+        hint = own_trait_hint(self, "Equal", "base:equal", ty, site, "== uses") or (
+            f"Write impl Equal for {shown} by hand and compare what its references refer to." if borrowed
+            else f"Add impl Equal for {shown} from fields, or write the impl by hand.")
+        raise Fault("E223", f"{shown} does not implement Equal, so == cannot compare it", site.token, hint,
+                    notes=self.reference_notes(ty) if borrowed else ())
 
     def has_written_equality(self, ty):
         """Whether == on a part of this record or enum calls an equal() that the program wrote."""
@@ -3589,8 +3614,8 @@ class Checker(ViewTypes):
     def reject_reference_comparison(self, ty, site):
         """Built-in equality compares fields, and a reference field has no identity to compare."""
         if self.holds_reference(ty):
-            self.fail("E172", f"{self.type_display(ty)} holds a reference, which has no built-in equality", site,
-                      "Compare the values it refers to, or write impl Equal by hand.")
+            raise Fault("E172", f"{self.type_display(ty)} holds a reference, which has no built-in equality", site.token,
+                        "Compare the values it refers to, or write impl Equal by hand.", notes=self.reference_notes(ty))
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
         if ty.elem is None and ty.name in _PLAIN_SCALARS: return None
@@ -4388,8 +4413,7 @@ class Checker(ViewTypes):
                                       "Keep the reference in a parameter or a local, or store the value itself.")
                         view_field = True
                     elif n.kind == "enum" and self.holds_reference(f.attrs["type"]):
-                        self.fail("E172", f"{self.type_display(f.attrs['type'])} holds a reference and cannot be a payload", f,
-                                  "An optional reference is not part of the language: keep the record in a local or a parameter.")
+                        self.refuse_reference_payload(f.attrs["type"], self.type_display(f.attrs["type"]), f)
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))

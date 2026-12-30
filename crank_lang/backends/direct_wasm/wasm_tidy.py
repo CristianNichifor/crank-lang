@@ -385,6 +385,15 @@ def _fold(instructions):
                 continue
             if before == _I64_GT_S and _fold_i32_rejection(out):
                 continue
+        if op == _I32_ADD and before == _I32_MUL and len(out) >= 5 and out[-2][0] == _I32_CONST:
+            # set index; get base; get index; const stride; mul; add.
+            # Form the offset on the stack, then add the base. Both
+            # operations wrap. No memory access or guard moves.
+            write, base, index = out[-5:-2]
+            if (write[0] == LOCAL_SET and base[0] == index[0] == LOCAL_GET
+                    and write[1] == index[1] and base[1] != index[1]):
+                tee = [LOCAL_TEE, write[1], bytes((LOCAL_TEE,)) + write[2][1:]]
+                out[-5:] = [tee, out[-2], out[-1], base]
         if op == _I64_ADD and before == _EXTEND_U and len(out) >= 4:
             # set byte; get sum; get byte; extend; add. Integer addition
             # commutes, so keep the byte on the stack and read sum last.
@@ -495,6 +504,31 @@ def _rejects_byte(instructions, at, read):
     return False
 
 
+def _reuse_delimiter(instructions, at, reads, low, remove, replace):
+    """Reuse the unmasked difference in the first test of a rejecting arm.
+
+    Subtracting low from both sides preserves equality modulo 2**32, even
+    when the delimiter is below the range. No write can intervene between
+    the subtraction and the handler's first instruction.
+    """
+    saved, digit = instructions[at - 8], instructions[at - 3]
+    if (saved[0] != LOCAL_TEE or reads.get(saved[1]) != at + 1
+            or instructions[at][2] != b"\x04\x40" or at + 3 >= len(instructions)):
+        return
+    literal = instructions[at + 2]
+    if literal[0] != _I32_CONST or instructions[at + 3][0] not in (_I32_EQ, _I32_NE):
+        return
+    delimiter = _signed_leb(literal[2])
+    if not 0 <= delimiter <= 255:
+        return
+    adjusted = const(delimiter - low, 'i32')
+    if len(digit[2]) + len(adjusted) > len(saved[2]) + len(instructions[at + 1][2]) + len(literal[2]):
+        return
+    remove.add(at - 8)
+    replace[at + 1] = [LOCAL_GET, digit[1], bytes((LOCAL_GET,)) + digit[2][1:]]
+    replace[at + 2] = [_I32_CONST, None, adjusted]
+
+
 def _guarded_bytes(instructions):
     """Remove a byte mask from (byte - low) & 255 > span before an exit.
 
@@ -503,12 +537,14 @@ def _guarded_bytes(instructions):
     low + span fits in a byte. Only the rejected value can differ, so the
     tee's sole read must be confined to the fallthrough before the next
     enclosing end or else. No branch can enter the middle of that region.
+    A delimiter comparison can then use the same difference in the handler
+    with a correspondingly adjusted constant.
     """
     reads = {}
     for at, (op, slot, _) in enumerate(instructions):
         if op == LOCAL_GET:
             reads[slot] = at if slot not in reads else -1
-    ends, remove = [len(instructions)], set()
+    ends, remove, replace = [len(instructions)], set(), {}
     for at in range(len(instructions) - 1, -1, -1):
         op = instructions[at][0]
         if op == END:
@@ -528,7 +564,8 @@ def _guarded_bytes(instructions):
                 if (start >= 0 and width >= 0 and start + width < 256
                         and _rejects_byte(instructions, at, reads[tee[1]])):
                     remove.update((at - 5, at - 4))
-    return [item for at, item in enumerate(instructions) if at not in remove] if remove else instructions
+                    _reuse_delimiter(instructions, at, reads, start, remove, replace)
+    return [replace.get(at, item) for at, item in enumerate(instructions) if at not in remove] if remove else instructions
 
 
 def _tidied(instructions, results, arity):

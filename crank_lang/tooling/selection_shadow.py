@@ -18,6 +18,39 @@ def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def _closure_functions(ir):
+    # The escaping-closure pass emits either a code/environment pair or
+    # an enum with buffer variants. Both use the same helper families.
+    # Retain callers of every family, including narrowed dispatchers whose
+    # indirect fallback might reach another literal of the same signature.
+    signatures = {name for name, node in ir.records.items() if node.attrs.get("closure_value")}
+    table = ir.closure_environments
+    if not isinstance(table, dict) or signatures != table.keys():
+        raise ValueError("incomplete closure signature table")
+    seen = set()
+    for signature, environments in table.items():
+        if (not isinstance(signature, str) or not signature.startswith("ClosureFn_") or not signature.removeprefix("ClosureFn_").isdecimal()
+                or ir.records[signature].kind not in ("type", "enum") or not isinstance(environments, tuple)):
+            raise ValueError("unrecognized closure signature")
+        # A signature can be declared without any value being constructed.
+        for env in environments:
+            if (not isinstance(env, str) or not env.startswith("ClosureEnv_")
+                    or not env.removeprefix("ClosureEnv_").isdecimal() or env in seen
+                    or env not in ir.records or ir.records[env].kind != "type"):
+                raise ValueError("unrecognized closure environment")
+            seen.add(env)
+    if seen != {name for name in ir.records if name.startswith("ClosureEnv_")}:
+        raise ValueError("incomplete closure environment table")
+    if not table: return set()
+    functions = {name for name in ir.functions
+                 if name.startswith(("closure_make_", "closure_entry_", "closure_body_", "closure_call_"))}
+    for env in seen:
+        index = env.removeprefix("ClosureEnv_")
+        if f"closure_make_{index}" not in functions or f"closure_body_{index}" not in functions:
+            raise ValueError("unresolved closure helpers")
+    return functions
+
+
 def _context(ir, steps, memory_limit):
     # compiler_digest covers the Python interpreter implementation as well
     # as the compiler. This mode never invokes the C or JS runtime.
@@ -26,6 +59,7 @@ def _context(ir, steps, memory_limit):
         "compiler": compiler_digest(), "driver": sha256(driver.read_bytes()).hexdigest(),
         "platform": sys.platform, "backend": "interpreter", "steps": steps, "memory_limit": memory_limit,
         "lock": getattr(ir, "lock_sha256", None), "modules": ir.module_names,
+        "closures": ir.closure_environments,
         "records": {name: n.dump() for name, n in ir.records.items()},
         "contexts": {name: n.dump() for name, n in ir.contexts.items()},
     })
@@ -54,6 +88,7 @@ def _body(function):
 
 def _cases(ir, selected):
     graph, bodies, rows = HostUses(ir), {}, []
+    closures = _closure_functions(ir)
     for case in selected:
         root = ir.tests[case.index].value
         if root not in ir.functions: raise ValueError("unresolved test function")
@@ -63,6 +98,7 @@ def _cases(ir, selected):
         # selected even if its workers cannot be identified statically.
         reasons = set()
         if not ir.task_functions.isdisjoint(names): reasons.add("task")
+        if not closures.isdisjoint(names): reasons.add("closure")
         for name in names:
             if name not in bodies:
                 bodies[name] = _body(ir.functions[name])
@@ -78,7 +114,7 @@ def _cases(ir, selected):
 def _snapshot(ir, selected, steps, memory_limit):
     if ir.foreign_functions or ir.native_providers or getattr(ir, "c_inputs", ()):
         return None, [], "foreign"
-    if ir.imported or ir.closure_environments or any(name not in ir.functions for name in ir.task_functions):
+    if ir.imported or any(name not in ir.functions for name in ir.task_functions):
         return None, [], "unsupported"
     try:
         return _context(ir, steps, memory_limit), _cases(ir, selected), None

@@ -121,7 +121,32 @@ def _node_cost(node):
     return _NODE_COST.get(node.kind, _DEFAULT_NODE_COST)
 
 
-def _literal_loop_cost(function, loop, limit):
+def _range_bound(bound, function, loop, call):
+    """Integer literal here or at the direct spawn of this scalar leaf.
+
+    A module interface records one static cost, independent of call arguments.
+    Restrict substitution to the spawn's own file so changing a dependency's
+    loop cannot leave a cached caller with a different placement decision.
+    """
+    if bound.kind == "name":
+        if call is None or call.token.file != function.token.file or bound.value == loop.value:
+            return None
+        # The task pass runs before binding resolution. Reject a shadowed
+        # parameter and require the loop to be a top-level statement.
+        for statement in function.children:
+            if statement is loop: break
+            if statement.kind == "bind" and statement.value == bound.value: return None
+            if statement.kind == "assign" and statement.children[0].value == bound.value: return None
+        else: return None
+        for param, argument in zip(function.attrs["params"], call.children[1:]):
+            if param.value == bound.value:
+                bound = argument
+                break
+    if bound.kind == "literal" and type(bound.value) is int: return bound.value
+    return None
+
+
+def _literal_loop_cost(function, loop, limit, call):
     """Price a single straight-line range in a scalar leaf, before lowering.
 
     Check the entire function, including statements outside the loop. A call
@@ -129,9 +154,11 @@ def _literal_loop_cost(function, loop, limit):
     these and all other control flow on the ordinary unbounded path.
     """
     if loop.kind != "for" or len(loop.children) != 2: return UNBOUNDED_COST
-    start, end = loop.children
-    if any(n.kind != "literal" or type(n.value) is not int for n in (start, end)): return UNBOUNDED_COST
-    trips = end.value - start.value + int(bool(loop.attrs.get("inclusive")))
+    start = _range_bound(loop.children[0], function, loop, call)
+    if start is None: return UNBOUNDED_COST
+    end = _range_bound(loop.children[1], function, loop, call)
+    if end is None: return UNBOUNDED_COST
+    trips = end - start + int(bool(loop.attrs.get("inclusive")))
     # Restrict the estimate to tiny loops even when node weights are low.
     if not 1 <= trips <= 16: return UNBOUNDED_COST
     if function.attrs["return"] not in _SCALAR_ELEMENTS: return UNBOUNDED_COST
@@ -265,6 +292,7 @@ class _Scope:
         self.on_caller = None  # why the last spawn does not go to the pool
         self.executor = None  # the local that holds the executor; None for task.sequential(), which never uses the pool
         self.batch_estimate = 1  # pooled spawns expected in the current run of consecutive spawns
+        self.literal_bounds = False  # may use literal arguments as loop bounds in this batch
         self.requests = False  # the body calls task.request_cancel(this scope), so the flag exists from the first line
         self.first_requested = None  # ordinal of the first spawn after a request: it and later spawns test the flag
         self.deadline = None  # (clock, deadline, expired, live) local names once time.cancel_after(this scope, ...) ran
@@ -365,12 +393,16 @@ class _Rewriter:
     def statements(self, body, scope, top, shadow=frozenset()):
         after, before = {}, {}
         shadow = set(shadow)
+        previous_spawn = False
         for index, statement in enumerate(body):
             if scope is not None and not statement.attrs.get("task_follow_up"):
                 self.reject_token_writes(statement, scope.live_tokens() - shadow)
             spawn_bind = statement.kind == "bind" and _try_of(statement.children[0], "spawn")
-            if top and scope is not None and spawn_bind and (index == 0 or _spawn_call(body[index - 1]) is None):
-                scope.batch_estimate = self.batch_estimate(body, index)
+            # Remember the original form: the previous bind has already been
+            # rewritten to a call and no longer looks like a spawn.
+            if top and scope is not None and spawn_bind and not previous_spawn:
+                scope.batch_estimate, scope.literal_bounds = self.batch_estimate(body, index)
+            previous_spawn = spawn_bind
             if top and scope is not None and scope.parallel and not spawn_bind:
                 statement.attrs["task_wait"] = scope.parallel  # every pending task ends before any later statement can exit
                 scope.parallel = []
@@ -1028,7 +1060,8 @@ class _Rewriter:
         elif checked: reason = "a task before it can fail or cancel the scope, and then it does not run"
         elif mode != "plain" or updates: reason = "when it fails, a later task does not run"
         else: reason = self.why_on_caller(callee, call)
-        if reason is None and self.small(callee, call, scope.batch_estimate): reason = "it is so short that the pool costs more than it"
+        if reason is None and self.small(callee, call, scope.batch_estimate, literal_bounds=scope.literal_bounds):
+            reason = "it is so short that the pool costs more than it"
         scope.last_parallel = reason is None
         scope.on_caller = reason
         if mode == "plain" and fallible: target = call
@@ -1066,22 +1099,30 @@ class _Rewriter:
         the parallel-safe direct calls; the cutoff falls as the batch grows, so the count is taken
         to its fixed point: start from every candidate and drop the ones below the cutoff of the
         current count until none drops. A conflict split or a flag update can still make the real
-        batch smaller; the estimate does not see them."""
-        costs = []
+        batch smaller; the estimate does not see them. Also return whether this run
+        permits literal argument substitution, so placement uses the same costs."""
+        candidates = []
+        literal_bounds = True
         for statement in body[start:]:
             call = _spawn_call(statement)
             if call is None: break
             callee = self.called_function(call)
             if callee is None or len(call.children) - 1 != len(callee.attrs["params"]): continue
             if any(p.attrs["comptime"] for p in callee.attrs["params"]) or self.why_on_caller(callee, call): continue
-            costs.append(self.spawn_cost(callee, call))
+            # A mutable record may be a file or socket. The later guarded I/O
+            # pass needs a complete group, even when its only peer is a tiny
+            # computation. Keep the original static costs for the whole run.
+            if any(p.attrs["mutable"] and _owned(p.attrs["type"]) for p in callee.attrs["params"]):
+                literal_bounds = False
+            candidates.append((callee, call))
+        costs = [self.spawn_cost(fn, call, literal_bounds=literal_bounds) for fn, call in candidates]
         count = len(costs)
         while True:
             pooled = sum(cost >= submit_cost(count) for cost in costs)
-            if pooled == count: return max(count, 1)
+            if pooled == count: return max(count, 1), literal_bounds
             count = pooled
 
-    def spawn_cost(self, function, call, limit=TASK_SUBMIT_COST):
+    def spawn_cost(self, function, call, limit=TASK_SUBMIT_COST, *, literal_bounds=True):
         """static_cost of the spawned call. A ref fn argument adds its body or its function: the
         callee's own walk sees only a call to the parameter."""
         extra = []
@@ -1089,15 +1130,15 @@ class _Rewriter:
             if not is_ref_fn_param(param): continue
             if argument.kind == "closure": extra.extend(argument.children)
             elif argument.kind == "name" and argument.value in self.functions: extra.append(self.functions[argument.value])
-        return self.static_cost(function, extra, limit)
+        return self.static_cost(function, extra, limit, call=call if literal_bounds else None)
 
-    def small(self, function, call, batch=1):
+    def small(self, function, call, batch=1, *, literal_bounds=True):
         """Whether the spawn's static cost is below submit_cost(batch), so running it at the spawn
         is cheaper than its share of a pool submission."""
         limit = submit_cost(batch)
-        return self.spawn_cost(function, call, limit) < limit
+        return self.spawn_cost(function, call, limit, literal_bounds=literal_bounds) < limit
 
-    def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST):
+    def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST, *, call=None):
         """Estimated cycles of one call and its callees. Recursion and loops other than
         one small literal range in a scalar leaf have unbounded cost."""
         cost, seen, pending = 0, set(), [function, *extra]
@@ -1110,7 +1151,7 @@ class _Rewriter:
                 node = self.written.get(node.value, node)
             if node.kind in _LOOPS:
                 if extra or len(seen) != 1: return UNBOUNDED_COST
-                return _literal_loop_cost(self.written.get(function.value, function), node, limit)
+                return _literal_loop_cost(self.written.get(function.value, function), node, limit, call)
             cost += _node_cost(node)
             if cost >= limit: return cost
             if (node.kind == "call" and node.children[0].kind in {"name", "member"} and node.children[0].value in self.functions

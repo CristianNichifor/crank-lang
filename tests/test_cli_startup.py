@@ -126,6 +126,29 @@ class StartupTests(unittest.TestCase):
                     self.assertNotIn(name, modules)
                 if "--json" in args: self.assertTrue(json.loads(process.stdout)["ok"])
 
+    def test_plain_check_skips_json_and_hashing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "main.crk"
+            source.write_bytes(b"fn main() {}\n")
+            _, modules = self.all_modules("check", str(source))
+            self.assertNotIn("json", modules)
+            self.assertNotIn("hashlib", modules)
+            process, _ = self.all_modules("check", str(source), "--json")
+            self.assertTrue(json.loads(process.stdout)["ok"])
+
+    def test_digest_users_load_hashing_on_demand(self):
+        import hashlib
+        from crank_lang.frontend.modules import ParseCache
+        from crank_lang.ir.stable_names import StableNames
+        from crank_lang.semantics.liveness import Bindings
+        cache = ParseCache()
+        for _ in range(2):
+            cache.parse(Path("entry.crk"), "fn main() {}\n")
+        self.assertEqual((cache.misses, cache.hits), (1, 1))
+        self.assertEqual(StableNames.digest("name"), hashlib.sha256(b"name").hexdigest()[:12])
+        expected = hashlib.sha256(b'["name",1]').digest()
+        self.assertEqual(Bindings._prefix_for_identity(("name", 1)), (1 << 256) | int.from_bytes(expected, "big"))
+
     def test_only_one_shot_compiles_start_without_collections(self):
         # The launcher decides before the compiler imports; a server or a run of a program keeps collecting.
         probe = ("import gc, runpy, sys, types; seen = []\n"

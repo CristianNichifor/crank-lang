@@ -111,6 +111,7 @@ class Checked:
 class ModuleStore:
     unit_type = ModuleUnit
     # Fixed for the store lifetime because unchanged files skip parsing.
+    library_name = None  # prefix for C exports, validated by the build command
     scalar_exports = False
     entry_exports = False
     scalar_imports = False
@@ -201,6 +202,7 @@ class ModuleStore:
 
     def _check_whole(self, reason):
         loader = ModuleLoader()
+        loader.library_name = self.library_name
         try:
             program = loader.discover(self.entry)
             checker, diagnostics = loader.check(program)

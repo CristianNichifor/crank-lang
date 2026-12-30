@@ -10,7 +10,7 @@ each runner. The table records the workflows from that qualification. See
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
 [#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458), [host coverage through #460](#host-coverage-through-460) and
-[evidence through #482](#evidence-through-482) for later changes.
+[evidence through #483](#evidence-through-483) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,31 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #483
+
+[PR #483](https://github.com/CristianNichifor/crank-lang/pull/483) merged
+at `3866cfca3` with 48 passing checks.
+
+- The [task sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52646246782)
+  ran on four logical CPUs. At 125,000 arithmetic rounds per task, four
+  participants achieved 3.16× the throughput of one on x64 and 3.51× on
+  ARM64. Batching 64 one-round jobs per task sped up the four-participant
+  run by 7.3× and 13.3× respectively. Sequential execution still won for
+  those tiny jobs.
+- The [paced HTTP trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52644422110)
+  used the earlier PR revision `e2bf02227`. With 100,000 loopback connections
+  and a 50 ms interval, each of 1,024 readers received 79 or 80 verified
+  replies in four seconds. The aggregate rate was 20,474.25 replies/s
+  with 443 µs p99 latency. The client checked every connection before and
+  after the window. This measures progress under a fixed load.
+- [Editor medians](https://github.com/CristianNichifor/crank-lang/actions/runs/52646246632)
+  for the formatter, build tool and KV were 1,575, 1,208 and 704 ms to open
+  and 111, 57 and 80 ms to undo. All three exceeded the 500 ms opening goal.
+  Only the build tool met the 75 ms undo goal.
+- [KV controls](https://github.com/CristianNichifor/crank-lang/actions/runs/52646246689)
+  met 200 ms on all 72 edits and reversals. The sustained x64 median
+  was 166.9 ms against a 150 ms goal. Cold overhead within 1% remains open.
 
 ## Evidence through #482
 

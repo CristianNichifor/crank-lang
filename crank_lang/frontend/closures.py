@@ -211,10 +211,9 @@ def _param(token, name, ty, readonly, mutable=False):
     return Node("param", token, name, attrs=attrs)
 
 
-def _function_head(token, function, locals_there):
-    """The head of a call that this rewrite puts where locals_there are the names in use. A local or a
-    parameter may be spelled like the function, above all in the module of another file."""
-    return Node("name", token, function, attrs={"names_top_level": True} if function in locals_there else {})
+def _function_head(token, function, shadowed):
+    """A local or parameter in a rewritten call may shadow the function."""
+    return Node("name", token, function, attrs={"names_top_level": True} if shadowed else {})
 
 
 def _function_name(checker, name):
@@ -327,7 +326,7 @@ def _forwarding_literal(token, target, names, want):
     target with the same captures, so g is specialised in turn."""
     params = [Node("param", token, f"arg{i}", attrs={"type": ty, "mutable": False, "comptime": False})
               for i, ty in enumerate(want.args)]
-    call = Node("call", token, children=[_function_head(token, target, {p.value for p in params}),
+    call = Node("call", token, children=[_function_head(token, target, any(p.value == target for p in params)),
                                          *(_argument(token, name, mode == "mut") for name, mode in names),
                                          *(Node("name", token, p.value) for p in params)], attrs={"supplied": "closure"})
     body = [Node("expr", token, children=[call]) if want.elem == VOID else Node("return", token, children=[call])]
@@ -520,7 +519,7 @@ def _type_arguments(checker, template, args):
     for p, arg in zip(params, args):
         if not p.attrs["comptime"]:
             continue
-        if p.attrs["type"] != Ty("Type"):
+        if p.attrs["type"] != _TYPE_TYPE:
             checker.fail("E233", "A ref fn template cannot take comptime usize parameters yet", arg)
         ty = checker.resolve_data_type(type_operand(arg), arg)
         checker.valid_type(ty, arg, allow_slice=True)
@@ -553,12 +552,23 @@ def _instantiate(checker, spec, mapping):
     copy is an ordinary monomorphic function (one copy per literal and type).
     Return the body traversal if its shape is unchanged."""
     nodes = list(_nodes([spec]))
-    replaced = {}
-    for node in nodes:
-        # GenericData leaves the symbolic owner of Enum(T).Variant on its
-        # name node. Concrete constructors use the instance name directly.
-        if node.kind == "name" and "applied_type" in node.attrs:
-            node.value = checker.substitute(node.attrs.pop("applied_type"), mapping).name
+    replaced, seen = {}, set()
+    for position, node in enumerate(nodes):
+        if node.kind == "name":
+            # GenericData leaves the symbolic owner of Enum(T).Variant on its
+            # name node. Concrete constructors use the instance name directly.
+            if "applied_type" in node.attrs:
+                node.value = checker.substitute(node.attrs.pop("applied_type"), mapping).name
+            # Parents precede children. Repair a replaced leaf when its old
+            # traversal entry arrives. A shared node (even via an attribute
+            # visited before the parent) still needs a fresh body traversal.
+            if replaced is not None and node.value in mapping:
+                key = id(node)
+                if key in seen:
+                    replaced = None
+                else:
+                    seen.add(key)
+                    if key in replaced: nodes[position] = replaced[key]
         # Most nodes in a pristine template have no type operands. Preserve
         # substitution order on the nodes that do (it can create instances).
         if node.attrs and not _TYPE_KEY_SET.isdisjoint(node.attrs):
@@ -579,15 +589,6 @@ def _instantiate(checker, spec, mapping):
                     else:
                         replaced[id(child)] = replacement
     if replaced is None: return None
-    if replaced:
-        # A leaf substitution changes one entry in the traversal. Fall back
-        # on shared syntax: one old name may then have several replacements.
-        seen = set()
-        for index, node in enumerate(nodes):
-            if node.kind == "name" and id(node) in replaced:
-                if id(node) in seen: return None
-                seen.add(id(node))
-                nodes[index] = replaced[id(node)]
     # _nodes visits the body last, after all signature attributes.
     if not spec.children: return []
     start = next(i for i, node in enumerate(nodes) if node is spec.children[-1])
@@ -622,7 +623,7 @@ def specialise_call(checker, n, expected=None):
     if checker.current.kind == "fn" and checker.current.value in checker.closure_templates:
         return _check_in_template(checker, template, n)
     mapping = _type_arguments(checker, template, args)
-    if any(_mentions(ty, checker.generics) for ty in mapping.values()):
+    if checker.generics and any(_mentions(ty, checker.generics) for ty in mapping.values()):
         checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} yet", n,
                      "Call it with a concrete element type.")
     from crank_lang.frontend.generic_data import CONTENT_NAMES, _instance_number
@@ -630,6 +631,7 @@ def specialise_call(checker, n, expected=None):
     number = checker.closure_count
     targets, extra_params, extra_args, kept, key, lifted_count = {}, [], [], [], [callee.value], 0
     if mapping: key.append(tuple((name, str(ty)) for name, ty in mapping.items()))
+    all_forwarded = True
     renamed = []  # what _rename_hidden takes
     placed = {}  # ref fn parameter -> the parameters of its captures, if they stand in its place
     for position, (p, arg) in enumerate(zip(params, args)):
@@ -658,6 +660,7 @@ def specialise_call(checker, n, expected=None):
             targets[p.value] = (target, names, want)
             if key is not None: key.append((p.value, target, tuple(shape)))
         elif arg.kind == "closure":
+            all_forwarded = False
             key = None
             if not lifted_count and CONTENT_NAMES[0]:
                 # A literal inside a generic declaration may be lifted in the defining
@@ -694,17 +697,19 @@ def specialise_call(checker, n, expected=None):
             got = checker.function_value(Node("name", arg.token, arg.value))
             if got != want:
                 checker.fail("E234", f"{arg.value} has type {got}, expected {want}", arg)
+            all_forwarded = False
             targets[p.value] = (arg.value, [], want)
             if key is not None: key.append((p.value, arg.value, ()))
         else:
             checker.fail("E233", f"Parameter {p.value} takes a closure literal or a named function", arg)
-    if all("forwarded" in arg.attrs for p, arg in zip(params, args) if is_ref_fn_param(p)) and any(is_ref_fn_param(p) for p in params):
+    if targets and all_forwarded:
         n.attrs["forwards_closures"] = True
     specs = checker.__dict__.setdefault("closure_specs", {})
     key = tuple(key) if key is not None else None
-    visible = set().union(*checker.scopes)
+    # Only the selected specialization's name can be shadowed at this call.
     if key is not None and key in specs:
-        n.children = [_function_head(callee.token, specs[key], visible), *kept, *extra_args]
+        name = specs[key]
+        n.children = [_function_head(callee.token, name, _in_scope(checker, name)), *kept, *extra_args]
         return None
     if key is not None and CONTENT_NAMES[0]:
         # Without a literal, a named or forwarded target has one copy across
@@ -750,7 +755,7 @@ def specialise_call(checker, n, expected=None):
             head = node.children[0]
             target, names, _ = targets[head.value]
             callees.add(id(head))
-            node.children = [_function_head(head.token, target, taken),
+            node.children = [_function_head(head.token, target, target in taken),
                              *(_argument(head.token, name, mode == "mut") for name, mode in names), *node.children[1:]]
             callees.add(id(node.children[0]))
             node.attrs["supplied"] = "closure"  # whoever wrote the closure answers for it (semantics/host_uses.py)
@@ -763,4 +768,4 @@ def specialise_call(checker, n, expected=None):
     checker.program.children.append(spec)
     checker.functions[spec.value] = spec
     checker.chains.record_checked(checker, spec.value, callee.value, tuple(mapping.values()), n.token, lifted_count + 1, closures=True)
-    n.children = [_function_head(callee.token, spec.value, visible), *kept, *extra_args]
+    n.children = [_function_head(callee.token, spec.value, _in_scope(checker, spec.value)), *kept, *extra_args]
