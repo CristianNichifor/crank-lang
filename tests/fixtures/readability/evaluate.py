@@ -450,10 +450,37 @@ def paired_coverage(paths):
             for task in tasks}
 
 
-def rank(paths, minimum_readers=3, paired=False):
-    """Report only task rates supported by enough distinct readers."""
+def _check_minimum(minimum_readers):
     if type(minimum_readers) is not int or minimum_readers < 2:
         raise ValueError("minimum readers must be an integer of at least two")
+
+
+def paired_outcomes(paths, minimum_readers=3):
+    """Count how each matched reader fared on both variants, omitting cells below the threshold."""
+    _check_minimum(minimum_readers)
+    tasks, variants, cells = _rate_cells(paths, paired=True)
+    published, contributors = {}, set()
+    for task in tasks:
+        measures = {}
+        for measure in RATES:
+            current, library = (cells[variant, task, measure] for variant in ("current", "library"))
+            if len(current) < minimum_readers:
+                continue
+            contributors.update(current)
+            pairs = Counter((current[reader], library[reader]) for reader in current)
+            measures[measure] = {"observed": len(current), "both": pairs[True, True],
+                                 "current_only": pairs[True, False], "library_only": pairs[False, True],
+                                 "neither": pairs[False, False]}
+        if measures:
+            published[task] = measures
+    revisions = {variant: group["revision"] for variant, group in variants.items()} if published else {}
+    return {"status": "observed" if published else "insufficient", "minimum_readers": minimum_readers,
+            "contributors": len(contributors), "revisions": revisions, "tasks": published}
+
+
+def rank(paths, minimum_readers=3, paired=False):
+    """Report only task rates supported by enough distinct readers."""
+    _check_minimum(minimum_readers)
     tasks, variants, observations = _rate_cells(paths, paired)
     published, contributors = {}, set()
     for variant, group in variants.items():
@@ -512,10 +539,14 @@ def main(argv=None):
     entry.add_argument("--check", action="append", default=[], help="one per patch in order, ok, error or E###")
     report = commands.add_parser("score", help="summarize human sheets as JSON on stdout")
     ranking = commands.add_parser("rank", help="rank tasks by observed success within each variant")
-    ranking.add_argument("--minimum-readers", type=int, default=3, help="distinct readers per rate (default 3, minimum 2)")
     ranking.add_argument("--paired", action="store_true", help="match readers on each task and measure across variants")
     coverage = commands.add_parser("paired-coverage", help="count matched readers per task and measure before ranking")
-    for command in (report, ranking, coverage):
+    outcomes = commands.add_parser("paired-outcomes",
+                                   help="count matched readers who succeeded on both, one or neither variant")
+    for command in (ranking, outcomes):
+        command.add_argument("--minimum-readers", type=int, default=3,
+                             help="distinct readers per reported measure (default 3, minimum 2)")
+    for command in (report, ranking, coverage, outcomes):
         command.add_argument("--consented", action="store_true", required=True,
                              help="confirm permission to aggregate every submitted sheet")
         command.add_argument("sheets", nargs="+", type=Path)
@@ -542,6 +573,8 @@ def main(argv=None):
                 result = rank(args.sheets, args.minimum_readers, args.paired)
             elif args.command == "paired-coverage":
                 result = paired_coverage(args.sheets)
+            elif args.command == "paired-outcomes":
+                result = paired_outcomes(args.sheets, args.minimum_readers)
             else:
                 result = score(args.sheets)
             print(json.dumps(result, indent=2, sort_keys=True))

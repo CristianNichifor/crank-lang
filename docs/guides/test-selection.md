@@ -46,10 +46,23 @@ For comparable runs the analysis follows calls, function references and
 implicit cleanup through the lowered program. It fingerprints each test and
 every function it reaches. A changed body or dependency gives `changed`.
 Source locations count, so moving a declaration can also select a test.
-A test with host effects, unknown operations, indirect calls or static tables
-in either snapshot gets `external` and stays selected. Only `unchanged`
-predicts omission. A clean comparison is evidence about that particular run.
-It cannot prove that skipping tests would be safe.
+A test with host effects, unknown operations, indirect calls or an unreadable
+constant table in either snapshot gets `external` and stays selected. Only
+`unchanged` predicts omission. A clean comparison is evidence about that
+particular run. It cannot prove that skipping tests would be safe.
+
+## Constant tables
+
+A test that reads a constant array, record or enum is compared by the
+contents of that constant. The function fingerprint includes its name, type
+and every folded integer, boolean, string and nested value. Editing one value
+gives `changed` for the tests that reach a read of the table. Other tests can
+receive `unchanged` if their source locations stay the same.
+
+If a table read has no matching table, or a table holds a value of another
+kind, its caller gets `static-table` in its `always` list and stays selected.
+The [regression test](../../tests/test_selection_static_tables.py) checks both cases and
+confirms that every test executes after each table edit.
 
 ## Escaping closures and tasks
 
