@@ -21,17 +21,37 @@ def _below(value, view, views, facts):
     return any(guard_validation.valid_element(facts, view, shorter, value, proposal) for shorter in views)
 
 
-def _all_returns(fn, view, views, addresses, target):
+def _all_returns(fn, view, views, addresses, target, forward_ir):
     """Propagate facts along live paths, intersecting only fall-through edges."""
     def written(node, key):
         return bounds_facts.may_write_index(node, key, addresses)
 
-    def walk(body, facts):
-        for step in body:
+    def forwarded(value, scopes):
+        if forward_ir is None:
+            return False
+        # Independently find a dominating initializer along this path.
+        # Never ask the optimizer for the binding's origin or a cached proof.
+        if value.kind == "name":
+            key = value.attrs.get("binding")
+            if key is None or key in addresses:
+                return False
+            for body, stop in scopes:
+                for pos in range(stop - 1, -1, -1):
+                    step = body[pos]
+                    if step.kind == "bind" and step.attrs.get("binding") == key:
+                        return (not step.attrs.get("mutable") and not step.attrs.get("borrow_alias")
+                                and bool(step.children)
+                                and _justified(forward_ir, view, step.children[0], target, forward=False))
+            return False
+        return _justified(forward_ir, view, value, target, forward=False)
+
+    def walk(body, facts, parents):
+        for pos, step in enumerate(body):
             if step.kind == "return":
-                if not step.children or not _below(step.children[0], view, views, facts):
+                if not step.children:
                     return False, None
-                return True, None
+                value = step.children[0]
+                return _below(value, view, views, facts) or forwarded(value, ((body, pos), *parents)), None
             kept = frozenset(f for f in facts if not bounds_facts.fact_written(f, step, written))
             bounds_audit.retained(fn.value, (step,), kept, target=target)
             if step.kind == "if" and not step.attrs.get("match_scope"):
@@ -45,7 +65,7 @@ def _all_returns(fn, view, views, addresses, target):
                     if direct is not None:
                         bounds_audit._check_direct_guard(fn.value, condition, extra, direct, target=target)
                     bounds_audit.retained(fn.value, (condition,), extra, target=target)
-                    valid, out = walk(step.attrs.get(branch) or (), kept | extra)
+                    valid, out = walk(step.attrs.get(branch) or (), kept | extra, ((body, pos), *parents))
                     if not valid:
                         return False, None
                     if out is not None:
@@ -61,11 +81,11 @@ def _all_returns(fn, view, views, addresses, target):
                 bounds_audit.learned(fn.value, step, kept, facts, target=target)
         return True, facts
 
-    valid, remaining = walk(fn.children, frozenset())
+    valid, remaining = walk(fn.children, frozenset(), ())
     return valid and remaining is None
 
 
-def _justified(ir, view, call, target):
+def _justified(ir, view, call, target, *, forward=True):
     from crank_lang.semantics.place_addresses import address_taken_bindings
 
     if (view is None or call.kind != "call" or "indirect" in call.attrs or not call.children
@@ -82,7 +102,7 @@ def _justified(ir, view, call, target):
     for param, arg in zip(fn.attrs["params"], arguments):
         binding = param.attrs["binding"]
         if (binding in views and arg.kind == "name" and arg.attrs.get("binding") == view
-                and _all_returns(fn, binding, views, addresses, target)):
+                and _all_returns(fn, binding, views, addresses, target, ir if forward else None)):
             return True
     return False
 

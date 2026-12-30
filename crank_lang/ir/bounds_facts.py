@@ -1142,7 +1142,7 @@ def _below_length(value, view, proven):
             and value.children[1].value >= 1)
 
 
-def result_below_parameters(fn, address_taken):
+def result_below_parameters(fn, address_taken, *, forwarded=None):
     """Positions of `fn`'s slice parameters whose length bounds every returned value.
 
     The contract `f(..., s, ...) < s.len` holds when the function returns a
@@ -1163,19 +1163,32 @@ def result_below_parameters(fn, address_taken):
     def written(node, key):
         return may_write_index(node, key, address_taken)
 
-    def walk(body, proven, view):
+    def walk(body, proven, view, aliases):
+        # Resolve only returned immutable locals. Other calls in the body
+        # need no callee lookup or incremental dependency.
+        aliases = aliases.copy()
         for statement in body:
             if statement.kind == "return":
-                if not statement.children or not _below_length(statement.children[0], view, proven):
+                if not statement.children:
                     return False
-                return True
+                value = statement.children[0]
+                if _below_length(value, view, proven):
+                    return True
+                if value.kind == "name":
+                    value = aliases.get(value.attrs.get("binding"), value)
+                return forwarded is not None and call_index_proven(view, value, forwarded)
+            if (forwarded is not None and statement.kind == "bind" and statement.children
+                    and statement.children[0].kind == "call" and not statement.attrs.get("mutable")
+                    and not statement.attrs.get("borrow_alias") and "binding" in statement.attrs
+                    and statement.attrs["binding"] not in address_taken):
+                aliases[statement.attrs["binding"]] = statement.children[0]
             stepped = stepped_facts(statement, proven, address_taken)
             asked = _asked_once(statement, written)
             kept = frozenset(fact for fact in proven if not fact_written(fact, statement, asked))
             if statement.kind == "if" and not statement.attrs.get("match_scope"):
-                if not walk(statement.attrs.get("body") or (), kept | branch_facts(statement, views, {}, True), view):
+                if not walk(statement.attrs.get("body") or (), kept | branch_facts(statement, views, {}, True), view, aliases):
                     return False
-                if not walk(statement.attrs.get("else") or (), kept | branch_facts(statement, views, {}, False), view):
+                if not walk(statement.attrs.get("else") or (), kept | branch_facts(statement, views, {}, False), view, aliases):
                     return False
             elif _contains_return(statement):
                 return False
@@ -1196,7 +1209,7 @@ def result_below_parameters(fn, address_taken):
         return frozenset()
     views = frozenset(candidates)
     return frozenset(position for view, position in candidates.items()
-                     if walk(fn.children, frozenset(), view))
+                     if walk(fn.children, frozenset(), view, {}))
 
 
 def call_result_facts(statement, views, below_parameters):
@@ -1225,15 +1238,28 @@ def callee_result_bounds(call, ir, cache):
     """result_below_parameters of the function `call` names directly, memoised in `cache`.
 
     A callee that is a local binding (a function value) proves nothing."""
+    return _callee_bounds(call, ir, cache, forward=True)
+
+
+def _callee_bounds(call, ir, cache, *, forward):
     callee = call.children[0] if call.children else None
-    if callee is None or callee.kind != "name" or "binding" in callee.attrs:
+    if callee is None or callee.kind != "name" or "binding" in callee.attrs or "indirect" in call.attrs:
         return frozenset()
     fn = ir.functions.get(callee.value)
-    if fn is None:
+    if fn is None or callee.value in ir.imported:
         return frozenset()
     if callee.value not in cache:
         from crank_lang.semantics.place_addresses import address_taken_bindings
-        cache[callee.value] = result_below_parameters(fn, address_taken_bindings(fn, ir))
+        # Limit forwarding to one extra edge, including in recursive code.
+        # Keep leaf answers out of the full cache and read their bodies
+        # inside this miss so incremental builds track the dependency.
+        leaves = {}
+
+        def leaf(inner):
+            return _callee_bounds(inner, ir, leaves, forward=False)
+
+        cache[callee.value] = result_below_parameters(fn, address_taken_bindings(fn, ir),
+                                                     forwarded=leaf if forward else None)
     return cache[callee.value]
 
 

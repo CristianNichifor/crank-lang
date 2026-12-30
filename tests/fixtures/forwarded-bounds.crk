@@ -1,0 +1,29 @@
+type Cursor { pos: usize }
+
+fn current(s: []u8, state: mut Cursor) -> usize {
+    if state.pos >= s.len { return s.len - 1 }
+    return state.pos
+}
+
+fn take(s: []u8, state: mut Cursor) -> usize {
+    let index = current(s, mut state)
+    if s[index] != 8 { state.pos = index + 1 }
+    return index
+}
+
+fn choose(other: []u8, s: []u8, state: mut Cursor) -> usize {
+    let index = current(s, mut state)
+    if state.pos < other.len { return index }
+    return current(s, mut state)
+}
+
+fn probe(s: []u8, other: []u8, state: mut Cursor) -> u8 {
+    let a = s[take(s, mut state)]
+    let b = s[choose(other, s, mut state)]
+    return a | b
+}
+
+export extern "C" fn entry(i: usize) -> u8 {
+    mut state = Cursor { pos: i }
+    return probe("a", "abcd", mut state)
+}
