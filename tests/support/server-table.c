@@ -415,6 +415,20 @@ static int indexed_accepts(void) {
     unsigned long refused = uni_listen_refused;
     int third = client();
     CHECK(third >= 0 && uni_serve_accept(data) == -2 && uni_listen_refused == refused + 1);
+
+    /* Four places need six key/count buckets before the ready list.
+       Waiting for a real peer must leave the entire index untouched. */
+    uni_u64 saved[12], *bins = data + uni_serve_head + 4 * uni_serve_line;
+    uni_u64 *ready = data + len - 2 * uni_serve_list;
+    CHECK(ready == bins + 12);
+    memcpy(saved, bins, sizeof saved);
+    ready[0] = ready[1] = ~0ULL;
+    CHECK(uni_net_serve(9, data, len, (uni_u64)a, uni_serve_reads) == 0);
+    CHECK(write(first, "q", 1) == 1 && uni_net_serve(4, data, len, 8, 10000) == 1);
+    CHECK(ready[0] == (uni_u64)a && ready[1] == uni_serve_reads);
+    CHECK(!memcmp(saved, bins, sizeof saved));
+    unsigned char byte = 0;
+    CHECK(uni_net_serve_read(0, data, len, (uni_u64)a, &byte, 1) == 1 && byte == 'q');
     CHECK(uni_net_serve(8, data, len, (uni_u64)a, 0) == 0);
     int fourth = client();
     uni_i64 replacement = uni_serve_accept(data);
