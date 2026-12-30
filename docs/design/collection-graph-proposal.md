@@ -1,7 +1,9 @@
 # Transitive collections from local manifests
 
-Status: proposal.
+Status: partly built.
 
+- Built: offline [union validation](../../crank_lang/tooling/collection_graph.py)
+  and [parity fixtures](../../tests/test_collection_graph_parity.py).
 - Not built: opting a project into transitive import resolution and locking.
 
 Today [`crank lock --graph`](../guides/local-dependencies.md#trace-local-collection-dependencies)
@@ -72,8 +74,10 @@ verification at build time and full comparison in `lock --check`.
 
 ## Staging and migration
 
-1. Extract a shared offline resolver and test the union validation without
-   changing the graph report. Keep the existing trace available for diagnosis.
+1. The offline `validated_union` helper checks a completed walk against the
+   named root rules. The graph report still shows aliases that are valid
+   within separate manifests. The helper rejects them when combining the
+   tables and identifies both declaring manifests.
 2. Wire one result through lock generation and comparison, compiler,
    incremental sessions and editor. Enable the setting only once these
    agree. Until package editing understands the mode, reject edits before
@@ -86,6 +90,16 @@ verification at build time and full comparison in `lock --check`.
    mappings before removing the setting to return to direct resolution.
 
 ## Acceptance fixtures
+
+The [test harness](../../tests/test_collection_graph_parity.py) supplies
+indirect bindings through the existing collection override hook for the
+duration of each comparison. The control project maps every root explicitly.
+The two inputs must produce identical lock bytes, import observations,
+lowered IR and editor diagnostics. The harness also checks that the entry
+alone grants permissions and that C pins remain mandatory with `--unlocked`.
+A fresh walk sees a manifest added to a former leaf. Cached session
+invalidation and execution on all backends still need qualification when
+the setting is wired in.
 
 | Fixture | Required result |
 | --- | --- |

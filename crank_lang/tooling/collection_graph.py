@@ -209,6 +209,38 @@ def _problems(graph):
                "manifest": str(invalid.config), "reason": invalid.reason}
 
 
+def _trace(chain):
+    return " -> ".join([PROJECT_COLLECTION, *(step.name for step in chain)])
+
+
+def _issues(graph):
+    issues = [f"conflicting roots for {c.name}: {_trace(c.chain)} = {c.root}, "
+              f"{_trace(c.other_chain)} = {c.other_root}" for c in graph.conflicts]
+    issues.extend(f"missing root for {_trace(m.chain)}: {m.root}" for m in graph.missing)
+    issues.extend(f"{_trace(i.chain)}: {i.config}: {i.reason}" for i in graph.invalid)
+    return issues
+
+
+def validated_union(graph):
+    """Check whether an offline trace can form one explicit collection table.
+
+    The trace can report two aliases reached through different manifests.
+    A flat table cannot represent them. Leave the implicit project binding
+    to the caller, just as for one manifest's [collections] section.
+    """
+    if not graph.ok:
+        raise ValueError("\n".join(_issues(graph)))
+    owners = {}
+    for name, root in graph.roots.items():
+        if root in owners:
+            first = graph.origins[owners[root]]
+            second = graph.origins[name]
+            raise ValueError(f"{_trace(first)} ({first[-1].config}) and "
+                             f"{_trace(second)} ({second[-1].config}) name the same directory {root}")
+        owners[root] = name
+    return modules._checked_collection_table(graph.roots)
+
+
 def graph_command(path, as_json=False, *, flags=None):
     """Report the local graph without resolving versions or publishing a lock."""
     import json
@@ -229,13 +261,7 @@ def graph_command(path, as_json=False, *, flags=None):
               if as_json else plain(str(error)))
         return 1
 
-    def trace(chain):
-        return " -> ".join([PROJECT_COLLECTION, *(step.name for step in chain)])
-
-    issues = [f"conflicting roots for {c.name}: {trace(c.chain)} = {c.root}, "
-              f"{trace(c.other_chain)} = {c.other_root}" for c in graph.conflicts]
-    issues.extend(f"missing root for {trace(m.chain)}: {m.root}" for m in graph.missing)
-    issues.extend(f"{trace(i.chain)}: {i.config}: {i.reason}" for i in graph.invalid)
+    issues = _issues(graph)
     if as_json:
         print(json.dumps({"ok": graph.ok, "manifest": str(graph.config),
                           "roots": {name: str(root) for name, root in graph.roots.items()},
