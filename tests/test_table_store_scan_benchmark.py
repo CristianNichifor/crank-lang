@@ -27,6 +27,16 @@ class ScanBenchmarkTests(unittest.TestCase):
                 b"key884107995871\tvalue-1\n"
             ))
 
+    def test_window_reports_count_unused_pages_and_reject_bad_totals(self):
+        line = b"table_store: leaf window fills=2 fetched=8 used=5 wasted=3 retries=0\n"
+        self.assertEqual(measure_scan.parse_window(line, 4),
+                         {"fills": 2, "fetched": 8, "used": 5, "wasted": 3, "retries": 0})
+        for bad in (b"", line.replace(b"wasted=3", b"wasted=2"), line.replace(b"fills=2", b"fills=1")):
+            with self.assertRaises(RuntimeError):
+                measure_scan.parse_window(bad, 4)
+        with self.assertRaises(RuntimeError):
+            measure_scan.parse_window(line, 1)
+
     def test_direct_scan_checks_exact_stdout_and_read_only_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
@@ -49,7 +59,7 @@ class ScanBenchmarkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             folder = Path(scratch) / "scan"
             run = subprocess.run(
-                [sys.executable, measure_scan.__file__, folder, "4096", "--runs", "1"],
+                [sys.executable, measure_scan.__file__, folder, "4096", "--runs", "1", "--scan-window"],
                 capture_output=True, timeout=180,
             )
             self.assertEqual(run.returncode, 0, run.stderr)
@@ -57,7 +67,12 @@ class ScanBenchmarkTests(unittest.TestCase):
             self.assertEqual(report["fixture_sha256"], measure_scan.sha256(folder / "fixture.db"))
             self.assertGreater(report["fixture_bytes"], 4096 * 4)
             self.assertEqual(set(report["results"]), {"crank", "c_checked"})
-            for result in report["results"].values():
+            trial = report["scan_window"]["results"]
+            one, four = [trial[name]["warmup_leaf_pages"] for name in ("window_1", "window_4")]
+            self.assertEqual(one["wasted"], 0)
+            self.assertEqual(four["used"], one["used"])
+            self.assertLess(four["fills"], one["fills"])
+            for result in (*report["results"].values(), *trial.values()):
                 self.assertEqual(len(result["wall_ns"]), 1)
             measure_scan.verify_output(folder / "scan.out", folder / "expected.out", "scan")
 

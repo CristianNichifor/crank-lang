@@ -11,6 +11,7 @@ import hashlib
 import json
 import platform
 import random
+import re
 import statistics
 import subprocess
 import sys
@@ -52,14 +53,29 @@ def verify_output(actual, expected, label):
             raise RuntimeError(f"{label}: stdout extends past model at byte {offset}")
 
 
-def run_scan(command, folder, expected, fixture, fixture_hash, counter=None):
+def parse_window(data, width):
+    match = re.fullmatch(
+        rb"table_store: leaf window fills=(\d+) fetched=(\d+) used=(\d+) wasted=(\d+) retries=(\d+)\r?\n",
+        data,
+    )
+    if not match:
+        raise RuntimeError(f"missing leaf window statistics: {data!r}")
+    fills, fetched, used, wasted, retries = map(int, match.groups())
+    if not (0 < fills <= used <= fetched <= width * fills and used + wasted == fetched and retries <= fills):
+        raise RuntimeError(f"inconsistent leaf window statistics: {data!r}")
+    return dict(fills=fills, fetched=fetched, used=used, wasted=wasted, retries=retries)
+
+
+def run_scan(command, folder, expected, fixture, fixture_hash, counter=None, *, window=None):
     """Time direct child execution, or collect events in a separate invocation."""
     output = folder / ("counted.out" if counter else "scan.out")
     figures = folder / "scan.events"
     invocation = [counter, figures, *command] if counter else command
+    capture = "--scan-window" in command
     with output.open("wb") as sink:
         start = time.perf_counter_ns()
-        process = subprocess.run(invocation, cwd=folder, stdin=subprocess.DEVNULL, stdout=sink)
+        process = subprocess.run(invocation, cwd=folder, stdin=subprocess.DEVNULL, stdout=sink,
+                                 stderr=subprocess.PIPE if capture else None)
         elapsed = time.perf_counter_ns() - start
     if sha256(fixture) != fixture_hash:
         raise RuntimeError(f"{command[0]}: fixture contents changed")
@@ -69,6 +85,11 @@ def run_scan(command, folder, expected, fixture, fixture_hash, counter=None):
             return {"unavailable": reason.removeprefix("error ")}
     process.check_returncode()
     verify_output(output, expected, command[0])
+    if capture and not counter:
+        width = int(command[command.index("--scan-window") + 1])
+        stats = parse_window(process.stderr, width)
+        if window is not None:
+            window.update(stats)
     if not counter:
         return elapsed
     return parse_events(figures.read_text(encoding="utf-8"))
@@ -90,8 +111,12 @@ def parse_events(report):
 def measure(commands, folder, expected, fixture, fixture_hash, counter, runs):
     results = {name: {"wall_ns": [], "counters": []} for name in commands}
     readers = list(commands)
-    for command in commands.values():
-        run_scan(command, folder, expected, fixture, fixture_hash)
+    for name, command in commands.items():
+        if "--scan-window" in command:
+            stats = results[name]["warmup_leaf_pages"] = {}
+            run_scan(command, folder, expected, fixture, fixture_hash, window=stats)
+        else:
+            run_scan(command, folder, expected, fixture, fixture_hash)
     unavailable = None if counter else "icount requires Linux"
     for round_index in range(runs):
         order = readers if round_index % 2 == 0 else readers[::-1]
@@ -146,6 +171,8 @@ def main():
     parser.add_argument("--memory", type=positive, default=32,
                         help="Crank batch memory budget in MiB (1 to 32)")
     parser.add_argument("--runs", type=positive, default=5, help="measured runs per reader")
+    parser.add_argument("--scan-window", action="store_true",
+                        help="also compare native one- and four-page leaf windows")
     parser.add_argument("--wasm", action="store_true", help="also measure Wasm scan readers")
     args = parser.parse_args()
     if args.keys > 10**12:
@@ -195,6 +222,13 @@ def main():
         "results": results,
         "counter_unavailable": unavailable,
     }
+    if args.scan_window:
+        trial = {f"window_{width}": [str(crank), "--scan-window", str(width), *commands["crank"][1:]]
+                 for width in (1, 4)}
+        samples, status = measure(trial, folder, expected, fixture, fixture_hash, counter, args.runs)
+        if samples["window_1"]["warmup_leaf_pages"]["used"] != samples["window_4"]["warmup_leaf_pages"]["used"]:
+            raise RuntimeError("leaf windows visited different numbers of compacted leaves")
+        report["scan_window"] = {"commands": trial, "results": samples, "counter_unavailable": status}
     if args.wasm:
         sys.path.insert(0, str(ROOT))
         from applications.table_store.bench import scan_wasm

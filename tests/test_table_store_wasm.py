@@ -31,6 +31,11 @@ class TableStoreWasmTests(Store, unittest.TestCase):
                 nested.replace(self.file)
                 self.assertEqual(self.right("dump", way=way), b"put\tt\tkey\tvalue\n")
 
+    def test_scan_window(self):
+        for way in WASM:
+            with self.subTest(way=way):
+                self.scan_window(way)
+
     def test_random_changes_on_direct_wasm(self):
         self.random_run(100, "direct-wasi", 4)
 

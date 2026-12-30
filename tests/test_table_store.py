@@ -27,6 +27,18 @@ class TableStoreTests(Store, unittest.TestCase):
 
     def test_every_command_and_the_same_bytes(self): self.every_command("native")
 
+    def test_scan_window_reuses_frames_and_checks_only_requested_leaves(self):
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                self.scan_window(way)
+
+    def test_scan_window_rejects_bad_widths_and_writes_before_open(self):
+        for width, words in (("4", ("put", "t", "k", "v")), ("0", ("scan", "t")), ("5", ("scan", "t"))):
+            status, out, said = self.run_store(*words, options=("--scan-window", width))
+            self.assertEqual((status, out), (2, b""))
+            self.assertIn("usage: table_store --scan-window", said)
+            self.assertFalse(self.file.exists())
+
     def test_the_interpreter_as_a_command(self):
         for words, *expected in STEPS[:2]:
             status, output, said = self.run_store(*words, given=GIVEN.get(words[0], b""), way="interpreter")
