@@ -511,6 +511,15 @@ what `FILE.crk` records and exits 1 with **E324** when the text differs. The
 recorded paths are relative to the folder of `FILE.crk`, so the check runs from
 anywhere and on any machine with the same layout.
 
+Pass one Clang argument per `--clang-flag`. For example,
+`./crank bindgen "My SDK/api.h" --clang-flag="-I/opt/My SDK/include" -o api.crk`
+keeps the include option together when `./crank bindgen --check api.crk`
+replays it. Bindgen writes a `// flags-json` array when a flag contains
+whitespace or is empty. Other flag lists keep the original `// flags`
+format. If an older file lost argument boundaries, regenerate it with
+the original arguments. Relative Clang options still depend on the
+working directory.
+
 ### Review raw offsets and overlapping views
 
 Run `./crank check FILE --json` to see warnings, then
