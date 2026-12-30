@@ -541,13 +541,27 @@ class SymbolIndex:
             label = f"mut {spell(ty.elem)}"
         self.add(where, f"{short_name(name)}: {label}", where)
 
+    _body_hovers = None
+
+    def _declaration_hover(self, declaration, render):
+        """Share signature and outline strings only during a module's body check."""
+        cache = self._body_hovers
+        if cache is None: return render(declaration)
+        # A specialization can have the same source span but different
+        # fields. Keep its actual node alive until the check finishes.
+        key = id(declaration), render
+        held = cache.get(key)
+        if held is None:
+            held = cache[key] = declaration, render(declaration)
+        return held[1]
+
     def reference(self, token, name, declaration, ty):
         where = self.site(token, name)
         target = None if declaration is None else self.site(declaration.token, name)
         if declaration is not None and declaration.kind in {"type", "enum"}:
-            hover = _outline(declaration)
+            hover = self._declaration_hover(declaration, _outline)
         elif declaration is not None and ty is None:
-            hover = signature(declaration)
+            hover = self._declaration_hover(declaration, signature)
         elif declaration is not None and declaration.attrs.get("writable_result") and ty.name == "ref":
             hover = f"{short_name(name)}: mut {spell(ty.elem)}"
         else:
@@ -584,7 +598,7 @@ class SymbolIndex:
             target = self.site(declaration.token, declaration.value)
             span = name_span(source, colon, spelling, stop)
             if span is not None and target is not None:
-                self.add((file, span[0], span[1]), _outline(declaration), target)
+                self.add((file, span[0], span[1]), self._declaration_hover(declaration, _outline), target)
 
     def return_annotation(self, token, name, declarations):
         """Type names after "->" in a function header, resolved by the checker."""
@@ -605,7 +619,7 @@ class SymbolIndex:
             target = self.site(declaration.token, declaration.value)
             span = name_span(source, arrow, spelling, stop)
             if span is not None and target is not None:
-                self.add((file, span[0], span[1]), _outline(declaration), target)
+                self.add((file, span[0], span[1]), self._declaration_hover(declaration, _outline), target)
 
     def _after_field_colon(self, file, source, start):
         """Does a field value follow an explicit colon, ignoring trivia?"""

@@ -190,7 +190,7 @@ class _Sink(SymbolIndex):
         """A captured sink can outlive the request that collected its spans."""
         self.stop, self._bindings = stop, {}
         try: yield
-        finally: self.stop = self._bindings = None
+        finally: self.stop = self._bindings = self._body_hovers = None
 
     def definition(self, token, name, ty):
         # The checker reports local definitions before their reads. A ref's
@@ -272,7 +272,11 @@ class _Sink(SymbolIndex):
     def missing_arms(self, node, declaration, missing): pass
     def missing_rest(self, node, first): pass
 
-    def bodies(self): self.reached_bodies = True
+    def bodies(self):
+        self.reached_bodies = True
+        # Headers may still change while declarations are checked, for
+        # example when an enum includes variants from another module.
+        if self._bindings is not None: self._body_hovers = {}
 
 
 class _ReferenceUnit(ModuleUnit):
