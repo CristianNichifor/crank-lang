@@ -34,7 +34,8 @@ from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
                                                        LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
                                                        MEMORY_FILL, RETURN, UNREACHABLE, Unsupported, _encode_u32,
-                                                       _leb, _matching_end, _signed_leb, _stack_effect, coalesce_tee_copies, decode)
+                                                       _instructions, _leb, _matching_end, _signed_leb, _stack_effect,
+                                                       coalesce_tee_copies)
 
 _OPENERS = (BLOCK, LOOP, IF)
 _STRUCTURE = frozenset((BLOCK, LOOP, IF, END, BR, BR_IF, BR_TABLE))
@@ -605,7 +606,8 @@ def tidy(code, params, results, locals_, arity):
     params and results count what the function takes and returns; arity(index)
     is what a call pops and pushes."""
     try:
-        instructions = decode(code)
+        # _drop_unreachable() starts _tidied() with a list of its own.
+        instructions = _instructions(code)
     except Unsupported:
         return code, locals_
     instructions = _tidied(instructions, results, arity)

@@ -53,6 +53,21 @@ def address(emitter, node, base, index, code, fields=None):
     _require(emitter, node, code == data + offset + OP["i32.add"], "element address differs from verified index")
 
 
+def literal_address(emitter, node, fields, index, code):
+    """Check the final address against the IR literal and its proven operand."""
+    source, literal = node.children
+    value = literal.value
+    reason = "folded address differs from verified literal"
+    _require(emitter, node, literal.kind == "literal" and type(value) is int and value > 0, reason)
+    size = emitter.layout(source.attrs["resolved"].elem).size
+    offset = value * size
+    _require(emitter, node, 0 < offset < 1024, reason)
+    forms = (const(value, "i64"), const(value, "i32") + OP["i64.extend_i32_s"],
+             const(value, "i32") + OP["i64.extend_i32_u"])
+    expected = local_get(fields[0]) + const(offset, "i32") + OP["i32.add"]
+    _require(emitter, node, index in forms and code == expected, reason)
+
+
 def retained(emitter, node, raw, idx, checked, base=None, fields=None):
     """An unsigned upper bound also rejects negative indices after extension."""
     ty = node.children[0].attrs["resolved"]

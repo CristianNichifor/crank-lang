@@ -37,8 +37,8 @@ from crank_lang.semantics.place_addresses import address_taken_bindings, stable_
 from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
-from crank_lang.backends.direct_wasm.wasm_code import (GLOBAL_GET, GLOBAL_SET, LOCAL_GET, LOCAL_TEE, Unsupported, _leb,
-                                                       _signed_leb, decode)
+from crank_lang.backends.direct_wasm.wasm_code import (FOLD_LIMIT, GLOBAL_GET, GLOBAL_SET, LOCAL_GET, LOCAL_TEE,
+                                                       Unsupported, _leb, _signed_leb, decode)
 
 
 # SIMD128 memargs: 16-byte alignment hint, zero offset. Array conversions
@@ -284,6 +284,28 @@ def indexed_offset(index64, physical_stride):
     if physical_stride != 1:
         code += const(physical_stride, "i32") + OP["i32.mul"]
     return code
+
+
+def literal_offset(index64, physical_stride):
+    """Byte offset of a literal i64 index when it can become a memarg offset, else None.
+
+    Only a lone constant, as index_value() emits a literal, qualifies. Offset
+    zero is left to tidy(), which already reduces it to the base address.
+    """
+    if index64[:1] not in (OP["i32.const"], OP["i64.const"]):
+        return None
+    try:
+        first, *rest = decode(index64)
+    except Unsupported:
+        return None
+    widened = [item[2] for item in rest]
+    if first[2][:1] == OP["i64.const"]:
+        if widened:
+            return None
+    elif widened not in ([OP["i64.extend_i32_s"]], [OP["i64.extend_i32_u"]]):
+        return None
+    offset = _signed_leb(first[2]) * physical_stride
+    return offset if 0 < offset < FOLD_LIMIT else None
 
 
 _LOADS = {name: row.wasm_load for name, row in INTEGER_TYPES.items()} | {"bool": "i32.load8_u"}
@@ -1779,7 +1801,12 @@ class MemoryEmitter(FunctionEmitter):
                     result = self.cached_element(fields, source_type, proven)
                     if audit:
                         index_audit.address(self, n, None, proven, result, fields)
-                    return result
+                    if index.kind != "literal":
+                        return result
+                    folded = self.fold_literal_element(fields, source_type, proven, result)
+                    if audit and folded != result:
+                        index_audit.literal_address(self, n, fields, proven, folded)
+                    return folded
                 raw = self.index_value(index)
                 code, idx = self.tee(raw, Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"], self.index_trap(n))
@@ -1841,6 +1868,19 @@ class MemoryEmitter(FunctionEmitter):
     def cached_element(self, fields, ty, index64):
         return (local_get(fields[0]) + indexed_offset(index64, self.layout(ty.elem).size)
                 + OP["i32.add"])
+
+    def fold_literal_element(self, fields, ty, proven, code):
+        """code, the cached_element() of a proven index, with a literal index scaled.
+
+        fold_offsets() then moves the offset into the load or store. The proof
+        puts the element inside the slice, so data + offset cannot wrap. The
+        result is shorter than code. DWARF builds match initializer bytes
+        before and after folding, so they keep the original form.
+        """
+        if self.backend.dwarf_slots is not None:
+            return code
+        offset = literal_offset(proven, self.layout(ty.elem).size)
+        return code if offset is None else add_offset(local_get(fields[0]), offset)
 
     def readonly_address(self, node, target):
         source = node.attrs['resolved']
