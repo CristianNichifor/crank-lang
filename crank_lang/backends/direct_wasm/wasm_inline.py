@@ -272,15 +272,61 @@ _SHIFT_GUARDS = {"i32": (32, const(32, "i32") + OP["i32.ge_u"], range(0x74, 0x79
                  "i64": (64, const(64, "i64") + OP["i64.ge_u"], range(0x86, 0x8b))}
 
 
-def _shift_bounds(functions, alive, keep, body):
-    """Private loop parameters whose values are always below the carrier width.
+_REPEAT_BYTE = 0x0101010101010101
+_SPLAT = (OP["i64.extend_i32_u"], const(_REPEAT_BYTE, "i64"), OP["i64.mul"])
+_SPLAT_BYTES = b"".join(_SPLAT)
+
+
+def _specialize_splat(fn, instructions, byte):
+    """Fold a private byte parameter replicated across a search word.
+
+    bytes_find evaluates its operands into locals. Accept a copy only when
+    its sole assignment is at function depth, before the use. Thus even a
+    loop back edge can only observe the same byte.
+    """
+    param = len(fn.params) - 1
+    copies, written = {}, set()
+    depth = 0
+    for at, (op, slot, _) in enumerate(instructions):
+        if op in (BLOCK, IF, LOOP):
+            depth += 1
+        elif op == END:
+            depth -= 1
+        elif op in (LOCAL_SET, LOCAL_TEE):
+            if (not depth and slot not in written and at and instructions[at - 1][0] == LOCAL_GET
+                    and instructions[at - 1][1] == param):
+                copies[slot] = at
+            else:
+                copies.pop(slot, None)
+            written.add(slot)
+    copies[param] = -1
+    for at, (op, slot, _) in enumerate(instructions):
+        if (op == LOCAL_GET and copies.get(slot, at) < at
+                and tuple(row[2] for row in instructions[at+1:at+4]) == _SPLAT):
+            word = const(byte * _REPEAT_BYTE, "i64")
+            # The scalar tail also reads the byte. Reuse its unchanged
+            # parameter there so ordinary dead-copy cleanup can drop the
+            # snapshot. Leave any reads before the assignment untouched.
+            rows = instructions[:at] + [[0x42, None, word]] + instructions[at+4:]
+            if slot != param and slot >= len(fn.params):
+                source = instructions[copies[slot] - 1]
+                for pos in range(copies[slot] + 1, len(rows)):
+                    if rows[pos][0] == LOCAL_GET and rows[pos][1] == slot:
+                        rows[pos] = source
+            fn.decoded = rows
+            fn.code = b"".join(row[2] for row in fn.decoded)
+            return
+
+
+def _literal_arguments(functions, alive, keep, body):
+    """Find bounded shifts and constant byte splats in private loops.
 
     Only the final argument can be read directly off the end of the operand
     sequence. A literal immediately before a call is its top operand on every
     path reaching the call. A branch to this point would need an intervening
     end or loop header. One unknown caller invalidates the entire proof.
     """
-    candidates = {}
+    candidates, splats = {}, {}
     for index in alive:
         fn, decoded = functions[index], body(index)
         if decoded is None:
@@ -292,12 +338,14 @@ def _shift_bounds(functions, alive, keep, body):
         if (guard and last not in decoded.written and guard[1] in fn.code
                 and any(op in guard[2] for op, _, _ in decoded.instructions)):
             candidates[index] = last, guard[0]
-    if not candidates:
+        if fn.params[last] == "i32" and last not in decoded.written and _SPLAT_BYTES in fn.code:
+            splats[index] = None
+    if not candidates and not splats:
         return {}
     seen = set()
     for index in alive:
         caller = body(index)
-        if not any(target in candidates for target in caller.calls):
+        if not any(target in candidates or target in splats for target in caller.calls):
             continue
         previous = None
         for item in caller.instructions:
@@ -309,7 +357,16 @@ def _shift_bounds(functions, alive, keep, body):
                     del candidates[target]
                 else:
                     seen.add(target)
+            if op == CALL and target in splats:
+                value = _signed_leb(previous[2]) if previous and previous[0] == 0x41 else -1
+                if 0 <= value <= 255 and splats[target] in (None, value):
+                    splats[target] = value
+                else:
+                    del splats[target]
             previous = item
+    for index, value in splats.items():
+        if value is not None:
+            _specialize_splat(functions[index], body(index).instructions, value)
     return {index: bound for index, bound in candidates.items() if index in seen}
 
 
@@ -323,7 +380,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
     the functions expanded somewhere and those keep no longer reaches through
     calls, which the caller may drop from the module. A function in compact
     is expanded only at a single call site, never copied into several.
-    When requested, collect literal shift bounds on the final call graph."""
+    When requested, collect shift bounds and fold constant byte splats on the final call graph."""
     keep = set(keep) & set(functions)
     bodies, pools, expanded = {}, {}, set()
 
@@ -486,7 +543,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
     unreferenced = set(functions) - alive
     if shift_bounds is not None:
         shift_bounds.clear()
-        shift_bounds.update(_shift_bounds(functions, alive, keep, body))
+        shift_bounds.update(_literal_arguments(functions, alive, keep, body))
     for index, (code, decoded) in bodies.items():
         if decoded is not None and code is functions[index].code:
             functions[index].decoded = decoded.instructions
