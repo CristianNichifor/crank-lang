@@ -1,0 +1,42 @@
+import "base:simd"
+import "core:simd_float" as vf
+import "core:simd_mask"
+
+fn main() {
+    // At f32 precision the 1 in each of the first two pairs rounds away.
+    // The lower half then cancels, leaving the sum of the upper four lanes.
+    let values = simd.from_array([8]f32 { 33554432.0, 1.0, -33554432.0, 1.0, 1.0, 2.0, 3.0, 4.0 })
+    assert_equal(vf.reduce_add(values), 10.0)
+    assert_equal(vf.dot(values, simd.splat(f32, 8, 1.0)), 10.0)
+    let upper = simd_mask.less(simd.splat(f32, 8, 1.0), values)
+    assert_equal(simd_mask.bitmask(upper), 0xe1)
+    let negative = f32_from_bits(0x80000000)
+    let zeros = simd.splat(f32, 8, 0.0)
+    let both = simd.replace(zeros, 7, negative)
+    assert(zeros == both)
+    assert_equal(f32_to_bits(vf.reduce_min(both)), 0x80000000)
+    assert_equal(f32_to_bits(vf.reduce_max(both)), 0)
+    assert_equal(f32_to_bits(vf.reduce_add(simd.splat(f32, 8, negative))), 0x80000000)
+    let nan = f32_from_bits(0x7fc0002a)
+    let unordered = simd.replace(both, 4, nan)
+    assert(unordered != unordered)
+    let keep = simd_mask.equal(unordered, zeros)
+    assert_equal(simd_mask.bitmask(keep), 0xef)
+    let selected = simd_mask.select(keep, both, unordered)
+    assert_equal(f32_to_bits(simd.extract(selected, 4)), 0x7fc0002a)
+    assert_equal(f32_to_bits(simd.extract(selected, 7)), 0x80000000)
+    let minimum = vf.reduce_min(unordered)
+    assert(minimum != minimum)
+
+    let wide = simd.from_array([4]f64 { 2.0, 3.0, -4.0, 5.0 })
+    assert_equal(vf.reduce_mul(wide), -120.0)
+    assert_equal(vf.dot(wide, wide), 54.0)
+    let sign = f64_from_bits(0x8000000000000000)
+    let signs = simd.replace(simd.splat(f64, 4, sign), 2, 0.0)
+    assert_equal(f64_to_bits(vf.reduce_min(signs)), 0x8000000000000000)
+    assert_equal(f64_to_bits(vf.reduce_max(signs)), 0)
+    assert_equal(f64_to_bits(vf.reduce_mul(signs)), 0x8000000000000000)
+    assert_equal(live_allocations(), 0)
+}
+
+test "wide reductions round adjacent pairs and preserve signed zeros across halves" { main() }
