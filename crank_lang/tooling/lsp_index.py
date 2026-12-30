@@ -188,9 +188,9 @@ class _Sink(SymbolIndex):
     @contextmanager
     def checking(self, stop):
         """A captured sink can outlive the request that collected its spans."""
-        self.stop, self._bindings = stop, {}
+        self.stop, self._bindings, self._targets = stop, {}, {}
         try: yield
-        finally: self.stop = self._bindings = self._body_hovers = None
+        finally: self.stop = self._bindings = self._body_hovers = self._targets = None
 
     def definition(self, token, name, ty):
         # The checker reports local definitions before their reads. A ref's
