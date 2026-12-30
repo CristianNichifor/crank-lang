@@ -6,9 +6,14 @@ store limit. tracemalloc includes the driver and server, excludes allocations
 before the replay, and measures neither RSS nor peak memory. Ignore timings
 while tracing. Check that the first cross-document lookup retains one
 importer, edits reuse that store, and closing the dependency evicts it.
-After closing the edited file, main.crk remains open.
+After closing the edited file, main.crk remains open. Pass --reopens 5
+to repeat open, navigation and close on the original dependency five
+times in the same server, then measure again with all documents closed.
+Compare like-for-like reopen samples. The initial close follows moving
+edits and the final one closes main.crk, so exclude both from growth.
 """
 import argparse
+from array import array
 import gc
 import json
 from pathlib import Path
@@ -17,15 +22,18 @@ import subprocess
 import sys
 import tempfile
 import tracemalloc
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from crank_lang.tooling.lsp_server import uri_from_path
-from tools.bench.benchmark_lsp import PROJECTS, ROOT
+from tools.bench.benchmark_lsp import NAVIGATION, PROJECTS, ROOT, open_document
 from tools.bench.profile_lsp_navigation import NavigationServer, profile_project, verify_locations
 
 
 class MemoryServer(NavigationServer):
+    repeat = False
+
     def retained(self):
         gc.collect()
         live = tracemalloc.get_traced_memory()[0]
@@ -41,25 +49,78 @@ class MemoryServer(NavigationServer):
     def measure(self, method, params):
         result, report = super().measure(method, params)
         if method == "textDocument/references":
+            if self.repeat:
+                self.navigation = params
             report["retained"] = self.retained()
         return result, report
 
 
-def replay(workload, edited, anchor, enabled):
+def _reopen(server, uri, text, opened, enabled):
+    server.notify("textDocument/didOpen", open_document(uri, text))
+    for method in NAVIGATION:
+        result = server.handle({"method": method, "params": server.navigation})
+        request = method.split("/")[-1]
+        if server.locations(result) != opened[request]["locations"]:
+            raise ValueError(f"{request} locations changed after reopening")
+    if len(server.reference_stores.held) != int(enabled):
+        raise AssertionError("unexpected importer count after reopening")
+    server.handle({"method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
+
+
+def _verify_closed(server, remaining):
+    if set(server.documents) != remaining or server.reference_stores.held:
+        raise AssertionError("unexpected document or importer after close")
+    # Inspect the keys only. Reading analysis values can force deferred work.
+    for entries in (server.stores.held, server.analyses, server.last_good):
+        if entries.keys() - remaining:
+            raise AssertionError("a closed entry retained its analysis or store")
+
+
+def _cycles(server, edited, opened, enabled, samples):
+    path = server.workload / edited
+    uri, text = uri_from_path(path), path.read_text()
+    main = server.workload / "main.crk"
+    _verify_closed(server, {str(main)})
+    for index in range(len(samples)):
+        _reopen(server, uri, text, opened, enabled)
+        _verify_closed(server, {str(main)})
+        # No request reports or copies of the output stream accumulate here.
+        samples[index] = server.retained()["bytes"]
+    server.handle({"method": "textDocument/didClose", "params": {
+        "textDocument": {"uri": uri_from_path(main)}}})
+    _verify_closed(server, set())
+
+
+def replay(workload, edited, anchor, enabled, *, reopens=0):
     server = MemoryServer(workload)
     if not enabled:
         server.reference_stores.limit = 0
+    if reopens < 0:
+        raise ValueError("reopens must be nonnegative")
+    # Keep the sample buffer outside tracing. BytesIO would accumulate every
+    # outgoing notification, making a healthy server look like it leaks.
+    samples = array("Q", [0]) * reopens
+    if reopens:
+        server.repeat = True
+        server.output = SimpleNamespace(write=len, flush=lambda: None)
     tracemalloc.start()
     try:
         profile = profile_project(workload, edited, anchor, server_factory=lambda _: server, unchanged_samples=1)
         server.handle({"method": "textDocument/didClose", "params": {
             "textDocument": {"uri": uri_from_path(workload / edited)}}})
         closed = server.retained()
+        if closed["importers"]:
+            raise AssertionError("an importer survived document close")
+        if reopens:
+            _cycles(server, edited, profile["open"], enabled, samples)
+            final = server.retained()
     finally:
         tracemalloc.stop()
-    if closed["importers"]:
-        raise AssertionError("an importer survived document close")
-    return {"profile": profile, "closed": closed}
+    run = {"profile": profile, "closed": closed}
+    if reopens:
+        run["cycles"] = {"after_close_bytes": list(samples), "all_closed": final,
+                         "last_minus_first_bytes": samples[-1] - samples[0]}
+    return run
 
 
 def compare(name, disabled, enabled):
@@ -92,17 +153,21 @@ def compare(name, disabled, enabled):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reopens", type=int, default=0,
+                        help="additional dependency open/navigation/close cycles per server")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.reopens < 0:
+        parser.error("--reopens must be nonnegative")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.worker:
         mode, path = args.worker
         workload = Path(path)
-        run = replay(workload, *PROJECTS[workload.name], enabled=mode == "enabled")
+        run = replay(workload, *PROJECTS[workload.name], enabled=mode == "enabled", reopens=args.reopens)
         args.output.write_text(json.dumps(run), encoding="utf-8")
         return
 
-    projects = {}
+    projects, cycles = {}, {}
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         for name in ("formatter", "kv"):  # The two workloads with an affected unopened importer.
@@ -111,11 +176,15 @@ def main():
             for mode in ("disabled", "enabled"):
                 target = root / f"{mode}.json"
                 subprocess.run([sys.executable, __file__, "--worker", mode, str(root / name),
-                                "--output", str(target)], check=True)
+                                "--reopens", str(args.reopens), "--output", str(target)], check=True)
                 runs[mode] = json.loads(target.read_text(encoding="utf-8"))
             projects[name] = compare(name, **runs)
+            if args.reopens:
+                cycles[name] = {mode: run["cycles"] for mode, run in runs.items()}
 
     report = {"format": "crank.lsp-reference-memory.v1", "projects": projects}
+    if cycles:
+        report["reopens"] = cycles
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("\n### Live Python allocations after collection (MiB)\n")
     print("Both runs use the candidate. Only the unopened importer store changes. "
@@ -129,6 +198,16 @@ def main():
             off = before["bytes"] / 2**20
             on = samples["enabled"][label]["bytes"] / 2**20
             print(f"| {name} | {label} | {off:.2f} | {on:.2f} | {on - off:+.2f} |")
+
+    if cycles:
+        print(f"\nAfter {args.reopens} additional dependency closes, then closing main.crk\n")
+        print("| Project | Store | First close (bytes) | Last close (bytes) | Change (bytes) | All closed (bytes) |")
+        print("| --- | --- | ---: | ---: | ---: | ---: |")
+        for name, modes in cycles.items():
+            for mode, result in modes.items():
+                samples = result["after_close_bytes"]
+                print(f"| {name} | {mode} | {samples[0]} | {samples[-1]} | "
+                      f"{result['last_minus_first_bytes']:+d} | {result['all_closed']['bytes']} |")
 
 
 if __name__ == "__main__":
