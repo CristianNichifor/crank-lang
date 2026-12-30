@@ -25,6 +25,22 @@ and 114.69 and 113.34 ms on a Neoverse-V3. Both hosts left the 1% cold
 overhead question unresolved. The different CPUs preclude attributing
 the change from the #493 sustained median to compiler work alone.
 
+### Cross-host repeat of #494
+
+The [two-host replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52775238575)
+compared `735d339b6` with `b41ec21b4` on each runner. Opening medians
+in milliseconds use five fresh references-first sessions per project.
+Coverage counts the 15 candidate sessions per host.
+
+| Host | Formatter | Build tool | KV | Navigation ≤200 ms | Undo ≤75 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Neoverse-V3 | 1,162 → 1,159 | 893 → 891 | 518 → 516 | 15/15 | 15/15 |
+| EPYC 9V74 | 2,377 → 2,333 | 1,802 → 1,777 | 1,016 → 1,016 | 15/15 | 11/15 |
+
+All four undo misses on the EPYC occurred on build tool. The slowest
+candidate undo took 76.1 ms. The base also missed four times. No opening
+median met 500 ms. Keep tracking the build tool on slower runners.
+
 ## Follow-up on #493
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954401)
