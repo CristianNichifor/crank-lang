@@ -1,0 +1,10 @@
+// expect: E103
+distinct type ExprTag = u8
+distinct type StmtTag = u8
+type Place(comptime Tag: Type) { at: u32 }
+type ExprId = Place(ExprTag)
+type StmtId = Place(StmtTag)
+
+fn expr(id: ExprId) -> u32 { return id.at }
+
+fn main() { print(expr(StmtId { at: 0 })) }
