@@ -34,7 +34,7 @@ def verify(peers, stage, field, offset):
             stage[field] += 1
 
 
-def measure(child, port, peers, sources, stage, save):
+def populate(child, port, peers, sources, stage, save):
     from tests.test_http_service import put
 
     first = len(peers)
@@ -48,6 +48,10 @@ def measure(child, port, peers, sources, stage, save):
         for i, peer in enumerate(peers[:http.CLIENTS]):
             peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             http.exchange(peer, put(str(i), http.value(i)), http.oracle.answer(201, http.CREATED))
+
+
+def measure(child, port, peers, sources, stage, save):
+    populate(child, port, peers, sources, stage, save)
     verify(peers, stage, "verified_before", 0)
     save()
     http.sustained(peers[:http.CLIENTS], stage)
@@ -67,7 +71,7 @@ def measure(child, port, peers, sources, stage, save):
     save()
 
 
-def sweep(program, stages, report, save):
+def sweep(program, stages, report, save, *, measure_stage=measure):
     target = stages[-1]["size"]
     count = stages[-1]["limits"]["sources"]
     sources = [f"127.1.{i // 256}.{i % 256}" for i in range(1, count + 1)]
@@ -78,7 +82,7 @@ def sweep(program, stages, report, save):
             try:
                 for stage in stages:
                     try:
-                        measure(child, port, peers, sources, stage, save)
+                        measure_stage(child, port, peers, sources, stage, save)
                     except Exception as exc:
                         stage.update(status="unavailable" if isinstance(exc, capacity.Unavailable) else "failed",
                                      reason=str(exc))

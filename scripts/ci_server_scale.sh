@@ -12,6 +12,10 @@ case "${1:-scale}" in
         [[ "$CRANK_SERVICE_RUNNER" == github-hosted && "$CRANK_HTTP_OCCUPANCY" == true ]]
         report="$RUNNER_TEMP/http-occupancy/report.json"
         ;;
+    readers)
+        [[ "$CRANK_SERVICE_RUNNER" == github-hosted && "$CRANK_HTTP_READERS" == true ]]
+        report="$RUNNER_TEMP/http-readers/report.json"
+        ;;
     *) exit 2 ;;
 esac
 [[ "$(id -u)" != 0 ]]
@@ -27,6 +31,10 @@ sudo -n /usr/bin/unshare --net -- /bin/sh -eu -c '
         hard=100200
         set -- CRANK_HTTP_OCCUPANCY=true CRANK_SERVICE_RUNNER=github-hosted \
             "$7" -m tools.bench.server_http_occupancy --output "$8"
+    elif [ "${11}" = readers ]; then
+        hard=100200
+        set -- CRANK_HTTP_READERS=true CRANK_SERVICE_RUNNER=github-hosted \
+            "$7" -m tools.bench.server_http_readers --output "$8"
     else
         hard=1000200
         set -- CRANK_SERVER_SCALE=1 CRANK_SCALE_RUNNER=github-hosted \
