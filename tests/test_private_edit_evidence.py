@@ -202,6 +202,13 @@ class ControlWorkflowTests(unittest.TestCase):
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/private-edit-evidence.yml").read_text(
         encoding="utf-8")
 
+    def test_phase_comparison_reuses_the_existing_sustained_profile(self):
+        step = self.workflow.split("      - name: Profile both KV revisions", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("matrix.task == 'sustained' && github.event_name == 'pull_request'", step)
+        self.assertEqual(step.count("benchmark_private_edits.py"), 1)
+        self.assertIn('--paired-profiles "$out/paired-profiles.json" | tee "$out/paired-phases.md"', step)
+        self.assertIn('"$out/paired-phases.md" >> "$GITHUB_STEP_SUMMARY"', step)
+
     def test_control_uses_both_hosts_on_compiler_changes_and_manual_replays(self):
         for path in ("crank_lang/frontend/**", "crank_lang/incremental/**", "crank_lang/backends/c/backend.py"):
             self.assertIn(f"      - {path}", self.workflow.split("permissions:", 1)[0].splitlines())

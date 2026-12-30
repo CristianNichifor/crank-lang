@@ -211,7 +211,9 @@ revision and host in `host.txt`. Compare the two revisions within each job.
   single-revision emission profiles. On pull requests it also includes
   `paired-profiles.json` and `paired-profiles.md` from an instrumented KV
   replay of both revisions on this runner. Use these for pass timings and
-  body counts. Exclude them from the uninstrumented timing comparison.
+  body counts. The job summary and `paired-phases.md` compare the costs
+  for each edit and undo using the same recording. Exclude these profiles
+  from the uninstrumented timing comparison.
   Earlier runs such as [#452](https://github.com/CristianNichifor/crank-lang/actions/runs/52450062877)
   stored the instrumented pair in `private-edits-paired-*`.
 
