@@ -3266,6 +3266,20 @@ a file digest mismatch identifies the collection and relative path (E802).
 `crank lock --check` leaves the lock unchanged and returns status 1 for a
 stale lock or 2 for malformed input.
 
+`crank lock --graph` reads local collection manifests breadth first,
+in name order within each manifest. It reports conflicting paths and
+missing roots without fetching packages or writing locks. It does not
+change which collections a build can import. The
+[graph reference](docs/guides/local-dependencies.md) describes tie breaking.
+
+[Workspace commands](docs/reference/workspace.md) accept repeated
+`--member` options naming distinct paths from `[workspace].members`.
+They process those members in manifest order, or all members by default.
+Unknown or repeated selections fail before execution.
+`crank workspace lock --check` verifies the selected locks without writing
+them. It returns 0 for current locks, 1 for missing or stale locks and
+2 if a member cannot be checked.
+
 `crank build --reproduce-check` writes `build.json` and repeats the source
 check and build in a fresh temporary directory. The two copies of
 `build.json` must match byte for byte, including the compiler and source
