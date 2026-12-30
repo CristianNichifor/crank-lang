@@ -549,16 +549,18 @@ def cap_summary(report):
              "A worker can take several claims.", "",
              f"One warmup and {report['repeats']} timed processes per row. Policy order rotates each round. "
              "Paired speedup is the median of adaptive time divided by policy time in the same round. "
-             "Above 1 favors the cap. Wins count strictly faster rounds.", "",
-             "| Case | Executor | Grain | Claims | Largest | Median ms | P95 ms | Paired speedup | Wins |",
-             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+             "Above 1 favors the cap. Wins count strictly faster rounds. "
+             "Speedup vs 1T divides the same policy's one-participant median by this row's median.", "",
+             "| Case | Executor | Grain | Claims | Largest | Median ms | P95 ms | Paired speedup | Wins | Speedup vs 1T |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for name, case in report["cases"].items():
         for row in case["rows"]:
             label = f"parallel {row['threads']}" if row["threads"] else "sequential"
             wins = row["faster_than_adaptive"] if case["maximum"] is not None else "—"
             lines.append(f"| {name} | {label} | {row['grain']:,} | {row['claims']:,} | "
                          f"{row['largest_claim_share']:.2%} | {row['median_ns'] / 1e6:.3f} | "
-                         f"{row['p95_ns'] / 1e6:.3f} | {row['paired_speedup_vs_adaptive']:.2f}× | {wins} |")
+                         f"{row['p95_ns'] / 1e6:.3f} | {row['paired_speedup_vs_adaptive']:.2f}× | {wins} | "
+                         f"{row['speedup_vs_one']:.2f}× |")
     return "\n".join(lines + process_summary(report)) + "\n"
 
 

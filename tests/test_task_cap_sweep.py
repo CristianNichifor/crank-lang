@@ -78,6 +78,14 @@ class CapSweepTests(unittest.TestCase):
         self.assertIn("prefix-cap-128 | parallel 4 | 128 | 512 | 10.03%", summary)
         self.assertIn("Median CPU ms", summary)
 
+    def test_policy_win_can_be_slower_than_one_participant(self):
+        report = self.collect()
+        row = next(r for r in report["cases"]["prefix-cap-128"]["rows"] if r["threads"] == 4)
+        row["speedup_vs_one"] = 0.83
+        line = next(s for s in scaling.cap_summary(report).splitlines()
+                    if s.startswith("| prefix-cap-128 | parallel 4 |"))
+        self.assertTrue(line.endswith("| 1.25× | 20 | 0.83× |"), line)
+
     def test_each_policy_and_executor_leads_equally_often(self):
         self.collect()
         for placement in scaling.CAP_FUNCTIONS:
