@@ -8,7 +8,7 @@ can run is removed or moved:
 - a block no branch targets, and a branch or return to the point that follows;
 - a void if that does nothing except branch to an enclosing label;
 - adjacent constant conversions, tests against zero, additions of zero or consecutive offsets,
-  products with one, a u32 widened only to be compared with a constant, a
+  products with one or of two i32 constants, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
@@ -443,6 +443,12 @@ def _fold(instructions):
         elif op == _I32_MUL or op == _I64_MUL:
             if raw in _ONE:
                 out.pop()
+                continue
+            if op == _I32_MUL and before == _I32_CONST and len(out) > 1 and out[-2][0] == _I32_CONST:
+                # A proven literal index scaled by its stride, as in sorted[0].
+                # The product wraps modulo 2**32; a zero then drops its add.
+                product = (_signed_leb(out[-2][2]) * _signed_leb(raw)) & 0xffffffff
+                out[-2:] = [[_I32_CONST, None, const(product, 'i32')]]
                 continue
         elif op in _INDEX_TESTS:
             # A checked usize increment traps when the sum is below one.
