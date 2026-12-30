@@ -16,7 +16,7 @@ def opening(path):
 
 class OpenProfile(unittest.TestCase):
     def trace(self):
-        root = Path("/formatter")
+        root = Path.cwd() / "formatter"
 
         def handle(server, message):
             cold.BufferStore._start(None)
@@ -72,7 +72,7 @@ class OpenProfile(unittest.TestCase):
             def __init__(self): pass
 
         with (patch.object(lsp_server.Server, "_index_declarations", staticmethod(lambda *args: args)),
-              cold.trace_opens(Path("/formatter"))):
+              cold.trace_opens(Path.cwd() / "formatter")):
             self.assertEqual(Server()._index_declarations("program", "index"), ("program", "index"))
 
 
