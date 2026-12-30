@@ -10,15 +10,37 @@ from crank_lang.frontend.error_handlers import diverges, endless
 from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, VOID, BUFFER_MUTATION_INTRINSICS, BYTE_BUILDER_MUTATION_INTRINSICS, expression_children, is_host
 
 def owns(ty, records):
-    if ty.name in {"ref", "slice"} or ty.size == "id": return False  # An Id names its element type without holding one.
-    if ty.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
-    if ty.elem: return owns(ty.elem,records)
+    return _holds(ty, records, False)
+
+
+def affine(ty, records):
+    """Owners, host tokens and inline atomic cells. Copying a cell would bypass its atomic operations."""
+    return _holds(ty, records, True)
+
+
+def _holds(ty, records, include_tokens):
+    # Test ownership and tokens in the same walk. Asking owns() again at
+    # every field used to revisit a shared declaration along every path.
+    while True:
+        if ty.name in {"ref", "slice"} or ty.size == "id": return False
+        if ty.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
+        if not ty.elem: break
+        ty = ty.elem
     if ty.name not in records: return False
-    # Its own stack: declaration chains nest deeper than the host's calls.
     seen, pending = {ty.name}, [ty.name]
     while pending:
         record = records[pending.pop()]
         if record.attrs.get("drop"): return True
+        if include_tokens:
+            if (record.attrs.get("capability") or record.attrs.get("base_atomic")) and any(
+                    f.attrs.get("private") for f in record.children): return True
+            if record.attrs.get("intrinsic"):
+                if record.children: return True  # IO holds two streams
+                continue
+            if record.kind not in {"type", "enum"}:
+                # Only ownership propagates through other declarations.
+                if any(owns(f.attrs["type"], records) for f in record.children): return True
+                continue
         for field in record.children:
             held = field.attrs["type"]
             while held.elem and held.name not in {"ref", "slice", "buffer"} and held.size != "id": held = held.elem
@@ -29,17 +51,6 @@ def owns(ty, records):
                 pending.append(held.name)
     return False
 
-def affine(ty, records):
-    """Owners, host tokens and inline atomic cells. Copying a cell would bypass its atomic operations."""
-    if ty.name in {"ref", "slice"} or ty.size == "id": return False
-    if owns(ty, records): return True
-    if ty.elem: return affine(ty.elem, records)
-    declaration = records.get(ty.name)
-    if declaration is None: return False
-    if (declaration.attrs.get("capability") or declaration.attrs.get("base_atomic")) and any(
-            f.attrs.get("private") for f in declaration.children): return True
-    if declaration.attrs.get("intrinsic"): return bool(declaration.children)  # IO holds two streams
-    return declaration.kind in {"type", "enum"} and any(affine(f.attrs["type"], records) for f in declaration.children)
 
 def cleanup_trait(checker, name):
     """A trait of base/cleanup.crk, found by the module that declares it and never by spelling alone."""
