@@ -329,10 +329,20 @@ def join(store):
         if None in getattr(held.ir, "requests", ()): raise Unsupported("copy asked outside a function")
         if held.ir.native_providers or getattr(held.ir, "c_inputs", ()): raise Unsupported("C interface")
         if held.ir.foreign_functions:
+            layouts = None
+            if store.record_imports and held is entry.kept:
+                # The discovery table used source spellings. Recheck
+                # lowered signatures against this entry's current layouts.
+                from crank_lang.incremental.module_store import _entry_layouts
+                local = [record for record in held.ir.records.values()
+                         if record.attrs.get("c_layout") and record.attrs.get("module_id") == 0]
+                if local:
+                    layouts = _entry_layouts(local, held.ir.foreign_functions.values(), exported=bool(held.ir.exports))
+                    if layouts is None: raise Unsupported("C interface")
             if (not store.scalar_imports or store.permissions is not None
                     or (held is not entry.kept and not store.dependency_imports)
                     or held.ir.source_native_only_token is None
-                    or not all(map(store.admits_import, held.ir.foreign_functions.values()))):
+                    or not all(store.admits_import(fn, layouts) for fn in held.ir.foreign_functions.values())):
                 raise Unsupported("C interface")
             with_imports.append(held.ir)
     # 1. Functions as written, module by module; then what the compiler made for them; then the tests.

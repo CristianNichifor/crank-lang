@@ -39,11 +39,11 @@ _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
 
 
-def _value_interface(node, *, importing, slices=False):
+def _value_interface(node, *, importing, slices=False, records=None):
     """Check admissibility before adaptation, and again on the kept IR.
 
-    Only linked watch admits numeric slice arguments. The ordinary checker
-    still validates the declaration, symbol, unsafe calls and loans.
+    Linked watch can admit slices and the entry's own C value layouts.
+    The ordinary checker validates declarations, symbols, calls and loans.
     """
     from crank_lang.frontend.c_interop import c_scalar, foreign_slice
 
@@ -52,28 +52,28 @@ def _value_interface(node, *, importing, slices=False):
     if node.kind != "fn" or _FOREIGN.intersection(attrs) != {mark}: return False
     if importing and (node.children or attrs.get("foreign_abi") != "C"): return False
     if any(attrs.get(key) for key in ("using", "constraints", "bounds", "mut_return")): return False
-    if not (c_scalar(attrs["return"]) or importing and attrs["return"] == VOID): return False
+    def value(ty):
+        return c_scalar(ty) or (records is not None and ty.name in records and not ty.args
+                                and ty.elem is None and ty.size is None)
+    if not (value(attrs["return"]) or importing and attrs["return"] == VOID): return False
     for param in attrs["params"]:
         if param.attrs.get("comptime") or param.attrs.get("readonly"): return False
         ty = param.attrs["type"]
-        # The empty layout table excludes slices of C records, whose
-        # definition may belong to a different unit.
-        if importing and slices and foreign_slice(ty, {}): continue
-        if param.attrs.get("mutable") or not c_scalar(ty): return False
+        if importing and slices and foreign_slice(ty, records or {}): continue
+        if param.attrs.get("mutable") or not value(ty): return False
     return True
 
 
-def _entry_interface(nodes):
+def _entry_layouts(nodes, imports, *, exported=False):
     """C symbols and value layouts fully visible to the entry checker.
 
     The checker validates the actual signatures after expansion of aliases
     and adaptation of a leading Host. Only admit layouts that cannot need
-    pointer erasure or an imported C declaration.
+    pointer erasure or a layout declared in another module.
     """
-    from crank_lang.frontend.c_interop import c_scalar
+    from crank_lang.frontend.c_interop import c_field_type, c_records_of, c_scalar
 
     records = {}
-    exported = False
     for node in nodes:
         marks = _FOREIGN.intersection(node.attrs)
         if node.kind == "fn" and marks == {"c_export"}:
@@ -81,14 +81,18 @@ def _entry_interface(nodes):
         elif node.kind == "type" and marks == {"c_layout"} and not node.attrs.get("c_opaque"):
             records[node.value] = node
         else:
-            return False
-    if not exported: return False
+            return None
     for record in records.values():
         for field in record.children:
-            ty = field.attrs["type"]
+            ty = c_field_type(field)
             while ty.name == "array" and ty.elem is not None: ty = ty.elem
-            if not c_scalar(ty) and (ty.args or ty.elem is not None or ty.name not in records): return False
-    return True
+            if not c_scalar(ty) and (ty.args or ty.elem is not None or ty.name not in records): return None
+    # Without an export every declared layout must be reachable through
+    # an import. A scalar provider cannot admit a stray record.
+    if not exported and records:
+        if any(node.kind != "fn" for node in imports): return None
+        if len(c_records_of(imports, records)) != len(records): return None
+    return records
 
 
 def _names_word(word, source):
@@ -111,6 +115,7 @@ class ModuleStore:
     entry_exports = False
     scalar_imports = False
     slice_imports = False
+    record_imports = False
     dependency_imports = False
     manifest_inputs = False
     c_inputs = ()
@@ -263,8 +268,8 @@ class ModuleStore:
                 raise WholeProgram("C interface")
             self.c_inputs = tuple(brought)
 
-    def admits_import(self, node):
-        return _value_interface(node, importing=True, slices=self.slice_imports)
+    def admits_import(self, node, records=None):
+        return _value_interface(node, importing=True, slices=self.slice_imports, records=records)
 
     def _read(self, path, loader):
         asked(path)
@@ -293,16 +298,13 @@ class ModuleStore:
                             all(map(self.admits_import, interface))):
                         raise WholeProgram("C interface")
                 elif self.entry_exports:
-                    # A linked watch can also name C providers. Keep imports
-                    # separate so they cannot qualify an orphan layout as an
-                    # export. The checker sees both sets together, in order.
-                    exports = interface
-                    if self.scalar_imports:
-                        exports = [node for node in interface if "foreign" not in node.attrs]
-                        if not all(self.admits_import(node)
-                                   for node in interface if "foreign" in node.attrs):
-                            raise WholeProgram("C interface")
-                    if exports and not _entry_interface(exports): raise WholeProgram("C interface")
+                    declarations = [node for node in interface if "foreign" in node.attrs]
+                    if declarations and not self.scalar_imports: raise WholeProgram("C interface")
+                    local = [node for node in interface if "foreign" not in node.attrs]
+                    layouts = _entry_layouts(local, declarations if self.record_imports else ())
+                    if layouts is None or not all(self.admits_import(node, layouts if self.record_imports else None)
+                                                  for node in declarations):
+                        raise WholeProgram("C interface")
                 elif not (self.scalar_exports or self.scalar_imports) or not all(
                         _value_interface(node, importing=self.scalar_imports, slices=self.slice_imports) for node in interface):
                     raise WholeProgram("C interface")

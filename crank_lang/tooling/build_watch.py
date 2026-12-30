@@ -201,7 +201,7 @@ class Rounds(Watch):
             # A provider may only become known after discovery has
             # checked every reached manifest against the lock.
             store.entry_exports = store.scalar_imports = store.slice_imports = True
-            store.dependency_imports = store.manifest_inputs = True
+            store.record_imports = store.dependency_imports = store.manifest_inputs = True
             store.explicit_provider = imports
             self.store = module_c.keep(program_join.keep(store, include_tests=False))
         self.files.pending = []

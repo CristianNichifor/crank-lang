@@ -55,6 +55,26 @@ digests and object reuse counts. Executable and typed IR digests are checked
 against each arm's own files because debug paths and analysis counters can
 differ. The timings and the base comparison exclude these recovery rounds.
 
+## C records in a linked watch
+
+On hosted Linux, `--watch --watch-compiler incremental` can keep an
+entry that declares both a C function and the C records it exchanges
+with that function. The function can take or return a record by value
+and take ordinary or mutable slices of records. Fields can include
+fixed arrays and other value records declared in the same entry.
+
+Discovery checks that each required layout is visible in the entry.
+The join checks the defining module and original C field types again.
+Opaque records, pointers, layouts from a dependency and callbacks still
+use whole-program checking. The ordinary backend validates the linked
+inputs each round.
+
+[Record import tests](../../tests/test_watch_record_imports.py) compare
+the joined IR and C bundle with fresh compilation through a field change,
+a symbol rename and a reversal. The native test checks the generated
+import header and running program after an edit, a rejected signature
+and repair. The scalar timing samples below do not measure this path.
+
 ## Editor comparison on the same runner
 
 The [watch and editor workflow](../../.github/workflows/watch-editor-evidence.yml)
