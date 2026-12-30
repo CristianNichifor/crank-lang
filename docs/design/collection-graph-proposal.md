@@ -37,9 +37,9 @@ as the default, with no additional directory walks.
 
 ## Authority and pins
 
-Only the entry manifest sets policy. Require an explicit entry
-`[permissions]` list for each newly discovered indirect root, even if
-empty. Otherwise removing a direct mapping could silently leave a library
+Only the entry manifest sets policy. Require an entry `[permissions]`
+table when indirect roots appear. Under the [existing rules](../../SPEC.md#permissions-per-library),
+a missing line grants nothing, while an absent table leaves every library
 unrestricted. Keep existing ownership checks and require entry approval
 for `allow-unsafe` and `allow-c`. A dependency's grants, build settings
 and workspace membership convey no authority. Apply the same checks with
@@ -64,8 +64,8 @@ verification at build time and full comparison in `lock --check`.
   `transitive = true`) and global visibility of indirect names? Older
   compilers reject the new table. Requiring direct declarations for
   imports by the entry would need a separate visibility check.
-- Accept explicit permission lists for indirect roots and unrestricted
-  local path discovery as above, or require approved directory boundaries
+- Require a permissions table for indirect roots and allow unrestricted
+  local path discovery, or also require approved directory boundaries
   before following nested paths?
 - Is pinning the resulting table sufficient? If provenance of every edge
   must be reproducible, specify a versioned lock extension before rollout.
