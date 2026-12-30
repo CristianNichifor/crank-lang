@@ -92,8 +92,9 @@ def parse_budgets(source):
     return budgets
 
 
-def comment_start(text):
-    """Find the first // outside a string or character literal."""
+def split_line(text):
+    """Return code with literals masked and the trailing comment, if any."""
+    code = []
     quote, escaped = "", False
     for index, char in enumerate(text):
         if escaped:
@@ -106,8 +107,12 @@ def comment_start(text):
         elif char in "\"'":
             quote = char
         elif text.startswith("//", index):
-            return index
-    return -1
+            return "".join(code), text[index:]
+        else:
+            code.append(char)
+            continue
+        code.append(" ")
+    return "".join(code), ""
 
 
 def directive_warnings(source, budgets):
@@ -117,15 +122,15 @@ def directive_warnings(source, budgets):
     code or as a /// doc comment is skipped without any error, as is a
     function= name with no fn declaration until measurement resolves it.
     """
-    warnings = []
+    warnings, code = [], []
     for line, text in enumerate(source.splitlines(), 1):
-        if DIRECTIVE.match(text):
-            continue
-        start = comment_start(text)
-        if start >= 0 and IGNORED.match(text, start):
+        body, comment = split_line(text)
+        code.append(body)
+        if not DIRECTIVE.match(text) and IGNORED.match(comment):
             warnings.append((line, "ignored codegen directive, write it on its own // comment line"))
+    declared = set(re.findall(r"\bfn\s+(\w+)", "\n".join(code)))
     for budget in budgets:
-        if not re.search(rf"\bfn\s+{budget.function}\b", source):
+        if budget.function not in declared:
             warnings.append((budget.line, f"function={budget.function} has no fn declaration in this fixture"))
     return sorted(warnings)
 

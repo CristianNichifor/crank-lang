@@ -155,6 +155,13 @@ class BudgetCollectionTests(unittest.TestCase):
         clean = "// codegen: native function=helper bounds==0\n" + HELPER
         self.assertEqual(directive_warnings(clean, parse_budgets(clean)), [])
 
+    def test_comments_and_strings_cannot_declare_a_budget_target(self):
+        source = ("// codegen: native function=gone bounds==0\n"
+                  "// fn gone() {}\n"
+                  'fn main() { print("fn gone() {}") }\n')
+        self.assertEqual(directive_warnings(source, parse_budgets(source)),
+                         [(1, "function=gone has no fn declaration in this fixture")])
+
     def test_list_reports_warnings_without_changing_rows_or_status(self):
         clean = self.fixture("clean.crk", "// codegen: native function=helper bounds==0\n" + HELPER)
         typo = self.fixture("typo.crk", "// codegen: native function=helpr bounds==0\n"

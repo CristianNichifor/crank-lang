@@ -82,6 +82,29 @@ class PartProfile(unittest.TestCase):
         for label, parts in found["details"].items():
             self.assertEqual(sum(parts.values()), found["subphases"][label])
 
+    def test_partial_marks_include_unmarked_calls_in_other(self):
+        def handle(server, message):
+            for marked in (False, True, False):
+                cold.BufferStore._check(None, ROOT / "main.crk", marked)
+
+        def check(store, path, marked):
+            module_unit._lower_owned_fresh(marked)
+
+        def lower(marked):
+            if marked:
+                with compiler_profile.phase("ownership"): pass
+
+        with (patch.object(lsp_server.Server, "handle", handle),
+              patch.object(cold.BufferStore, "_check", check),
+              patch.object(module_unit, "_lower_owned_fresh", lower),
+              patch.object(cold, "perf_counter_ns", side_effect=count(0, 10**6)),
+              cold.trace_opens(ROOT) as opens):
+            lsp_server.Server.handle(None, OPEN)
+        found = opens[0]["checks"]["notification"]
+        for row in (found, found["modules"]["main.crk"]):
+            self.assertEqual(row["subphases"]["lower"], 5)
+            self.assertEqual(row["details"]["lower"], {"ownership": 1, "other": 4})
+
     def test_a_part_outside_a_module_check_reads_no_clock(self):
         (row,), handled, readings = self.trace()
         # The idle pass reads the clock twice, its lowering and its phase marks never.

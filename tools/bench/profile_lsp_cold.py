@@ -333,12 +333,16 @@ def trace_opens(workload):
         for row in (found, module):
             row["calls"] += 1
             row["ms"] += own / 1e6
-            for name, spent in subphases.items():
-                row["subphases"][name] = row["subphases"].get(name, 0.0) + spent / 1e6
             for label, parts in details.items():
                 kept = row.setdefault("details", {}).setdefault(label, {})
                 for name, spent in parts.items():
-                    kept[name] = kept.get(name, 0.0) + spent / 1e6
+                    # Earlier calls without marks count as "other" when the first marks arrive.
+                    previous = row["subphases"].get(label, 0.0) if name == "other" else 0.0
+                    kept[name] = kept.get(name, previous) + spent / 1e6
+            for label, spent in subphases.items():
+                row["subphases"][label] = row["subphases"].get(label, 0.0) + spent / 1e6
+                if label not in details and label in row.get("details", {}):
+                    row["details"][label]["other"] += spent / 1e6
 
     def subphase(label, owner, name):
         original = getattr(owner, name)
