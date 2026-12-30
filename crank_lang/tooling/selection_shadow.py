@@ -1,4 +1,5 @@
 """Measure proposed interpreter test selection after every case actually ran."""
+from collections import deque
 from hashlib import sha256
 import json
 import os
@@ -145,25 +146,62 @@ def _unlocated(value):
     return value
 
 
+def _dependencies(graph, roots):
+    """Propagate test membership through shared callees in bounded groups."""
+    # A bit is local to one group. Even with many unrelated tests a function
+    # only needs a small mask. Queue all roots first so siblings reaching the
+    # same helper send their bits through its outgoing edges together.
+    for start in range(0, len(roots), 64):
+        group = roots[start:start + 64]
+        if len(group) == 1:
+            yield sorted(graph.reachable(group))
+            continue
+        reached = {}
+        for index, name in enumerate(group):
+            reached[name] = reached.get(name, 0) | (1 << index)
+        pending = deque(reached)
+        queued = set(reached)
+        while pending:
+            name = pending.popleft()
+            queued.remove(name)
+            mask = reached[name]
+            for edge in graph.direct(name)[1]:
+                target = edge.target
+                old = reached.get(target, 0)
+                combined = old | mask
+                if combined == old: continue
+                reached[target] = combined
+                # A longer path or a cycle can add tests after a visit.
+                if target not in queued:
+                    queued.add(target)
+                    pending.append(target)
+        rows = [[] for _ in group]
+        for name in sorted(reached):
+            mask = reached[name]
+            while mask:
+                bit = mask & -mask
+                rows[bit.bit_length() - 1].append(name)
+                mask ^= bit
+        yield from rows
+
+
 def _cases(ir, selected):
     graph, bodies, tables, rows = HostUses(ir), {}, {}, []
     closures = _closure_functions(ir)
-    for case in selected:
-        root = ir.tests[case.index].value
-        if root not in ir.functions: raise ValueError("unresolved test function")
-        names = sorted(graph.reachable([root]))
-        # A task owner invalidates the rows that can reach it, including
-        # through cleanup and references. An indirect caller remains
-        # selected even if its workers cannot be identified statically.
+    roots = [ir.tests[case.index].value for case in selected]
+    if any(root not in ir.functions for root in roots): raise ValueError("unresolved test function")
+    for case, names in zip(selected, _dependencies(graph, roots), strict=True):
         reasons = set()
-        if not ir.task_functions.isdisjoint(names): reasons.add("task")
-        if not closures.isdisjoint(names): reasons.add("closure")
         for name in names:
             if name not in bodies:
                 bodies[name] = _body(ir.functions[name], tables)
+                # Record external effects once per function, including
+                # workers and closures reached via cleanup or references.
+                always = bodies[name][1]
+                always.update(graph.direct(name)[0])
+                if name in ir.task_functions: always.add("task")
+                if name in closures: always.add("closure")
             reasons.update(bodies[name][1])
-            uses, _ = graph.direct(name)
-            reasons.update(uses)
         rows.append({"index": case.index, "name": case.name, "dependencies": names,
                      "digest": _digest([(name, bodies[name][0]) for name in names]),
                      "shape": _digest([(name, bodies[name][2]) for name in names]),
