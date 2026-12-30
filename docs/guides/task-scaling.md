@@ -15,7 +15,8 @@ build with either `task.sequential()` or `task.parallel(host)` and
 
 Each host builds five binaries. A one-character command-line argument selects
 the workload. Digits select the first seven cases in table order, starting at
-zero. The shared cases use `f` for fixed and `a` for adaptive. Tiny and coarse retain their
+zero. The shared cases use `f` for fixed and `a` for adaptive, with `u` and `v`
+for their uneven counterparts. Tiny and coarse retain their
 original work sizes. The selector and chunk helper change the generated code
 and add argument handling to each process. Compare these cases within the
 new run when assessing scheduling changes.
@@ -31,6 +32,8 @@ new run when assessing scheduling changes.
 | Batched | 128 | 64 | 1 |
 | Fixed | 1 | Variable, grain 64 | 1 |
 | Adaptive | 1 | Variable, grain from participant hint | 1 |
+| Uneven fixed | 1 | Variable, grain 64 | 256 for the first 1,024 jobs, then 1 |
+| Uneven adaptive | 1 | Variable, grain from participant hint | 256 for the first 1,024 jobs, then 1 |
 
 Each binary runs once to warm up and three times for timing per workload,
 rotating the starting row between passes. Every invocation must succeed and print the
@@ -75,15 +78,31 @@ setting. Compare these two rows to isolate the grain choice. The batched
 case above also changes scope count and avoids the shared cursor. Workers
 may claim different amounts of work, so shared cases record `null` for
 `jobs_per_task` and `rounds_per_task` and report `grain` on each row.
-Both cases are excluded from the crossover calculation.
+All shared cases are excluded from the crossover calculation.
+
+### Compare grains on uneven work
+
+The uneven cases repeat that comparison with the same 65,536 seeds and
+grains. The first 1,024 jobs run 256 rounds each and the rest run one, for
+326,656 rounds in total. The driver requires both cases to match in job
+count, `total_rounds` and verified sum. `uneven_adaptive_speedup` divides
+the uneven fixed median by the uneven adaptive median at each setting.
+`rounds_per_job` is `null` because it varies.
+
+The expensive jobs hold about 80% of the rounds. Fixed grain spreads them
+over 16 claims. Every adaptive grain in this sweep is at least 2,048, so
+the first claim takes them all and one participant runs them. This layout
+deliberately stresses coarse grains. It does not represent work whose
+expensive jobs are scattered. Uneven work has about five times the rounds of
+the uniform shared cases, so compare the two uneven cases with each other.
 
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
 [`crank effects`](../reference/function-effects.md#tasks). The static
 cost model can keep small tasks on the caller. Here the kernel contains a
-loop even for one round. The shared function takes an executor parameter,
-so its sites can be eligible even when the caller uses the sequential
+loop even for one round. The shared functions take an executor parameter,
+so their sites can be eligible even when the caller uses the sequential
 control. That control and the one-thread baseline always run on the caller.
 Eligibility alone cannot tell how many workers ran.
 Nanoseconds per scope divide the process median by the scope count, including

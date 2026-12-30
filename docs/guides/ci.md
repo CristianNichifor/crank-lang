@@ -607,6 +607,15 @@ the same service and sockets. Occupancy checks separate the windows.
 gh workflow run server-contract.yml --ref BRANCH -f http_readers=true -f reader_windows=8
 ```
 
+For a process comparison, set `reader_shards=2` or `reader_shards=4`
+with `http_readers=true` and leave `reader_windows=1`. The same driver
+runs the single service first, then splits the same total connections
+and paced readers across independent loopback ports and stores. Each
+process must pass occupancy, progress, shutdown and restart checks.
+The OS schedules the processes. Interpret latency alongside driver CPU
+time and summed RSS. Fixed run order, shared CPU time and repeated memory
+budgets limit comparisons. This trial cannot measure shared-port scaling.
+
 This uses the isolated HTTP launcher and the same descriptor ceiling.
 It checks epoll room for the server and driver together, rechecks live
 headroom per 25,000 new connections and again before each window. One
