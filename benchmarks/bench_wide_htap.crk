@@ -181,9 +181,10 @@ fn scan_table(count: usize) -> Error!Report {
     return report
 }
 
-fn main(system: host.Host) -> Error!void {
-    let count = try read_count(ref system.stdin)
-    let report = try scan_table(count)
+// Reserve stdout for verified results. An unhandled main error would print its message.
+fn main(system: host.Host) -> i32 {
+    let count = read_count(ref system.stdin) catch { return 1 }
+    let report = scan_table(count) catch { return 2 }
     print(report.rows)
     print(report.columns)
     print(report.chunks)
@@ -191,6 +192,7 @@ fn main(system: host.Host) -> Error!void {
     print(report.selected)
     print(report.total)
     print(report.weighted)
+    return 0
 }
 
 test "canonical row counts include both endpoints" {
