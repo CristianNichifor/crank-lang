@@ -7,8 +7,9 @@ Status: partly built.
   library") and ten 128-bit vector shapes on all four backends (#242 to #251, SPEC.md "Explicit
   SIMD"). A cast that reports is `int.convert`. `core:math` (N5) with the functions of `f64`, also
   rounding, minimum and maximum: [reference](../reference/math.md).
+  [S4](wider-simd.md) adds ten 256-bit shapes.
 - Not built: `base:float` as a module with intrinsics (rounding and minimum are in `core:math`; there
-  is no saturating conversion to an integer), `int.saturate`, `_` in numbers and 256-bit shapes (S4).
+  is no saturating conversion to an integer), `int.saturate` and `_` in numbers.
 
 Written 2026-12-10. "Today" and line numbers refer to origin/dev at 3db5a65.
 

@@ -1,0 +1,119 @@
+// Manual four-participant comparison. Every input record ends at LF.
+import "core:io"
+import "core:json"
+import "core:option"
+import "core:parse"
+import "core:work"
+import "base:mem"
+
+error Error { include io.Error, include mem.Error, include work.Error, include task.Error, BadInput }
+
+fn score(line: []u8) -> u64 {
+    let found = json.lookup(line, "id") catch return 0
+    match found {
+        option.Option.Some(item) {
+            let id = parse.value(u64, item.raw) catch return 0
+            return id * (line.len as u64)
+        }
+        option.Option.None { return 0 }
+    }
+}
+
+fn serial(data: []u8) -> u64 {
+    mut total: u64 = 0
+    mut start: usize = 0
+    for i in 0..data.len {
+        if data[i] == 10 {
+            total += score(data[start..i])
+            start = i + 1
+        }
+    }
+    return total
+}
+
+// A group contains consecutive complete records. An oversized line stands alone
+// when it crosses a target at the start of a group. Never issue an empty group.
+fn byte_groups(ends: []usize, cuts: mut []usize) -> usize {
+    let target = (ends[ends.len - 1] + 15) / 16
+    mut count: usize = 0
+    cuts[0] = 0
+    for i in 1..ends.len {
+        if ends[i] - ends[cuts[count]] >= target or i == ends.len - 1 {
+            count += 1
+            cuts[count] = i
+        }
+    }
+    return count
+}
+
+fn drain(jobs: ref work.Batch, data: []u8, ends: []usize, cuts: []usize) -> u64 {
+    mut total: u64 = 0
+    while true {
+        let span = work.claim(ref jobs)
+        if span.start == span.end { break }
+        mut first = span.start as usize
+        mut last = span.end as usize
+        if cuts.len > 0 {
+            first = cuts[first]
+            last = cuts[last]
+        }
+        for i in first..last {
+            total += score(data[ends[i]..ends[i + 1] - 1])
+        }
+    }
+    return total
+}
+
+fn run(executor: task.Executor, jobs: ref work.Batch, data: []u8, ends: []usize, cuts: []usize) -> Error!u64 {
+    mut total: u64 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, drain(ref jobs, data, ends, cuts)
+        let b = try spawn group, drain(ref jobs, data, ends, cuts)
+        let c = try spawn group, drain(ref jobs, data, ends, cuts)
+        let d = try spawn group, drain(ref jobs, data, ends, cuts)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let args = os.args(host, mut heap) catch fail Error.BadInput
+    if args.len != 2 or args[1] != 0 { fail Error.BadInput }
+    let input = try io.read_stream(host.stdin, mut heap)
+    let data = view(input)
+    if data.len == 0 or data[data.len - 1] != 10 { fail Error.BadInput }
+    let clock = time.monotonic(host)
+    let start = time.now(clock)
+    if args[0] == 's' {
+        let sum = serial(data)
+        let end = time.now(clock)
+        print(sum, 1, 0, time.as_nanos(end - start))
+        return
+    }
+    mut ends = try buffer.reserve(usize, mut heap, 16385)
+    try buffer.push(mut ends, 0)
+    for i in 0..data.len {
+        if data[i] == 10 { try buffer.push(mut ends, i + 1) }
+    }
+    mut count = (ends.len - 1) as u32
+    mut grain = work.adaptive_grain(count, 4)
+    mut cuts = [17]usize { repeat 0 }
+    mut used: usize = 0
+    match args[0] {
+        'a' {}
+        'c' { grain = work.bounded_grain(count, 4, 128) }
+        'b' {
+            let groups = byte_groups(view(ends), mut cuts)
+            count = groups as u32
+            used = groups + 1
+            grain = 1
+        }
+        _ { fail Error.BadInput }
+    }
+    let jobs = try work.batch(count, grain)
+    let ready = time.now(clock)
+    let sum = try run(task.parallel(host), ref jobs, data, view(ends), cuts[0..used])
+    let end = time.now(clock)
+    print(sum, 1 + (count - 1) / grain, time.as_nanos(ready - start), time.as_nanos(end - ready))
+}

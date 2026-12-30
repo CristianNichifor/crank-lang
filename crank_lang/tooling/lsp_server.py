@@ -1808,6 +1808,7 @@ class Server:
         from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
+        from .lsp_reserve import reserve_actions
         from .lsp_call import call_actions
         from .lsp_field import field_actions
         from .lsp_trait import trait_actions
@@ -1821,6 +1822,7 @@ class Server:
         if not only or {"refactor", "refactor.rewrite"}.intersection(only):
             actions.extend(catch_actions(self, params))
             actions.extend(comptime_actions(self, params))
+            actions.extend(reserve_actions(self, params))
         if only and "quickfix" not in only:
             return actions
         uri = params["textDocument"]["uri"]

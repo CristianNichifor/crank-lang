@@ -1,4 +1,4 @@
-# Lane masks for 128-bit vectors
+# Lane masks for SIMD vectors
 
 Import `core:simd_mask` alongside `base:simd` to compare and select
 individual lanes of any [supported vector shape](../../SPEC.md#explicit-simd).
@@ -31,12 +31,16 @@ test "replace negative lanes with zero" {
 - `bitmask(mask)` packs lane zero into the low bit of a `u32` and lane
   `i` into bit `i`. All helpers ignore bits above the last lane, including
   when a caller constructs the record directly from its `bits` field.
+  A 256-bit byte vector uses all 32 bits, including bit 31.
 - `bit_and(a, b)`, `bit_or(a, b)` and `bit_xor(a, b)` combine two masks
   of the same vector type. A result lane is true if both inputs, at least
   one input, or exactly one input are true, respectively.
 - `bit_not(mask)` flips the active lanes. It also flips false results from
   unordered float comparisons, so `bit_not(less(a, b))` includes NaN lanes.
   All four operations return masks with every unused bit cleared.
+- `first(mask)` returns the lowest true lane index as a `usize`. When no
+  lane matches, it returns the number of lanes. Check the result before
+  using it as an index.
 - `count(mask)` returns the number of true lanes as a `usize`.
   `any(mask)` and `all(mask)` test whether at least one or every lane is true.
 - `select(mask, a, b)` copies each true lane from `a` and each false lane

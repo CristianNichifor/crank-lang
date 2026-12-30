@@ -65,6 +65,11 @@ Next steps
 lists the pages by topic: language, storage, text and data, I/O and network, tasks, and tools.
 [Choose a feature](docs/README.md#choose-a-feature) goes from a goal to the page and its limit.
 
+[SIMD vectors](SPEC.md#explicit-simd) have fixed 128-bit and 256-bit shapes.
+[Load and store complete blocks](docs/reference/simd-slice.md) at any
+element offset and use [lane masks](docs/reference/simd-mask.md) to find
+the first matching lane. Both widths use 16-byte alignment.
+
 ## State
 
 This is a development snapshot. The [versioning policy](docs/guides/versioning.md)
@@ -77,11 +82,10 @@ change. The Python compiler remains authoritative.
 - On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
   can rebuild executables and shared libraries with linked C inputs and
   preserve explicit library names. Use `--watch --watch-compiler incremental`.
-- The [first #489 editor replay](docs/reports/python-compiler-priorities.md#follow-up-on-489)
-  met 200 ms for first navigation on 15 of 15 samples. Median opening
-  took 717–1,567 ms, slower than the paired base on all three projects
-  and above the 500 ms goal. Sustained KV edits through C emission
-  took 162.5 ms at the median against a 150 ms goal.
+- The [#494 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642300)
+  met the 200 ms first navigation and 75 ms undo targets in all 15
+  sessions. Opening took 963–2,154 ms at the median across three projects,
+  above the 500 ms goal.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.

@@ -1,18 +1,19 @@
 # Wider SIMD for Crank
 
-Status: proposal.
+Status: partly built.
 
-- Not built: 256-bit or 512-bit vectors. [Explicit SIMD](../../SPEC.md#explicit-simd)
-  admits ten 128-bit shapes. [Numerics S4](numerics-design.md#7-simd)
-  already proposes 256 bits. This plan adds a separate decision for 512.
+- Built: [128-bit and 256-bit shapes](../../SPEC.md#explicit-simd),
+  [checked slice loads and stores](../reference/simd-slice.md), first-match
+  masks and widening byte sums.
+- Not built: 512-bit vectors or dedicated AVX2 and AVX-512 paths.
+  [Numerics S4](numerics-design.md#7-simd) proposed the 256-bit extension.
 
 ## Recommendation
 
-Make contiguous data cheap to process first. Keep `simd.Vector(T, N)`
-and fixed lane counts. A wider logical vector would give the same answer
-on every CPU. A target may implement it with scalar lanes, two or four
-128-bit pieces, or one wider instruction where supported. No new syntax,
-runtime CPU dispatch or change to portable build defaults is proposed.
+Keep the source lane count independent of CPU features. The implementation
+uses scalar lanes or 128-bit blocks for wide operations. A 256-bit value
+does not require AVX2. Test the benefits of each lowering before considering
+a target-specific path or the wider shapes in batch 3.
 
 The [native probe](../../tools/checks/simd_native_probe/README.md)
 counted 55 instructions in the scalar x64 byte-add wrapper and 11 in the
@@ -24,7 +25,12 @@ and call overhead.
 
 ## Batch 1. Measure usable 128-bit operations
 
-Start with two independent applications. Compare today's implementation
+The [ASCII scan experiment](../../benchmarks/simd-scan/README.md) compares
+the current word scan, 128 bits, 256 bits and four grouped 128-bit loads.
+It covers moving stop positions on a short input. It cannot measure
+long-buffer throughput or predict the performance of a 512-bit instruction.
+
+For application qualification, start with two independent applications. Compare today's implementation
 with a plain scalar loop compiled with the usual optimizer, then one, two
 and four independent 128-bit blocks. This separates loop unrolling from
 instruction width. Include the cost of loading data and handling the tail.
@@ -35,13 +41,11 @@ instruction width. Include the cost of loading data and handling the tail.
 | [Split-once](../../benchmarks/programs/split-once/main.crk) | Sum bytes using wider accumulators | Match the current checksum including long runs of 255 and empty fields |
 | [Sort](../../benchmarks/programs/sort/main.crk) | Count newlines with the existing mask count | Match the scalar count on partial blocks and missing final newlines |
 
-Prototype checked, unaligned full-block slice loads and stores. Check the
+The slice module provides checked, unaligned full-block loads and stores. Check the
 start against length before subtracting, then compare the remaining length
 with the lane count. A failed store must leave the entire destination
 unchanged. Evaluate arguments once. Start with a scalar tail and verify no
-read or write past the slice. Measure a first-match mask helper and widening
-byte sum where the workload needs them. Keep these APIs experimental until
-they improve application code or measured cost.
+read or write past the slice. Measure the first-match mask helper and widening byte sum where the workload needs them.
 
 ## Batch 2. Qualify 256 bits
 

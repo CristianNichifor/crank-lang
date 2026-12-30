@@ -16,6 +16,7 @@ import sys
 import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.target_files import WASI_SOCKET_MODES
+from crank_lang.frontend.generic_data import vector_block_lanes
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_LISTEN,
@@ -2087,7 +2088,11 @@ class CBackend(NativeBoundsFacts):
         return self.sequence(steps, operands,
                              construct=lambda values: self.temporary(ty, build(values)))[0]
 
-    def native_vector_inputs(self, ctype, *inputs, select_lanes=None):
+    @staticmethod
+    def native_block_address(value, start):
+        return f"&{value}.f_lanes.data[{start}]" if start else f"&{value}.f_lanes"
+
+    def native_vector_inputs(self, ctype, *inputs, start=0, select_lanes=None):
         # Keep the aggregate ABI. Never alias lane storage through a vector pointer.
         self._native_vectors_emitted = True
         vector = self.fresh("vector")
@@ -2097,7 +2102,7 @@ class CBackend(NativeBoundsFacts):
         values = [self.fresh(label) for label in ("left", "right")[:len(inputs)]]
         self.line(f"{vector} {', '.join(values)};")
         for value, source in zip(values, inputs, strict=True):
-            self.line(f"__builtin_memcpy(&{value}, &{source}.f_lanes, sizeof {value});")
+            self.line(f"__builtin_memcpy(&{value}, {self.native_block_address(source, start)}, sizeof {value});")
         return values
 
     def native_float_extreme(self, name, lane, x, y):
@@ -2157,7 +2162,8 @@ class CBackend(NativeBoundsFacts):
         if not shape:
             return False
         if pair_op or reduce_extreme:
-            # Two f64 lanes have only one pair to combine.
+            # Keep the original scalar tree for wide reductions and two f64 lanes.
+            # Returning the result of a single block would discard the upper lanes.
             if shape.elem.name != "f32" or shape.size != 4 or result != shape.elem:
                 return False
         elif not comparison and result != vector:
@@ -2199,64 +2205,76 @@ class CBackend(NativeBoundsFacts):
             self.native_float_extreme(extreme, shape.elem, x, y)
             self.line(f"return {x}[0];")
         elif comparison:
-            # Pack the low bit of each all-ones or zero lane in index order.
-            x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
-            lanes = self.fresh("mask")
-            self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
-            bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
-            self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
+            # Pack both blocks into one u32. The 1u keeps the shift by 31 unsigned.
+            bits = []
+            block = vector_block_lanes(shape.elem)
+            for start in range(0, shape.size, block):
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, start=start)
+                lanes = self.fresh("mask")
+                self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
+                bits.extend(f"((({lanes}[{i}]) & 1u) << {start + i})" for i in range(block))
+            self.line(f"return ({self.ctype(result)}){{.f_bits={' | '.join(bits)}}};")
         else:
+            mask = None
             if mask_select:
                 mask, *inputs = inputs
-                # Blend the raw lane bits, including signed zeros and NaN payloads.
-                width = 128 // shape.size
-                unsigned = self.ctype(Ty(f"u{width}"))
-                x, y = self.native_vector_inputs(unsigned, *inputs)
-                # Broadcast the mask bits that fit in a lane, then compare each
-                # lane's own flag. A byte vector needs one broadcast per half.
-                bits, flags, selected = (self.fresh(kind) for kind in ("bits", "flags", "selected"))
-                broadcasts = ", ".join(f"({unsigned})({mask}.f_bits >> {i // width * width})"
-                                       for i in range(shape.size))
-                lane_flags = ", ".join(f"{1 << (i % width)}u" for i in range(shape.size))
-                self.line(f"__typeof__({x}) {bits} = {{{broadcasts}}}, {flags} = {{{lane_flags}}};")
-                self.line(f"__typeof__({x}) {selected} = (__typeof__({x}))(({bits} & {flags}) == {flags});")
-                self.line(f"{x} = ({x} & {selected}) | ({y} & ~{selected});")
-            elif name == "abs":
-                # Clear just the sign bit, including for signaling NaNs.
-                width = 32 if shape.elem.name == "f32" else 64
-                unsigned = self.ctype(Ty(f"u{width}"))
-                x, = self.native_vector_inputs(unsigned, *inputs)
-                self.line(f"{x} &= ({unsigned}){(1 << (width - 1)) - 1}ULL;")
-            elif name == "square_root":
-                x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
-                self.line(f"{x} = __builtin_elementwise_sqrt({x});")
-            elif name == "select_less":
-                # Preserve the left operand bits for unordered lanes and ties.
-                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
-                self.line(f"{x} = {y} < {x} ? {y} : {x};")
-            elif name in {"min", "max"}:
-                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
-                self.native_float_extreme(name, shape.elem, x, y)
-            elif saturating:
-                # Saturation depends on signedness, unlike wrapping arithmetic.
-                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
-                self.line(f"{x} = {saturating}({x}, {y});")
-            elif arithmetic:
-                # Clang applies the scalar IEEE operation at the original lane
-                # precision. Native builds disable contraction and fast math.
-                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
-                self.line(f"{x} {arithmetic}= {y};")
-            else:
-                # Operate on unsigned bits even for signed integer lanes.
-                width = INTEGER_TYPES[shape.elem.name].bits
-                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), *inputs)
-                op = "-" if name == "wrapping_sub" else "*"
-                self.line(f"{x} {op}= {y};")
-            self.line(f"__builtin_memcpy(&{inputs[0]}.f_lanes, &{x}, sizeof {x});")
+            block = vector_block_lanes(shape.elem)
+            for start in range(0, shape.size, block):
+                self.native_simd_block(name, shape.elem, inputs, start, block, mask, saturating, arithmetic)
             self.line(f"return {inputs[0]};")
         self.line("}")
         self.line("#else")
         return True
+
+    def native_simd_block(self, name, element, inputs, start, block, mask, saturating, arithmetic):
+        """Overwrite one 128-bit block of the by-value first operand, leaving its siblings intact."""
+        if mask is not None:
+            # Blend the raw lane bits, including signed zeros and NaN payloads.
+            width = 128 // block
+            unsigned = self.ctype(Ty(f"u{width}"))
+            x, y = self.native_vector_inputs(unsigned, *inputs, start=start)
+            # Broadcast the mask bits that fit in a lane, then compare each
+            # lane's own flag. A byte vector needs one broadcast per half.
+            bits, flags, selected = (self.fresh(kind) for kind in ("bits", "flags", "selected"))
+            broadcasts = ", ".join(f"({unsigned})({mask}.f_bits >> {start + i // width * width})"
+                                   for i in range(block))
+            lane_flags = ", ".join(f"{1 << (i % width)}u" for i in range(block))
+            self.line(f"__typeof__({x}) {bits} = {{{broadcasts}}}, {flags} = {{{lane_flags}}};")
+            self.line(f"__typeof__({x}) {selected} = (__typeof__({x}))(({bits} & {flags}) == {flags});")
+            self.line(f"{x} = ({x} & {selected}) | ({y} & ~{selected});")
+        elif name == "abs":
+            # Clear just the sign bit, including for signaling NaNs.
+            width = 32 if element.name == "f32" else 64
+            unsigned = self.ctype(Ty(f"u{width}"))
+            x, = self.native_vector_inputs(unsigned, *inputs, start=start)
+            self.line(f"{x} &= ({unsigned}){(1 << (width - 1)) - 1}ULL;")
+        elif name == "square_root":
+            x, = self.native_vector_inputs(self.ctype(element), *inputs, start=start)
+            self.line(f"{x} = __builtin_elementwise_sqrt({x});")
+        elif name == "select_less":
+            # Preserve the left operand bits for unordered lanes and ties.
+            x, y = self.native_vector_inputs(self.ctype(element), *inputs, start=start, select_lanes=block)
+            self.line(f"{x} = {y} < {x} ? {y} : {x};")
+        elif name in {"min", "max"}:
+            x, y = self.native_vector_inputs(self.ctype(element), *inputs, start=start, select_lanes=block)
+            self.native_float_extreme(name, element, x, y)
+        elif saturating:
+            # Saturation depends on signedness, unlike wrapping arithmetic.
+            x, y = self.native_vector_inputs(self.ctype(element), *inputs, start=start)
+            self.line(f"{x} = {saturating}({x}, {y});")
+        elif arithmetic:
+            # Clang applies the scalar IEEE operation at the original lane
+            # precision. Native builds disable contraction and fast math.
+            x, y = self.native_vector_inputs(self.ctype(element), *inputs, start=start)
+            self.line(f"{x} {arithmetic}= {y};")
+        else:
+            # Operate on unsigned bits even for signed integer lanes.
+            width = INTEGER_TYPES[element.name].bits
+            x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), *inputs, start=start)
+            op = "-" if name == "wrapping_sub" else "*"
+            self.line(f"{x} {op}= {y};")
+        address = self.native_block_address(inputs[0], start)
+        self.line(f"__builtin_memcpy({address}, &{x}, sizeof {x});")
 
     def simd(self, node):
         """Operations on the shared, aligned aggregate vector representation."""
@@ -2283,10 +2301,13 @@ class CBackend(NativeBoundsFacts):
                 self.line("#endif")
                 self.line("#ifdef UNI_USE_VECTOR_REDUCTION")
                 self.line("#undef UNI_USE_VECTOR_REDUCTION")
-                x, y = self.native_vector_inputs(self.ctype(element), a, b)
-                # Clang comparison lanes contain all ones for true, zero for false.
-                test = "!=" if operation == "equal" else "=="
-                self.line(f"{result} = __builtin_reduce_and({x} == {y}) {test} 0;")
+                # Compare every block. One mismatch suffices for !=, all must match for ==.
+                test, join = ("!=", " && ") if operation == "equal" else ("==", " || ")
+                tests = []
+                for start in range(0, length, vector_block_lanes(element)):
+                    x, y = self.native_vector_inputs(self.ctype(element), a, b, start=start)
+                    tests.append(f"__builtin_reduce_and({x} == {y}) {test} 0")
+                self.line(f"{result} = {join.join(tests)};")
                 self.line("#else")
                 self.line(f"{result} = {comparison};")
                 self.line("#endif")
@@ -2316,9 +2337,11 @@ class CBackend(NativeBoundsFacts):
             vector_add = bits in self._native_vector_add_widths
             if vector_add:
                 self.line("#if defined(__clang__) && !defined(__wasm__)")
-                x, y = self.native_vector_inputs(ctype, a, b)
-                self.line(f"{x} += {y};")
-                self.line(f"__builtin_memcpy(&{result}.f_lanes, &{x}, sizeof {x});")
+                for start in range(0, length, vector_block_lanes(element)):
+                    x, y = self.native_vector_inputs(ctype, a, b, start=start)
+                    self.line(f"{x} += {y};")
+                    address = self.native_block_address(result, start)
+                    self.line(f"__builtin_memcpy({address}, &{x}, sizeof {x});")
                 self.line("#else")
             # Unsigned arithmetic wraps; copying the lane bits avoids signed
             # overflow and implementation-defined unsigned-to-signed conversions.

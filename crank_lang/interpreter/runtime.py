@@ -1424,24 +1424,32 @@ class Interpreter:
         return result
 
     def simd(self, node):
-        """Operate on value copies of the private, aligned lane-array record."""
+        """Both vector widths use a single lane array in source order."""
         shape = node.attrs["simd_shape"]
-        operands = [self.snapshot(child) for child in node.children]
         operation = node.value
-        if operation == "splat": return {"lanes": [operands[0]] * shape.size}
-        if operation == "from_array": return {"lanes": operands[0]}
-        lanes = operands[0]["lanes"]
+        first = self.expr(node.children[0])
+        if operation == "splat": return {"lanes": [first] * shape.size}
+        if operation == "from_array": return {"lanes": list(first)}
+        if operation == "extract": return first["lanes"][node.attrs["lane"]]
+        # Lanes are immutable scalars. Snapshot the first operand before
+        # evaluating a second that may change its source, including upper lanes.
+        lanes = list(first["lanes"])
         if operation == "to_array": return lanes
-        if operation == "extract": return lanes[node.attrs["lane"]]
+        second = self.expr(node.children[1])
         if operation == "replace":
-            lanes[node.attrs["lane"]] = operands[1]
+            lanes[node.attrs["lane"]] = second
             return {"lanes": lanes}
         if operation in {"equal", "not_equal"}:
-            equal = all(a == b for a, b in zip(lanes, operands[1]["lanes"]))
+            # List equality would accept identical NaN objects as equal.
+            equal = all(a == b for a, b in zip(lanes, second["lanes"], strict=True))
             return equal if operation == "equal" else not equal
         if operation == "wrapping_add":
-            return {"lanes": [self.numeric_intrinsic("int.wrapping_add", (a, b), shape.elem.name, node)
-                              for a, b in zip(lanes, operands[1]["lanes"])]}
+            # Translate the lane's range to 0..mask once for the whole vector.
+            low, high = INTEGER_RANGES[shape.elem.name]
+            mask = high - low
+            for i, b in enumerate(second["lanes"]):
+                lanes[i] = ((lanes[i] + b - low) & mask) + low
+            return {"lanes": lanes}
         raise Fault("R099", f"Unsupported SIMD operation {operation}", node.token)
 
     def numeric_intrinsic(self, name, values, type_name, n):

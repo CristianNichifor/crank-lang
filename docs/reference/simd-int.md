@@ -15,6 +15,11 @@ two's complement value.
 | `simd_int.saturating_sub(a, b)` | Difference clamped to the lane range |
 | `simd_int.saturating_mul(a, b)` | Product clamped to the lane range |
 
+For a vector of 16 or 32 unsigned bytes, `simd_int.sum_bytes(a)`
+returns a `u64`. It widens before summing. The maximum sum for 32 lanes
+is 8,160. Use [checked slice loads](simd-slice.md) for a complete block
+and handle any remaining bytes separately.
+
 For example, adding 10 to an unsigned byte with value 250 gives 255
 with `saturating_add` and 4 with `wrapping_add`. The [audio sample
 test](../../tests/pass/simd-saturating.crk) also exercises signed limits.
@@ -65,7 +70,7 @@ Clang uses vector saturating addition and subtraction when its corresponding
 elementwise builtins are available. Saturating multiplication uses the portable loop.
 Native SIMD lowering also covers the three wrapping operations above, whole-vector
 `==` and `!=`, and the [mask operations](simd-mask.md) `equal`, `less`,
-`less_equal` and `select` on all eight 128-bit integer shapes. Mask
+`less_equal` and `select` on 128-bit integer shapes and their 256-bit counterparts. Mask
 comparisons use the signedness of the lane type and pack lane zero into
 the low bit.
 Vector lowering preserves the aggregate ABI, lane order and overflow rules.
@@ -85,7 +90,10 @@ the build emits native vectors or explicitly requests native SIMD.
 
 Hosted core modules built with `--target wasm --wasm-backend direct` use
 standard SIMD128 for supported integer, floating-point and mask operations.
-Saturating addition and subtraction use SIMD128 for 8- and 16-bit lanes.
+For 256-bit vectors, primitive operations such as wrapping addition use
+two 128-bit blocks. Wide library arithmetic, reductions, mask comparisons
+and selection keep their scalar lane loops. On 128-bit vectors,
+saturating addition and subtraction use SIMD128 for 8- and 16-bit lanes.
 Wider saturating operations and saturating multiplication use the portable loop.
 A module that contains SIMD128 instructions declares the requirement in
 `module.features.json`. Build with `--scalar` for engines without SIMD128.
