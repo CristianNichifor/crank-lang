@@ -6,6 +6,35 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #488
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52670238925)
+on `c38052c56` recorded five references-first sessions per project.
+All 15 first navigation pairs met 200 ms on both revisions. The median
+open times in ms were still above the 500 ms target.
+
+| Project | #487 open | Candidate open | Candidate navigation | Candidate undo |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 2,245.1 | 2,213.4 | 78.5 | 23.5 |
+| Build tool | 1,668.2 | 1,655.9 | 98.4 | 72.2 |
+| KV | 939.5 | 945.6 | 179.8 | 37.2 |
+
+In a separate instrumented first open, formatter module work spent
+861 ms lowering, 661 ms checking, 170 ms loading and 98 ms inferring.
+The four most expensive files were parser, constants, messages and
+declarations. Their costs include those phases. Use the phase breakdown
+to pick compiler work and the module breakdown to select regression inputs.
+
+Median incremental save to running was 123.1 ms against 130.1 ms on
+the base. One replay cannot establish a lasting improvement. The
+[compiler counters](https://github.com/CristianNichifor/crank-lang/actions/runs/52670238842)
+on the imports workload changed by −0.69% for checking, +0.11% for C
+emission and +0.05% for Wasm emission. The
+[separate sustained KV schedule](https://github.com/CristianNichifor/crank-lang/actions/runs/52670238918)
+took 162.2 ms across 18 store edits and reversals at the median
+(159.9–169.9 ms). That misses the 150 ms goal despite the prior
+126.7 ms result.
+
 ## Where the time goes
 
 The [editor run](https://github.com/CristianNichifor/crank-lang/actions/runs/52610668376)
