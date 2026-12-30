@@ -38,7 +38,7 @@ def _stage(previous, entry, *, scalar_exports=False, entry_exports=False, scalar
     # check_modules resets request-local state. Copy the persistent containers
     # it writes, sharing checked modules and the last read-only C fragments.
     store = copy(previous)
-    for name in ("numbers", "files", "modules", "tasks", "held"):
+    for name in ("numbers", "files", "modules", "tasks", "held", "_linked_tokens"):
         setattr(store, name, getattr(previous, name).copy())
     store.keep_lowered = copy(previous.keep_lowered)
     store.keep_lowered.under = previous.keep_lowered.under.copy()
