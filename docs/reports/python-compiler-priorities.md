@@ -26,6 +26,30 @@ and the 75 ms undo diagnostics target. The slowest candidate undo took
 check that reusing imports on consecutive opens preserves diagnostics
 when a dependency has an unsaved change.
 
+The [KV private edit jobs](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954403)
+measured store changes through hosted C emission. Each control job ran six
+rounds against the base, then six with the same candidate on both sides.
+Times are medians in milliseconds for 18 edits and 18 undos per revision.
+The count covers both directions on the candidate.
+
+| Runner | Edit, base → candidate | Undo, base → candidate | Within 200 ms | Cold change | Same-revision cold change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ARM64 | 112.97 → 112.35 | 112.17 → 110.53 | 36/36 | −1.09% | 0.00% |
+| x64 | 245.25 → 243.46 | 245.78 → 239.03 | 0/36 | −0.53% | −1.58% |
+
+The 1% cold overhead target remains unresolved on both hosts. On the
+x64 EPYC 7763, same-revision store changes ranged from −8.45% to +7.49%,
+wider than the paired changes of −5.36% to +1.54%.
+
+On a separate x64 runner (Xeon 6975P-C), paired store medians were
+154.70 → 154.68 ms and 152.73 → 155.17 ms in opposite launch orders.
+The sustained x64 job (Xeon Platinum 8370C) recorded 204.5 ms across
+18 edits and undos (199.9–216.9 ms), above the 150 ms goal, with zero
+correctness or coverage failures. In an instrumented
+replay on the sustained runner, checking cost 60.4 ms on edit
+and 60.1 ms on undo, more than twice the C generation cost in each case.
+Profile checking first.
+
 ## Follow-up on #492
 
 The [x64 watch and editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52760704132)
