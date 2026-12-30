@@ -1,0 +1,132 @@
+import "base:simd"
+import "core:bytes"
+import "core:simd_mask"
+import "core:simd_slice"
+
+// Like bytes.visible_ascii_end, return the absolute position of the first
+// byte outside '!'..'~'. A partial vector never reads past the input.
+fn visible_end(comptime N: usize, data: []u8, from: usize) -> simd_slice.Error!usize {
+    if from >= data.len { return data.len }
+    let low = simd.splat(u8, N, '!')
+    let high = simd.splat(u8, N, '~')
+    mut at = from
+    while data.len - at >= N {
+        let block = try simd_slice.load(u8, N, data, at)
+        let stops = simd_mask.bit_or(simd_mask.less(block, low), simd_mask.less(high, block))
+        let lane = simd_mask.first(stops)
+        if lane < N { return at + lane }
+        at += N
+    }
+    while at < data.len and data[at] >= '!' and data[at] <= '~' { at += 1 }
+    return at
+}
+
+fn stops16(data: []u8, at: usize) -> simd_slice.Error!u64 {
+    let block = try simd_slice.load(u8, 16, data, at)
+    let low = simd.splat(u8, 16, '!')
+    let high = simd.splat(u8, 16, '~')
+    let stops = simd_mask.bit_or(simd_mask.less(block, low), simd_mask.less(high, block))
+    return simd_mask.bitmask(stops) as u64
+}
+
+// Four independent 128-bit blocks. This control uses no 512-bit vector.
+fn grouped_end(data: []u8, from: usize) -> simd_slice.Error!usize {
+    if from >= data.len { return data.len }
+    mut at = from
+    while data.len - at >= 64 {
+        let a = try stops16(data, at)
+        let b = try stops16(data, at + 16)
+        let c = try stops16(data, at + 32)
+        let d = try stops16(data, at + 48)
+        let stops = a | (b << 16) | (c << 32) | (d << 48)
+        if stops != 0 { return at + int.trailing_zeros(stops) as usize }
+        at += 64
+    }
+    return try visible_end(16, data, at)
+}
+
+// A cycle tests all 67 stop positions. Start one byte into the array
+// and leave three bytes after the last complete vector at every width.
+fn sweep(comptime width: usize, rounds: u64) -> u64 {
+    mut data = [68]u8 { repeat 'A' }
+    data[0] = 0
+    mut count: u64 = 0
+    for i in 0 as u64..rounds {
+        let stop = 1 + (((i % 67) * 33) % 67) as usize
+        data[stop] = ' '
+        mut end: usize = 0
+        if width == 8 {
+            end = bytes.visible_ascii_end(data, 1)
+        } else if width == 16 {
+            end = visible_end(16, data, 1) catch return int.max_value(u64)
+        } else if width == 32 {
+            end = visible_end(32, data, 1) catch return int.max_value(u64)
+        } else {
+            end = grouped_end(data, 1) catch return int.max_value(u64)
+        }
+        count += (end - 1) as u64
+        data[stop] = 'A'
+    }
+    return count
+}
+
+export extern "C" fn scan_word(rounds: u64) -> u64 { return sweep(8, rounds) }
+export extern "C" fn scan_128(rounds: u64) -> u64 { return sweep(16, rounds) }
+export extern "C" fn scan_256(rounds: u64) -> u64 { return sweep(32, rounds) }
+export extern "C" fn scan_4x128(rounds: u64) -> u64 { return sweep(64, rounds) }
+
+fn main() {
+    print(scan_word(7))
+    print(scan_128(7))
+    print(scan_256(7))
+    print(scan_4x128(7))
+}
+
+fn check_end(data: []u8, from: usize, expected: usize) -> simd_slice.Error!void {
+    assert_equal(bytes.visible_ascii_end(data, from), expected)
+    assert_equal(try visible_end(16, data, from), expected)
+    assert_equal(try visible_end(32, data, from), expected)
+    assert_equal(try grouped_end(data, from), expected)
+}
+
+test "first match crosses lane boundaries and the scalar tail" {
+    mut data = [68]u8 { repeat '!' }
+    data[0] = 0
+    data[1] = '~'
+    data[67] = 255
+    try check_end(data, 1, 67)
+    data[33] = 127
+    try check_end(data, 1, 33)
+    data[32] = 128
+    try check_end(data, 1, 32)
+    data[17] = ' '
+    try check_end(data, 1, 17)
+    data[16] = 0
+    try check_end(data, 1, 16)
+    try check_end(data, 0, 0)
+}
+
+test "grouped scan crosses a second 64-byte block and handles bit 63" {
+    mut data = [130]u8 { repeat '~' }
+    data[128] = ' '
+    try check_end(data, 1, 128)
+    data[113] = 127
+    try check_end(data, 1, 113)
+}
+
+test "all visible, short, empty and past the end" {
+    let data = [65]u8 { repeat '~' }
+    try check_end(data, 0, 65)
+    try check_end(data, 1, 65)
+    try check_end(data, 50, 65)
+    try check_end(data, 65, 65)
+    try check_end(data, int.max_value(usize), 65)
+    try check_end("", 0, 0)
+}
+
+test "prefix lengths 0, 33, 66, 32, 65, 31 and 64" {
+    assert_equal(scan_word(7), 291)
+    assert_equal(scan_128(7), 291)
+    assert_equal(scan_256(7), 291)
+    assert_equal(scan_4x128(7), 291)
+}
