@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/task-scaling.yml
       - benchmarks/tasks-parallel.crk
+      - core/work.crk
       - tools/bench/task_scaling.py
       - tests/test_task_scaling.py
       - runtime/c/*task*
