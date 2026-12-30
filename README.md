@@ -77,9 +77,10 @@ change. The Python compiler remains authoritative.
 - On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
   can rebuild executables and shared libraries with linked C inputs and
   preserve explicit library names. Use `--watch --watch-compiler incremental`.
-- [Editor measurements](docs/status/production-readiness.md#editor-and-compiler-iteration)
-  put median undo at 18–53 ms across three projects. Opening those projects
-  still took 668–1,502 ms against a 500 ms goal.
+- [Editor measurements](docs/status/production-readiness.md#evidence-through-487)
+  show median undo times of 28–87 ms across three projects. Opening those
+  projects took 1,101–2,672 ms against a 500 ms goal. Sustained KV edits
+  through C emission took 126.7 ms at the median on one x64 host.
 - [Native task measurements](docs/status/production-readiness.md#task-grain-and-http-progress)
   showed 2.70× speedup on x64 and 3.51× on ARM64 for four participants
   versus one on a compute-heavy workload. Tiny jobs still favored sequential

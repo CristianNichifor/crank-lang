@@ -10,7 +10,7 @@ each runner. The table records the workflows from that qualification. See
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
 [#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458), [host coverage through #460](#host-coverage-through-460) and
-[evidence through #486](#evidence-through-486) for later changes.
+[evidence through #487](#evidence-through-487) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,37 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #487
+
+Measurements on [PR #487](https://github.com/CristianNichifor/crank-lang/pull/487)
+at `74a919b64`. Each result applies to the named workload and host.
+
+- [Editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52666033352)
+  with references first gave median opens of 2,672 ms for the formatter,
+  1,942 ms for the build tool and 1,101 ms for KV. Median undo took 28,
+  87 and 44 ms respectively. First navigation met 200 ms on all five
+  samples for each of the first two projects and none for KV (median
+  206.5 ms). The watch sample spent 29 ms in dependency scans, 22 ms
+  identifying tools and 41 ms linking. These timings can overlap.
+- [Sustained KV edits and reversals](https://github.com/CristianNichifor/crank-lang/actions/runs/52665967599)
+  through C emission took 126.7 ms at the median on x64, with a range
+  of 122.0–134.0 ms across 18 samples. Repeat across hosts given the
+  157.8 ms median in the prior run.
+- [Paired Direct Wasm trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52665967514)
+  against #486 gave intervals spanning parity for large log-summary,
+  split-once and sort on both architectures. The separate comparison
+  with Clang Wasm remains open.
+- [Uneven work at four participants](https://github.com/CristianNichifor/crank-lang/actions/runs/52665967515)
+  took 1.951 ms on x64 with grain capped at 128 and 2.486 ms with
+  adaptive grain. ARM64 took 1.338 and 2.028 ms respectively. The
+  expensive jobs were concentrated at the start of the input.
+- [Two HTTP pairs](https://github.com/CristianNichifor/crank-lang/actions/runs/52665964712)
+  tested both orders at 100,000 loopback connections with 1,024 paced
+  readers. Single-service p99 was 902 and 307 µs. Four independent
+  processes recorded 452 and 543 µs. The faster configuration changed
+  with order. The driver used about one core. Shared-port throughput
+  and saturation still need separate measurements.
 
 ## Evidence through #486
 

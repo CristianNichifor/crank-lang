@@ -67,7 +67,7 @@ Both values keep the test selected, and every test still runs. Traps and
 failure lines report positions, so a moved test is not predicted as
 omittable. The label is missing when the preceding report was written
 without `shape`, and on rows with any other reason. The
-[regression test](../../tests/test_488_shadow.py) checks a pure test beside
+[regression test](../../tests/test_selection_shadow_positions.py) checks a pure test beside
 a task caller and a closure caller.
 
 ## Constant tables

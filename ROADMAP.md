@@ -13,7 +13,7 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #486](docs/status/production-readiness.md#evidence-through-486).
+  and [results through #487](docs/status/production-readiness.md#evidence-through-487).
 - Every [design page](docs/README.md#design) starts with its status.
 
 Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
@@ -84,17 +84,18 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. Start with [module checking](docs/status/production-readiness.md#evidence-through-486).
+   and KV. Start with [module checking](docs/status/production-readiness.md#evidence-through-487).
    Repeat the 75 ms undo check across hosts and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
-   157.8 ms against a 150 ms goal, with a 167.9 ms maximum. Resolve the
-   1% cold overhead question with paired controls. Separate repeated C
-   generation from native tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
+   126.7 ms against a 150 ms goal, after 157.8 ms in the prior run.
+   Resolve the 1% cold overhead question with paired controls. Separate
+   C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang
    Wasm on both architectures. Retain the small-input cost and size limits.
-4. Compare fixed, adaptive and capped grains on uneven work. Repeat the
-   [HTTP process comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
-   in both orders. Shared-port scaling and saturation throughput remain open.
+4. Vary where expensive work falls to test the capped grain result.
+   Separate driver capacity from service saturation in the
+   [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
+   The first two orders gave different winners. Shared-port scaling remains open.
 5. Extend C interoperability when a real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.
