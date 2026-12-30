@@ -823,11 +823,12 @@ class DirectWasmBackend:
             # Float writers are defined outside language code and call these.
             keep.update(self.functions[name] for name in self.float_writer_callees())
             self.inline_names = names
+            equality = self.helpers.get(("bytes_equal",)) if plain and self.worker_stacks is None else None
             inlined, unreferenced = wasm_inline.inline_calls(
                 emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None,
-                shift_bounds=shift_bounds if plain else None)
+                shift_bounds=shift_bounds if plain else None, byte_equality=equality)
             self.inlined = {names[index] for index in inlined}
-            self.removed = {names[index] for index in unreferenced}
+            self.removed = {names[index] for index in unreferenced if index != equality}
         if self.audit_ir and self.inline_calls:
             for index, function in emitted.items():
                 if index not in unreferenced:

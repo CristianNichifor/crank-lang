@@ -9,7 +9,7 @@ from statistics import median
 from tools.bench import profile_wasm_applications as profile
 
 
-TARGETS = ('sort', 'split-once', 'log-summary')
+TARGETS = profile.PARENT_WORKLOADS
 HOSTS = {'x86_64': 'x64', 'aarch64': 'arm64'}
 
 

@@ -35,9 +35,12 @@ class BodyHoverTests(unittest.TestCase):
             self.assertEqual((outline.call_count, signature.call_count), (66, 64))
             outline.reset_mock()
             signature.reset_mock()
-            with self.sink.checking(None):
+            with self.sink.checking(None), patch.object(self.sink, "site", wraps=self.sink.site) as site:
                 self.sink.bodies()
                 read(self.sink)
+            lookups = [call.args[1] for call in site.call_args_list if call.args[0].file == "dep"]
+            self.assertEqual(lookups, ["T", "f"])
+            self.assertIsNone(self.sink._targets)
             self.assertEqual((outline.call_count, signature.call_count), (1, 1))
         self.assertEqual(self.index.occurrences, self.sink.occurrences)
         self.assertIsNone(self.sink._body_hovers)
@@ -66,8 +69,10 @@ class BodyHoverTests(unittest.TestCase):
             stop = True
             self.sink.reference(token("f", 5), "f", self.fn, None)
         self.assertIsNone(self.sink._body_hovers)
+        self.assertIsNone(self.sink._targets)
+        self.sink.sources = dict(self.sources, dep="T   f")
         self.fn.attrs["return"] = Ty("u8")
         with self.sink.checking(None):
             self.sink.bodies()
             self.sink.reference(token("f", 5), "f", self.fn, None)
-        self.assertEqual(self.sink.occurrences["main"][-1][2], "fn f() -> u8")
+        self.assertEqual(self.sink.occurrences["main"][-1][2:], ("fn f() -> u8", ("dep", 4, 5)))

@@ -370,13 +370,64 @@ def _literal_arguments(functions, alive, keep, body):
     return {index: bound for index, bound in candidates.items() if index in seen}
 
 
+def move_tail_equality(functions, alive, body, helper, budget):
+    """Move the raw byte comparator into its only live caller on a hot path.
+
+    The compiler emits calls to this helper only in language functions.
+    Match a final length check returning the comparison directly, as in a
+    map key lookup. On the equal-length arm no caller local is read after
+    the call and no cleanup remains. The comparator can therefore use the
+    pointer and length locals destructively and return from the caller.
+    """
+    owner = None
+    for index in alive:
+        caller = body(index)
+        if caller is None: return False
+        if helper in caller.calls:
+            if owner is not None or caller.calls.count(helper) != 1: return False
+            owner = index
+    if owner is None or not any(owner in body(index).loop_calls for index in alive):
+        return False
+    rows = body(owner).instructions
+    site = functions[owner]
+    if site.result != "i32" or len(rows) < 11: return False
+    # if (result i32); get left; get right; i32.load; get length;
+    # call equal; else; i32.const 0; end; return; unreachable
+    gate, left, right, load, length, invoke = rows[-11:-5]
+    if (gate[2] != b"\x04\x7f" or left[0] != LOCAL_GET or right[0] != LOCAL_GET
+            or load[0] != 0x28 or length[0] != LOCAL_GET or invoke[:2] != [CALL, helper]
+            or b"".join(row[2] for row in rows[-5:]) != b"\x05\x41\x00\x0b\x0f\x00"):
+        return False
+    # Keep the right-hand load after the length test. Its value and the
+    # comparator's tail offset need fresh slots. All indices must stay
+    # one byte so the move never grows the combined instruction stream.
+    fresh = len(site.params) + len(site.locals)
+    if fresh + 1 >= 128: return False
+    from crank_lang.backends.direct_wasm.direct_wasm_memory import bytes_equality_code
+    code = bytes_equality_code()
+    if len(code) > budget: return False
+    mapping = (left[1], fresh, length[1], fresh + 1)
+    parts = [row[2] for row in rows[:-10]]
+    parts.extend((right[2], load[2], local_set(fresh)))
+    for op, slot, raw in decode(code):
+        if op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
+            raw = bytes((op, mapping[slot]))
+        parts.append(raw)
+    parts.extend(row[2] for row in rows[-5:])
+    site.locals.extend(("i32", "i32"))
+    site.code = b"".join(parts)
+    site.decoded = None
+    return True
+
+
 def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None,
-                 *, shift_bounds=None):
+                 *, shift_bounds=None, byte_equality=None):
     """Expand calls in place in {function index: Function}.
 
     keep holds the functions something outside functions refers to (exports,
-    wrappers); they are never treated as having a single call site. Calls to
-    indices outside functions are left alone. Returns (expanded, unreferenced):
+    wrappers); they are never treated as having a single call site. The only
+    external index eligible for removal is the private byte_equality helper,
+    when supplied for release builds. Returns (expanded, unreferenced):
     the functions expanded somewhere and those keep no longer reaches through
     calls, which the caller may drop from the module. A function in compact
     is expanded only at a single call site, never copied into several.
@@ -544,6 +595,9 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
     if shift_bounds is not None:
         shift_bounds.clear()
         shift_bounds.update(_literal_arguments(functions, alive, keep, body))
+    if (byte_equality is not None and debug is None
+            and move_tail_equality(functions, alive, body, byte_equality, min(limit, 3 * hot_limit))):
+        unreferenced.add(byte_equality)
     for index, (code, decoded) in bodies.items():
         if decoded is not None and code is functions[index].code:
             functions[index].decoded = decoded.instructions

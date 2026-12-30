@@ -421,10 +421,35 @@ def shown(path, base):
 
 def included(header, clang, flags):
     """The headers of the project that this one includes, directly or not; -MM leaves out those of the system."""
-    done = subprocess.run([clang, "-MM", *flags, "-x", "c", str(header)], capture_output=True, text=True)
+    from crank_lang.backends.c.native_build import rule_prerequisites
+    done = subprocess.run([clang, "-MM", *flags, "-MT", "bindgen", "-x", "c", str(header)],
+                          capture_output=True, text=True)
     if done.returncode != 0: raise Unmapped(f"clang cannot read {header}:\n{done.stderr.strip()}")
-    paths = done.stdout.split(":", 1)[1].replace("\\\n", " ").split()
+    if ":" not in done.stdout: raise Unmapped(f"clang returned no dependency rule for {header}")
+    paths = rule_prerequisites(done.stdout, [str(header)])
     return sorted({Path(p).resolve() for p in paths} - {Path(header).resolve()})
+
+
+def _flag_comment(flags):
+    """Keep existing bindings byte-identical wherever the old comment round-trips."""
+    argv = [*CLANG_FLAGS, *flags]
+    text = " ".join(argv)
+    if text.split() == argv:
+        return f"// flags: {text}"
+    return f"// flags-json: {json.dumps(argv)}"
+
+
+def _saved_flags(saved):
+    if "flags-json" not in saved:
+        return saved.get("flags", "").split()[len(CLANG_FLAGS):]
+    try:
+        argv = json.loads(saved["flags-json"])
+    except json.JSONDecodeError:
+        raise Unmapped("invalid bindgen flags-json comment") from None
+    if ("flags" in saved or not isinstance(argv, list) or argv[:len(CLANG_FLAGS)] != CLANG_FLAGS
+            or not all(isinstance(arg, str) and "\x00" not in arg for arg in argv)):
+        raise Unmapped("invalid bindgen flags-json comment")
+    return argv[len(CLANG_FLAGS):]
 
 
 def _target(clang, flags, experimental_macos):
@@ -491,7 +516,7 @@ def generate(header, pattern=".", clang="clang", flags=(), base=".", *, experime
         *(f"// includes: {shown(path, base)} sha256 {hashlib.sha256(path.read_bytes()).hexdigest()}" for path in included(header, clang, list(flags))),
         f"// clang: {version[0] if version else 'unknown'}",
         f"// target: {triple}",
-        f"// flags: {' '.join([*CLANG_FLAGS, *flags])}",
+        _flag_comment(flags),
         f"// match: {pattern}",
     ]
     uses_c = any("c." in line for line in lines if not line.startswith("//"))
@@ -503,11 +528,11 @@ def main(args):
     try:
         if args.check:
             # The saved file says how it was made, and from which header unless another place is given.
-            saved = dict(re.findall(r"^// (match|flags|header): (.*)$", Path(args.check).read_text(), re.M))
+            saved = dict(re.findall(r"^// (match|flags|flags-json|header): (.*)$", Path(args.check).read_text(), re.M))
             if "match" not in saved or "header" not in saved: raise Unmapped(f"{args.check} has no bindgen provenance comment")
             args.header = args.header or str(Path(args.check).parent / saved["header"].rsplit(" sha256 ", 1)[0])
             args.match = saved["match"]
-            args.clang_flag = saved.get("flags", "").split()[len(CLANG_FLAGS):]
+            args.clang_flag = _saved_flags(saved)
         if not args.header: raise Unmapped("give a header, or --check FILE.crk")
         re.compile(args.match)
         placed = args.check or args.output

@@ -92,13 +92,13 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. [Paired opening costs on #492](docs/reports/python-compiler-priorities.md#follow-up-on-492)
-   were 1,487, 1,187 and 701 ms. KV first navigation fell from 130 to
-   54 ms. Undo diagnostics met 75 ms in all 15 candidate sessions on this
-   Xeon. Repeat [on both architectures](docs/reports/build-watch.md#editor-comparison-on-the-same-runner)
+   and KV. [Paired opening costs on #493](docs/reports/python-compiler-priorities.md#follow-up-on-493)
+   were 1,516, 1,175 and 692 ms. First navigation and undo diagnostics
+   met their respective 200 ms and 75 ms targets in all 15 candidate
+   sessions. Repeat [on both architectures](docs/reports/build-watch.md#editor-comparison-on-the-same-runner)
    and track retained memory after close.
-2. Repeat sustained KV edits across hosts. The latest x64 median was
-   209.4 ms against a 150 ms goal, after 162.5 ms in the prior run.
+2. Repeat sustained KV edits across hosts. The [#493 edit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954403)
+   measured 204.5 ms on x64 against a 150 ms sustained goal.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Reduce Direct Wasm parsing and result traffic. The
@@ -123,6 +123,27 @@ interface with borrowed slices and bounded buffers.
 The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
 New syntax needs a design and the owner's approval.
+
+### Proposed additions from the December 30 review
+
+These are experiments and decisions for review. The [specification](SPEC.md)
+continues to define the language. Keep wider vectors and new APIs out of
+the default surface until the relevant experiment passes.
+
+| Priority | Work | Evidence to advance |
+| --- | --- | --- |
+| 1 | [SIMD for slices](docs/design/wider-simd.md). Try checked unaligned blocks, first-match masks and widening byte sums on 128-bit vectors. | Compare visible ASCII scanning, split checksums and newline counts against current code. Verify all tails, failed stores, small inputs and generated size. |
+| 1 | Editor assistance for inferred `buffer.reserve` element types in the [type checker](applications/type_checker/checker/scopes.crk) and [store CLI](applications/store_cli/input.crk). | Offer a refactor only where the checker reconstructs the same type and elaboration. Keep explicit `mut`, comments and ambiguous calls intact. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md). Review the opt-in manifest setting. | Before enabling it, require the same imports, lock bytes, editor diagnostics and entry permissions as an explicitly flattened project. Preserve the current default. |
+| 2 | [256-bit logical vectors](docs/design/wider-simd.md#batch-2-qualify-256-bits) using the existing type family. | Resolve the 32-lane mask boundary, check all four backends and compare two portable halves with target-specific lowering. |
+| 2 | Size parallel batches by accumulated input bytes on skewed JSON lines. | Include preparation time, preserve ordering and cancellation, and beat sequential, adaptive and capped controls across repeated runs before adding a scheduler API. |
+| 2 | Index bounded per-address counts in [server admission](docs/reference/server.md) and coalesce adjacent reads in the [table pager](applications/table_store/store/pager.crk) as separate experiments. | Verify exact counts on replacement and failed accepts. For page reads measure waste, preserve memory limits and validate only requested pages. |
+| 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits). | Require a real gain over 256 bits on suitable hardware and an explicit compatibility decision for 64-lane masks. |
+
+Keep new syntax out of the first experiments. For example, try existing
+generic records with distinct tags for two [type checker IDs](applications/type_checker/checker/ids.crk)
+and verify mixed-ID rejection and layout before reconsidering generic
+distinct types. Keep shared-port work behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
 
 ### Language work from real programs
 

@@ -26,10 +26,21 @@ def _heap_handle(node):
 def lower_allocators(ir, allocating):
     for name, function in ir.functions.items():
         if name not in allocating: continue
-        nodes = list(nodes_of(function))
-        released = set()
-        for node in nodes:
-            if node.kind != "call" or node.children[0].value not in _NAMING: continue
+        released, reads = set(), set()
+        handles, scopes = [], []
+        # nodes_of yields the parent before queuing its children. Rewrite
+        # each call here so removed heap operands never enter the walk.
+        # Every surviving read counts, even before a release or in a field.
+        for node in nodes_of(function):
+            if node.kind == "name":
+                reads.add(node.value)
+                continue
+            if node.kind != "call":
+                if node.kind not in _WITHOUT_STATEMENTS:
+                    scopes.append(node)
+                    if node.kind == "bind" and _heap_handle(node): handles.append(node)
+                continue
+            if node.children[0].value not in _NAMING: continue
             callee = node.children[0]
             at = ALLOCATOR_POSITIONS.get(callee.value, 0) + 1
             provider = node.children[at].attrs.get("allocator_provider_type") if at < len(node.children) else None
@@ -41,12 +52,10 @@ def lower_allocators(ir, allocating):
                 direct = ARENA_FORMS.get(callee.value) if provider.name == "Arena" else None
                 callee.value = node.attrs["callee"] = direct or ALLOCATOR_FORMS[callee.value]
                 node.children.insert(1, allocator)
-        if not released: continue
-        handles = [node for node in nodes if _heap_handle(node) and node.value in released]
-        released -= {node.value for node in nodes_of(function) if node.kind == "name"}
-        unused = {id(node) for node in handles if node.value in released}
+        if not released or not handles: continue
+        unused = {id(node) for node in handles if node.value in released and node.value not in reads}
         if not unused: continue
-        for node in nodes:
+        for node in scopes:
             for body in (node.children, *(part for part in node.attrs.values() if type(part) is list)):
                 if any(id(statement) in unused for statement in body):
                     body[:] = [statement for statement in body if id(statement) not in unused]

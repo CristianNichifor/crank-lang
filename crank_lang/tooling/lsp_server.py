@@ -542,6 +542,23 @@ class SymbolIndex:
         self.add(where, f"{short_name(name)}: {label}", where)
 
     _body_hovers = None
+    _targets = None
+
+    def _target(self, token, name):
+        """Resolve a repeated declaration span once per captured module check."""
+        cache = self._targets
+        if cache is None or token is None or not token.file:
+            return self.site(token, name)
+        # Spans depend on the checked spelling as well as the token. Each
+        # individual use still goes through site() for its own location.
+        key = token.file, token.start, name
+        target = cache.get(key)
+        if target is None:
+            target = self.site(token, name)
+            if target is not None: cache[key] = target
+        elif self.stop is not None and self.stop():
+            raise Superseded
+        return target
 
     def _declaration_hover(self, declaration, render):
         """Share signature and outline strings only during a module's body check."""
@@ -557,7 +574,7 @@ class SymbolIndex:
 
     def reference(self, token, name, declaration, ty):
         where = self.site(token, name)
-        target = None if declaration is None else self.site(declaration.token, name)
+        target = None if declaration is None else self._target(declaration.token, name)
         if declaration is not None and declaration.kind in {"type", "enum"}:
             hover = self._declaration_hover(declaration, _outline)
         elif declaration is not None and ty is None:
@@ -595,7 +612,7 @@ class SymbolIndex:
             stop += 1
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
-            target = self.site(declaration.token, declaration.value)
+            target = self._target(declaration.token, declaration.value)
             span = name_span(source, colon, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), self._declaration_hover(declaration, _outline), target)
@@ -616,7 +633,7 @@ class SymbolIndex:
         stop = line_end if brace < 0 else brace
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
-            target = self.site(declaration.token, declaration.value)
+            target = self._target(declaration.token, declaration.value)
             span = name_span(source, arrow, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), self._declaration_hover(declaration, _outline), target)
@@ -653,12 +670,12 @@ class SymbolIndex:
         if value.text == name and not self._after_field_colon(file, source, value.start):
             where = (file, value.start, value.end)
             self.shorthand.add(where)
-            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+            self.add(where, f"{name}: {spell(ty)}", self._target(field.token, name))
             return
         start = self._initializer_label(source, token.start, value.start, name)
         if start is not None:
             where = (file, start, start + len(name))
-            self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
+            self.add(where, f"{name}: {spell(ty)}", self._target(field.token, name))
 
     @staticmethod
     def _initializer_label(source, start, end, name):
@@ -691,7 +708,7 @@ class SymbolIndex:
             return
         written = re.search(r"\b(" + re.escape(name) + r")\s*:\s*\Z", source[max(token.start - 4096, 0):token.start])
         start = token.start if written is None else token.start - len(written.group())
-        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self.site(field.token, name))
+        self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self._target(field.token, name))
 
     def at(self, file, offset):
         best = None
@@ -1235,9 +1252,12 @@ class Server:
         return item
 
     def _opening_importer(self, path):
-        """The first project's importer when its unchanged dependency opens next."""
-        if (self.stores.refresh != 2 or self.stores.limit < 2 or len(self.documents) != 2
-                or len(self.stores.held) != 1 or path in self.stores.held):
+        """Reuse the first project during an uninterrupted sequence of dependency opens."""
+        count = len(self.documents)
+        # Each preceding open must have kept its store. Never evict an
+        # existing entry or continue after an edit, close or failed check.
+        if (count < 2 or self.stores.refresh != count or self.stores.limit < count
+                or len(self.stores.held) != count - 1 or path in self.stores.held):
             return None
         from crank_lang.tooling.lsp_index import OpeningStore
         store, _ = next(iter(self.stores.held.values()))

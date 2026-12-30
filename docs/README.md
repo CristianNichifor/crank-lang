@@ -337,6 +337,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [References in records: `ref T` as a field](design/references-in-records-design.md)
 - [Shared atomic cells](design/shared-atomics-design.md)
 - [Explicit SIMD, first slice](design/simd-first-slice.md)
+- [Wider SIMD for Crank](design/wider-simd.md)
 - [Small integers: `i8`, `i16`, `u16`](design/small-integers-design.md)
 - [Syntax ergonomics: less to write, nothing hidden](design/syntax-ergonomics.md)
 - [Text formatting and printing without hidden allocation](design/text-format-design.md)

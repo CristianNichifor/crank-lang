@@ -360,7 +360,7 @@ def effective_live(ir, identities):
     return result
 
 
-def _arms_that_ignore(scope, records):
+def _arms_that_ignore(scope, records, is_owner):
     """(body, tags, known) of each arm of a consuming match that ignores the owners in its variants.
 
     tags are the variants of the arm that own; known says that it is one variant and has no other. The matched
@@ -371,7 +371,7 @@ def _arms_that_ignore(scope, records):
     record = records.get(scrutinee.attrs["resolved"].name)
     if record is None or record.kind != "enum": return
     whole = bool(record.attrs.get("drop"))
-    owning = {tag for tag, variant in enumerate(record.children, 1) if whole or owns(variant.attrs["type"], records)}
+    owning = {tag for tag, variant in enumerate(record.children, 1) if whole or is_owner(variant.attrs["type"])}
     if not owning: return
     variants = set(range(1, len(record.children) + 1))
 
@@ -405,6 +405,17 @@ def insert_last_use_drops(ir, *, record=None):
     # no root, so each is read once and only bindings with roots are walked again.
     # A missing entry still raises KeyError, whether or not an owner is pending.
     met, rooted = set(), {}
+    # A named declaration has the same ownership throughout one pass.
+    # Element types and Id handles need more than the name alone.
+    ownership = {}
+
+    def is_owner(ty):
+        if ty.elem is not None or ty.size is not None:
+            return owns(ty, ir.records)
+        known = ownership.get(ty.name)
+        if known is None:
+            known = ownership[ty.name] = owns(ty, ir.records)
+        return known
 
     def retained_by(identities):
         """effective_live(ir, identities) over the roots already read."""
@@ -434,7 +445,7 @@ def insert_last_use_drops(ir, *, record=None):
         for node in body:
             if node.attrs.get("match_scope") and node.attrs["body"]:
                 scrutinee = node.attrs["body"][0]
-                for arm, tags, known, forgotten in list(_arms_that_ignore(node.attrs["body"], ir.records)):
+                for arm, tags, known, forgotten in list(_arms_that_ignore(node.attrs["body"], ir.records, is_owner)):
                     identity = scrutinee.attrs["binding"]
                     if arm and identity in retained_by({*uses(arm[0]), *arm[0].attrs.get("live_after", ()), *arm[0].attrs.get("deferred_live", ())}):
                         raise ValueError("compiler error: an arm needs the matched value that it ignores")
@@ -447,11 +458,11 @@ def insert_last_use_drops(ir, *, record=None):
                     node.attrs[key] = block(node.attrs[key])
             output.append(node)
             if (node.kind == "bind" and not node.attrs.get("borrow_alias")
-                    and owns(node.attrs["resolved"], ir.records)):
+                    and is_owner(node.attrs["resolved"])):
                 candidates.add(node.attrs["binding"])
             elif node.kind == "destructure":
                 candidates.update(b.attrs["binding"] for b in node.attrs["bindings"]
-                                  if owns(b.attrs["resolved"], ir.records))
+                                  if is_owner(b.attrs["resolved"]))
             # One closure over all three: reachability distributes over their union.
             identities = {*node.attrs.get("live_after", ()), *node.attrs.get("deferred_live", ()),
                           *node.attrs.get("task_keeps", ())}  # task_keeps: arena_provenance.py
@@ -478,7 +489,7 @@ def insert_last_use_drops(ir, *, record=None):
 
     for function in ir.functions.values():
         parameters = [p.attrs["binding"] for p in function.attrs["params"]
-                      if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"], ir.records)]
+                      if not p.attrs["mutable"] and not p.attrs.get("readonly") and is_owner(p.attrs["type"])]
         function.children = block(function.children, parameters)
     block = None  # its own closure cell would keep the types of the program until a full collection
     ir.analysis_stats["last_use_drops"] = count

@@ -6,6 +6,10 @@ on:
         description: Compare the same revision on ARM64 as well as x64
         type: boolean
         default: false
+      compare_parent:
+        description: Time Direct Wasm against the first parent on x64 and ARM64
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -37,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.include_arm64 && '["x64","arm64"]' || '["x64"]') }}
+        arch: ${{ fromJSON((inputs.include_arm64 || inputs.compare_parent) && '["x64","arm64"]' || '["x64"]') }}
     name: Direct and Clang Wasm (large)${{ matrix.arch == 'arm64' && ' ARM64' || '' }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 20
@@ -45,6 +49,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.compare_parent && 2 || 1 }}
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
@@ -70,7 +75,19 @@ jobs:
           cp tools/bench/profile_wasm_applications.py "$RUNNER_TEMP/base/tools/bench/"
           cd "$RUNNER_TEMP/base"
           python tools/bench/profile_wasm_applications.py --output-dir "$RUNNER_TEMP/modules" --build-base
+      - name: Build Direct modules with the first parent compiler
+        if: github.event_name == 'workflow_dispatch' && inputs.compare_parent
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          # Hold the program and libraries fixed while changing the compiler.
+          git -C "$RUNNER_TEMP/base" restore --source="$GITHUB_SHA" --worktree -- \
+            base core applications/log_summary benchmarks/programs/{sort,split-once,group-by}
+          cp tools/bench/profile_wasm_applications.py "$RUNNER_TEMP/base/tools/bench/"
+          cd "$RUNNER_TEMP/base"
+          python tools/bench/profile_wasm_applications.py --output-dir "$RUNNER_TEMP/modules" --build-direct-parent
       - name: Profile matched release modules
+        env:
+          COMPARE_PARENT: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_parent }}
         run: |
           out="$RUNNER_TEMP/wasm-application"
           mkdir -p "$out"
@@ -78,6 +95,9 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             git -C "$RUNNER_TEMP/base" rev-parse HEAD > "$out/base-sha.txt"
             args+=(--base-modules "$RUNNER_TEMP/modules")
+          elif [[ "$COMPARE_PARENT" == true ]]; then
+            git -C "$RUNNER_TEMP/base" rev-parse HEAD > "$out/base-sha.txt"
+            args+=(--direct-parent-modules "$RUNNER_TEMP/modules")
           fi
           {
             git rev-parse HEAD
