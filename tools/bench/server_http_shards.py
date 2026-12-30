@@ -24,17 +24,15 @@ Reading the driver in a paired summary:
   tick during an exchange or wake too late to send before the window ends.
 - CPU share alone cannot establish saturation. A run with no skipped tick
   sent the whole paced load however busy the loop was.
-- When every exchange took at most half a tick, skipped sends show driver
-  or host lateness. A final timer may have missed the window by a fraction
-  of a tick, so the aggregate gives no lower bound on that delay.
-- Skipped ticks with slower exchanges stay unattributed_shortfall. One event
-  loop cannot separate a slow server from its own late read.
-- Newer reports also measure each send against its scheduled tick, in
-  send_schedule. late_send_ticks passed before a late send and
-  unsent_final_ticks were due in the window but never sent. Both are driver
-  or host lateness. exchange_ticks passed while a request was outstanding.
-  These figures are evidence beside the state and verdict. They do not
-  change either, and reports without them read as before.
+- With send_schedule, the pair verdict names where ticks were missed.
+  late_sends means ticks elapsed before a send. unsent_final_only means
+  readers woke after the window ended. outstanding_exchange means ticks
+  elapsed between send and reply, even for a short exchange starting just
+  before the next tick. A single loop cannot separate server delay from a
+  late read. mixed_shortfall covers more than one of these across the pair.
+- Older reports lack send_schedule. Keep the half-tick heuristic for these
+  runs. It infers late sends for fast exchanges and leaves slower ones
+  unattributed. An inferred late send could be a missed final timer.
 - The conclusion names why a set of pairs is inconclusive. It is a reading of
   the recorded figures, never a pass threshold or a significance claim.
 """
@@ -59,8 +57,8 @@ PAIR_READERS = readers.READERS[-1:]
 SIDES = ("single", "sharded")
 # Diagnostic label only. It never gates a run or changes a status.
 DRIVER_BUSY_SHARE = 0.9
-VERDICTS = ("clean", "driver_busy", "driver_limited", "unattributed_shortfall")
-USABLE = VERDICTS[:2]
+USABLE = ("clean", "driver_busy")
+LEGACY_VERDICTS = USABLE + ("driver_limited", "unattributed_shortfall")
 PRIMARY = "latency_p99_us"
 
 
@@ -262,7 +260,12 @@ def observe(stage):
     return run
 
 
-SCHEDULE_TICKS = ("late_send_ticks", "unsent_final_ticks", "exchange_ticks")
+SCHEDULE_VERDICTS = {
+    "late_send_ticks": "late_sends",
+    "unsent_final_ticks": "unsent_final_only",
+    "exchange_ticks": "outstanding_exchange",
+}
+SCHEDULE_TICKS = tuple(SCHEDULE_VERDICTS)
 
 
 def diagnose_driver(run):
@@ -272,15 +275,16 @@ def diagnose_driver(run):
     skipped = run["skipped_ticks"] > 0
     if not skipped:
         state = "on_schedule"
+    elif "exchange_ticks" in run:
+        state = "unattributed_shortfall" if run["exchange_ticks"] else "late_sends"
     elif 2 * run["latency_max_us"] <= tick_us:
-        # No exchange was slow enough to cost a tick, so the sends were late.
+        # Legacy inference when the scheduled send times were not measured.
         state = "late_sends"
     else:
         state = "unattributed_shortfall"
     driver = {"state": state, "near_one_core": busy, "core_share": run["driver_core_share"],
               "skipped_share": run["skipped_share"]}
     if "send_late_p99_us" in run:
-        # What the driver measured. The state above still comes from the older figures.
         driver["send_schedule"] = {"late_p99_us": run["send_late_p99_us"], "late_max_us": run["send_late_max_us"],
                                    **{field: run[field] for field in SCHEDULE_TICKS}}
     return driver
@@ -288,6 +292,15 @@ def diagnose_driver(run):
 
 def pair_verdict(drivers):
     """Whether the driver lets the two runs of one pair be compared."""
+    missed = [drivers[side] for side in SIDES if drivers[side]["state"] != "on_schedule"]
+    if any("send_schedule" in run for run in missed):
+        # A partial schedule cannot explain all skips across the pair.
+        if not all("send_schedule" in run for run in missed):
+            return "unattributed_shortfall"
+        causes = {field for run in missed for field in SCHEDULE_TICKS if run["send_schedule"][field]}
+        if len(causes) == 1:
+            return SCHEDULE_VERDICTS[causes.pop()]
+        return "mixed_shortfall"
     states = {drivers[side]["state"] for side in SIDES}
     if "late_sends" in states:
         return "driver_limited"
@@ -302,7 +315,11 @@ def conclude(pairs, balanced):
     usable = [pair for pair in pairs if pair["driver"]["verdict"] in USABLE]
     changes = [pair["difference"][PRIMARY] for pair in usable]
     lower, higher = sum(change < 0 for change in changes), sum(change > 0 for change in changes)
-    reasons = [f"{verdict}_pairs" for verdict in VERDICTS[2:] if verdict in verdicts]
+    # Keep the original four counters on reports without measured timing.
+    counts = dict.fromkeys(LEGACY_VERDICTS, 0)
+    for verdict in verdicts:
+        counts[verdict] = counts.get(verdict, 0) + 1
+    reasons = [f"{verdict}_pairs" for verdict, count in counts.items() if count and verdict not in USABLE]
     if not balanced:
         reasons.append("unbalanced_order")
     if usable and len(changes) not in (lower, higher):
@@ -313,7 +330,7 @@ def conclude(pairs, balanced):
             # The load was delivered, but one busy loop adds its own delay to both sides.
             "cautions": ["driver_near_one_core"] if any(
                 pair["driver"]["verdict"] == "driver_busy" for pair in usable) else [],
-            "pair_verdicts": {verdict: verdicts.count(verdict) for verdict in VERDICTS},
+            "pair_verdicts": counts,
             "usable_pairs": [pair["pair"] for pair in usable]}
 
 
