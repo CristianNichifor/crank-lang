@@ -213,10 +213,10 @@ class ParseCache:
             self._discard(next(iter(self._entries)))
 
 
-def _parse_module(path, source, *, _identity_sink=None, item_docs=None):
+def _parse_module(path, source, *, _identity_sink=None, item_docs=None, _declaration_ends=None):
     parser = Parser(source, file=str(path), _lossless=_identity_sink is not None or item_docs is not None)
     try:
-        program = parser.program(item_docs=item_docs)
+        program = parser.program(item_docs=item_docs, _declaration_ends=_declaration_ends)
     except RecursionError:
         raise Fault("E003", "Source nesting exceeds the frontend limit", parser.t)
     if parser.diagnostics:

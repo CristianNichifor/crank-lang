@@ -168,6 +168,7 @@ class ModuleStore:
     def check_modules(self):
         """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
         self.modules_checked = False
+        if self.keep_lowered: self.keep_lowered.spans.clear()
         self._has_imports, self.c_inputs = False, ()
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
         self.parsed, self.imports, self.texts, self.targets, self.digests = {}, [], {}, {}, {}
@@ -414,7 +415,10 @@ class ModuleStore:
         try:
             program = None if self.parse_cache is None else self.parse_cache.for_store(path, self.texts[path])
             if program is None:
-                program = _parse_module(path, self.sources[path])
+                if self.keep_lowered:
+                    program = self.keep_lowered.parse(path, self.sources[path])
+                else:
+                    program = _parse_module(path, self.sources[path])
             if _TASK_FORMS_PARSED[0]: self.tasks.add(path)
         finally: _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0] or before
         return program
