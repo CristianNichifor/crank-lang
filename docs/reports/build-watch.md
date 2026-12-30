@@ -3,7 +3,7 @@
 Run the paired benchmark on Linux with the checkout's Python and Clang toolchain.
 
 ```sh
-python3 tools/bench/benchmark_build_watch.py --samples 3 --lines 150 --modules 3 --verify-recovery --json outputs/build-watch.json
+python3 tools/bench/benchmark_build_watch.py --samples 3 --lines 150 --modules 3 --verify-recovery --profile-linked --json outputs/build-watch.json
 ```
 
 The benchmark uses two resident watch instances. The fresh arm checks and
@@ -54,6 +54,32 @@ covers the separately linked Linux stack watch. The `recovery` field holds
 digests and object reuse counts. Executable and typed IR digests are checked
 against each arm's own files because debug paths and analysis counters can
 differ. The timings and the base comparison exclude these recovery rounds.
+
+## Native stage profiles for shared and foreign saves
+
+The hosted trial passes `--profile-linked` to the same harness on the base
+and candidate revisions. This adds six cases under `profiled_linked`, outside
+the timed workload. A shared library gets an initial build, a comment edit
+and a body edit. Each image is called from a new Python process through
+its generated binding. An executable linked to C gets an initial build,
+a replacement of only the foreign object and a Crank body edit. External
+C compilation finishes before the corresponding watch round starts.
+
+Each case compares fresh and incremental lowering, checks the generated
+C and public files, runs the client against an independent expected value
+and verifies the receipt against the actual inputs and outputs. The shared
+comparison uses an internal fresh-lowering reference. The CLI still
+requires incremental watch for shared libraries. The workflow compares
+driver invocation counts only for matching source, provider and edit order.
+
+The `stages` records include calls and inclusive nanoseconds for tool lookup
+(`which`), compiler identification, dependency scanning, object validation,
+compilation, foreign input checks and staging, linking, cache publication,
+installation and receipt production. The `link_driver` row counts actual
+driver launches within `_link_reusing`. Zero calls on a comment edit can
+indicate image reuse. The foreign linker identification probe has its own
+`link_tool_identity` row. These single observations diagnose work and
+overlap. They do not establish a timing improvement.
 
 ## C records in a linked watch
 
