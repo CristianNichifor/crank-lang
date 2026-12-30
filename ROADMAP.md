@@ -13,7 +13,7 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #484](docs/status/production-readiness.md#evidence-through-484).
+  and [results through #486](docs/status/production-readiness.md#evidence-through-486).
 - Every [design page](docs/README.md#design) starts with its status.
 
 Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
@@ -56,7 +56,8 @@ now covers hosted Linux executables and shared libraries with supported
 explicit and pinned C providers. Changing `--library-name` starts a fresh
 check of the exported names. Private C imports with scalar or numeric
 slice arguments can reside in dependencies. Linked Linux watch also
-accepts supported record imports with layouts declared in the entry module.
+accepts supported record imports with layouts declared in the entry module
+or kept private to the importing dependency.
 Keep whole-program fallback for unsupported C interfaces
 and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
 records the comparison clients still needed to measure distinct cache
@@ -73,7 +74,8 @@ suite checks [generated functions](docs/guides/codegen-budgets.md) separately.
 input for replay.
 
 [Test selection](docs/guides/test-selection.md) tracks escaping closure
-callers while executing every interpreter test. Check the missed failures before
+callers and static table reads while executing every interpreter test.
+Use the summary tool to count missed failures across saved reports before
 considering any automatic skips. The [effect policy tool](docs/guides/effect-policy.md)
 reports possible effects without changing language rules. A
 [Zstandard filter](examples/native-c-zstd/README.md) exercises the native C
@@ -82,16 +84,17 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. [Undo now meets 75 ms](docs/status/production-readiness.md#editor-and-compiler-iteration)
-   on all three. Check first navigation and retained memory after close.
+   and KV. Start with [module checking](docs/status/production-readiness.md#evidence-through-486).
+   Repeat the 75 ms undo check across hosts and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The latest x64 median was
-   146.5 ms against a 150 ms goal, with a 223.4 ms maximum. Resolve the
+   157.8 ms against a 150 ms goal, with a 167.9 ms maximum. Resolve the
    1% cold overhead question with paired controls. Separate repeated C
    generation from native tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Compare Direct Wasm sort, split-once and log-summary against Clang
    Wasm on both architectures. Retain the small-input cost and size limits.
-4. Compare fixed and adaptive grains on uneven work. Measure sustained
-   multicore HTTP latency and reader fairness separately from idle capacity.
+4. Compare fixed, adaptive and capped grains on uneven work. Repeat the
+   [HTTP process comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+   in both orders. Shared-port scaling and saturation throughput remain open.
 5. Extend C interoperability when a real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.

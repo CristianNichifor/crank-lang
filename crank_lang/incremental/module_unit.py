@@ -231,7 +231,7 @@ class CheckedModule(PlainData):
 
     def keep(self, unit):
         below = [held.tables for held in unit.adopted.values()]
-        def mine(table, name): return table.keys() - {key for tables in below for key in tables[name]}
+        def mine(table, name): return set(table).difference(*(held[name] for held in below))
         path, tables = self.path, self.tables
         for name in ("modules", "exported_constants", "exported_aliases", "core_only"): tables[name] = getattr(unit, name)[path]
         for name in ("type_operands", "runtime_arity", "type_spellings"): tables[name] = {key: getattr(unit, name)[key] for key in mine(getattr(unit, name), name)}
@@ -390,6 +390,7 @@ class ModuleUnit(ModuleLoader):
         units = []
         for module in self.adopted.values():
             used = self.used_forms[module.path] = set()
+            if reached.isdisjoint(module.forms): continue
             for name in module.forms:
                 if name not in reached: continue
                 used.add(name)
@@ -424,7 +425,8 @@ class ModuleUnit(ModuleLoader):
         self.tasks = tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
         found, pending = set(), [*self._own_names(own)]
         for module in self.adopted.values():
-            for name in (*module.forms, *module.constant_names): owner[name] = module
+            owner.update(dict.fromkeys(module.forms, module))
+            owner.update(dict.fromkeys(module.constant_names, module))
             if module.path in self.named: waiting += module.implementations.items()
             # The compiler looks these up by itself, for the faults of builtins.
             pending += module.error_enums

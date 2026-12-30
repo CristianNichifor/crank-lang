@@ -144,7 +144,7 @@ def _recheck_key(function):
     return (identity, function.value, attrs.get('module_id'), *revisions)
 
 
-def _interface_revision(loader, program):
+def _interface_revision(loader, program, held=None, kept=None):
     """Digest every module's source except the bodies of concrete functions.
 
     Two requests with equal revisions load the same modules in the same order
@@ -152,6 +152,11 @@ def _interface_revision(loader, program):
     function signatures. Only bodies of non-generic functions may differ, and
     no declaration check reads another function's body. Trivia outside those
     functions is hashed too, which only causes conservative misses.
+
+    held maps a module name to the (source, spans, digest) of an earlier
+    request. A digest is a function of the exact source and spans, so a record
+    is used only when both are equal; the module's identity and spans are
+    checked either way. kept receives the records of this request.
     """
     concrete = set()
     for node in program.children:
@@ -169,7 +174,7 @@ def _interface_revision(loader, program):
         identity = loader.module_identities.get(name)
         if type(source) is not str or identity is None or identity.module_path != name:
             return None
-        digest = sha256()
+        spans = []
         cursor = 0
         for declaration in identity.declarations:
             source_id = declaration.declaration_id
@@ -179,19 +184,30 @@ def _interface_revision(loader, program):
                 continue
             if not cursor <= declaration.start <= declaration.end <= len(source):
                 return None
-            digest.update(source[cursor:declaration.start].encode('utf-8'))
-            digest.update(b'\0' + declaration.signature_sha256.encode('ascii') + b'\0')
+            spans.append((declaration.start, declaration.end, declaration.signature_sha256))
             cursor = declaration.end
-        digest.update(source[cursor:].encode('utf-8'))
-        modules.append((name, digest.hexdigest()))
+        spans = tuple(spans)
+        record = held.get(name) if held else None
+        if record is None or record[0] != source or record[1] != spans:
+            digest = sha256()
+            cursor = 0
+            for start, end, signature in spans:
+                digest.update(source[cursor:start].encode('utf-8'))
+                digest.update(b'\0' + signature.encode('ascii') + b'\0')
+                cursor = end
+            digest.update(source[cursor:].encode('utf-8'))
+            record = (source, spans, digest.hexdigest())
+        if kept is not None:
+            kept[name] = record
+        modules.append((name, record[2]))
     return tuple(modules)
 
 
-def _declaration_environments(loader, program):
+def _declaration_environments(loader, program, held=None, kept=None):
     """What the functions of each module can depend on, or None when that is not known."""
     from crank_lang.frontend.modules import in_bundled_folder
     from crank_lang.incremental.query_graph import DeclarationEnvironments
-    revision = _interface_revision(loader, program)
+    revision = _interface_revision(loader, program, held, kept)
     if revision is None:
         return None
     modules = {str(path): path for path in loader.modules}
@@ -206,7 +222,7 @@ def _declaration_environments(loader, program):
 
 class _Entries(dict):
     """Retained function entries plus the request facts published with them."""
-    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work', 'graph')
+    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work', 'graph', 'interfaces')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -221,10 +237,13 @@ class _Entries(dict):
         self.call_work = None
         # The dependency queries of the request that published these entries.
         self.graph = None
+        # module name -> (source, spans, digest), see _interface_revision
+        self.interfaces = None
 
     def clear(self):
         super().clear()
         self.rechecked = self.work = self.call_checked = self.call_work = self.graph = None
+        self.interfaces = None
 
 
 def _capture_is_pure(function, call_names):
@@ -990,7 +1009,9 @@ class FunctionReuseSession:
                                           and may_spell_native_only(loader.sources.values())
                                           and native_only_feature_token(program) is not None)
             with phase("interface revision"):
-                environments = _declaration_environments(loader, program)
+                interfaces = {}
+                environments = _declaration_environments(
+                    loader, program, getattr(self._entries, 'interfaces', None), interfaces)
                 rechecked = call_checked = frozenset()
                 if environments is not None:
                     rechecked = environments.carried(getattr(self._entries, 'rechecked', None))
@@ -1048,6 +1069,7 @@ class FunctionReuseSession:
                                   _freeze_functions_verified(ir, missing))
             replacement = _Entries()
             replacement.graph = graph
+            replacement.interfaces = interfaces
             if environments is not None and not transaction.disabled:
                 # Every function here was checked in this request or carried
                 # from one that checked it under this same environment.

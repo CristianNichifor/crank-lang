@@ -103,6 +103,37 @@ following sequence while both tests run on every row.
 Every step checks for an empty `missed_failures` list, including the
 intentional failure.
 
+## Compare saved reports
+
+Each run replaces the active report, so copy it to a new name after every
+edit. Pass the copies to the summary tool in any order:
+
+```sh
+python3 tools/bench/selection_shadow_summary.py edit-1.json edit-2.json
+```
+
+The tool only reads the files. It does not run, select or skip tests. The
+table has one row per report. Add `--json` for the same counts with per-report
+details.
+
+| Count | Meaning |
+| --- | --- |
+| `executed` | Tests that ran |
+| `retained`, `omittable` | Tests the prediction kept, and those marked `unchanged` |
+| `failed`, `missed` | Failures, and those the prediction did not cover |
+| `retained_failures`, `retained_passes` | Kept tests that failed or passed |
+| `retained_by_reason`, `external_causes` | Why tests were kept. One test can have several external causes. `previous-snapshot` means only the older report had one. |
+
+In JSON, `all` totals every report and `compared` totals only those with the
+reason `compare`. Use `compared` to judge the prediction. Cold runs and other
+full selections keep every test, so they would hide its cost and its misses.
+If no test failed in a compared run, the summary says that the reports give
+no evidence about misses.
+
+The exit status is 0 without a miss, 1 if any report has one and 2 for a
+damaged or inconsistent report or a file given twice. Identical copies under
+different names count as separate runs.
+
 ## Keeping evidence
 
 Use an existing directory with hard-link support and one writer per report.

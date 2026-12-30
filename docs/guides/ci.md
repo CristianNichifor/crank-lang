@@ -616,6 +616,28 @@ The OS schedules the processes. Interpret latency alongside driver CPU
 time and summed RSS. Fixed run order, shared CPU time and repeated memory
 budgets limit comparisons. This trial cannot measure shared-port scaling.
 
+To balance the run order, also set `reader_pairs=2` or `reader_pairs=4`:
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_readers=true -f reader_shards=2 -f reader_pairs=4
+```
+
+Each pair runs one service process and the sharded set in turn, never
+together. Odd pairs start with the single process and even pairs with the
+shards. Every run starts fresh processes, opens all 100,000 connections and
+measures one window with 1,024 readers. The smaller cohorts are left out.
+All pairs share the same 600-second deadline as the other reader trials.
+
+`comparison.metrics` gives the minimum, median and maximum across runs for
+latency, skipped ticks, replies, CPU time and RSS. `difference` is sharded
+minus single within each pair, and `pairs_lower` and `pairs_higher` count its
+sign. Percentiles are computed per run and not pooled. Compare the two values
+in `median_difference_by_first`: a large gap means run order or host noise
+still matters. A failed or timed out trial keeps the summary of its completed
+pairs, so check the report `status`, `completed_pairs` and `balanced_order`
+before using it. There is no pass threshold, and four pairs do not establish
+statistical significance.
+
 This uses the isolated HTTP launcher and the same descriptor ceiling.
 It checks epoll room for the server and driver together, rechecks live
 headroom per 25,000 new connections and again before each window. One
@@ -624,8 +646,9 @@ missed ticks and checks each reply against the requested item. All 100,000
 sockets must answer GETs on both sides of every window. The same shutdown
 and restart checks apply as in the occupancy trial.
 
-Open `stages[0].windows` in the `http-readers-linux` artifact. Each reader
-must finish a correct reply in every second. `fairness` compares the
+Open `stages[0].windows` in the `http-readers-linux` artifact, or the same
+field of each run's stage when pairs are repeated. Each reader must finish
+a correct reply in every second. `fairness` compares the
 minimum, median and maximum in-window totals across readers. Compare
 `minimum_to_median` with `replies_per_second` since a uniform slowdown
 can leave that ratio unchanged. `skipped_ticks` counts unsent requests

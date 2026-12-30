@@ -1216,7 +1216,7 @@ def branch_and_exits(code):
     if b"\x05\x41\x00\x0b\x45\x0d" not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     changed = False
@@ -1227,17 +1227,19 @@ def branch_and_exits(code):
         if found is None:
             continue
         otherwise, arm = found
+        if not arm:
+            continue
+        if not changed:
+            # The decoded rows are borrowed until the first rewrite.
+            instructions = list(instructions)
+            changed = True
         exit_branch = instructions[otherwise + 4]
         # The condition stays in place: only its own last instruction is read.
         head = instructions[max(index - 2, 0):index]
         base = len(head)
         _branch_unless(head)
-        arm = list(arm)
-        if not arm:
-            continue
         _branch_unless(arm)
         instructions[index - base:otherwise + 4] = head + [exit_branch] + arm
-        changed = True
     if not changed:
         return code
     rewritten = b''.join([item[2] for item in instructions])

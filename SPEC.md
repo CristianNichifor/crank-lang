@@ -5304,6 +5304,13 @@ divided by four times that hint, with a minimum grain of one.
 `work.batch` once at creation. The hint grants no threads and does not
 change claim or cancellation semantics. Explicit grains remain unchanged.
 
+For uneven workloads, `work.bounded_grain(count, participants, maximum)`
+returns the smaller of the adaptive grain and the caller's `u32` maximum.
+A zero maximum gives zero. `work.bounded_batch(count, participants, maximum)`
+passes the result to `work.batch`, so a zero maximum fails with
+`Error.ZeroGrain` even for an empty range. The cap limits indices per
+claim. It cannot guarantee equal processing time.
+
 A `work.Team` wraps an existing executor. It grants no additional threads.
 Inside a task scope, `work.submit(move team, move plan)` transfers the team
 and a batch into a single pending submission. Workers borrow

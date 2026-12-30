@@ -13,10 +13,14 @@ RECEIPT = ".crank-build.json"
 
 
 def digest_file(path):
+    """The SHA-256 of the bytes that a file has now: a file with the stamp of an earlier one is read as well."""
     digest = sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
+    with Path(path).open("rb", buffering=0) as stream:
+        # One buffer for the whole file. The size only chooses its length: the end is where a read gives nothing.
+        buffer = memoryview(bytearray(min(max(os.fstat(stream.fileno()).st_size, 1 << 12), 1 << 18)))
+        while (count := stream.readinto(buffer)) != 0:
+            if count is None: raise BlockingIOError(f"Could not read file: {path}")
+            digest.update(buffer[:count])
     return digest.hexdigest()
 
 
