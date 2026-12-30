@@ -16,7 +16,7 @@ class RecordSnapshotTests(unittest.TestCase):
     def snapshot(self, size, fields):
         offsets = {"f_" + name: offset for name, offset, _, _ in fields}
         layout = SimpleNamespace(size=size, offset=offsets.__getitem__)
-        sizes = {"u32": 4, "u64": 8, "f64": 8, "slice": 16}
+        sizes = {"bool": 1, "i32": 4, "u32": 4, "u64": 8, "f64": 8, "slice": 16}
         self.em.layout = lambda ty: layout if ty.name == "Row" else SimpleNamespace(size=sizes[ty.name])
         values = {name: code for name, _, _, code in fields}
         types = [Ty(kind) for _, _, kind, _ in fields]
@@ -35,9 +35,16 @@ class RecordSnapshotTests(unittest.TestCase):
         code = self.snapshot(24, [("flag", 16, "u32", first), ("count", 0, "u64", second),
                                   ("zero", 8, "u64", const(0, "i64"))])
         operands = add_offset(self.slot, 16) + first + self.slot + second
-        gaps = (local_get(1) + const(0, "i64") + memory_op("i64.store", offset=24)
-                + local_get(1) + const(0, "i32") + memory_op("i32.store", offset=36))
-        self.assertEqual(code, operands + gaps + memory_op("i64.store") + memory_op("i32.store") + self.slot)
+        operands += add_offset(self.slot, 8) + const(0, "i64")
+        fill = self.slot + const(0, "i32") + const(24, "i32") + OP["memory.fill"] + b"\x00"
+        self.assertEqual(code, operands + fill + memory_op("i64.store") * 2 + memory_op("i32.store") + self.slot)
+
+    def test_nested_mark_keeps_single_expandable_fill_for_three_padding_bytes(self):
+        for flag, number in ((local_get(3), local_get(4)), (const(0, "i32"), const(9, "i32"))):
+            code = self.snapshot(8, [("a", 4, "bool", flag), ("z", 0, "i32", number)])
+            operands = add_offset(self.slot, 4) + flag + self.slot + number
+            fill = self.slot + const(0, "i32") + const(8, "i32") + OP["memory.fill"] + b"\x00"
+            self.assertEqual(code, operands + fill + memory_op("i32.store") + memory_op("i32.store8") + self.slot)
 
     def test_negative_zero_and_zero_address_are_values_to_store(self):
         negative = const(-0.0, "f64")

@@ -2079,29 +2079,26 @@ class MemoryEmitter(FunctionEmitter):
     def record_snapshot(self, destination, ty, fields, targets):
         """Construct an unowned, unadapted record in a fresh frame slot.
 
-        Clear only padding and literal zero fields in small padded records.
-        A zero default for a map entry then takes just the word stores, with
-        no preceding fill. Keep every other operand on the stack, in source
-        order, until all have run. Even a trapping expression that ultimately
-        yields zero must run before the first write.
+        Only coalesce all-zero scalars into whole words when the word
+        stores alone cost no more than the field stores. Clearing a gap
+        such as the three bytes after an i32 and bool takes two stores,
+        whereas bulk expansion can clear the entire slot in one.
         """
         layout = self.layout(ty)
-        sizes = [self.layout(target).size for target in targets]
-        padded = sum(sizes) != layout.size
-        compact = padded and layout.size <= INLINE_ZERO_BYTES
-        code, written, stores = b"", [], []
-        for (name, operand), target, size in zip(fields.items(), targets, sizes, strict=True):
+        padded = sum(self.layout(target).size for target in targets) != layout.size
+        compact = (padded and layout.size <= INLINE_ZERO_BYTES and layout.size % 8 == 0
+                   and layout.size // 8 <= len(targets))
+        code = b""
+        for (name, operand), target in zip(fields.items(), targets, strict=True):
             offset = layout.offset("f_" + name)
             value = self.expr(operand)
-            if compact and value in ZERO_CONSTANTS and not is_aggregate(target):
-                continue
+            compact = compact and value in ZERO_CONSTANTS and not is_aggregate(target)
             code += add_offset(destination, offset) + value
-            stores.append(target)
-            if compact:
-                written.append((offset, size))
+        if compact:
+            return self.zero(destination, ty, stores=True) + destination
         if padded:
-            code += self.zero_gaps(destination, ty, written) if compact else self.zero(destination, ty)
-        return code + b"".join(self.store_value(target) for target in reversed(stores)) + destination
+            code += self.zero(destination, ty)
+        return code + b"".join(self.store_value(target) for target in reversed(targets)) + destination
 
     def build_into(self, destination, n, ty):
         """Code writing literal `n` at `destination` field by field, or None.
