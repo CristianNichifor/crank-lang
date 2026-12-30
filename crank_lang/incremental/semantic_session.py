@@ -176,6 +176,12 @@ class _Published:
     hits: int = 0
     misses: int = 0
     closed: bool = False
+    # invocation path -> key of its manifest. A manifest is stored only with
+    # the key computed from an equal manifest, and the key is a function of
+    # the manifest's value, so this always equals manifests[invocation].key.
+    # Verified reuse reads it instead of serializing and hashing the whole
+    # manifest (compiler identity included) again on every warm request.
+    manifest_keys: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
 
     def emptied(self, *, closed=False):
         return _Published(self.generation + 1, hits=self.hits, misses=self.misses,
@@ -205,6 +211,7 @@ class _Staged:
 
     def _hit(self, state):
         entries, manifests, generation = state.entries, state.manifests, state.generation
+        manifest_keys = state.manifest_keys
         if next(reversed(entries)) != self.key:
             entries = entries.copy()
             entries.move_to_end(self.key)
@@ -212,9 +219,11 @@ class _Staged:
         if self.manifest is not None and manifests.get(self.invocation) != self.manifest:
             # A named root moved: verified reuse checks the current table.
             manifests = MappingProxyType({**manifests, self.invocation: self.manifest})
+            # The key was computed from a manifest equal to the one stored.
+            manifest_keys = MappingProxyType({**manifest_keys, self.invocation: self.key})
             generation += 1
         return replace(state, generation=generation, entries=entries, manifests=manifests,
-                       hits=state.hits + 1)
+                       manifest_keys=manifest_keys, hits=state.hits + 1)
 
     def _miss(self, state, max_entries):
         entries, invocations = state.entries.copy(), state.invocations.copy()
@@ -231,9 +240,13 @@ class _Staged:
         manifests = {**state.manifests, self.invocation: self.manifest}
         live = set(invocations.values())
         manifests = {name: manifest for name, manifest in manifests.items() if name in live}
+        # Kept exactly in step with manifests: same names, each with its key.
+        manifest_keys = {**state.manifest_keys, self.invocation: self.key}
+        manifest_keys = {name: manifest_keys[name] for name in manifests if name in manifest_keys}
         return replace(state, generation=state.generation + 1, entries=MappingProxyType(entries),
                        invocations=MappingProxyType(invocations),
-                       manifests=MappingProxyType(manifests), misses=state.misses + 1)
+                       manifests=MappingProxyType(manifests),
+                       manifest_keys=MappingProxyType(manifest_keys), misses=state.misses + 1)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -422,7 +435,10 @@ class SemanticSession(_SessionGuard):
         manifest = base.manifests.get(invocation)
         if manifest is None:
             return None
-        key = manifest.key
+        # The key recorded with this manifest; recomputed only if none was.
+        key = base.manifest_keys.get(invocation)
+        if key is None:
+            key = manifest.key
         published = base.entries.get(key)
         if published is None:
             return None

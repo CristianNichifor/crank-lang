@@ -189,6 +189,24 @@ def _is_word(source, index):
     return 0 <= index < len(source) and (source[index].isalnum() or source[index] == "_")
 
 
+_IDENTIFIER_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def _identifier_at(source, offset):
+    """Span of the identifier that holds offset or ends at it, as a scan of all identifiers from the start finds it."""
+    if not 0 <= offset <= len(source):
+        return None
+    low = offset
+    while low > 0 and source[low - 1] in _IDENTIFIER_CHARS:
+        low -= 1
+    # Leading digits belong to no identifier. The first other character of
+    # the run starts the one identifier in it.
+    found = _IDENTIFIER.search(source, low)
+    if found is None or found.start() > offset:
+        return None
+    return found.span()
+
+
 class _UnchangedText:
     """Map old name spans before and after the part of a buffer that changed."""
 
@@ -1129,18 +1147,32 @@ class Server:
         """Names in the import lists of a file refer to the declaration in the imported module's file.
 
         selected: (module, name) -> (hover, site) or None, shared by the files of one program."""
+        source = index.sources[file]
+        # Every import list spells ".{". Most files have none, and need no
+        # anchored scan of all their lines to say so.
+        if ".{" not in source: return
         if selected is None: selected = {}
-        for listed in _IMPORT_LIST.finditer(index.sources[file]):
+        # Many modules can declare one spelling. The path of a declaring file
+        # is taken apart once for the names of this file, and dropped with it.
+        stems = {}
+
+        def stem(declared):
+            found = stems.get(declared)
+            if found is None:
+                found = stems[declared] = Path(declared).as_posix().rpartition(".")[0]
+            return found
+
+        for listed in _IMPORT_LIST.finditer(source):
             declarations = lookup(index)
             module_file = "/" + listed.group(1).replace(".", "/")
-            for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
+            for name in _IDENTIFIER.finditer(listed.group(2)):
                 key = module_file, name.group()
                 if key in selected:
                     # index.site() would have asked this for a new name.
                     if index.stop is not None and index.stop(): raise Superseded
                 else:
                     node = next((node for declared, node in declarations.get(name.group(), ())
-                                 if Path(declared).as_posix().rpartition(".")[0].endswith(module_file)), None)
+                                 if stem(declared).endswith(module_file)), None)
                     site = None if node is None else index.site(node.token, node.value)
                     selected[key] = None if site is None else (
                         signature(node) if node.kind == "fn" else _outline(node), site)
@@ -1333,11 +1365,10 @@ class Server:
         against the top-level declarations by name.
         """
         source = analysis.sources.get(path) or self.text_of(path)
-        word = next((m for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", source)
-                     if m.start() <= offset <= m.end()), None)
-        if word is None or not analysis.loaded:
+        span = _identifier_at(source, offset)
+        if span is None or not analysis.loaded:
             return None
-        span, word = (word.start(), word.end()), word.group()
+        word = source[span[0]:span[1]]
         found = []
         for node in analysis.declarations():
             if node.kind in _DECLARATION_KINDS and node.kind != "fn" and short_name(node.value) == word:

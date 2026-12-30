@@ -37,6 +37,9 @@ SPARE_FILES = 64  # files that a store of a session may remember besides twice t
 _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 # C: symbols must agree across modules, and a pointer has another form in the whole program.
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
+# Spellings that a module beside a C import must not name. One table for every file of every request.
+_POINTER_WORDS = tuple(sorted(RAW_POINTER_TYPES | {"CFn", "NativeAllocator"}))
+_POINTER_MODULES = frozenset({"base:ptr", "base:c"})
 
 
 def _value_interface(node, *, importing, slices=False, records=None):
@@ -342,9 +345,9 @@ class ModuleStore:
         return self._follow(path, spellings, loader)
 
     def _check_foreign_uses(self, path, spellings):
-        if (path in self.tasks or any(name in {"base:ptr", "base:c"} for name, _ in spellings)
-                or any(_names_word(name, self.sources[path]) for name in RAW_POINTER_TYPES | {"CFn", "NativeAllocator"})):
-            raise WholeProgram("C interface")
+        if path in self.tasks or any(name in _POINTER_MODULES for name, _ in spellings): raise WholeProgram("C interface")
+        source = self.sources[path]
+        if any(_names_word(name, source) for name in _POINTER_WORDS): raise WholeProgram("C interface")
 
     def _follow(self, path, spellings, loader):
         # Links and files may have changed since the last request, so every import is resolved again.
@@ -484,9 +487,17 @@ class ModuleStore:
         unit = self.unit_type(self, path, program)
         try: (self.keep_lowered or module).check(*(module, unit) if self.keep_lowered else (unit,), self.permissions is not None)
         except Fault as fault: return self.refused(module, unit, known, fault)
-        module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in module.warnings)}
+        module.warned = self._warned(path, module)
         self.modules[path] = module
         self.rechecked.append(str(path))
+
+    def _warned(self, path, module):
+        """file with a warning of this module -> its text digest, in the order of (path, *reach)."""
+        # Nearly every module has no warning, and a cold request checks every
+        # module: read the files of the warnings once, not once per reached file.
+        files = {found.token.file for found in module.warnings}
+        if not files: return {}
+        return {held: self.texts[held] for held in (path, *module.reach) if str(held) in files}
 
     def refused(self, module, unit, known, fault):
         """What to do about a fault of a module, which was known as it was before."""
