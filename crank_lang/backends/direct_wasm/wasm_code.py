@@ -281,6 +281,44 @@ _LOCAL_WRITES = (LOCAL_SET, LOCAL_TEE)
 _COPY_BOUNDARIES = (BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN, UNREACHABLE)
 
 
+def coalesce_tee_copies(instructions, params):
+    """Combine the only writes to two locals when they take the same value.
+
+    Non-parameter locals start at zero. No branch or trap can separate a
+    local.tee from the adjacent write to its copy. They therefore agree on
+    every path, even before the pair executes or when a loop repeats it.
+    Keep the final write's stack effect and let local compaction drop the
+    redundant slot. A debugger needs separate slots and skips this pass.
+    """
+    writes, pairs = {}, []
+    for at, (op, slot, _) in enumerate(instructions):
+        if op not in _LOCAL_WRITES or slot < params:
+            continue
+        writes[slot] = at if slot not in writes else None
+        if at and instructions[at - 1][0] == LOCAL_TEE:
+            source = instructions[at - 1][1]
+            if source >= params:
+                pairs.append((at, source, slot))
+    aliases, removed = {}, set()
+    for at, source, slot in pairs:
+        if writes[source] == at - 1 and writes[slot] == at:
+            # Consecutive tees can feed a whole chain of copies.
+            aliases[slot] = aliases.get(source, source)
+            removed.add(at - 1)
+    if not aliases:
+        return instructions
+    result = []
+    for at, item in enumerate(instructions):
+        if at in removed:
+            continue
+        op, slot, _ = item
+        if LOCAL_GET <= op <= LOCAL_TEE and slot in aliases:
+            slot = aliases[slot]
+            item = [op, slot, bytes((op,)) + _encode_u32(slot)]
+        result.append(item)
+    return result
+
+
 def remove_local_copies(code):
     """Replace straight-line reads of a copy with reads of its unchanged source.
 

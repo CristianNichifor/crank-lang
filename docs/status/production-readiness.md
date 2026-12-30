@@ -10,7 +10,7 @@ each runner. The table records the workflows from that qualification. See
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
 [#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458), [host coverage through #460](#host-coverage-through-460) and
-[evidence through #477](#evidence-through-477) for later changes.
+[evidence through #482](#evidence-through-482) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,66 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #482
+
+[PR #481](https://github.com/CristianNichifor/crank-lang/pull/481) merged at
+`85f3d672e` with 49 passing checks. [PR #482](https://github.com/CristianNichifor/crank-lang/pull/482)
+merged at `bb14f467c` with 37 passing checks. The following measurements
+apply to the workloads and hosts in those runs.
+
+### Native task scaling
+
+[Run one](https://github.com/CristianNichifor/crank-lang/actions/runs/52636388934)
+and [run two](https://github.com/CristianNichifor/crank-lang/actions/runs/52637979411)
+used different Linux runners, each with four available logical CPUs.
+Each of 16 scopes joined eight tasks of 125,000 arithmetic rounds. The
+[driver at #481](https://github.com/CristianNichifor/crank-lang/blob/85f3d672e/tools/bench/task_scaling.py)
+verified the result against a separate calculation. Each row uses the
+median of three timed processes after one warmup. Speedups compare
+`task.parallel(host)` with one participant against the same executor with
+more participants, counting the caller.
+
+| Host | Sequential ms | One thread ms | Two threads | Four threads | Eight threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 Xeon 6975P-C | 65.29 | 66.36 | 1.96× | 3.18× | 3.02× |
+| x64 Xeon Platinum 8573C | 86.16 | 87.37 | 1.97× | 3.28× | 3.16× |
+| ARM64 part 0xd84 | 65.54 | 65.57 | 1.97× | 3.82× | 3.57× |
+| ARM64 part 0xd49 | 65.74 | 66.20 | 1.94× | 3.50× | 3.39× |
+
+Four threads were fastest on all four hosts. Eight participants shared
+the same four CPUs. With just one round per task in 8,192 scopes, four
+threads took 40–53 times as long as one. For small jobs, measure the
+cost of batching multiple jobs per task. The static analysis could see
+the loop but could not infer that its runtime bound would be one.
+
+### Persistent HTTP connections
+
+The [initial Linux run](https://github.com/CristianNichifor/crank-lang/actions/runs/52640805969)
+verified 50,000 peers before the descriptor limit prevented the next
+stage. The [isolated run](https://github.com/CristianNichifor/crank-lang/actions/runs/52641212235)
+grew one loopback cohort through 25,000, 50,000 and 100,000 simultaneous
+connections. At each stage every peer returned the expected GET result
+before and after a four-second window. Twelve readers progressed every
+second during that window, with 6,992 verified replies per window.
+The remaining connections stayed idle between the two checks.
+
+At 100,000 connections server RSS was 38,252,544 bytes (36.5 MiB),
+excluding the load generator and kernel socket memory. Shutdown closed
+99,999 idle sockets and finished one outstanding PUT. The restarted
+service recovered 13 items. This checks occupancy and progress under
+paced traffic. Sustained throughput with more active readers and
+performance over a physical network require separate trials.
+
+### Compiler iteration
+
+The [compiler comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52637979162)
+counted 3.87%, 2.48% and 0.82% fewer checking instructions on the small,
+imports and application workloads respectively. [KV store edits](https://github.com/CristianNichifor/crank-lang/actions/runs/52637979137)
+had a 155.7 ms median in the sustained run. The separate ARM64 control
+met 200 ms on all 36 edits and reversals. The x64 control missed it on
+both revisions with median edits of 212 ms on the base and 210 ms on
+the candidate. Cold overhead within 1% remains unconfirmed.
 
 ## Evidence through #477
 

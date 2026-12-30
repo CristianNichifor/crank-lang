@@ -7,7 +7,7 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.target_files import file_target
 
 
-_SUPPORTED = {"E103", "E107", "E110", "E111", "E151", "E160", "E170", "E295", "E360"}
+_SUPPORTED = {"E103", "E107", "E110", "E111", "E151", "E160", "E170", "E228", "E295", "E360", "E714"}
 
 
 def attach_fix(args, result, source):

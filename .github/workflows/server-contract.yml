@@ -14,6 +14,10 @@ on:
         description: Check one persistent HTTP service at 25k, 50k and 100k on hosted Linux (leave other inputs off)
         type: boolean
         default: false
+      http_readers:
+        description: Pace 64, 256 and 1024 HTTP readers at 100k occupancy on hosted Linux (leave other inputs off)
+        type: boolean
+        default: false
       long_turnover:
         description: Run 32 HTTP windows at 10,000 slots on hosted Linux alone (leave other inputs off)
         type: boolean
@@ -44,11 +48,13 @@ on:
       - tests/test_server_capacity.py
       - tests/test_server_service.py
       - tests/test_server_http_occupancy.py
+      - tests/test_server_http_readers.py
       - tests/test_http_service.py
       - applications/http_service/**
       - applications/kv/log/**
       - tools/bench/server_service.py
       - tools/bench/server_http_occupancy.py
+      - tools/bench/server_http_readers.py
       - tools/bench/server_capacity.py
       - tests/support/server-*.c
       - runtime/c/c_listener_runtime.h
@@ -63,10 +69,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.scale || inputs.long_turnover || inputs.http_occupancy) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
+        os: ${{ fromJSON((inputs.scale || inputs.long_turnover || inputs.http_occupancy || inputs.http_readers) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (inputs.long_turnover || inputs.http_occupancy) && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
+    timeout-minutes: ${{ (inputs.long_turnover || inputs.http_occupancy || inputs.http_readers) && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
     steps:
+      - name: Require a separate hosted Linux run for paced HTTP readers
+        if: inputs.http_readers && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || inputs.http_occupancy || runner.environment != 'github-hosted')
+        run: exit 1
       - name: Require a separate hosted Linux run for HTTP occupancy
         if: inputs.http_occupancy && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || runner.environment != 'github-hosted')
         run: exit 1
@@ -146,7 +155,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -176,6 +185,25 @@ jobs:
         with:
           name: http-occupancy-linux-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/http-occupancy/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Measure paced HTTP readers at fixed occupancy
+        id: http_readers
+        if: github.event_name == 'workflow_dispatch' && inputs.http_readers && runner.os == 'Linux'
+        timeout-minutes: 12
+        env:
+          CRANK_HTTP_READERS: ${{ inputs.http_readers }}
+          CRANK_SERVICE_RUNNER: ${{ runner.environment }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/http-readers"
+          bash scripts/ci_server_scale.sh readers
+      - name: Keep HTTP reader latency and progress
+        if: always() && steps.http_readers.outcome != 'skipped' && steps.http_readers.outcome != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: http-readers-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/http-readers/
           if-no-files-found: error
           retention-days: 30
 

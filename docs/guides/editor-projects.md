@@ -64,7 +64,7 @@ from the whole program. A request that the editor cancels gets the error `-32800
 
 ## Choose a quick fix
 
-Request these two fixes on the highlighted name. Both require a single
+Request a quick fix at the highlighted diagnostic. Each requires a single
 current diagnostic in that document and a successful check of the edit
 against the open buffers. Review the proposed change before applying it.
 
@@ -76,6 +76,18 @@ against the open buffers. Review the proposed change before applying it.
   to the call result. It applies to an unannotated local initialized by a
   direct or qualified call returning a writable view. It preserves an
   existing `try` and never inserts one. A conflicting borrow prevents the fix.
+- **Borrow field value with ref** (E714) borrows a named place when
+  initializing a reference field. It can handle shorthand, member access
+  and indexed places. The checker verifies the borrow before the editor
+  offers the edit.
+
+**Call … as a function** can repair a call written on a value. If the
+trait `Add` declares `add(self: mut Self, n: i32)`, the fix for
+`x.add(2)` is `Add.add(mut x, 2)` (E228). For a function in a module
+imported as `ops`, `x.read()` can become `ops.read(x)` (E295). A
+`ref` parameter borrows the argument directly. The fix requires a simple
+name, an unambiguous target and a successful check of the rewritten call.
+Comments in the argument list stay in place.
 
 If E110 reports an immutable local at an assignment or an explicit
 `mut` argument, **Make local binding mutable** changes the declaration

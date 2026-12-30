@@ -81,6 +81,11 @@ change. The Python compiler remains authoritative.
   cover shared library edits and Linux positioned reads. A separate
   [HTTP trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52603394448)
   verified progress at 10,000 occupied slots for 128 seconds.
+  A [larger trial](docs/status/production-readiness.md#persistent-http-connections)
+  checked all 100,000 HTTP connections around a short window with twelve active readers.
+- [Native task measurements](docs/status/production-readiness.md#native-task-scaling)
+  compare CPU-heavy work and tiny tasks on x64 and ARM64. Native parallel
+  execution requires a build with `--threads N`, including the caller.
 - The [roadmap](ROADMAP.md) and [Python compiler measurements](docs/reports/python-compiler-priorities.md)
   explain where compilation and editor time go and which experiments come next.
 

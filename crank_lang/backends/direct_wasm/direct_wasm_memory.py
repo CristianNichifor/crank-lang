@@ -298,9 +298,9 @@ def store(ty, offset=0):
     return memory_op(_STORES.get(ty.name) or value_type(ty) + ".store", offset=offset)
 
 
-# Largest error result, in bytes, cleared with stores. memory.fill is an
+# Largest small result or padded record, in bytes, cleared with stores. memory.fill is an
 # out-of-line engine call at every tier, far costlier than a few stores.
-# Only result construction uses them: elsewhere the smaller fill wins.
+# Larger values keep the smaller fill instruction.
 INLINE_ZERO_BYTES = 32
 # Shortest run of equal bytes a buffer fill writes with memory.fill, not a loop.
 BULK_FILL_BYTES = 16
@@ -2076,6 +2076,30 @@ class MemoryEmitter(FunctionEmitter):
             done += part
         return code
 
+    def record_snapshot(self, destination, ty, fields, targets):
+        """Construct an unowned, unadapted record in a fresh frame slot.
+
+        Only coalesce all-zero scalars into whole words when the word
+        stores alone cost no more than the field stores. Clearing a gap
+        such as the three bytes after an i32 and bool takes two stores,
+        whereas bulk expansion can clear the entire slot in one.
+        """
+        layout = self.layout(ty)
+        padded = sum(self.layout(target).size for target in targets) != layout.size
+        compact = (padded and layout.size <= INLINE_ZERO_BYTES and layout.size % 8 == 0
+                   and layout.size // 8 <= len(targets))
+        code = b""
+        for (name, operand), target in zip(fields.items(), targets, strict=True):
+            offset = layout.offset("f_" + name)
+            value = self.expr(operand)
+            compact = compact and value in ZERO_CONSTANTS and not is_aggregate(target)
+            code += add_offset(destination, offset) + value
+        if compact:
+            return self.zero(destination, ty, stores=True) + destination
+        if padded:
+            code += self.zero(destination, ty)
+        return code + b"".join(self.store_value(target) for target in reversed(targets)) + destination
+
     def build_into(self, destination, n, ty):
         """Code writing literal `n` at `destination` field by field, or None.
 
@@ -2485,19 +2509,16 @@ class MemoryEmitter(FunctionEmitter):
                 # run in source order before the destination is zeroed; the
                 # stores then unwind the stack, and fields do not overlap.
                 destination = self.slot(ty)
+                if k == "record":
+                    return self.record_snapshot(destination, ty, n.attrs["fields"], targets)
                 layout, code = self.layout(ty), b""
-                names = list(n.attrs["fields"]) if k == "record" else None
                 for i, operand in enumerate(operands):
                     if k == "array":
                         offset = i * self.layout(ty.elem).size
-                    elif k == "record":
-                        offset = layout.offset("f_" + names[i])
                     else:
                         offset = layout.offset("payload", "v_" + str(n.attrs["tag"]))
                     code += add_offset(destination, offset) + self.expr(operand)
-                # A record whose fields tile it leaves no padding to zero.
-                if not (k == "record" and sum(self.layout(t).size for t in targets) == layout.size):
-                    code += self.zero(destination, ty)
+                code += self.zero(destination, ty)
                 if k == "variant":
                     code += self.store_tag(destination, ty, n.attrs["tag"])
                 code += b"".join([self.store_value(target) for target in reversed(targets)])

@@ -219,6 +219,22 @@ _NODE_FIELDS = ("kind", "token", "value", "children", "attrs")
 _references = sys.getrefcount
 
 
+class _TemplateMemo(dict):
+    """For the checker's pristine ref fn templates only. Source positions are read-only."""
+
+
+def _snapshot_template(fn):
+    """Keep syntax for specialization before checking writes into the function.
+
+    The checker shares plain lexer tokens with this private snapshot. Each
+    specialization still gets its own tokens via clone_ast. A generated token
+    with a made_at link or other extra state uses the ordinary graph copier.
+    """
+    if not (_COPY_ATOMICS_IGNORE_MEMO and _PRIVATE_REFERENCES):
+        return clone_ast(fn)
+    return _copy_owned(fn, _TemplateMemo())
+
+
 def _copy_owned(value, memo):
     """_copy_value for a memo that clone_ast made, which holds nothing its caller put there.
 
@@ -278,6 +294,9 @@ def _copy_owned(value, memo):
             if (type(kind) is str and type(text) is str and type(start) is int
                     and type(end) is int and type(line) is int and type(col) is int
                     and type(file) is str and tuple(state) == _TOKEN_FIELDS):
+                if type(memo) is _TemplateMemo:
+                    memo[key] = value
+                    return value
                 result = memo[key] = Token(kind, text, start, end, line, col, file)
                 return result
         return _copy_value(value, memo)
@@ -3356,12 +3375,13 @@ class Checker(ViewTypes):
         """A reference field is filled with ref and a place: the literal shows what it borrows."""
         place = value.children[0] if value.kind == "prefix" and value.value == "ref" else None
         if place is not None and self.field_path(place)[0].kind == "name": return
-        named = value.kind == "name" or value.kind == "member" and self.root(value) is not None
-        self.fail("E714", f"Reference field {field.value} must borrow a named place with ref", value,
-                  f"Write {field.value}: ref {self.place_text(value)}." if named and place is None
-                  else f"Bind the value to a local first, as in let kept = ..., then write {field.value}: ref kept.")
-    def place_text(self, n):
-        return n.value if n.kind == "name" else f"{self.place_text(n.children[0])}.{n.value}"
+        if value.kind in {"name", "member", "index"} and self.root(value) is not None:
+            shown = _place_text(value)
+            hint = (f"Write {field.value}: ref {shown}." if "..." not in shown
+                    else f"Write ref before the place supplied for {field.value}.")
+        else:
+            hint = f"Bind the value to a local first, as in let kept = ..., then write {field.value}: ref kept."
+        self.fail("E714", f"Reference field {field.value} must borrow a named place with ref", value, hint)
     def view_result(self, ty):
         """Fallible views borrow the storage of their success value."""
         return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.view_value(ty.elem)
@@ -6227,7 +6247,12 @@ class Checker(ViewTypes):
         callee, *args = n.children
         if callee.kind == "name": return callee.value, args
         if callee.kind == "member":
-            self.fail("E295", f"{callee.value} is not called on a value", callee, f"Write {callee.value}(value, ...), with the namespace of its module if it has one.")
+            hint = ""
+            if "receiver_hint" in n.attrs:
+                from crank_lang.frontend.traits import receiver_hint
+                hint = receiver_hint(n, self.functions.get(n.attrs["receiver_hint"][1]))
+            self.fail("E295", f"{callee.value} is not called on a value", callee,
+                      hint or f"Write {callee.value}(value, ...), with the namespace of its module if it has one.")
         self.fail("E108", "Only a named function can be called", n)
     def substitute(self, ty, mapping):
         if ty.name in mapping: return mapping[ty.name]

@@ -13,7 +13,7 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #477](docs/status/production-readiness.md#evidence-through-477).
+  and [results through #482](docs/status/production-readiness.md#evidence-through-482).
 - Every [design page](docs/README.md#design) starts with its status.
 
 Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
@@ -48,11 +48,16 @@ Direct Wasm improvements for loops, records and byte comparisons. The
 occupied slots with progress checks for every persistent reader. The
 [platform record](docs/status/production-readiness.md#evidence-through-477)
 separates that workload from the million-connection idle echo trial.
+The [#482 occupancy run](docs/status/production-readiness.md#persistent-http-connections)
+verified requests on all 100,000 persistent HTTP connections before and
+after a four-second window with twelve active readers.
 
 [Incremental watch](docs/guides/compiler-guide.md#build-on-every-save)
 now covers hosted Linux executables and shared libraries with supported
 explicit and pinned C providers. Private C imports with scalar or numeric
-slice arguments can reside in dependencies. Keep whole-program fallback for unsupported C interfaces
+slice arguments can reside in dependencies. Linked Linux watch also
+accepts supported record imports with layouts declared in the entry module.
+Keep whole-program fallback for unsupported C interfaces
 and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
 records the comparison clients still needed to measure distinct cache
 policies. Linux timed regular file reads can retry sequential and positioned
@@ -132,9 +137,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 ### Performance work
 
-1. Measure [native task scaling](docs/guides/task-scaling.md) separately for
-   small scopes and CPU-heavy work. Compare the sequential control with
-   one, two, four and eight participants on each host. Continue profiling
+1. Find the [task size](docs/guides/task-scaling.md) at which native
+   parallelism starts to help. [Four-CPU comparisons](docs/status/production-readiness.md#native-task-scaling)
+   measured 3.18–3.82× speedups for CPU-heavy work with four participants.
+   Batching tiny jobs remains a priority. Continue profiling
    workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
 2. Keep the 200 ms compiler edit and 1% cold overhead targets open.

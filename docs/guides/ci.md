@@ -536,7 +536,7 @@ measures the echo fixture, which does not exercise the HTTP application.
 
 Dispatch this mode alone against a branch or tag containing the workflow.
 It runs on a separate GitHub-hosted Ubuntu job. Leave `sustained`, `scale`,
-`http_occupancy` and `capacity` off.
+`http_occupancy`, `http_readers` and `capacity` off.
 
 ```sh
 gh workflow run server-contract.yml --ref BRANCH -f long_turnover=true
@@ -586,6 +586,37 @@ At the highest admitted stage, check for `target - 1` idle closures, one
 in-flight PUT completed during shutdown and 13 items recovered on restart.
 A resource shortage records `unavailable` and fails the run. A failed
 verification also fails the run. Earlier completed stages remain in the report.
+
+#### More active readers at fixed HTTP occupancy
+
+Dispatch `http_readers` alone on hosted Linux. The trial requires all
+100,000 persistent sockets and runs one four-second window each with 64,
+256 and 1,024 active readers. The cohorts are evenly spaced across the
+connection list. Each larger cohort includes all the earlier readers.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_readers=true
+```
+
+This uses the isolated HTTP launcher and the same descriptor ceiling.
+It checks epoll room for the server and driver together, rechecks live
+headroom per 25,000 new connections and again before each window. One
+event loop staggers depth-one GETs at 50 ms intervals. A reader skips
+missed ticks and checks each reply against the requested item. All 100,000
+sockets must answer GETs on both sides of every window. The same shutdown
+and restart checks apply as in the occupancy trial.
+
+Open `stages[0].windows` in the `http-readers-linux` artifact. Each reader
+must finish a correct reply in every second. `fairness` compares the
+minimum, median and maximum in-window totals across readers. Compare
+`minimum_to_median` with `replies_per_second` since a uniform slowdown
+can leave that ratio unchanged. `skipped_ticks` counts unsent requests
+and `late_replies` counts completions after the window. `verified_replies`
+and `latency_us` include any such late completions. The latter
+reports p50, p95, p99 and maximum from send through complete verification,
+including driver scheduling. Compare the driver and server CPU and memory
+snapshots to interpret these paced measurements. The trial does not
+estimate maximum throughput.
 
 ## macOS and Windows
 

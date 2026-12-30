@@ -11,7 +11,7 @@ from copy import copy
 import re
 
 from crank_lang.frontend.frontend import (Binding, Fault, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _TYPE_TYPE,
-                                          _numeric_literal, _string_literal, clone_ast, forget_declaration,
+                                          _numeric_literal, _snapshot_template, _string_literal, clone_ast, forget_declaration,
                                           is_function_type, type_operand)
 from crank_lang.frontend.instance_chains import asking
 
@@ -74,7 +74,7 @@ def collect_templates(checker):
                 pending.append(name)
     for fn in functions:
         if fn.value in templates:
-            checker.closure_templates[fn.value] = clone_ast(fn)
+            checker.closure_templates[fn.value] = _snapshot_template(fn)
 
 
 def must_check(checker, fn):
@@ -730,11 +730,14 @@ def specialise_call(checker, n, expected=None):
     # hidden names are settled, but only calls need to be revisited then.
     calls, stray = [], 0
     for node in nodes:
-        if type(node.value) is str: taken.add(node.value)
-        _bind(node, taken)
-        if node.kind == "call": calls.append(node)
-        elif node.kind == "name" and node.value in targets: stray += 1
-    _rename_hidden(renamed, set(taken))
+        # A local or loop variable already contributes its spelling here.
+        # Only patterns and payloads hide more bound names in attributes.
+        if isinstance(node.value, str): taken.add(node.value)
+        kind = node.kind
+        if kind == "call": calls.append(node)
+        elif kind == "name" and node.value in targets: stray += 1
+        elif kind == "arm" or kind == "destructure": _bind(node, taken)
+    if renamed: _rename_hidden(renamed, set(taken))
     # Uses of a ref fn parameter that this walk neither calls nor passes on.
     # The second walk, which reports one, runs only if some are left or a name
     # this rewrite writes is itself the name of a ref fn parameter.

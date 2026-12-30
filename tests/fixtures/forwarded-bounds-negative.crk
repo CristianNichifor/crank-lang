@@ -1,0 +1,52 @@
+fn last(s: []u8) -> usize {
+    return s.len - 1
+}
+
+fn other_view(s: []u8, other: []u8) -> usize {
+    let index = last(other)
+    return index
+}
+
+fn reassigned(s: []u8) -> usize {
+    mut index = last(s)
+    index = s.len
+    return index
+}
+
+fn mixed(s: []u8) -> usize {
+    if s.len == 2 { return s.len }
+    return last(s)
+}
+
+fn shifted(s: []u8) -> usize {
+    let index = last(s)
+    return index + 1
+}
+
+fn recursive(s: []u8) -> usize {
+    if s.len == 1 { return last(s) }
+    return recursive(s)
+}
+
+fn forward(s: []u8) -> usize {
+    return last(s)
+}
+
+fn outer(s: []u8) -> usize {
+    return forward(s)
+}
+
+fn probe(s: []u8, other: []u8) -> u8 {
+    let a = s[other_view(s, other)]
+    let b = s[reassigned(s)]
+    let c = s[mixed(s)]
+    let d = s[shifted(s)]
+    let e = s[recursive(s)]
+    let f = s[outer(s)]
+    let g = s[forward(s)]
+    return a | b | c | d | e | f | g
+}
+
+export extern "C" fn entry() -> u8 {
+    return probe("a", "abcd")
+}

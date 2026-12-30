@@ -121,6 +121,44 @@ def _node_cost(node):
     return _NODE_COST.get(node.kind, _DEFAULT_NODE_COST)
 
 
+def _literal_loop_cost(function, loop, limit):
+    """Price a single straight-line range in a scalar leaf, before lowering.
+
+    Check the entire function, including statements outside the loop. A call
+    could be a closure, an atomic operation or a cancellation point. Leave
+    these and all other control flow on the ordinary unbounded path.
+    """
+    if loop.kind != "for" or len(loop.children) != 2: return UNBOUNDED_COST
+    start, end = loop.children
+    if any(n.kind != "literal" or type(n.value) is not int for n in (start, end)): return UNBOUNDED_COST
+    trips = end.value - start.value + int(bool(loop.attrs.get("inclusive")))
+    # Restrict the estimate to tiny loops even when node weights are low.
+    if not 1 <= trips <= 16: return UNBOUNDED_COST
+    if function.attrs["return"] not in _SCALAR_ELEMENTS: return UNBOUNDED_COST
+    if any(p.attrs["type"] not in _SCALAR_ELEMENTS or p.attrs.get("mutable") or p.attrs.get("readonly")
+           or p.attrs.get("comptime") for p in function.attrs["params"]): return UNBOUNDED_COST
+    # Charge the function, range and bounds once, then the comparison,
+    # branch and increment on every iteration. Never expand the loop.
+    cost = 4 + 3 * trips
+    pending = [(node, 1) for node in function.children]
+    while pending:
+        node, weight = pending.pop()
+        if node is loop:
+            pending.extend((child, trips) for child in node.attrs["body"])
+            continue
+        if node.kind not in {"bind", "assign", "return", "name", "literal", "binary", "cast"}:
+            return UNBOUNDED_COST
+        # Equality can dispatch through a user implementation before the
+        # type of a named constant is known here.
+        if node.kind == "binary" and node.value not in {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"}:
+            return UNBOUNDED_COST
+        if node.kind == "assign": cost += weight * _OPERATOR_COST.get(node.value[:-1], 0)
+        cost += weight * _node_cost(node)
+        if cost >= limit: return cost
+        pending.extend((child, weight) for child in node.children)
+    return cost
+
+
 def _nested(statement):
     kind = statement.kind
     if kind == "if": return [statement.attrs["body"], statement.attrs["else"]]
@@ -1060,8 +1098,8 @@ class _Rewriter:
         return self.spawn_cost(function, call, limit) < limit
 
     def static_cost(self, function, extra=(), limit=TASK_SUBMIT_COST):
-        """Estimated cycles of one call, with every function it calls, by _node_cost. A loop or
-        recursion is unbounded (its trip count is not static), so such a callee always goes to the pool."""
+        """Estimated cycles of one call and its callees. Recursion and loops other than
+        one small literal range in a scalar leaf have unbounded cost."""
         cost, seen, pending = 0, set(), [function, *extra]
         while pending:
             node = pending.pop()
@@ -1070,7 +1108,9 @@ class _Rewriter:
                 if node.value in seen: return UNBOUNDED_COST  # recursion: the depth is not static
                 seen.add(node.value)
                 node = self.written.get(node.value, node)
-            if node.kind in _LOOPS: return UNBOUNDED_COST
+            if node.kind in _LOOPS:
+                if extra or len(seen) != 1: return UNBOUNDED_COST
+                return _literal_loop_cost(self.written.get(function.value, function), node, limit)
             cost += _node_cost(node)
             if cost >= limit: return cost
             if (node.kind == "call" and node.children[0].kind in {"name", "member"} and node.children[0].value in self.functions
