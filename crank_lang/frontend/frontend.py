@@ -7123,9 +7123,7 @@ class Checker(ViewTypes):
             readonly = p.attrs.get("readonly", False)
             untyped = _untyped_argument(p, actual)
             if pending and untyped:
-                self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
-                          "A literal has no type of its own here; write the comptime arguments." if "open_data" not in actual.attrs
-                          else "A constructor without type arguments has no type of its own here; write the comptime arguments.")
+                self.untyped_argument_error(fn, name, p, arg, actual, unbound, sources)
             if not pending: self.expect_data(want, actual)
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
@@ -7402,6 +7400,31 @@ class Checker(ViewTypes):
         return found
     def mentions_unbound(self, ty, unbound):
         return bool(self.unbound_in(ty, unbound))
+    def untyped_argument_error(self, fn, name, p, arg, actual, unbound, sources):
+        """Show which arguments already supplied a type before this literal was checked."""
+        want = p.attrs["type"]
+        missing = self.unbound_in(want, unbound)
+        params = [q.value for q in fn.attrs["params"] if q.attrs["comptime"]]
+        notes = [(f"Parameter {p.value} is declared here as {self.function_display(str(want))}", p.token)]
+        for key in params:
+            if key not in sources: continue
+            (origin, _), value, site = sources[key]
+            shown = self.type_display(value) if isinstance(value, Ty) else str(value)
+            notes.append((f"From {origin}, {key} = {shown}", site.token))
+        if "open_data" in actual.attrs:
+            hint = "write the type arguments on the constructor"
+        elif (_string_literal(actual) and want.name == "slice" and want.elem.name in missing
+              and not p.attrs["mutable"] and not p.attrs.get("readonly")):
+            hint = f"wrap the string literal in view(...) to infer {want.elem.name} as u8"
+        elif _numeric_literal(actual) and want.name in missing:
+            hint = "give the literal a type in a local binding"
+        else:
+            hint = ""
+        explicit = (f"Pass {params[0]} first" if len(params) == 1 else
+                    f"Pass all comptime arguments in order ({', '.join(params)})")
+        hint = f"{explicit}, or {hint}." if hint else f"{explicit}."
+        raise Fault("E360", f"Comptime parameter {min(missing)} of {self.function_display(name)} is not determined by the call's arguments",
+                    arg.token, hint, notes=tuple(notes))
     def slice_storage_hint(self, fn, name, p, want, got, actual, explicit, missing):
         """What to write when an array or Buffer is passed where []T alone would bind T.
 
