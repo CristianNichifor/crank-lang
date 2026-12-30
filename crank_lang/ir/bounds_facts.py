@@ -746,8 +746,9 @@ def length_fact(node, views):
     slack = -1
     if value.kind == "binary" and value.value == "-":
         length, count = value.children
-        if (getattr(value.attrs.get("resolved"), "name", None) != "usize" or count.kind != "literal"
-                or type(count.value) is not int or count.value <= 0):
+        if (count.kind != "literal" or type(count.value) is not int or count.value <= 0
+                or any(getattr(item.attrs.get("resolved"), "name", None) != "usize"
+                       for item in (value, length, count))):
             return None
         value, slack = length, count.value - 1
     if (target is None or value.kind != "member" or value.value != "len" or value.children[0].kind != "name"

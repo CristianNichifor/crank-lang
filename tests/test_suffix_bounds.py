@@ -74,6 +74,19 @@ class SuffixBoundsTests(unittest.TestCase):
                 with self.assertRaisesRegex(IRInvariantError, "bounds call validation"):
                     call_bounds_audit.index("probe", ir, view, call)
 
+    def test_under_typed_subtraction_has_no_proof(self):
+        ir = program("let last = s.len - 4 return last + 3")
+        fn = ir.functions["tail"]
+        views = stable_view_bindings(fn, set())
+        step = fn.children[0]
+        value = step.children[0]
+        fact = bounds_facts.length_fact(step, views)
+        for node in (value, *value.children):
+            with self.subTest(kind=node.kind), patch.dict(node.attrs, {"resolved": None}):
+                self.assertIsNone(bounds_facts.length_fact(step, views))
+                with self.assertRaisesRegex(IRInvariantError, "bounds assignment validation"):
+                    bounds_audit.assigned("tail", step, set(), views, (fact,))
+
     def test_audit_replays_subtraction_before_accepting_inflated_slack(self):
         ir = program("let last = s.len - 4 return last + 4")
         fn = ir.functions["tail"]
