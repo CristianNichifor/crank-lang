@@ -133,6 +133,24 @@ vectors alongside the original 128-bit shapes. Checked slice operations,
 first-match masks and widening byte sums are available. Measure application
 performance before choosing specialized CPU instructions.
 
+The [long scan on #496](https://github.com/CristianNichifor/crank-lang/actions/runs/52784331440)
+favored the word implementation in all 15 size and alignment cases on
+each host. The [short scan](https://github.com/CristianNichifor/crank-lang/actions/runs/52784585498)
+also favored words. Each long entry is the median of 15 case medians.
+Short entries are median times per scan. Each case used 12 passes.
+
+| Linux host and measure | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | ---: | ---: | ---: | ---: |
+| x64 long, GiB/s | 14.406 | 2.252 | 1.818 | 2.167 |
+| ARM64 long, GiB/s | 8.823 | 1.494 | 1.317 | 0.906 |
+| x64 short, ns | 8.33 | 29.41 | 37.95 | 42.84 |
+| ARM64 short, ns | 9.45 | 34.91 | 44.03 | 71.80 |
+
+Keep the word scan. Inspect linked code for mask extraction, calls and
+copies, then measure newline counting and delimiter positions separately.
+These trials compare implementations within each run. They cannot establish
+a speedup over #495 or predict the performance of native 512-bit instructions.
+
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md). Use the [ASCII scan experiment](benchmarks/simd-scan/README.md) to compare checked blocks and first-match masks at both widths. | Compare visible ASCII scanning, split checksums and newline counts against current code. Verify all tails, failed stores, small inputs and generated size. |
