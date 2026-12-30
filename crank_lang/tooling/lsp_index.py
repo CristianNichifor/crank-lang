@@ -19,10 +19,10 @@ import os
 from types import SimpleNamespace
 
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS, text_declaration, text_function
-from crank_lang.frontend.frontend import Fault, Node, clone_ast
+from crank_lang.frontend.frontend import Fault, Node, Ty, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
-from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST
+from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST, short_name, spell
 from crank_lang.tooling.lsp_store import BufferStore, Later, NeedsWhole, Superseded, error_text_uses
 
 
@@ -179,6 +179,8 @@ class Part:
 class _Sink(SymbolIndex):
     """The index sink of the check of one module."""
 
+    _bindings = None
+
     def __init__(self, sources, file, texts):
         super().__init__(sources)
         self.file, self.texts, self.early, self.reached_bodies = file, texts, None, False
@@ -186,9 +188,42 @@ class _Sink(SymbolIndex):
     @contextmanager
     def checking(self, stop):
         """A captured sink can outlive the request that collected its spans."""
-        self.stop = stop
+        self.stop, self._bindings = stop, {}
         try: yield
-        finally: self.stop = None
+        finally: self.stop = self._bindings = None
+
+    def definition(self, token, name, ty):
+        # The checker reports local definitions before their reads. A ref's
+        # definition may display "mut" based on the source at the binding,
+        # whereas its reads depend on writable_result. Keep those separate.
+        if self._bindings is None or type(ty) is not Ty or ty.name == "ref":
+            return super().definition(token, name, ty)
+        where = self.site(token, name)
+        if where is not None:
+            hover = f"{short_name(name)}: {spell(ty)}"
+            self._bindings[token.file, token.start, name] = ty, where, hover
+            self.add(where, hover, where)
+
+    def reference(self, token, name, declaration, ty):
+        # Cache only the target and display. Every read still resolves its
+        # own location, polls cancellation and records its own occurrence.
+        if (self._bindings is None or type(ty) is not Ty or ty.name == "ref" or declaration is None
+                or declaration.kind in {"type", "enum"} or declaration.token is None):
+            return super().reference(token, name, declaration, ty)
+        where = self.site(token, name)
+        if where is None: return
+        origin = declaration.token
+        key = origin.file, origin.start, name
+        binding = self._bindings.get(key)
+        # Multiple instantiations may share a source token. Use the actual
+        # immutable type, never the spelling or a recycled object id.
+        if binding is None or binding[0] is not ty:
+            target = self.site(origin, name)
+            hover = f"{short_name(name)}: {spell(ty)}"
+            if target is not None: self._bindings[key] = ty, target, hover
+        else:
+            _, target, hover = binding
+        self.add(where, hover, target)
 
     def own(self, program): return [node for node in program.children if not node.token.file or self._file(node.token) == self.file]
 
