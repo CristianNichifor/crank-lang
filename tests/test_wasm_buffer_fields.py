@@ -41,6 +41,23 @@ def emit(ir):
 
 
 class BufferFields(unittest.TestCase):
+    def test_bulk_copy_uses_the_same_buffer_descriptor_as_indexing(self):
+        ir = program("mut i: usize = 0 while i < values.len { values[i] = values[i] i += 1 }")
+        observed = []
+        copy = memory.MemoryEmitter.copy_rounds
+
+        def record(emitter, node):
+            code = copy(emitter, node)
+            if code and emitter.fn.value == "scatter":
+                key = emitter.params[0].attrs["binding"]
+                observed.append(emitter.buffer_fields[key])
+            return code
+
+        with patch.object(memory.MemoryEmitter, "copy_rounds", record), pass_verify.verification("direct-wasm"):
+            audited = emit(ir)
+        self.assertTrue(observed)
+        self.assertEqual(audited, emit(ir))
+
     def test_scatter_caches_fields_but_retains_guard(self):
         ir = program(LOOP)
         observed = []

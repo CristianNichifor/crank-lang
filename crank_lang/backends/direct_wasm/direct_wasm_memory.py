@@ -4216,7 +4216,7 @@ class MemoryEmitter(FunctionEmitter):
         code, tests, addresses = b"", [], []
         for side in (loop.to, loop.source):
             ty = side.run.attrs["resolved"]
-            fields = self.cached_slice(side.run)
+            fields = self.cached_descriptor(side.run, ty)
             if self.backend.audit_ir:
                 from . import index_audit
                 index_audit.descriptor(self, side.run, fields)
