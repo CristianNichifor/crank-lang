@@ -559,10 +559,26 @@ class ServerContract(unittest.TestCase):
 
 @unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux loopback aliases and /proc")
 class LinuxQuota(unittest.TestCase):
+    def test_indexed_quota_collisions_and_failed_accepts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "indexed"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-g", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", "-DUNI_SERVE_INDEXED_QUOTA", "-I", ROOT / "runtime/c",
+                            ROOT / "tests/support/server-table.c", "-o", probe], check=True)
+            done = subprocess.run([probe], capture_output=True, text=True, timeout=LONG)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_only_the_departing_address_can_refill_its_quota(self):
+        BUILDS["indexed"] = compiled("lines", "-O1", "-g", "-DUNI_SERVE_INDEXED_QUOTA",
+                                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+        for program in ("lines", "indexed"):
+            with self.subTest(program=program):
+                self.check_quota(program)
+
+    def check_quota(self, program):
         # Five live clients and a spare place. An excess connection must be
         # rejected by the address limit, never queued behind a full table.
-        with served("lines", 60000, places=6, each=2) as (child, port):
+        with served(program, 60000, places=6, each=2) as (child, port):
             def dial(address):
                 return socket.create_connection((LOCAL, port), timeout=WAKE_TIMEOUT, source_address=(address, 0))
 

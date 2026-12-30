@@ -303,13 +303,13 @@ def stop(child, peers, trial):
 
 
 @contextmanager
-def listener_process(program, folder, count, *args, peer_range="127.0.0.1/32"):
+def listener_process(program, folder, count, *args, peer_range="127.0.0.1/32", each=None):
     """Only the child's inherited listener and loopback clients use this port."""
     family, address, _ = _listen.local_endpoint("127.0.0.1:0")
     with _listen.bound_listener(family, address, 0, count) as listener:
         port = listener.getsockname()[1]
         text = _listen.grant_text(listener.fileno(), count, address, port,
-                                  _listen.peer_ranges([peer_range], address), count)
+                                  _listen.peer_ranges([peer_range], address), count if each is None else each)
         with _listen.start(program, list(args), folder, listener, text, _listen.SERVER_VARIABLE,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             listener.close()

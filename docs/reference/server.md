@@ -18,6 +18,18 @@ limit below the table size currently requires a linear scan on admission.
 The trial uses a table-wide limit and an echo fixture with small fixed
 buffers. The HTTP example has different costs.
 
+The [hosted quota experiment](../guides/ci.md#compare-per-address-http-admission)
+builds a separate runtime with an address index. Ordinary programs keep
+the scan. For a lower address limit the experiment adds
+`16 × ceil(3 × places / 2)` bytes to the caller's table. At one million
+places the table then occupies 56,004,160 bytes before the separate
+deadline and slot buffers. A table-wide limit adds zero bytes.
+Each bucket holds the IPv4 address or leading 64 IPv6 bits and a live
+count. The index uses linear probing and closes gaps on final removal.
+Collisions can still require linear work. New peers consume a count only
+after the OS accept and range checks succeed. A dropped peer releases
+its count before its place can be reused or retired.
+
 Save the example below as `echo.crk` and start it on loopback.
 
 ```sh
