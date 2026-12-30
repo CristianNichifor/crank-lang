@@ -647,6 +647,7 @@ def clean(store, profile="hosted"):
     """The bundle of a clean build of the files of store."""
     from crank_lang.frontend.modules import ModuleLoader
     loader = ModuleLoader()
+    loader.library_name = store.library_name
     checker, diagnostics = loader.check(loader.discover(store.entry))
     if diagnostics: raise NotChecked(diagnostics[0].code)
     if store.keep_lowered is not None:

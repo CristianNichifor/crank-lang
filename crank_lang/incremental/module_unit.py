@@ -373,7 +373,7 @@ class ModuleUnit(ModuleLoader):
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
         if not self.number and any(node.attrs.get("c_export") for node in own):
             from crank_lang.frontend.c_interop import c_library_name
-            program.attrs["c_library"] = c_library_name(self.store.entry)
+            program.attrs["c_library"] = self.store.library_name or c_library_name(self.store.entry)
         program.attrs["made_at"] = entry_place(str(self.store.entry), own)
         if self.store.keep_lowered: self.store.keep_lowered.taken(self, program, units)
         program.attrs["module_names"] = self.store.names()

@@ -617,6 +617,7 @@ def verify(store, joined=None):
     from crank_lang.ir.ir import lower
     if joined is None: joined = join(store)
     loader = ModuleLoader()
+    loader.library_name = store.library_name
     checker, diagnostics = loader.check(loader.discover(store.entry))
     if diagnostics: raise RuntimeError(f"compiler error: the modules were joined, and the whole check finds {diagnostics[0].code}")
     checker.first_binding = 1 << 40  # as in a kept module: far from every other integer of the program

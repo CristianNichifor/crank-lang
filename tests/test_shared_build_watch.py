@@ -8,6 +8,7 @@ from unittest import mock
 import crank
 from crank_lang.backends.c import backend
 from crank_lang.backends.c.native_build import digest_file
+from crank_lang.incremental.module_store import ModuleStore, WholeProgram
 from crank_lang.tooling import build_watch
 from tests import test_native_shared_parity as parity
 from tests.test_build_watch import Script
@@ -20,6 +21,19 @@ INCREMENTAL = ("--watch-compiler", "incremental", *SHARED)
 
 @unittest.skipUnless(sys.platform == "linux", "only Linux supports incremental shared watch")
 class SharedWatchCommand(unittest.TestCase):
+    def test_named_trap_collision_is_detected_before_lowering(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            entry = Path(root) / "main.crk"
+            entry.write_text('export extern "C" fn atlas_on_trap() {}\n')
+            store = ModuleStore(entry)
+            store.library_name = "atlas"
+            store.entry_exports = True
+            with mock.patch("crank_lang.incremental.module_unit._lower_owned_fresh", side_effect=AssertionError):
+                with self.assertRaisesRegex(WholeProgram, "E325"):
+                    store.check_modules()
+
     def test_explicit_incremental_shared_watch_reaches_the_watcher(self):
         with mock.patch.object(build_watch, "watch", return_value=0) as start:
             words = ["build", "--watch", *INCREMENTAL, "main.crk"]
@@ -34,6 +48,44 @@ class SharedWatchTests(CExportTestCase):
     library_build = parity.NativeSharedParityTests.library_build
     clients = parity.NativeSharedParityTests.clients
     observe = parity.NativeSharedParityTests.observe
+
+    def test_named_library_rejects_trap_collision_and_recovers(self):
+        original = ('error Status { Empty }\n'
+                    'export extern "C" fn pick(value: i32) -> Status!i32 {\n'
+                    '    if value == 0 { fail Status.Empty }\n'
+                    '    return value + 1\n'
+                    '}\n')
+        entry = self.source(original)
+        options = ("--library-name", "atlas")
+        watch = Script(entry, self.out, [], *INCREMENTAL, *options, incremental=True)
+
+        def save(number, text, valid=True):
+            entry.write_text(text)
+            watch.round(number, {str(entry)} if number > 1 else set())
+            report = watch.rounds[-1]
+            self.assertEqual((report.status, report.incremental), (int(not valid), valid), report.errors)
+            if not valid:
+                self.assertIn("E325", report.errors)
+                self.assertIn("atlas_on_trap", report.errors)
+                return
+            header = (self.out / "module.h").read_text()
+            self.assertIn("atlas_on_trap", header)
+            self.assertIn("atlas_Status_message", header)
+            self.assertNotIn("main_on_trap", header)
+
+        save(1, original)
+        store = watch.store
+        edited = original.replace("+ 1", "+ 2")
+        save(2, edited)
+        self.assertIs(watch.store, store)
+        program = digest_file(self.out / "module.so")
+        save(3, edited.replace("fn pick", "fn atlas_on_trap"), valid=False)
+        self.assertEqual(digest_file(self.out / "module.so"), program)
+        save(4, original)
+        clean = self.root / "clean"
+        self.library_build(clean, *options)
+        for name in ("module.c", "module.h", "module.json"):
+            self.assertEqual((self.out / name).read_bytes(), (clean / name).read_bytes(), name)
 
     def test_dependency_edit_failed_save_rename_and_removal(self):
         original = ('import worker.{apply_delta}\n'

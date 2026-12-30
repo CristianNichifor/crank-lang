@@ -183,7 +183,7 @@ class Rounds(Watch):
         # --check-items runs separately on the current source_inputs after
         # either lowering path, before any artifact is staged.
         if (sys.platform != "linux" or args.profile != "hosted" or args.memory_limit is not None
-                or args.library_name is not None or args.strict_unsafe or args.verify_ir
+                or args.strict_unsafe or args.verify_ir
                 or args.borrowed_dispatch or args.parallel_file_reads or args.parallel_file_writes
                 or args.parallel_io or args.file_read_deadlines or args.no_trap or compiler_jobs != 1):
             self.store = None
@@ -196,8 +196,11 @@ class Rounds(Watch):
         entry = Path(args.file).resolve()
         imports = linked_imports(args)
         store = self.store
-        if store is None or store.entry != entry or store.explicit_provider != imports or store.crowded():
+        if (store is None or store.entry != entry or store.explicit_provider != imports
+                or store.library_name != args.library_name or store.crowded()):
             store = ModuleStore(entry)
+            # Trap hooks and error names participate in checking even if the files have not changed.
+            store.library_name = args.library_name
             # A provider may only become known after discovery has
             # checked every reached manifest against the lock.
             store.entry_exports = store.scalar_imports = store.slice_imports = True

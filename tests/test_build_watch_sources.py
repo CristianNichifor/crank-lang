@@ -132,6 +132,16 @@ class BuildWatchSources(unittest.TestCase):
         self.assertTrue(self.watch.used_incremental)
         self.assertEqual(edited.source_inputs[str(self.dep)], "edited")
 
+    def test_library_name_is_part_of_the_store_identity(self):
+        self.args.native_artifact = "shared"
+        for name in (None, "atlas", "atlas", "mapkit", None):
+            prior = self.watch.store
+            self.args.library_name = name
+            with self.watch.files:
+                self.assertIsNotNone(self.lower(exports=True))
+            self.assertEqual(self.watch.store.library_name, name)
+            self.assertEqual(self.watch.store is prior, prior is not None and prior.library_name == name)
+
     def test_changing_provider_policy_replaces_the_store_before_discovery(self):
         for inputs in ([], [str(self.root / "work.o")], []):
             prior = self.watch.store
