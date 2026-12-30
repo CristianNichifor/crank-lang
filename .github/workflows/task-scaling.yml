@@ -10,6 +10,10 @@ on:
         description: Compare adaptive and caps 64, 128 and 256 across three layouts (leave placement unchecked)
         type: boolean
         default: false
+      jsonl:
+        description: Compare JSONL partitioning including preparation (leave other options unchecked)
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -46,7 +50,16 @@ jobs:
           CRANK_TASK_RUNNER: ${{ runner.environment }}
           PLACEMENT: ${{ inputs.placement }}
           CAP_SWEEP: ${{ inputs.cap_sweep }}
+          JSONL: ${{ inputs.jsonl }}
         run: |
+          if [[ "$JSONL" == true ]]; then
+            if [[ "$PLACEMENT" == true || "$CAP_SWEEP" == true ]]; then
+              echo "Choose the JSONL trial on its own" >&2
+              exit 2
+            fi
+            python3 -m tools.bench.task_jsonl --output task-scaling.json --summary "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           options=()
           if [[ "$PLACEMENT" == true ]]; then options+=(--placement --placement-repeats 40); fi
           if [[ "$CAP_SWEEP" == true ]]; then options+=(--cap-sweep); fi
