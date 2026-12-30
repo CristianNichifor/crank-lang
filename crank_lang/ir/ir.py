@@ -233,6 +233,14 @@ class _FunctionSignature:
     # Whether a parameter is compile-time. Without one every call has the same
     # identity, binds nothing and keeps its arguments, so no call reads params.
     generic: bool = False
+    comptime_names: tuple[str, ...] = field(init=False)
+
+    def __post_init__(self):
+        # Identity follows declaration order even when a replay supplies
+        # bindings in another order. Scan the detached signature just once.
+        names = tuple(p.value for p in self.params if p.comptime)
+        object.__setattr__(self, "comptime_names", names)
+        if names: object.__setattr__(self, "generic", True)
 
 
 def _is_parameter(ty, mapping):
@@ -270,7 +278,6 @@ class Lowerer:
                       for param in fn.attrs["params"]),
                 bool(fn.attrs.get("foreign")),
                 fn.attrs["return"],
-                any(param.attrs["comptime"] for param in fn.attrs["params"]),
             )
             for name, fn in checker.functions.items()
         }
@@ -380,11 +387,17 @@ class Lowerer:
         original = self.checker.functions[name]
         if name in self.checker.unreached: raise RuntimeError(f"{name} was left out of the check, but the program calls it")
         signature = self.function_signatures[name]
-        identity = (name, tuple((param.value, mapping[param.value])
-                                for param in signature.params if param.comptime)
-                    if signature.generic else ())
-        if identity in self.specializations:
-            key = self.specializations[identity]
+        names = signature.comptime_names
+        if not names:
+            arguments = ()
+        elif len(names) == 1:
+            parameter = names[0]
+            arguments = ((parameter, mapping[parameter]),)
+        else:
+            arguments = tuple((parameter, mapping[parameter]) for parameter in names)
+        identity = (name, arguments)
+        key = self.specializations.get(identity)
+        if key is not None:
             if CONTENT_NAMES[0] and mapping: self._note_request(key, False)
             self._record_reuse_recipe(original, mapping, site, key)
             return key
@@ -537,7 +550,7 @@ class Lowerer:
                 and type(fn) is Node and fn.kind in {"fn", "test"}
                 and fn.token is not self.checker.program.token
                 and not signature.foreign
-                and not any(param.comptime for param in signature.params)
+                and not signature.comptime_names
                 and not fn.attrs.get("constraints") and fn.attrs.get("using") is None)
 
     def _attach_function_instance_id(self, target, source, signature, mapping):
@@ -791,7 +804,7 @@ class Lowerer:
                     # in the C symbol (c_interop.callback_wrapper).
                     if fn.attrs.get("callback"): self.specialize(name, {})
                     continue
-                if not any(p.attrs["comptime"] for p in fn.attrs["params"]):
+                if not self.function_signatures[name].comptime_names:
                     self.specialize(name, {})
             for i, test in enumerate(n for n in self.checker.program.children
                                      if n.kind == "test" and include_tests):
