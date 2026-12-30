@@ -101,6 +101,7 @@ class BufferFields(unittest.TestCase):
     def test_fallbacks(self):
         cases = [
             ("values[at] = 4", ""),
+            (LOOP + " let why = mem.Error.OutOfMemory fail why", ""),
             (LOOP + " try buffer.push(mut values, 1)", ""),
             (LOOP + " change(mut values)", "fn change(items: mut Buffer(u32)) { items[0] = 3 }"),
             (LOOP + " let alias = view(values) assert(alias.len > 0)", ""),
@@ -111,6 +112,27 @@ class BufferFields(unittest.TestCase):
                 expected = emit(ir)
                 with patch.object(memory, "cacheable_buffer_parameter", return_value=False):
                     self.assertEqual(expected, emit(ir))
+
+    def test_constant_error_exit_keeps_cache_and_checked_store(self):
+        ir = program("""for i in 0..5 {
+            if i == at { fail mem.Error.OutOfMemory }
+            values[at] = int.wrapping_add(i as u32, 1)
+        }""")
+        observed = []
+        retained = index_audit.retained
+
+        def check(emitter, node, *args, **kwargs):
+            if emitter.fn.value == "scatter":
+                observed.append(kwargs.get("fields") is not None)
+            return retained(emitter, node, *args, **kwargs)
+
+        with patch.object(index_audit, "retained", check), pass_verify.verification("direct-wasm"):
+            cached = emit(ir)
+            with patch.object(memory, "cacheable_buffer_parameter", return_value=False):
+                uncached = emit(ir)
+        self.assertEqual(observed, [True, False])
+        self.assertNotEqual(cached, uncached)
+        self.assertEqual(cached, emit(ir))
 
     def test_address_taken_blocks_hoisting(self):
         ir = program(LOOP)

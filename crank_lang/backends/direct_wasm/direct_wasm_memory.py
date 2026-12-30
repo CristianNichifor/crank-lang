@@ -480,12 +480,18 @@ def cacheable_buffer_parameter(fn, binding, index):
 
     Accept only indexed element accesses and length reads. Restrict the
     body to leaf computations without raw address casts, loans, moves or
-    calls except the built-in wrapping arithmetic operations.
+    calls except built-in wrapping arithmetic and constant error exits.
     """
     for use in index.uses:
-        if use.kind != "call" or use.attrs.get("callee") not in {
-                "int.wrapping_add", "int.wrapping_mul", "int.wrapping_sub"}:
-            return False
+        if use.kind != "call": return False
+        callee = use.attrs.get("callee")
+        if callee in {"int.wrapping_add", "int.wrapping_mul", "int.wrapping_sub"}: continue
+        # A payload-free variant lowers to a constant error code. Although
+        # represented as a call in the IR, this exit cannot return to the loop.
+        if callee == "fail" and len(use.children) == 2:
+            error = use.children[1]
+            if error.kind == "variant" and not error.children: continue
+        return False
     return descriptor_untouched(fn, binding)
 
 
