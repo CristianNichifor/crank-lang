@@ -174,7 +174,42 @@ is the one of `applications/kv`.
 | `store/` | cache, trees, log, recovery, `check` | the open files |
 | `main.crk`, `options.crk`, `input.crk` | commands, arguments, lines | files, input, output, arguments |
 
-A file is untrusted. Each page is verified when it is read, and a broken one ends in a message.
+A file is untrusted. The pager verifies every requested page before use and reports damaged pages.
+
+## Experimental leaf read window
+
+An ordinary scan still reads one missing page at a time through the cache.
+To try adjacent reads, place `--scan-window 4` before any other arguments.
+Use `--scan-window 1` for the one-page control. Only `scan` accepts this option.
+
+```sh
+outputs/table_store/program --scan-window 4 shop.db scan fruit --limit 20
+python3 applications/table_store/bench/measure_scan.py outputs/scan-window 100000 --runs 6 --scan-window
+```
+
+Both modes reserve the last four existing page frames for leaf reads.
+The remaining 16 sets serve inner pages and long values. On a window miss
+the pager reads the requested page and up to three following whole pages,
+stopping at the file boundary. The control fetches the requested page alone.
+The cursor decides which leaves to visit. A damaged neighbor outside the
+range cannot fail a scan. If the wider read fails, the pager retries the
+requested page alone.
+
+On success the command reports window statistics on standard error. Each
+successful window fill contributes the number of pages fetched. A page
+counts as used once per fill when the cursor requests it. The difference
+is waste, including pages still unused at the end of the scan. Retries
+count failed wide reads. The totals exclude partial transfers from those
+failures, other cache traffic and kernel read-ahead. Fills count logical
+requests and may take several system calls.
+
+The benchmark adds a separate alternating pair of native scans over the
+same compacted fixture. Compare `scan_window.results.window_1` with
+`scan_window.results.window_4`. Both include the cost of writing statistics.
+The JSON includes page counts from the warm-up and wall times from the
+measured passes. Every scan must match the independent sorted output and
+leave the file unchanged. Results depend on physical page order and range
+length. A reduction in fills alone does not establish a speedup.
 
 ## Tests
 

@@ -5,6 +5,7 @@ import hashlib
 import io
 from pathlib import Path
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -124,6 +125,42 @@ class Store:
         if way not in ("native", "limited", "sanitized"):
             said = "".join(line for line in said.splitlines(True) if line.startswith("table_store: "))
         return run.returncode, run.stdout, said.removeprefix("table_store: ").rstrip("\n")
+
+    @staticmethod
+    def window_fixture():
+        """A five-leaf tree that visits page 3 before page 2."""
+        pages = [oracle.checkpoint(0, 0, 0)]
+        for number, key in enumerate((b"a", b"c", b"b", b"d", b"e"), 1):
+            body = oracle.tree_body([oracle.leaf_cell(key, b"v")])
+            pages.append(oracle.seal(oracle.LEAF, number, 0, 1, body, count=1))
+        children = [oracle.inner_cell(number, key)
+                    for number, key in zip((1, 3, 2, 4, 5), (b"a", b"b", b"c", b"d", b"e"))]
+        pages.append(oracle.seal(oracle.INNER, 6, 0, 1, oracle.tree_body(children), level=1, count=5))
+        table = oracle.leaf_cell(b"t", struct.pack("<IIQ", 6, 1, 5))
+        pages.append(oracle.seal(oracle.LEAF, 7, 0, 1, oracle.tree_body([table]), count=1))
+        pages.append(oracle.checkpoint(8, 0, 1, 7, 0, 1))
+        return pages
+
+    def scan_window(self, way):
+        pages = self.window_fixture()
+        original = b"".join(pages)
+        self.file.write_bytes(original)
+
+        def scan(width, *bounds):
+            return self.run_store("scan", "t", *bounds, way=way, options=("--scan-window", width))
+
+        rows = oracle.scan(oracle.Reading(original).tables[b"t"])
+        self.assertEqual(self.run_store("scan", "t", way=way), (0, rows, ""))
+        self.assertEqual(scan("1"), (0, rows, "leaf window fills=5 fetched=5 used=5 wasted=0 retries=0"))
+        self.assertEqual(scan("4"), (0, rows, "leaf window fills=2 fetched=8 used=5 wasted=3 retries=0"))
+        self.assertEqual(self.file.read_bytes(), original)
+        pages[2] = bytes(oracle.PAGE)
+        damaged = b"".join(pages)
+        self.file.write_bytes(damaged)
+        self.assertEqual(scan("4", "--limit", "2"),
+                         (0, b"a\tv\nb\tv\n", "leaf window fills=1 fetched=4 used=2 wasted=2 retries=0"))
+        self.assertEqual(scan("4"), (2, b"", "page 2 is damaged: its checksum is wrong"))
+        self.assertEqual(self.file.read_bytes(), damaged)
 
     def right(self, *words, **options):
         """The output of a command that has nothing to complain about."""

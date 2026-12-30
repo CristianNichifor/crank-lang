@@ -19,6 +19,12 @@ const NONE: u32 = 0xFFFFFFFF
 
 type Slot { page: u32, used: u64, head: layout.Head }
 
+// The optional scan window borrows the last set of frames. Only pages
+// requested by the cursor acquire a checked slot and count as used.
+pub type ScanReads { fills: u64, fetched: u64, used: u64, retries: u64 }
+type Window { width: usize, first: u32, count: usize, reads: ScanReads }
+const CLOSED: Window = Window { width: 0, first: 0, count: 0, reads: ScanReads { fills: 0, fetched: 0, used: 0, retries: 0 } }
+
 pub type Pager {
     private file: host.FileAccess,
     // One element: 8 KiB are too much for the stack.
@@ -26,6 +32,8 @@ pub type Pager {
     private frames: Buffer(u8),
     private slots: Buffer(Slot),
     private clock: u64,
+    private sets: usize,
+    private window: Window,
     // The whole pages of the file. No frame holds a page from here on.
     private pages: u32,
 }
@@ -38,7 +46,7 @@ pub fn open(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path
     let slots = try buffer.fill(mut space, sets * WAYS, Slot { page: NONE, used: 0, head: layout.NO_HEAD })
     // Nothing may fail between this line and the record: a file has to be closed.
     let file = try dir.open_read(folder, at)
-    return Pager { file: move file, tables: move tables, frames: move frames, slots: move slots, clock: 0, pages: 0 }
+    return Pager { file: move file, tables: move tables, frames: move frames, slots: move slots, clock: 0, sets, window: CLOSED, pages: 0 }
 }
 
 pub fn close(p: Pager) {
@@ -60,6 +68,7 @@ pub fn refresh(p: mut Pager) -> failure.Error!void {
 pub fn forget(p: mut Pager, end: u32) {
     if end >= p.pages { return }
     p.pages = end
+    p.window.count = 0
     for slot in 0..p.slots.len {
         if p.slots[slot].page != NONE and p.slots[slot].page >= end { p.slots[slot] = Slot { page: NONE, used: 0, head: layout.NO_HEAD } }
     }
@@ -75,7 +84,7 @@ pub fn is_ours(p: mut Pager) -> failure.Error!bool {
 
 // The frame that holds this page. It stays until the next load.
 pub fn load(p: mut Pager, page: u32) -> failure.Error!usize {
-    let first = page as usize % (p.slots.len / WAYS) * WAYS
+    let first = page as usize % p.sets * WAYS
     p.clock += 1
     mut oldest = first
     for slot in first..first + WAYS {
@@ -94,9 +103,56 @@ pub fn load(p: mut Pager, page: u32) -> failure.Error!usize {
     return oldest
 }
 
+// Called once after recovery and the table lookup, for a read-only scan.
+// Keep the same number of page frames for both the control and the trial.
+pub fn start_scan(p: mut Pager, grouped: bool) {
+    if p.sets < 2 or p.window.width != 0 { return }
+    p.sets -= 1
+    p.window.width = 1
+    if grouped { p.window.width = WAYS }
+}
+
+pub fn scan_reads(p: ref Pager) -> ScanReads { return p.window.reads }
+
+fn fill_window(p: mut Pager, page: u32) -> failure.Error!void {
+    if page >= p.pages { fail layout.damaged(page, layout.Why.Missing) }
+    let first = p.sets * WAYS
+    let start = first * layout.PAGE
+    let offset = page as u64 * layout.PAGE as u64
+    mut count = number.min(p.window.width, (p.pages - page) as usize)
+    // An error in speculative bytes must not prevent the requested read.
+    // Invalidate before any partial transfer can overwrite a checked frame.
+    p.window.count = 0
+    for slot in first..first + count { p.slots[slot] = Slot { page: NONE, used: 0, head: layout.NO_HEAD } }
+    fs.read_exact_at(mut p.file, mut p.frames[start..start + count * layout.PAGE], offset) catch |why| {
+        if count == 1 { fail why }
+        p.window.reads.retries += 1
+        count = 1
+        try fs.read_exact_at(mut p.file, mut p.frames[start..start + layout.PAGE], offset)
+    }
+    p.window.first = page
+    p.window.count = count
+    p.window.reads.fills += 1
+    p.window.reads.fetched += count as u64
+}
+
+fn load_leaf(p: mut Pager, page: u32) -> failure.Error!usize {
+    if page < p.window.first or (page - p.window.first) as usize >= p.window.count {
+        try fill_window(mut p, page)
+    }
+    let frame = p.sets * WAYS + (page - p.window.first) as usize
+    if p.slots[frame].page == NONE {
+        let opened = try layout.open(p.tables[0], data(p, frame), page)
+        p.slots[frame] = Slot { page, used: 0, head: opened }
+        p.window.reads.used += 1
+    }
+    return frame
+}
+
 // The frame of a page of a tree, which has to be of this level.
 pub fn load_tree(p: mut Pager, page: u32, level: u32) -> failure.Error!usize {
-    let frame = try load(mut p, page)
+    mut frame: usize = 0
+    if level == 0 and p.window.width != 0 { frame = try load_leaf(mut p, page) } else { frame = try load(mut p, page) }
     let found = head(p, frame)
     if (found.kind != layout.Kind.Leaf and found.kind != layout.Kind.Inner) or found.level != level { fail layout.damaged(page, layout.Why.Unexpected) }
     return frame
