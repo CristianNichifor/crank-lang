@@ -7614,10 +7614,12 @@ class Checker(ViewTypes):
             if e.kind == "literal" and type(e.value) is int:
                 return SliceBound(affine.Affine(e.value), {})  # also full-width u64 literals
             try:
-                form = affine.expression(e)
+                # The bound still runs and traps in source order, so a quotient by a
+                # positive literal that divides every part is its exact affine value.
+                form = affine.expression(e, exact_division=True)
             except Fault as error:
-                # A non-affine bound or a proof over budget is still a valid
-                # slice by itself. Require the ordinary whole-root loan.
+                # A non-affine bound, a quotient that is not exact or a proof over budget
+                # is still a valid slice by itself. Require the ordinary whole-root loan.
                 if error.diagnostic.code != "E180": raise
                 return None
             # Inspect the original leaves too. A mutable read is not stable
