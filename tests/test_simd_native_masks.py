@@ -39,6 +39,21 @@ def mask_program():
                 selected = f"simd_mask.select({mask}, simd.splat({ty}, {n}, {low}), simd.splat({ty}, {n}, {high}))"
                 lines.append(f"    print(simd.extract({selected}, {lane}))")
                 expected.append(low if lanes[lane][0] < lanes[lane][1] else high)
+    # Distinct half masks expose duplicated or swapped blocks. Exercise every
+    # bit as the only matching lane for both signed and unsigned comparisons.
+    for ty, low, high in (("i8", -128, 127), ("u8", 0, 255)):
+        lines.extend([f"    let base_{ty} = simd.splat({ty}, 32, {low})",
+                      f"    let top_{ty} = simd.splat({ty}, 32, {high})",
+                      "    for lane in 0..32 {",
+                      f"        mut data = simd.to_array(base_{ty})",
+                      f"        data[lane] = {high}",
+                      "        let changed = simd.from_array(data)",
+                      f"        print(simd_mask.equal(changed, top_{ty}).bits)",
+                      f"        print(simd_mask.less(base_{ty}, changed).bits)",
+                      f"        print(simd_mask.less_equal(top_{ty}, changed).bits)",
+                      "    }"])
+        for i in range(32):
+            expected.extend([1 << i] * 3)
     # Every comparison with NaN is unordered, even against the same input.
     lines.extend(["    let f = simd.splat(f32, 4, f32_from_bits(0x7fc0002a))",
                   "    print(simd_mask.less_equal(f, f).bits)", "}"])
@@ -65,7 +80,8 @@ class NativeMaskTests(unittest.TestCase):
                           native_simd=enabled)
                     emitted = (output / "module.c").read_text()
                     # 24 integer comparisons, eight selections and one floating-point comparison.
-                    self.assertEqual(emitted.count("vector_size(16)"), 33 if enabled else 0)
+                    # Six wide byte comparisons add two 128-bit blocks each.
+                    self.assertEqual(emitted.count("vector_size(16)"), 45 if enabled else 0)
                     self.assertEqual(emitted.count("typedef float u_vector_"), int(enabled))
                     if optimize:
                         cache = json.loads((output / ".native-cache/build.json").read_text())
@@ -81,6 +97,42 @@ class NativeMaskTests(unittest.TestCase):
 
 
 class MaskProbeTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("clang"), "Clang unavailable")
+    def test_byte_packing_is_selected_by_target(self):
+        from tools.checks.simd_native_probe.masks import emit, fixture_for
+
+        with tempfile.TemporaryDirectory() as work:
+            _, checker, diagnostics, _ = compile_path(fixture_for(Path(work)))
+            self.assertEqual(diagnostics, [])
+            code, _ = emit(checker, True)
+        # Three comparisons each for i8 and u8. Big-endian NEON must keep
+        # lane-by-lane packing, and Wasm must retain the original Crank body.
+        for target, counts in (("x86_64-linux-gnu", (6, 0, 0)),
+                               ("aarch64-linux-gnu", (0, 6, 0)),
+                               ("aarch64_be-linux-gnu", (0, 0, 6)),
+                               ("wasm32", (0, 0, 0))):
+            with self.subTest(target=target):
+                clang = ["clang", "--target=" + target, "-ffreestanding", "-std=c11", "-x", "c", "-"]
+                source = subprocess.check_output([*clang, "-E", "-P"], text=True, input=code, timeout=30)
+                self.assertEqual(tuple(source.count(marker) for marker in
+                                       ("__builtin_ia32_pmovmskb128(", "__builtin_reduce_add(", " & 1u) << 15)")),
+                                 counts)
+                subprocess.run([*clang, "-fsyntax-only", "-Werror"], text=True, input=code, check=True, timeout=30)
+
+    def test_byte_comparisons_require_packed_extraction(self):
+        from tools.checks.simd_native_probe.masks import check_codegen
+
+        for arch, compare, pack in (("x86_64", "pcmpeqb %xmm1, %xmm0", "pmovmskb %xmm0, %eax"),
+                                    ("aarch64", "cmeq v0.16b, v0.16b, v1.16b", "addv h0, v0.8h")):
+            with self.subTest(arch=arch):
+                symbols = {("equal", "u8"): "equal_u8"}
+                asm = f"0000 <equal_u8>:\n  0: {compare}\n  4: ret\n"
+                with self.assertRaisesRegex(RuntimeError, r"vector code for equal u8"):
+                    check_codegen(asm, symbols, arch, True)
+                with self.assertRaisesRegex(RuntimeError, r"scalar code for equal u8"):
+                    check_codegen(asm, symbols, arch, False)
+                check_codegen(asm.replace("  4: ret", f"  4: {pack}\n  8: ret"), symbols, arch, True)
+
     def test_blend_must_be_inside_the_correct_specialization(self):
         from tools.checks.simd_native_probe.masks import check_codegen
 
