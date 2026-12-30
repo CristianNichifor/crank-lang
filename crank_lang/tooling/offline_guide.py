@@ -49,6 +49,19 @@ Toolchain revision `{revision}`. For another checkout run `crank guide` there.
 | `Result<u32, E>` | `E!u32` |
 | `return Err(E::Empty);` | `fail E.Empty` |
 
+## Avoid common mistakes
+
+- A generic `[]T` parameter infers `T` only from a slice. Write
+  `first(view(table))` or `first(i32, table)`. A `mut []T` takes `mut x`.
+- A `str` variable is not a slice. Write `bytes.starts_with(view(word), "a")`.
+  Match a `Buffer(u8)` with `match view(b)`.
+- Move an owner once. Write `return move out` and `field: move value`.
+  Borrow with `ref` when the caller still needs the value.
+- Name the error type. Write `E!T`, never a bare `!T` or `fail "text"`.
+  Translate a cause with `catch fail E.Variant`. Every allocation needs `try`.
+- `bytes.split_once(line, ':')` gives `Some` at the first separator. Its
+  `left` and `right` borrow the input, and `None` means no separator.
+
 ## Try a complete file
 
 Save this as `main.crk`. It prints 42.

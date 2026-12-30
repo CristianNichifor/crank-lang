@@ -31,6 +31,7 @@ BACKENDS = {"native": ("native", ("bounds", *ALLOCATION_METRICS)), "direct-wasm"
 DIRECTIVE = re.compile(r"\s*//\s*codegen\b")
 BUDGET = re.compile(r"\s*//\s*codegen:[ \t]+([a-z-]+)[ \t]+function=([A-Za-z_][A-Za-z_0-9]*)"
                     r"[ \t]+([a-z_]+)(==|<=)([0-9]+)[ \t]*")
+IGNORED = re.compile(r"/{2,}\s*codegen\b")
 
 
 @dataclass(frozen=True)
@@ -47,34 +48,86 @@ class BudgetError(ValueError):
     pass
 
 
+def prefixed(prefix, error):
+    """Attribute every line of an aggregated error to the same origin."""
+    return "\n".join(f"{prefix}: {line}" for line in str(error).splitlines() or [""])
+
+
+def parse_directive(line, text, seen):
+    match = BUDGET.fullmatch(text)
+    if not match:
+        raise BudgetError(f"line {line}: malformed codegen budget")
+    backend, function, metric, comparison, limit = match.groups()
+    if backend not in BACKENDS:
+        raise BudgetError(f"line {line}: unknown backend {backend}")
+    if metric not in BACKENDS[backend][1]:
+        raise BudgetError(f"line {line}: unsupported metric {metric} for {backend}")
+    if metric in ALLOCATION_METRICS and function != "main":
+        raise BudgetError(f"line {line}: allocation budgets require function=main")
+    key = backend, function, metric
+    if key in seen:
+        raise BudgetError(f"line {line}: duplicate budget for {backend} {function} {metric}")
+    seen.add(key)
+    try:
+        value = int(limit)
+    except ValueError as error:
+        raise BudgetError(f"line {line}: invalid codegen limit") from error
+    return Budget(line, backend, function, metric, comparison, value)
+
+
 def parse_budgets(source):
-    budgets = []
-    seen = set()
+    """Return every budget, or raise one error listing each bad directive."""
+    budgets, problems, seen = [], [], set()
     for line, text in enumerate(source.splitlines(), 1):
         if not DIRECTIVE.match(text):
             continue
-        match = BUDGET.fullmatch(text)
-        if not match:
-            raise BudgetError(f"line {line}: malformed codegen budget")
-        backend, function, metric, comparison, limit = match.groups()
-        if backend not in BACKENDS:
-            raise BudgetError(f"line {line}: unknown backend {backend}")
-        if metric not in BACKENDS[backend][1]:
-            raise BudgetError(f"line {line}: unsupported metric {metric} for {backend}")
-        if metric in ALLOCATION_METRICS and function != "main":
-            raise BudgetError(f"line {line}: allocation budgets require function=main")
-        key = backend, function, metric
-        if key in seen:
-            raise BudgetError(f"line {line}: duplicate budget for {backend} {function} {metric}")
-        seen.add(key)
         try:
-            value = int(limit)
-        except ValueError as error:
-            raise BudgetError(f"line {line}: invalid codegen limit") from error
-        budgets.append(Budget(line, backend, function, metric, comparison, value))
+            budgets.append(parse_directive(line, text, seen))
+        except BudgetError as error:
+            problems.append(str(error))
+    if problems:
+        raise BudgetError("\n".join(problems))
     if not budgets:
         raise BudgetError("fixture has no codegen budgets")
     return budgets
+
+
+def comment_start(text):
+    """Find the first // outside a string or character literal."""
+    quote, escaped = "", False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+        elif quote:
+            if char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif text.startswith("//", index):
+            return index
+    return -1
+
+
+def directive_warnings(source, budgets):
+    """List targets that look budgeted but are not measured, as (line, text).
+
+    A directive counts only on its own // comment line. One written after
+    code or as a /// doc comment is skipped without any error, as is a
+    function= name with no fn declaration until measurement resolves it.
+    """
+    warnings = []
+    for line, text in enumerate(source.splitlines(), 1):
+        if DIRECTIVE.match(text):
+            continue
+        start = comment_start(text)
+        if start >= 0 and IGNORED.match(text, start):
+            warnings.append((line, "ignored codegen directive, write it on its own // comment line"))
+    for budget in budgets:
+        if not re.search(rf"\bfn\s+{budget.function}\b", source):
+            warnings.append((budget.line, f"function={budget.function} has no fn declaration in this fixture"))
+    return sorted(warnings)
 
 
 def resolve_function(functions, fixture, name):
@@ -174,13 +227,20 @@ def fixture_budgets(fixture):
     try:
         return parse_budgets(fixture.read_text(encoding="utf-8"))
     except (BudgetError, UnicodeError) as error:
-        raise BudgetError(f"{fixture}: {error}") from error
+        raise BudgetError(prefixed(fixture, error)) from error
+
+
+def fixture_warnings(fixture, budgets):
+    """Describe unmeasured targets without compiling or executing the fixture."""
+    source = Path(fixture).read_text(encoding="utf-8")
+    return [f"{fixture}: line {line}: warning: {text}" for line, text in directive_warnings(source, budgets)]
 
 
 def check_fixture(fixture):
+    """Measure every backend, then raise one error listing each failed target."""
     fixture = Path(fixture).resolve()
     budgets = fixture_budgets(fixture)
-    results = []
+    results, problems = [], []
     for backend in dict.fromkeys(budget.backend for budget in budgets):
         try:
             target, _ = BACKENDS[backend]
@@ -188,14 +248,16 @@ def check_fixture(fixture):
             if diagnostics:
                 raise BudgetError(f"fixture failed to compile: {diagnostics[0].code} {diagnostics[0].message}")
             emitter = NativeBounds(checker) if backend == "native" else DirectWasmBackend(checker, profile=PROFILE)
-            selected = {}
+            selected, unresolved = {}, []
             for budget in budgets:
                 if budget.backend != backend:
                     continue
                 try:
                     selected[budget] = resolve_function(emitter.ir.functions, fixture, budget.function)
                 except BudgetError as error:
-                    raise BudgetError(f"line {budget.line}: {error}") from error
+                    unresolved.append(f"line {budget.line}: {error}")
+            if unresolved:
+                raise BudgetError("\n".join(unresolved))
             artifact, _ = emitter.generate()
             if backend == "native":
                 counts = {name: {"bounds": n} for name, n in emitter.counts.items()}
@@ -204,16 +266,31 @@ def check_fixture(fixture):
             else:
                 slots = wasm_body_metrics(artifact)
                 counts = {name: slots[index] for name, index in emitter.functions.items() if index in slots}
+            missing = [f"line {budget.line}: no {budget.metric} metric for emitted function {budget.function}"
+                       for budget, name in selected.items() if budget.metric not in counts.get(name, {})]
+            if missing:
+                raise BudgetError("\n".join(missing))
             for budget, name in selected.items():
-                if budget.metric not in counts.get(name, {}):
-                    raise BudgetError(f"line {budget.line}: no {budget.metric} metric for emitted function {budget.function}")
                 actual = counts[name][budget.metric]
                 passed = actual == budget.limit if budget.comparison == "==" else actual <= budget.limit
                 results.append(dict(asdict(budget), profile=PROFILE, target=target,
                                     specialization=name, actual=actual, passed=passed))
         except (Fault, ValueError, NotImplementedError) as error:
-            raise BudgetError(f"{fixture}: {backend} ({PROFILE}, {target}): {error}") from error
+            problems.append(prefixed(f"{fixture}: {backend} ({PROFILE}, {target})", error))
+    if problems:
+        raise BudgetError("\n".join(problems))
     return sorted(results, key=lambda row: row["line"])
+
+
+def collect(fixtures, read, errors):
+    """Apply read to every fixture, keeping each failure instead of stopping."""
+    found = []
+    for fixture in fixtures:
+        try:
+            found.append((fixture, read(fixture)))
+        except (OSError, BudgetError) as error:
+            errors.append(str(error))
+    return found
 
 
 def main(argv=None):
@@ -224,21 +301,30 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.fixtures and not args.list:
         parser.error("measurement requires explicit fixture paths")
-    try:
-        if args.list:
-            folder = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "codegen-budgets"
-            fixtures = args.fixtures or sorted(folder.glob("*.crk"))
-            if not fixtures:
-                raise BudgetError(f"No budget fixtures found in {folder}")
-            rows = [dict(asdict(budget), fixture=str(path))
-                    for path in fixtures for budget in fixture_budgets(path)]
-            print(json.dumps(rows, indent=2))
-            return 0
-        results = [dict(result, fixture=str(fixture))
-                   for fixture in args.fixtures for result in check_fixture(fixture)]
-    except (OSError, BudgetError) as error:
-        print(error, file=sys.stderr)
+    errors = []
+    if args.list:
+        folder = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "codegen-budgets"
+        fixtures = args.fixtures or sorted(folder.glob("*.crk"))
+        if not fixtures:
+            errors.append(f"No budget fixtures found in {folder}")
+        inventory = collect(fixtures, fixture_budgets, errors)
+        warnings = [] if errors else collect(inventory, lambda entry: fixture_warnings(*entry), errors)
+        if errors:
+            print("\n".join(errors), file=sys.stderr)
+            return 2
+        for _, lines in warnings:
+            for line in lines:
+                print(line, file=sys.stderr)
+        print(json.dumps([dict(asdict(budget), fixture=str(path)) for path, budgets in inventory
+                          for budget in budgets], indent=2))
+        return 0
+    # Reject every bad directive in the collection before any build or run.
+    collect(args.fixtures, lambda fixture: fixture_budgets(Path(fixture).resolve()), errors)
+    measured = [] if errors else collect(args.fixtures, check_fixture, errors)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
         return 2
+    results = [dict(result, fixture=str(fixture)) for fixture, rows in measured for result in rows]
     print(json.dumps(results, indent=2))
     return int(any(not row["passed"] for row in results))
 

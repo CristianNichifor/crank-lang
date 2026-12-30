@@ -17,6 +17,18 @@ The [compiler suite](../../scripts/ci_units.py) discovers the
 `*.crk` directly in [codegen-budgets](../../tests/fixtures/codegen-budgets/).
 Adding a fixture there includes it in CI.
 
+Listing also warns on stderr about targets that look budgeted but are not
+measured. The inventory and exit code stay the same.
+
+```text
+tests/fixtures/codegen-budgets/scan.crk: line 2: warning: function=skip_digit has no fn declaration in this fixture
+tests/fixtures/codegen-budgets/scan.crk: line 9: warning: ignored codegen directive, write it on its own // comment line
+```
+
+The first names a function the fixture never declares, usually a typo.
+Measurement would reject it later. The second is a directive written after
+code or as a `///` doc comment, which measurement skips without an error.
+
 ## Choose a metric
 
 Each directive names one function declared in the fixture. The checker must
@@ -63,3 +75,18 @@ status. Exit code 0 means all checks passed or listing succeeded. A missed
 budget returns 1 with the measured rows. Invalid directives, missing metrics
 and failed workloads return 2 with a diagnostic. Check the function and
 control case before raising a limit.
+
+Exit code 2 reports the whole collection in one run, one line per problem,
+each starting with the fixture path and line.
+
+```text
+tests/fixtures/codegen-budgets/a.crk: line 3: malformed codegen budget
+tests/fixtures/codegen-budgets/a.crk: line 5: duplicate budget for native main allocs
+tests/fixtures/codegen-budgets/b.crk: native (hosted, native): line 2: function scan has 0 specializations in b.crk, expected one
+```
+
+The checker reads the directives of every listed fixture before it builds or
+runs any of them, so a bad directive in the last fixture costs no
+measurement. After that, a fixture that fails to measure no longer hides the
+ones after it, and each backend lists all its unresolved functions and
+missing metrics. No measured rows are printed with exit code 2.

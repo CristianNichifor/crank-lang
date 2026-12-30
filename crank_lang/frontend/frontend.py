@@ -3067,6 +3067,8 @@ class Binding:
     # mut rest: []T. The variable may be set to another view, but nothing is written through it, so
     # `mutable` stays false: whatever asks for a writable slice finds a read-only one.
     moves: bool = False
+    # "parameter" or "loop" for a binding no let declares: E110 names the form that makes it writable.
+    origin: str = field(default="", compare=False, repr=False)
 
 class FailedBinding:
     """A local whose statement was refused, so that nothing is known of its type.
@@ -3076,6 +3078,7 @@ class FailedBinding:
     mutable, borrowed_alias, alias_mutable, view_sources, site = True, False, False, None, None
     loop_index, literal_start, writable_result, raw_span = False, None, False, None
     slice_symbol, exclusive_slot, view_declaration, moves = None, False, None, False
+    origin = ""
     def __init__(self, name, token): self.name, self.token = name, token
     @property
     def ty(self):
@@ -4553,7 +4556,7 @@ class Checker(ViewTypes):
                                 and not self.readonly_view_record(p.attrs["type"]) and not self.view_enum(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
-                            bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
+                            bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])), origin="parameter")
                         if self.index_sink is not None: self.index_declaration(p.value, declared, p)
                     if "constant" in n.attrs:
                         from crank_lang.frontend.constant_values import check_type
@@ -4985,9 +4988,33 @@ class Checker(ViewTypes):
             self.fail("E110", f"{root} can be set to another view, but what it shows is read-only", n,
                       "Change the storage it borrows, or a copy of it.")
         if not b.mutable and not self.atomic_cell_value(n):
-            self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
-                      "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
-                      else f"Declare '{root}' with mut instead of let.")
+            self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, self.immutable_binding_hint(root, b))
+    def immutable_binding_hint(self, root, b):
+        """The edit that makes root writable: a let becomes mut, a parameter or a loop variable takes its own form."""
+        view = "It is a read-only view; change the storage it borrows, or a copy of it."
+        local = view if b.ty.name == "slice" else f"Declare '{root}' with mut instead of let."
+        try:
+            if b.origin == "loop":
+                # An element lent in place or a view element has no for mut form (E172), so those keep the old text.
+                if b.borrowed_alias or b.ty.name == "slice": return local
+                return (f"'{root}' is a copy of each element; write 'for mut {root} in ...' over a mut collection "
+                        f"to change the elements in place.")
+            if b.origin != "parameter": return local
+            p = next((p for p in self.current.attrs["params"] if p.value == root), None)
+            if p is None or self.scopes[0].get(root) is not b or is_function_type(b.ty): return local
+            if p.attrs["comptime"]:
+                return f"'{root}' is a compile-time parameter; copy it into a local first: mut local = {root}."
+            shown = self.type_display(b.ty)
+            if b.ty.name == "slice":
+                # A mut view of owning elements is E172, so only the storage can change them.
+                if self.owning_element(b.ty.elem): return view
+                return f"{view} To write through this parameter, declare it '{root}: mut {shown}' and pass 'mut' at each call."
+            mode = "ref" if p.attrs.get("readonly") else "by value"
+            lend = f"'{root}' is a parameter passed {mode}; declare it '{root}: mut {shown}' and pass 'mut' at each call"
+            if p.attrs.get("readonly") or not self.plain_value(b.ty): return lend + "."
+            return f"{lend}, or change a copy: mut local = {root}."
+        except (Fault, AttributeError, KeyError, TypeError):
+            return local  # the hint is advice only: the E110 itself must still be reported
     def mut_result_place(self, value):
         """return mut PLACE in a function that returns E!mut V: a place rooted at its one mut parameter.
         It is lowered as a reference; the caller may write through it (writable_result)."""
@@ -5475,7 +5502,7 @@ class Checker(ViewTypes):
                 self.active_iteration[root] = self.active_iteration.get(root, ()) + (path,)
             loop_scope = {}
             declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")),
-                view_sources=frozenset() if source.kind == "static_table" and self.view_value(ty.elem) else None)
+                view_sources=frozenset() if source.kind == "static_table" and self.view_value(ty.elem) else None, origin="loop")
             if self.index_sink is not None: self.index_declaration(n.value, declared, n)
             self.scopes.append(loop_scope)
             self.enter_loop(n)
