@@ -75,17 +75,18 @@ change. The Python compiler remains authoritative.
 - [What works, and its limits](docs/status/capabilities.md) goes by area, and the
   [readiness checks](docs/status/production-readiness.md) say how each part is tested.
 - On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
-  can rebuild executables and shared libraries with linked C inputs. Use
-  `--watch --watch-compiler incremental` to opt in.
-- [Native client and deadline checks](https://github.com/CristianNichifor/crank-lang/pull/477)
-  cover shared library edits and Linux positioned reads. A separate
-  [HTTP trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52603394448)
-  verified progress at 10,000 occupied slots for 128 seconds.
-  A [larger trial](docs/status/production-readiness.md#persistent-http-connections)
-  checked all 100,000 HTTP connections around a short window with twelve active readers.
-- [Native task measurements](docs/status/production-readiness.md#native-task-scaling)
-  compare CPU-heavy work and tiny tasks on x64 and ARM64. Native parallel
-  execution requires a build with `--threads N`, including the caller.
+  can rebuild executables and shared libraries with linked C inputs and
+  preserve explicit library names. Use `--watch --watch-compiler incremental`.
+- [Editor measurements](docs/status/production-readiness.md#editor-and-compiler-iteration)
+  put median undo at 18–53 ms across three projects. Opening those projects
+  still took 668–1,502 ms against a 500 ms goal.
+- [Native task measurements](docs/status/production-readiness.md#task-grain-and-http-progress)
+  showed 2.70× speedup on x64 and 3.51× on ARM64 for four participants
+  versus one on a compute-heavy workload. Tiny jobs still favored sequential
+  execution. Native `--threads N` includes the caller.
+- The [Linux HTTP trial](docs/status/production-readiness.md#task-grain-and-http-progress)
+  held 100,000 loopback connections. At 1,024 paced readers it averaged
+  20,478 verified replies/s across eight four-second windows.
 - The [roadmap](ROADMAP.md) and [Python compiler measurements](docs/reports/python-compiler-priorities.md)
   explain where compilation and editor time go and which experiments come next.
 

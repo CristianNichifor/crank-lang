@@ -13,7 +13,7 @@ standing rules. What was done and decided before is in the
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix,
   [#388 platform limits](docs/status/production-readiness.md#ci-coverage-for-388)
-  and [results through #483](docs/status/production-readiness.md#evidence-through-483).
+  and [results through #484](docs/status/production-readiness.md#evidence-through-484).
 - Every [design page](docs/README.md#design) starts with its status.
 
 Selected changes from #290 through [#458](https://github.com/CristianNichifor/crank-lang/pull/458) (`a7dbf475d`).
@@ -40,29 +40,21 @@ now works one cache at a time without rewriting the lock (#451).
 
 ### Recent implementation work
 
-Through [#477](https://github.com/CristianNichifor/crank-lang/pull/477)
-(`ba2a92909`), the compiler added generic loan diagnostics, benchmark
-scaling checks, smaller fuzz reproductions for output mismatches and
-Direct Wasm improvements for loops, records and byte comparisons. The
-[HTTP service](applications/http_service/README.md) sustained 10,000
-occupied slots with progress checks for every persistent reader. The
-[platform record](docs/status/production-readiness.md#evidence-through-477)
-separates that workload from the million-connection idle echo trial.
-The [#482 occupancy run](docs/status/production-readiness.md#persistent-http-connections)
-verified requests on all 100,000 persistent HTTP connections before and
-after a four-second window with twelve active readers.
-A [follow-up](docs/status/production-readiness.md#evidence-through-483)
-kept 1,024 readers active at the same occupancy.
+[#484](https://github.com/CristianNichifor/crank-lang/pull/484) added bounds
+proofs for indexes computed by checked subtraction from a stable slice length.
+Diagnostics now trace nested references in enum payloads and comparisons.
 
-[#483](https://github.com/CristianNichifor/crank-lang/pull/483) extended
-slice bounds proofs through a direct wrapper, improved diagnostics for
-reference fields and receivers, and used small literal ranges to estimate
-task cost. The [task measurements](docs/status/production-readiness.md#evidence-through-483)
-show why batching matters for short computations.
+[Task sizing](docs/reference/work.md) includes an experimental grain hint.
+The compiler can use literal arguments to estimate short loops in the same
+source file, while preserving mixed file and compute groups. The
+[hosted results](docs/status/production-readiness.md#task-grain-and-http-progress)
+show the crossover for this workload and progress with up to 1,024 active
+readers among 100,000 HTTP connections.
 
 [Incremental watch](docs/guides/compiler-guide.md#build-on-every-save)
 now covers hosted Linux executables and shared libraries with supported
-explicit and pinned C providers. Private C imports with scalar or numeric
+explicit and pinned C providers. Changing `--library-name` starts a fresh
+check of the exported names. Private C imports with scalar or numeric
 slice arguments can reside in dependencies. Linked Linux watch also
 accepts supported record imports with layouts declared in the entry module.
 Keep whole-program fallback for unsupported C interfaces
@@ -80,8 +72,8 @@ suite checks [generated functions](docs/guides/codegen-budgets.md) separately.
 [Input reduction](docs/guides/fuzz-inputs.md) preserves the original failing
 input for replay.
 
-[Test selection](docs/guides/test-selection.md) records predicted changes
-while executing every interpreter test. Check the missed failures before
+[Test selection](docs/guides/test-selection.md) tracks escaping closure
+callers while executing every interpreter test. Check the missed failures before
 considering any automatic skips. The [effect policy tool](docs/guides/effect-policy.md)
 reports possible effects without changing language rules. A
 [Zstandard filter](examples/native-c-zstd/README.md) exercises the native C
@@ -89,15 +81,21 @@ interface with borrowed slices and bounded buffers.
 
 ## Next work
 
-1. Reduce editor opening and undo delays on the formatter, build tool
-   and KV. Track both first navigation and retained memory after close.
-2. Reduce cold checking and repeated C generation, then separate native
-   tool and link costs from compiler work. Profile Direct Wasm rewrites
-   independently. See the [measurements and proposed acceptance checks](docs/reports/python-compiler-priorities.md).
-3. Extend C interoperability when a real project exercises a fallback.
+1. Bring median editor opening below 500 ms on the formatter, build tool
+   and KV. [Undo now meets 75 ms](docs/status/production-readiness.md#editor-and-compiler-iteration)
+   on all three. Check first navigation and retained memory after close.
+2. Repeat sustained KV edits across hosts. The latest x64 median was
+   146.5 ms against a 150 ms goal, with a 223.4 ms maximum. Resolve the
+   1% cold overhead question with paired controls. Separate repeated C
+   generation from native tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
+3. Compare Direct Wasm sort, split-once and log-summary against Clang
+   Wasm on both architectures. Retain the small-input cost and size limits.
+4. Compare fixed and adaptive grains on uneven work. Measure sustained
+   multicore HTTP latency and reader fairness separately from idle capacity.
+5. Extend C interoperability when a real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.
-4. Collect [independent readability observations](docs/guides/readability.md)
+6. Collect [independent readability observations](docs/guides/readability.md)
    with consent. Verified blank archives establish preparation only.
 
 

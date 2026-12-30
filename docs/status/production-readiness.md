@@ -10,7 +10,7 @@ each runner. The table records the workflows from that qualification. See
 [CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388), [#398](#ci-coverage-for-398),
 [#449](#ci-coverage-for-449), [#450–451](#ci-coverage-for-450-and-451),
 [#452–453](#ci-coverage-for-452-and-453), [evidence through #458](#evidence-through-458), [host coverage through #460](#host-coverage-through-460) and
-[evidence through #483](#evidence-through-483) for later changes.
+[evidence through #484](#evidence-through-484) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -39,6 +39,73 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The Linux table allows 1,000,000 places. Host capacity requires a separate measurement. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## Evidence through #484
+
+[PR #484](https://github.com/CristianNichifor/crank-lang/pull/484) measured
+the following changes against #483. The HTTP trial used an earlier revision
+of the PR. These results apply to the named workloads and runners.
+
+### Editor and compiler iteration
+
+[Hosted editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52653135484)
+medians in milliseconds, with references requested first.
+
+| Project | Open before | Open after | Undo before | Undo after |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 1,493 | 1,502 | 86.5 | 17.8 |
+| Build tool | 1,147 | 1,151 | 53.0 | 53.2 |
+| KV | 671 | 668 | 66.3 | 27.7 |
+
+All three met the 75 ms undo goal. None met 500 ms to open. After
+navigation the server can defer collection for a likely full-buffer undo.
+It still checks the replacement text and caps work between full collections.
+
+[KV edit controls](https://github.com/CristianNichifor/crank-lang/actions/runs/52653135389)
+met 200 ms on all 72 candidate edits and reversals across x64 and ARM64.
+The separate sustained x64 run had a median of 146.5 ms over 18 edits
+to `store.crk`, with a maximum of 223.4 ms. Repeat the 150 ms median
+target across hosts. Both controls left the 1% cold overhead goal unresolved.
+
+[Compiler instruction counts](https://github.com/CristianNichifor/crank-lang/actions/runs/52653135370)
+for checking fell by 2.50% on small, 1.60% on imports and 0.61% on application.
+C and Wasm emission counts changed by less than 0.11% in either direction.
+In [paired guest timings](https://github.com/CristianNichifor/crank-lang/actions/runs/52653135372)
+the large Direct Wasm sort ratio was 0.989 on ARM64 and 0.985 on x64.
+The x64 interval included 1.0, as did both hosts' intervals for large
+split-once and log-summary. These comparisons use the previous Direct
+Wasm emitter as the baseline. The gap to Clang Wasm remains open.
+
+### Task grain and HTTP progress
+
+The [native task sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52653135347)
+used four logical CPUs per Linux host. At 125,000 arithmetic rounds per
+task, four participants took 28.1 ms against 75.7 ms with one on x64
+(2.70×) and 19.0 ms against 66.7 ms on ARM64 (3.51×). The first sampled
+four-participant win sustained through larger sizes was 4,096 rounds on
+both hosts. This crossover depends on the work and machine.
+
+With 65,536 one-round jobs in a shared batch, four participants using
+the [experimental grain](../reference/work.md) took 2.04 ms on x64 and
+1.22 ms on ARM64, within 2% of fixed grain 64. Sequential adaptive runs
+took 0.85 and 1.06 ms respectively. The experiment leaves explicit
+sizing and executor defaults unchanged.
+
+The [Linux loopback trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52650517614)
+at `65daada06` verified all 100,000 connections before and after each of
+24 four-second windows. Each cohort ran eight windows at a 50 ms cadence.
+
+| Active readers | Replies inside 32 timed seconds | Median window p99 | Worst window p99 |
+| ---: | ---: | ---: | ---: |
+| 64 | 40,958 | 61 µs | 159 µs |
+| 256 | 163,823 | 129 µs | 255 µs |
+| 1,024 | 655,296 | 460 µs | 1,465 µs |
+
+The largest cohort averaged 20,478 replies/s inside the windows. Another
+29 replies arrived late and 35 scheduled ticks were skipped. Peak observed
+server RSS was 36.5 MiB, excluding client and kernel memory. These paced
+windows leave saturation throughput, physical network latency and
+multicore scaling unmeasured.
 
 ## Evidence through #483
 
