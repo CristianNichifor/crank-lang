@@ -27,7 +27,8 @@ answer that the emitter keeps from one body for the next (result_bounds) brings 
 A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
 types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
 generate() makes it for a clean build. Name scans of the runtime, definitions, shared signatures and entry
-can be reused when both their complete text and the table of names agree.
+can be reused when both their complete text and the table of names agree. The two targets' layout
+assertions depend on the concrete type, its spelling and the complete record environment.
 """
 from collections import Counter
 from functools import cached_property
@@ -46,6 +47,7 @@ FORGET = set()       # for tests that must fail: "dependencies", "selections", "
 
 
 PACK = True
+LAYOUT_BYTES = 384 << 10  # assertion lines shared by module.c and the native units
 SUPPORT_BYTES = 512 << 10  # runtime and definition strings and the sets of names they mention
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
 _SERIAL = count(1)   # one number for each kept function object of this process
@@ -54,7 +56,7 @@ _UNKNOWN = object()  # a content that was not walked yet
 
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "emitted")
+    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "layouts", "emitted")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
@@ -63,6 +65,7 @@ class KeptC:
         self.named, self.names, self.support = None, {}, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.records = {}  # name -> (weak reference to the record, digest of its lowered declaration)
+        self.layouts = {}  # type -> (C name, wasm32 lines, native64 lines, size)
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
 
@@ -285,9 +288,45 @@ class _Recorder(_FragmentRecorder):
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
         self.support = ()
+        self.previous_layouts, self.layout_types, self.layout_hits = held.layouts, (), 0
         self.previous_records = contents.records if isinstance(contents, _Contents) else held.records
         self.records = {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
+
+    def reuse_layouts(self):
+        """Prime only the current types, after the emitter has fixed all C names.
+
+        A nested field can change offsets without changing the enclosing
+        declaration's text. Require the full program facts of the fragments.
+        """
+        if self.environment is None or FORGET: return
+        backend = self.backend
+        self.layout_types = backend.layout_types()
+        if self.environment != self.previous_environment or not self.previous_layouts: return
+        for ty in self.layout_types:
+            entry = self.previous_layouts.get(ty)
+            if entry is None or entry[0] != backend.ctype(ty): continue
+            backend.layout_assertion_lines[ty, "wasm32"] = entry[1]
+            backend.layout_assertion_lines[ty, "native64"] = entry[2]
+            self.layout_hits += 1
+
+    def keep_layouts(self):
+        """Charge both targets together. Skip a large type without evicting smaller ones."""
+        kept, remaining = {}, LAYOUT_BYTES
+        backend = self.backend
+        for ty in self.layout_types:
+            wasm = backend.layout_assertion_lines[ty, "wasm32"]
+            native = backend.layout_assertion_lines[ty, "native64"]
+            entry = self.previous_layouts.get(ty)
+            if entry is None or wasm is not entry[1] or native is not entry[2]:
+                spelling = backend.ctype(ty)
+                size = (getsizeof(ty) + getsizeof(spelling) + getsizeof(wasm) + getsizeof(native)
+                        + sum(map(getsizeof, wasm)) + sum(map(getsizeof, native)))
+                entry = spelling, wasm, native, size
+            if entry[3] <= remaining:
+                remaining -= entry[3]
+                kept[ty] = entry
+        return kept
 
     def keep_support(self, runtime, definitions, signatures=(), entry=None):
         """Share one text budget across support scans, never retaining unpacked bodies."""
@@ -495,6 +534,7 @@ class Emission:
                     transaction.generation_timer = _generation_timer(profiler)
                     try: source, manifest = backend.generate()
                     finally: del transaction.generation_timer
+                profiler.add_counter("layout types reused", recorder.layout_hits)
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)
             result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
@@ -547,6 +587,7 @@ class Emission:
                 remaining -= size
                 kept.support[text] = names
         kept.environment, kept.facts = recorder.environment, contents.staged
+        kept.layouts = recorder.keep_layouts()
         kept.records = recorder.records
         # Only functions of this program stay after an edit.
         kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}

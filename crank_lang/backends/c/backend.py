@@ -719,7 +719,8 @@ class CBackend(NativeBoundsFacts):
         self.types = {}
         # Spellings this emitter has already resolved, and the assertion lines
         # of a type's layout per target. Both hold only what the uncached path
-        # returned for the same key, and neither outlives the emitter.
+        # returned for the same key. Module edits can retain assertion lines
+        # under the complete record environment.
         self.ctype_spellings = {}
         self.layout_assertion_lines = {}
         self.table_names = {}
@@ -5466,6 +5467,9 @@ void crank_run_guarded(void (*test)(void)) {
         emitted = [declared, helpers, *signatures]
         self.small_integers = frozenset(name for name, c_name in _SMALL_INTEGERS.items()
                                         if any(c_name in text for text in emitted) or search.has(c_name))
+        if self._function_emission_reuse is not None:
+            reuse_layouts = getattr(fragments, "reuse_layouts", None)
+            if reuse_layouts is not None: reuse_layouts()
         support=small_integer_typedefs(self.small_integers)+declared+self.layout_assertions()+"\n"+helpers
         prints_floats = "uni_float(" in support or search.has("uni_float(")
         # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
