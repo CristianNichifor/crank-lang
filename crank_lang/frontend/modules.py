@@ -1254,6 +1254,8 @@ class ModuleLoader:
         # In the order of their spellings here: the names of traits hold the numbers of modules.
         trait_ids = tuple(dict.fromkeys(trait_scope[name] for name in sorted(trait_scope)))
         projections = {}
+        local_applied = program.attrs.get("applied_aliases", {})
+        alias_operands = set()
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):
                 for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
@@ -1278,8 +1280,17 @@ class ModuleLoader:
             if t.name == "@simd.Vector":
                 return Ty(t.name, ty(t.elem, context, parameters, strict, argument=True),
                           ty(t.size, context, parameters, strict))
-            if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
-                return alias_imports[t.name]
+            if t.name not in parameters and t.elem is None and t.size is None and not t.args:
+                # The context is the whole type operand, including for a
+                # nested argument. Save the fully resolved type at that root.
+                if context.kind in {"name", "call"} and (t.name in operand_aliases or t.name in local_applied):
+                    if t.name not in operand_aliases:
+                        # The alias is declared outside the caller's type parameters.
+                        operand_aliases[t.name] = ty(local_applied[t.name], context, frozenset(), argument=True)
+                    alias_operands.add(id(context))
+                    return operand_aliases[t.name]
+                if t.name in alias_imports:
+                    return alias_imports[t.name]
             if "." in t.name and t.name.split(".")[0] not in parameters:
                 namespace, member = t.name.split(".", 1)
                 if namespace not in namespaces and namespace in mapping and not t.args and t.elem is None:
@@ -1336,21 +1347,6 @@ class ModuleLoader:
                                                  if target.name.endswith(".Vector") else target,
                                                  program, frozenset())
                                        for name, target in program.attrs.get("exported_aliases", {}).items()}
-        local_applied = program.attrs.get("applied_aliases", {})
-
-        def bind_alias_operand(operand, parameters):
-            if operand.kind != "name" or operand.value in parameters:
-                return False
-            target = operand_aliases.get(operand.value)
-            if target is None:
-                if operand.value not in local_applied:
-                    return False
-                # Resolve at the alias declaration's scope, outside any
-                # same-named type parameters in the calling function.
-                target = ty(local_applied[operand.value], operand, frozenset(), argument=True)
-                operand_aliases[operand.value] = target
-            operand.attrs["alias_type_operand"] = target
-            return True
 
         def check_type_operand(operand, parameters, *, argument=False):
             # Keep value members out of type positions. A named declaration
@@ -1364,15 +1360,23 @@ class ModuleLoader:
                 if id(operand) not in projections: raise
                 operand.attrs["projected_operand"] = resolved
                 return
-            ty(raw, operand, parameters, argument=argument)
+            resolved = ty(raw, operand, parameters, argument=argument)
+            if id(operand) in alias_operands:
+                operand.attrs["alias_type_operand"] = resolved
 
         def check_applied_operand(operand, parameters):
-            if bind_alias_operand(operand, parameters): return
+            if (operand.kind == "name" and operand.value not in parameters
+                    and (operand.value in operand_aliases or operand.value in local_applied)):
+                check_type_operand(operand, parameters, argument=True)
+                return
             if operand.kind == "member" and operand.children[0].kind == "name" and operand.children[0].value in mapping:
                 check_type_operand(operand, parameters)
             if operand.kind == "call":
                 head = operand.children[0]
-                if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
+                if head.kind != "name": return
+                container = (len(operand.children) == 2 and head.value in {"Buffer", "Slab", "Id", "[]"})
+                if mapping.get(head.value, head.value).startswith("@template_") or (
+                        container and (local_applied or operand_aliases)):
                     check_type_operand(operand, parameters)
         # Trait methods resolve on the receiver type in the checker.
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
@@ -1393,8 +1397,7 @@ class ModuleLoader:
             for index in operands:
                 if index < len(arguments):
                     operand = arguments[index]
-                    if not bind_alias_operand(operand, parameters):
-                        check_type_operand(operand, parameters, argument=True)
+                    check_type_operand(operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False

@@ -12,6 +12,7 @@ impl(comptime Tag: Type) Equal for Place(Tag) from fields
 const NONE: u32 = 4294967295
 const NO_EXPR: ExprId = ExprId { at: NONE }
 
+type Pair(comptime A: Type, comptime B: Type) { left: A, right: B }
 type List { start: u32, len: u32 }
 type Tree { lists: [4]u32, exprs: [2]u32, stmts: [2]ExprId }
 
@@ -53,6 +54,7 @@ test "both ID buffers have the stride of a u32" {
     assert_equal(try reserved(ExprId, 80), large)
     assert_equal(try reserved(StmtId, 16), small)
     assert_equal(try reserved(StmtId, 80), large)
+    assert_equal(try reserved(Pair(ExprId, StmtId), 16), try reserved(Pair(u32, u32), 16))
 }
 
 test "typed list lookups preserve the absent expression" { assert_equal(run(), 42) }
