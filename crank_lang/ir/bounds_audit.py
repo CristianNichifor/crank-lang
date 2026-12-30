@@ -157,6 +157,15 @@ def assigned(function, node, prior, views, claims, *, target=None):
         if view is not None and view in views:
             # The length itself is a valid endpoint, never a valid index.
             allowed.add((view, dest, -1))
+    elif value.kind == "binary" and value.value == "-":
+        length, offset = value.children
+        if (length.kind == "member" and length.value == "len" and length.children[0].kind == "name"
+                and offset.kind == "literal" and type(offset.value) is int and offset.value > 0
+                and all(getattr(item.attrs.get("resolved"), "name", None) == "usize"
+                        for item in (value, length, offset))):
+            view = _storage(length.children[0])
+            if view is not None and view in views:
+                allowed.add((view, dest, offset.value - 1))
     elif value.kind == "name":
         source = operand(value)
         if source is not None and source != dest:

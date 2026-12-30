@@ -731,17 +731,29 @@ def floor_fact(node):
 
 
 def length_fact(node, views):
-    """(view, i, -1) when `node` is `mut i = s.len` or `i = s.len` over a stable view."""
+    """A stable length or a checked distance back from it, assigned to a named index.
+
+    Once `i = s.len - k` succeeds, `i + (k - 1) < s.len`. The subtraction
+    itself must still trap for a short input. The bare length gives only
+    an endpoint proof. Require a positive literal for subtraction.
+    """
     if node.kind == "bind" and node.children and "binding" in node.attrs and not node.attrs.get("borrow_alias"):
         target, value = node.attrs["binding"], node.children[0]
     elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
         target, value = node.children[0].attrs.get("binding"), node.children[1]
     else:
         return None
+    slack = -1
+    if value.kind == "binary" and value.value == "-":
+        length, count = value.children
+        if (getattr(value.attrs.get("resolved"), "name", None) != "usize" or count.kind != "literal"
+                or type(count.value) is not int or count.value <= 0):
+            return None
+        value, slack = length, count.value - 1
     if (target is None or value.kind != "member" or value.value != "len" or value.children[0].kind != "name"
             or value.children[0].attrs.get("binding") not in views):
         return None
-    return value.children[0].attrs["binding"], target, -1
+    return value.children[0].attrs["binding"], target, slack
 
 
 def shorter_views(proven, view):
@@ -1193,6 +1205,9 @@ def result_below_parameters(fn, address_taken, *, forwarded=None):
             elif _contains_return(statement):
                 return False
             proven = facts_after_statement(statement, kept | stepped, views, {}, asked)
+            length = length_fact(statement, views)
+            if length is not None and length[1] not in address_taken:
+                proven |= {length}
         return True
 
     def ends_in_return(body):
