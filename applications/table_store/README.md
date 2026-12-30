@@ -191,9 +191,12 @@ Both modes reserve the last four existing page frames for leaf reads.
 The remaining 16 sets serve inner pages and long values. On a window miss
 the pager reads the requested page and up to three following whole pages,
 stopping at the file boundary. The control fetches the requested page alone.
-The cursor decides which leaves to visit. A damaged neighbor outside the
-range cannot fail a scan. If the wider read fails, the pager retries the
-requested page alone.
+The pager checks a prefetched leaf only when the cursor requests it.
+A damaged leaf the cursor never requests cannot fail the scan. To find the
+exclusive `--to` boundary the cursor can request a leaf even when none of
+its keys appear in the output. A `--limit` reached on the preceding leaf
+stops the scan before that request. If the wider read fails, the pager
+retries the requested page alone.
 
 On success the command reports window statistics on standard error. Each
 successful window fill contributes the number of pages fetched. A page

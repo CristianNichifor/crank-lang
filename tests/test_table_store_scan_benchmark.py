@@ -37,6 +37,16 @@ class ScanBenchmarkTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             measure_scan.parse_window(line, 1)
 
+    def test_only_wide_windows_can_retry_and_each_retry_fetches_one_page(self):
+        retry = b"table_store: leaf window fills=2 fetched=2 used=2 wasted=0 retries=2\n"
+        self.assertEqual(measure_scan.parse_window(retry, 4)["retries"], 2)
+        with self.assertRaises(RuntimeError):
+            measure_scan.parse_window(retry, 1)
+        mixed = b"table_store: leaf window fills=2 fetched=5 used=2 wasted=3 retries=1\n"
+        self.assertEqual(measure_scan.parse_window(mixed, 4)["fetched"], 5)
+        with self.assertRaises(RuntimeError):
+            measure_scan.parse_window(mixed.replace(b"fetched=5 used=2", b"fetched=6 used=3"), 4)
+
     def test_direct_scan_checks_exact_stdout_and_read_only_fixture(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
