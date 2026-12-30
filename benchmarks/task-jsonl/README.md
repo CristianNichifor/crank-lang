@@ -1,10 +1,16 @@
 # JSONL partition trial
 
 Run `gh workflow run task-scaling.yml --ref dev -f jsonl=true` on its own.
-This hosted Linux experiment leaves scheduler defaults and PR sampling unchanged.
+The full hosted Linux experiment leaves scheduler defaults unchanged.
 Each architecture produces a job summary and `task-scaling.json` in its
 task-scaling artifact. The eight-minute collection budget includes the build.
 Each invocation has a 15-second deadline.
+
+On changes to this harness, [native correctness](../../.github/workflows/task-jsonl.yml)
+checks all seven selectors and six cancellation probes once per full-size
+layout on x64 and ARM64. This is 39 invocations per host. The three caps
+must produce 256, 128 and 64 claims respectively. The PR job retains
+verification data without collecting timing comparisons.
 
 ## Inputs and policies
 
@@ -35,8 +41,10 @@ prefix and tries draining the closed batch. The driver checks the exact
 prefix length and both sums. This tests deterministic cancellation before
 the remaining workers start. It does not measure cancellation latency.
 
-For each layout, one warmup round precedes 42 measured rounds. Rotating
-the first policy puts each first six times. The three layouts together
+For each layout, one warmup round precedes 42 measured rounds. Each policy
+occupies each slot six times and follows each other policy seven times,
+including transitions between rounds and from the final warmup invocation.
+The artifact records the measured order. The three layouts together
 use 921 processes including 18 cancellation probes. Total time includes
 index construction, partitioning and execution after reading stdin. Wall
 time also includes startup, input and exit. Component medians may not sum

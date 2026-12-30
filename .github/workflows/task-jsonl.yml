@@ -1,0 +1,41 @@
+name: native JSONL correctness
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/task-jsonl.yml
+      - .github/workflows/task-scaling.yml
+      - benchmarks/task-jsonl/main.crk
+      - tools/bench/task_jsonl.py
+      - tools/bench/task_scaling.py
+      - tests/test_task_jsonl.py
+permissions: { contents: read }
+concurrency:
+  group: task-jsonl-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    name: Verify native JSONL policies (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Check claims, cancellation and ordered results on full inputs
+        env:
+          CRANK_TASK_RUNNER: ${{ runner.environment }}
+        run: python3 -m tools.bench.task_jsonl --smoke --output task-jsonl.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: task-jsonl-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: task-jsonl.json
+          if-no-files-found: error
+          retention-days: 30

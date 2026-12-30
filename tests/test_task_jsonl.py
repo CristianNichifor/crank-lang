@@ -1,5 +1,6 @@
 """Small interpreter checks and synthetic clocks for the manual JSONL experiment."""
 import io
+from collections import Counter
 import json
 import unittest
 from contextlib import redirect_stderr
@@ -77,8 +78,11 @@ class JsonlPartitionTests(unittest.TestCase):
             data = trial.trial("mock", lines, None, 1)
         self.assertCountEqual(probes, set(trial.POLICIES) - {"serial"})
         self.assertEqual(len(order), 301)
-        for policy in trial.POLICIES:
-            self.assertEqual(order[7::7].count(policy), 6)
+        # Include the final warmup as predecessor of the first measurement.
+        self.assertEqual(Counter(zip(order[6:-1], order[7:], strict=True)),
+                         {(a, b): 7 for a in trial.POLICIES for b in trial.POLICIES if a != b})
+        for slot in range(7):
+            self.assertEqual(Counter(order[7 + slot::7]), {name: 6 for name in trial.POLICIES})
         row = data["policies"]["bytes"]
         self.assertEqual(row["paired_speedup"], {"wall_ns": 1.0, "total_ns": 0.8})
         self.assertEqual(row["p95_total_ns"], 125)
@@ -93,6 +97,43 @@ class JsonlPartitionTests(unittest.TestCase):
         self.assertEqual(len(row["samples"]), 42)
         text = trial.summary({"runner": {"architecture": "test", "available_cpus": 4}, "layouts": {"prefix": data}})
         self.assertIn("0.80× | 1.00×", text)
+
+    def test_full_size_smoke_checks_cap_selectors_and_discards_measurements(self):
+        # Independent native selector contract on equal-sized rows. Tiny
+        # interpreter fixtures have identical grains for all three caps.
+        self.assertEqual(trial.ROWS, 16_384)
+        lines = [b'{"id":2}\n'] * trial.ROWS
+        claims = {"s": 1, "i": 16, "a": 16, "b": 16, "l": 256, "c": 128, "h": 64}
+        selectors = []
+
+        def native(command, **kwargs):
+            selector = command[1]
+            selectors.append(selector)
+            groups = claims[selector[0]]
+            rows = trial.ROWS
+            if selector.endswith("!"):
+                rows //= groups
+                groups = 1
+            return SimpleNamespace(stdout=f"{16 * rows} {8 * rows * (rows + 1)} {rows} {groups} 0 1".encode())
+
+        with patch.object(trial.subprocess, "run", side_effect=native):
+            data = trial.trial("mock", lines, io.BytesIO(), float("inf"), smoke=True)
+            self.assertCountEqual(selectors, list(claims) + [key + "!" for key in claims if key != "s"])
+            for cap in (64, 128, 256):
+                row = data["policies"][f"cap-{cap}"]
+                self.assertEqual(row["cancelled_after_rows"], cap)
+                self.assertEqual(len(row["claim_bytes"]), trial.ROWS // cap)
+                self.assertFalse(row["samples"])
+            with patch.dict(trial.POLICIES, {"cap-64": "c"}), self.assertRaises(ValueError):
+                trial.trial("mock", lines, io.BytesIO(), float("inf"), smoke=True)
+        text = trial.summary({"runner": {"architecture": "test"}, "smoke": True})
+        self.assertIn("16,384", text)
+        self.assertNotIn("speedup", text)
+        workflow = (trial.tasks.ROOT / ".github/workflows/task-jsonl.yml").read_text()
+        for path in ("benchmarks/task-jsonl/main.crk", "tools/bench/task_jsonl.py", "tests/test_task_jsonl.py"):
+            self.assertIn(f"- {path}", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertIn("tools.bench.task_jsonl --smoke", workflow)
 
     def test_cancelled_sample_checks_prefix_and_allows_idle_worker_clock(self):
         with patch.object(trial.subprocess, "run", return_value=SimpleNamespace(stdout=b"18 18 1 1 8 0")) as run:
