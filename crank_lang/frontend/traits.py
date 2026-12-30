@@ -1243,12 +1243,12 @@ def unmet_bound(checker, trait, ty, lead=""):
         return ". ".join(parts) + ".", tuple(notes)
     missing = next((each for each in implied(checker, [trait]) if not _has_impl(checker, each, ty)), trait)
     if missing != trait:
-        parts.append(f"{show(checker, ty)} has no impl of {source_name(missing)}, a supertrait of {source_name(trait)}")
+        parts.append(f"{show(checker, ty)} must also implement {source_name(missing)}, a supertrait of {source_name(trait)}")
     declared(missing)
     candidate = None if task_property(checker, missing) else _candidate_bound(checker, missing, ty)
     if candidate is not None:
         fn, name, bound, argument = candidate
-        parts.append(f"The impl of {source_name(missing)} for {show(checker, impl_self_type(fn))} requires "
+        parts.append(f"The impl of {source_name(missing)} for {source_name(impl_self_type(fn))} requires "
                      f"{name}: {source_name(bound)}, and {show(checker, argument)} does not implement {source_name(bound)}")
         notes.append((f"Candidate impl of {source_name(missing)} declared here", fn.token))
     return (". ".join(parts) + "." if parts else ""), tuple(notes)
@@ -1368,7 +1368,11 @@ def resolve_call(checker, n):
     if fn.attrs["trait_generic"]:
         for required in checker.trait_supers.get(owner.value, ()):
             if not implements(checker, required, actual):
-                checker.fail("E223", f"{show(checker, actual)} does not implement {source_name(required)}", n)
+                label = show(checker, actual)
+                parent = source_name(required)
+                hint, notes = unmet_bound(checker, required, actual,
+                    f"{source_name(owner.value)}.{method} requires {label} to implement its supertrait {parent}")
+                raise Fault("E223", f"{label} does not implement {parent}", n.token, hint, notes=notes)
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
     types = [_type_node(found[name], callee.token, n) for name in impl_parameters(fn)]
     n.children = [Node("name", callee.token, fn.value), *types, *operands]
