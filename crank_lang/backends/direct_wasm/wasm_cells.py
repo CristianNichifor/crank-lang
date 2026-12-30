@@ -21,6 +21,9 @@ What makes the local hold the bytes the load would read:
   written, so fields reached through a borrowed field are one set of cells.
   The constant is a field offset, which cannot wrap (see fold_offsets).
 - A store gives its value only to a load of the same type and full width.
+- The address of a store is a local.get or a local.tee, which leaves the value
+  its local holds from then on: `base; i32.const c; i32.add; local.tee F;
+  value; store` writes a cell of base, as the address of a slice field does.
 
 The load that goes cannot trap: the same bytes were accessed on the way. No
 store and no other load is changed, so traps keep their order.
@@ -42,11 +45,11 @@ def reuse_cells(code, first_local, arity=None):
     """(code, value types of the locals added from index first_local on)."""
     try:
         instructions = decode(code)
+        if any([item[0] == _CALL_INDIRECT for item in instructions]):
+            return code, ()  # _loop_writes() does not count what it may write
+        edits, added = _reuse(instructions, first_local, arity)
     except Unsupported:
         return code, ()
-    if any([item[0] == _CALL_INDIRECT for item in instructions]):
-        return code, ()  # _loop_writes() does not count what it may write
-    edits, added = _reuse(instructions, first_local, arity)
     if not edits:
         return code, ()
     kept = []
@@ -123,7 +126,9 @@ def _reuse(instructions, first_local, arity):
         elif op in _STORE_WIDTH:
             address = _store_address(instructions, at, arity)
             pushed, base, _ = instructions[address]
-            if (address < 0 or pushed != LOCAL_GET
+            # A local.tee leaves what its local now holds, so it names the
+            # address as a local.get would: the local is unwritten up to the store.
+            if (address < 0 or (pushed != LOCAL_GET and pushed != LOCAL_TEE)
                     or any([item[1] == base and item[0] in (LOCAL_SET, LOCAL_TEE)
                             for item in instructions[address + 1:at]])):
                 end_cells(list(cells))

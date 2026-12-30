@@ -142,6 +142,32 @@ def _vector(code, position):
     return 0xfd00 | sub, position
 
 
+def _fixed_rows():
+    """The rows of the instructions whose bytes fix the whole row.
+
+    one[op] is the row of an instruction without immediates. two[op][byte] is
+    the row of an instruction whose only immediate is one LEB byte below 0x80:
+    an index, an i32 or i64 constant, or a block type. Both tables have 256
+    entries and never grow. Their rows are shared by every decoded function,
+    under decode()'s rule that a row is replaced and never changed.
+    """
+    one, two = [None] * 256, [None] * 256
+    for op in (*range(0x45, 0xc5), *_BARE):
+        one[op] = [op, None, bytes((op,))]
+    for op in _INDEXED:
+        two[op] = tuple([op, byte, bytes((op, byte))] for byte in range(0x80))
+    for op in (0x41, 0x42):
+        two[op] = tuple([op, None, bytes((op, byte))] for byte in range(0x80))
+    for op in (BLOCK, LOOP, IF):
+        # Any other single byte is a type index, which has no immediate.
+        two[op] = tuple([op, byte if byte in _BLOCKTYPES else None, bytes((op, byte))]
+                        for byte in range(0x80))
+    return tuple(one), tuple(two)
+
+
+_ONE_BYTE_ROWS, _TWO_BYTE_ROWS = _fixed_rows()
+
+
 def _decode(code, structural=False):
     """Return [opcode, immediate, raw bytes] per instruction.
 
@@ -150,15 +176,27 @@ def _decode(code, structural=False):
     byte of block/loop/if (None for a type index), and None otherwise.
     """
     result, position, size = [], 0, len(code)
+    append, one_byte, two_byte = result.append, _ONE_BYTE_ROWS, _TWO_BYTE_ROWS
     try:
         while position < size:
-            start = position
             op = code[position]
+            row = one_byte[op]
+            if row is not None:
+                position += 1
+                append(row)
+                continue
+            rows = two_byte[op]
+            if rows is not None:
+                # A missing byte is the same truncation the long forms report.
+                immediate = code[position + 1]
+                if immediate < 0x80:
+                    position += 2
+                    append(rows[immediate])
+                    continue
+            start = position
             position += 1
             immediate = None
-            if 0x45 <= op <= 0xc4 or op in _BARE:
-                pass
-            elif op in _INDEXED:
+            if op in _INDEXED:
                 # Most immediates are one LEB byte: read those without a call.
                 immediate = code[position]
                 if immediate < 0x80:
@@ -238,7 +276,7 @@ def _decode(code, structural=False):
                     raise Unsupported(f'Unsupported 0xfc instruction {sub}')
             else:
                 raise Unsupported(f'Unsupported Wasm opcode 0x{op:02x}')
-            result.append([op, immediate, code[start:position]])
+            append([op, immediate, code[start:position]])
     except IndexError:
         raise Unsupported('Truncated Wasm code') from None
     if position != size:
