@@ -949,7 +949,11 @@ def command_parser(only=None):
     benchmarks.add_argument("--repeat", type=int, required=True, help="Timed executions per member (1 to 100)")
     benchmarks.add_argument("--profile", choices=["hosted", "bounded"])
     benchmarks.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
-    for child in (docs, benchmarks):
+    locks = actions.add_parser("lock", formatter_class=DeferredColorHelpFormatter,
+                               description="Verify every member's crank.lock without writing anything.")
+    locks.add_argument("--check", action="store_true", required=True,
+                       help="Required: write nothing; exit 1 when a member's crank.lock is missing or would change")
+    for child in (docs, benchmarks, locks):
         child.add_argument("--json", action="store_true", help="Report results by member in one JSON document")
     builds = actions.add_parser("build", formatter_class=DeferredColorHelpFormatter)
     builds.add_argument("--target", choices=["both", "native", "wasm"], default="both")

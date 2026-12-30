@@ -48,9 +48,13 @@ def workspace_command(args):
     reports = []
     as_json = getattr(args, "json", False)
     status = 0
+    # A lock check only reads, so it visits every member and reports each stale pin.
+    verify = args.action == "lock"
     for name, entry in projects:
         command = [sys.executable, crank, args.action, entry]
-        if args.action == "build":
+        if verify:
+            command.append("--check")
+        elif args.action == "build":
             command.extend(["--target", args.target, "-o", base / name])
         elif args.action in ("test", "run"):
             command.extend(["--backend", args.backend])
@@ -68,7 +72,8 @@ def workspace_command(args):
         result = subprocess.run(command, cwd=root / name,
                                 stdin=subprocess.DEVNULL if args.action == "run" else None,
                                 stdout=subprocess.PIPE if as_json else None)
-        status = max(result.returncode, 1) if result.returncode else 0
+        failed = max(result.returncode, 1) if result.returncode else 0
+        status = max(status, failed) if verify else failed
         if as_json:
             try:
                 report = json.loads(result.stdout)
@@ -76,7 +81,7 @@ def workspace_command(args):
                 status = status or 1
                 report = {"ok": False, "diagnostics": ["Missing or invalid member report"]}
             reports.append({"member": name, "result": report})
-        if status:
+        if status and not verify:
             break
     if as_json:
         print(json.dumps({"ok": status == 0, "members": reports}))

@@ -58,6 +58,35 @@
       "args": ["bench", "--repeat", "5", "--json"],
       "options": {"cwd": "${fileDirname}"},
       "problemMatcher": []
+    },
+    {
+      "label": "Crank test current file (filtered)",
+      "type": "process",
+      "command": "crank",
+      "args": ["test", "${file}", "--filter", "${input:crankTestFilter}", "--backend", "all"],
+      "options": {"cwd": "${fileDirname}"},
+      "group": "test",
+      "problemMatcher": {
+        "owner": "crank",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^(.+?):([0-9]+):([0-9]+): (error|warning)\\[([A-Z][0-9]+)\\]: (.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "crankTestFilter",
+      "type": "promptString",
+      "description": "Run only the tests whose name contains this text",
+      "default": ""
     }
   ]
 }

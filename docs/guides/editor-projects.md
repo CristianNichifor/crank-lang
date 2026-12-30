@@ -22,8 +22,17 @@ Open the [project entry](../reference/project-entry.md). Temporarily
 misspell a local variable at a use site, then undo the edit. The unknown
 name diagnostic should appear and clear without a build. To run tests
 from VS Code, copy the [task template](../../tools/editor/tasks.json) into
-`.vscode/tasks.json` in a trusted project. Both test tasks use saved files
+`.vscode/tasks.json` in a trusted project. The test tasks use saved files
 and report source locations in the Problems panel.
+
+To run part of a file's tests, choose **Crank test current file (filtered)**.
+VS Code asks for a piece of a test name and runs
+`crank test FILE --filter TEXT --backend all`, so only the tests whose name
+contains that text run, on all four engines. The text is case-sensitive and
+is passed as one argument, so spaces need no quotes. If no test name contains
+it, the task fails and says so. Leave the prompt empty to run every test.
+Copy the template's `inputs` entry along with the task: the prompt is
+defined there.
 
 ## Projects and live diagnostics
 
