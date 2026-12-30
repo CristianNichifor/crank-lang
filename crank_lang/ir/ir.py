@@ -229,6 +229,9 @@ class _FunctionSignature:
     params: tuple[_FunctionParameter, ...]
     foreign: bool
     return_type: Ty
+    # Whether a parameter is compile-time. Without one every call has the same
+    # identity, binds nothing and keeps its arguments, so no call reads params.
+    generic: bool = False
 
 
 def _is_parameter(ty, mapping):
@@ -266,6 +269,7 @@ class Lowerer:
                       for param in fn.attrs["params"]),
                 bool(fn.attrs.get("foreign")),
                 fn.attrs["return"],
+                any(param.attrs["comptime"] for param in fn.attrs["params"]),
             )
             for name, fn in checker.functions.items()
         }
@@ -370,7 +374,8 @@ class Lowerer:
         if name in self.checker.unreached: raise RuntimeError(f"{name} was left out of the check, but the program calls it")
         signature = self.function_signatures[name]
         identity = (name, tuple((param.value, mapping[param.value])
-                                for param in signature.params if param.comptime))
+                                for param in signature.params if param.comptime)
+                    if signature.generic else ())
         if identity in self.specializations:
             key = self.specializations[identity]
             if CONTENT_NAMES[0] and mapping: self._note_request(key, False)
@@ -651,17 +656,19 @@ class Lowerer:
             signature = None if indirect else self.function_signatures.get(name)
             if signature is not None and not signature.foreign:
                 params = signature.params
-                if mapping:
-                    given = [a.attrs["comptime_type"] for param, a in zip(params, args)
-                             if param.comptime and param.type == Ty("Type")]
-                    forwards = bool(given) and all(ty.name in mapping and ty.elem is None and not ty.args for ty in given)
-                else: forwards = False
+                generic = signature.generic
+                forwards = False
                 bindings = {}
-                for param, a in zip(params, args):
-                    if not param.comptime: continue
-                    if param.type == Ty("Type"):
-                        bindings[param.value] = self.subst(a.attrs["comptime_type"], mapping)
-                    else: bindings[param.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
+                if generic:
+                    if mapping:
+                        given = [a.attrs["comptime_type"] for param, a in zip(params, args)
+                                 if param.comptime and param.type == Ty("Type")]
+                        forwards = bool(given) and all(ty.name in mapping and ty.elem is None and not ty.args for ty in given)
+                    for param, a in zip(params, args):
+                        if not param.comptime: continue
+                        if param.type == Ty("Type"):
+                            bindings[param.value] = self.subst(a.attrs["comptime_type"], mapping)
+                        else: bindings[param.value] = affine.concrete(affine.expression(a).substitute(mapping,a.token),a.token)
                 dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
                 if dispatch:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
@@ -675,7 +682,9 @@ class Lowerer:
                     n.attrs["allocator_injections"] = {new_index: injections[old_index]
                         for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.comptime)
                         if old_index in injections}
-                args = [a for a, param in zip(args, params) if not param.comptime]
+                if generic: args = [a for a, param in zip(args, params) if not param.comptime]
+                # As the zip above: arguments past the parameters are left out.
+                elif len(args) > len(params): del args[len(params):]
             head = n.children[0].attrs
             kept = {"names_top_level": True} if "names_top_level" in head else {}
             if indirect: kept["resolved"] = self.subst(head["resolved"], mapping)

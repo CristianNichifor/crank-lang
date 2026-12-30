@@ -16,6 +16,7 @@ class EditorTaskTests(unittest.TestCase):
     def setUp(self):
         template = json.loads((ROOT / "tools/editor/tasks.json").read_text())
         self.tasks = {task["label"]: task for task in template["tasks"]}
+        self.inputs = {entry["id"] for entry in template.get("inputs", [])}
         folder = tempfile.TemporaryDirectory(prefix="editor workspace ")
         self.addCleanup(folder.cleanup)
         root = Path(folder.name).resolve()
@@ -29,18 +30,43 @@ class EditorTaskTests(unittest.TestCase):
         self.active.write_text(
             'fn main() { print(42) }\n\ntest "helper" { assert(true) }\n')
 
-    def invoke(self, label):
+    def run_task(self, label, answers=None):
+        """Run a task as VS Code would, with answers standing in for its input prompts."""
         task = self.tasks[label]
         self.assertEqual(task["type"], "process")
         self.assertEqual(task["command"], "crank")
         self.assertNotIn("runOn", task.get("runOptions", {}))
         variables = {"${file}": str(self.active), "${fileDirname}": str(self.active.parent)}
+        for name, answer in (answers or {}).items():
+            self.assertIn(name, self.inputs)
+            variables[f"${{input:{name}}}"] = answer
         args = [variables.get(arg, arg) for arg in task["args"]]
-        result = subprocess.run([sys.executable, ROOT / "crank", *args],
-                                cwd=variables[task["options"]["cwd"]],
-                                text=True, capture_output=True, timeout=100)
+        self.assertFalse([arg for arg in args if "${" in arg], "unresolved task variable")
+        return subprocess.run([sys.executable, ROOT / "crank", *args],
+                              cwd=variables[task["options"]["cwd"]],
+                              text=True, capture_output=True, timeout=100)
+
+    def invoke(self, label, answers=None):
+        result = self.run_task(label, answers)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
+
+    def test_filtered_task_runs_matching_tests_only(self):
+        label = "Crank test current file (filtered)"
+        self.active.write_text('fn main() { print(42) }\n\ntest "helper adds" { assert(true) }\n\n'
+                               'test "unrelated" { assert(true) }\n')
+        # A process task passes the answer as one argument: the space needs no quoting.
+        lines = self.invoke(label, {"crankTestFilter": "helper adds"}).splitlines()
+        for prefix in ("", "[native] ", "[wasm] ", "[direct-wasm] "):
+            self.assertIn(f"PASS {prefix}helper adds", lines)
+        self.assertFalse([line for line in lines if line.endswith("unrelated")], lines)
+        # An empty answer selects every test.
+        lines = self.invoke(label, {"crankTestFilter": ""}).splitlines()
+        self.assertIn("PASS helper adds", lines)
+        self.assertIn("PASS unrelated", lines)
+        missing = self.run_task(label, {"crankTestFilter": "absent"})
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("--filter 'absent' matches none of the 2 tests in", missing.stdout + missing.stderr)
 
     def test_selected_tests_on_all_engines(self):
         for label, name in (("Crank test current file", "helper"),

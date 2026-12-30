@@ -12,6 +12,8 @@ source, changed import targets and invalidation below an unchanged module.
 Each opening also splits its BufferStore._check time by module and by subphase
 (parse, load, declare, check, lower, infer, keep, other) under "checks". Both
 splits are exclusive and sum to that method's time in "module checks".
+"details" splits a subphase in turn, lower by ownership, liveness and its other
+compiler phases, and sums to that subphase.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -172,11 +174,33 @@ def _check_subphases():
             ("keep", module_unit.CheckedModule, "keep"))
 
 
+# Calls inside one subphase that the compiler marks with no phase: subphase, part, module, name.
+_DETAILS = (("check", "generic data", "crank_lang.frontend.generic_data", "GenericData.run"),
+            ("check", "traits", "crank_lang.frontend.traits", "index"))
+
+
+def _check_details():
+    """The calls of _DETAILS that this revision has. A base revision may lack some."""
+    from importlib import import_module
+
+    found = []
+    for parent, label, module, name in _DETAILS:
+        try:
+            owner = import_module(module)
+            *owners, name = name.split(".")
+            for inner in owners: owner = getattr(owner, inner)
+            if callable(getattr(owner, name)): found.append((parent, label, owner, name))
+        except (ImportError, AttributeError):
+            pass
+    return tuple(found)
+
+
 def check_breakdown(report):
     """BufferStore._check of each opening by subphase, then by module, largest first.
 
     Either list alone sums to that method's exclusive time, so never add both.
-    These rows explain a row of breakdown() and are not part of it.
+    These rows explain a row of breakdown() and are not part of it. The parts of
+    a subphase follow, and sum to that subphase, so never add them to it either.
     """
     for number, opening in enumerate(report.get("stdio", {}).get("opens", ()), 1):
         for window, found in opening.get("checks", {}).items():
@@ -185,6 +209,9 @@ def check_breakdown(report):
                                ("module", {name: row["ms"] for name, row in found["modules"].items()})):
                 for name, ms in sorted(rows.items(), key=lambda row: -row[1]):
                     yield f"{label} — {kind} {name}", ms
+            for parent, parts in found.get("details", {}).items():
+                for name, ms in sorted(parts.items(), key=lambda row: -row[1]):
+                    yield f"{label} — subphase {parent} — {name}", ms
 
 
 def comparison(base, candidate):
@@ -266,6 +293,11 @@ def trace_opens(workload):
     "checks" charges each module and each subphase only its own time, less any
     traced call below it, so the parts of a check sum to its exclusive time.
     A subphase outside a module check is not timed and reads no clock.
+
+    "details" splits a subphase by the phases the compiler marks inside it, such as
+    ownership, liveness and origins inside lower, and by the calls of _DETAILS. Each
+    part is exclusive, and with "other" the parts sum to their subphase, whose own
+    total is the one it had without them. A subphase with no timed part has no entry.
     """
     from inspect import getattr_static
     from crank_lang.tooling import lsp_server
@@ -276,7 +308,13 @@ def trace_opens(workload):
     handle, idle = lsp_server.Server.handle, lsp_server._idle
     # checking: subphase time of each module check in progress, innermost last.
     # below: elapsed time of the timed calls under each timed call in progress.
-    checking, below = [], []
+    # scopes: the subphases in progress of each of those checks, innermost last.
+    checking, below, scopes = [], [], []
+    try:
+        from crank_lang.support import compiler_profile
+        phase = compiler_profile.phase
+    except (ImportError, AttributeError):  # a base revision without the phase marks
+        compiler_profile = None
 
     def checked(path, own, other, subphases):
         opening, window = place
@@ -285,11 +323,26 @@ def trace_opens(workload):
         module = found["modules"].setdefault(_module_name(Path(path), workload),
                                              {"calls": 0, "ms": 0.0, "subphases": {}})
         subphases["other"] = other
+        # A subphase keeps the total it had before its parts were timed: they fold back into it.
+        details = {}
+        for key in [key for key in subphases if isinstance(key, tuple)]:
+            details.setdefault(key[0], {})[key[1]] = subphases.pop(key)
+        for label, parts in details.items():
+            parts["other"] = subphases.get(label, 0)
+            subphases[label] = sum(parts.values())
         for row in (found, module):
             row["calls"] += 1
             row["ms"] += own / 1e6
-            for name, spent in subphases.items():
-                row["subphases"][name] = row["subphases"].get(name, 0.0) + spent / 1e6
+            for label, parts in details.items():
+                kept = row.setdefault("details", {}).setdefault(label, {})
+                for name, spent in parts.items():
+                    # Earlier calls without marks count as "other" when the first marks arrive.
+                    previous = row["subphases"].get(label, 0.0) if name == "other" else 0.0
+                    kept[name] = kept.get(name, previous) + spent / 1e6
+            for label, spent in subphases.items():
+                row["subphases"][label] = row["subphases"].get(label, 0.0) + spent / 1e6
+                if label not in details and label in row.get("details", {}):
+                    row["details"][label]["other"] += spent / 1e6
 
     def subphase(label, owner, name):
         original = getattr(owner, name)
@@ -297,17 +350,71 @@ def trace_opens(workload):
         def measured(*args, **kwargs):
             if not checking:
                 return original(*args, **kwargs)
-            row = checking[-1]
+            row, scope = checking[-1], scopes[-1]
             below.append(0)
+            scope.append(label)
             begin = perf_counter_ns()
             try:
                 return original(*args, **kwargs)
             finally:
                 elapsed = perf_counter_ns() - begin
+                scope.pop()
                 row[label] = row.get(label, 0) + elapsed - below.pop()
                 below[-1] += elapsed
 
         return patch.object(owner, name, measured)
+
+    def part(name, parent=None):
+        """Where a call inside a subphase of the innermost module check is charged, if it is timed."""
+        if not checking or not scopes[-1]: return None
+        label = scopes[-1][-1]
+        # The compiler marks all of lowering as "lower": that is the subphase, not a part of it.
+        if name == label or parent not in (None, label): return None
+        return checking[-1], (label, name)
+
+    def charge(found, begin):
+        row, key = found
+        elapsed = perf_counter_ns() - begin
+        row[key] = row.get(key, 0) + elapsed - below.pop()
+        below[-1] += elapsed
+
+    class Marked:
+        """One compiler phase mark, timed around the mark the compiler asked for."""
+        def __init__(self, name, inner):
+            self.name, self.inner, self.found = name, inner, None
+
+        def __enter__(self):
+            self.found = part(self.name)
+            if self.found is not None:
+                below.append(0)
+                self.begin = perf_counter_ns()
+            return self.inner.__enter__()
+
+        def __exit__(self, *fault):
+            try:
+                return self.inner.__exit__(*fault)
+            finally:
+                if self.found is not None: charge(self.found, self.begin)
+
+    def marked(name):
+        inner = phase(name)
+        return Marked(name, inner) if checking else inner
+
+    def detail(parent, name, owner, attribute):
+        original = getattr(owner, attribute)
+
+        def measured(*args, **kwargs):
+            found = part(name, parent)
+            if found is None:
+                return original(*args, **kwargs)
+            below.append(0)
+            begin = perf_counter_ns()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                charge(found, begin)
+
+        return patch.object(owner, attribute, measured)
 
     def observe(window, name, call, *args):
         nonlocal active, place
@@ -346,7 +453,9 @@ def trace_opens(workload):
                 return original(*args, **kwargs)
             stack.append(0)
             below.append(0)
-            if module_check: checking.append({})
+            if module_check:
+                checking.append({})
+                scopes.append([])
             begin = perf_counter_ns()
             try:
                 return original(*args, **kwargs)
@@ -361,7 +470,9 @@ def trace_opens(workload):
                 row["calls"] += 1
                 row["ms"] += own / 1e6
                 # The same two clock readings serve the phase and the module.
-                if module_check: checked(args[1], own, elapsed - inner, checking.pop())
+                if module_check:
+                    scopes.pop()
+                    checked(args[1], own, elapsed - inner, checking.pop())
 
         static = isinstance(getattr_static(owner, name), staticmethod)
         return patch.object(owner, name, staticmethod(measured) if static else measured)
@@ -378,6 +489,11 @@ def trace_opens(workload):
           trace("gc", lsp_server.gc, "collect")):
         for hook in _check_subphases():
             hooks.enter_context(subphase(*hook))
+        for hook in _check_details():
+            hooks.enter_context(detail(*hook))
+        # The compiler imports phase where it marks one, so its marks arrive here.
+        if compiler_profile is not None:
+            hooks.enter_context(patch.object(compiler_profile, "phase", marked))
         yield opens
 
 

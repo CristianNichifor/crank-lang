@@ -7,7 +7,7 @@ variant are packed into one word of 32 or 64 bits, in declaration order from the
 low bits up, without padding. The backends read the packing from here.
 """
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, TYPES, Diagnostic, Ty, VOID
-from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.integer_types import INTEGER_TYPES, fixed_width
 
 _KNOWN = TYPES | RAW_POINTER_TYPES | {"CFn"}
 LIMIT = 8  # bytes of one variant; the limit of the first step, not of the language
@@ -29,23 +29,46 @@ def check_declaration(checker, enum):
     for variant in enum.children:
         payload = variant.attrs.get("type", VOID)
         if payload == VOID or "origin" in variant.attrs: continue  # an included variant is reported in its own enum
-        size, refused = 0, False
+        size, refused, sizes = 0, False, []
         for field in checker.records[payload.name].children:
-            found = field_size(checker.records, field.attrs["type"])
+            ty = field.attrs["type"]
+            found = field_size(checker.records, ty)
             if found is None:
                 refused = True
-                if field.attrs["type"].name not in checker.records and field.attrs["type"].name not in _KNOWN and field.attrs["type"].elem is None:
+                if ty.name not in checker.records and ty.name not in _KNOWN and ty.elem is None:
                     continue  # E102: unknown
                 checker.diagnostics.append(Diagnostic(
-                    "E310", f"An error cannot carry {field.value} of type {checker.type_name(field.attrs['type'])}", field.token,
+                    "E310", f"An error cannot carry {field.value} of type {checker.type_name(ty)}", field.token,
                     "A field of an error variant is an integer, a float, a bool or an enum without payload. "
                     "Keep anything else in a record that the caller passes as mut."))
-            else: size += found
+            else:
+                size += found
+                sizes.append((field, found))
         if not refused and size > LIMIT:
             checker.diagnostics.append(Diagnostic(
                 "E310", f"The fields of {variant.value} take {size} bytes; an error carries at most {LIMIT} for now", variant.token,
-                "usize counts as 8 on every target and an enum as 4: write a position beside another field as u32. "
-                "Keep larger details in a record that the caller passes as mut."))
+                too_large_hint(checker, variant, sizes, size)))
+
+
+# The 8-byte integers and the 4-byte type that holds a position or count of the usual size.
+_NARROWER = {row.name: fixed_width(32, row.signed) for row in INTEGER_TYPES.values() if row.bits == 64}
+
+
+def too_large_hint(checker, variant, sizes, size):
+    """The help for a variant over LIMIT: what each field takes, and the fields to narrow when that alone makes it fit."""
+    parts = [f"{field.value}: {checker.type_name(field.attrs['type'])} ({found} byte{'s' if found != 1 else ''})"
+             for field, found in sizes]
+    hint = f"{variant.value} carries {' + '.join(parts)}. "
+    wide = [field for field, _ in sizes if field.attrs["type"].name in _NARROWER]
+    after = size - 4 * len(wide)
+    if wide and after <= LIMIT:
+        names = [field.value for field in wide]
+        listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        targets = sorted({_NARROWER[field.attrs["type"].name] for field in wide})
+        hint += (f"Write {listed} as {' or '.join(targets)} where the values fit, and the variant takes {after} bytes. "
+                 "Otherwise keep")
+    else: hint += "Keep"
+    return hint + " the larger details in a record that the caller passes as mut."
 
 
 def carries_data(records, ty):

@@ -18,13 +18,23 @@ OPERATIONS = ("wrap", "unwrap", "base")
 _LISTABLE = frozenset(OPERATIONS)
 
 
+def generic_examples(name):
+    """The two supported declarations that stand in for a generic distinct type called name."""
+    return f"distinct type {name}U64 = u64", f"type {name}(comptime T: Type) {{ value: T }}"
+
+
+def generic_hint(name):
+    per_base, record = generic_examples(name)
+    return (f"Declare one distinct type per base. For example: {per_base}. "
+            f"For one name over every base, declare a generic record, which is also a type of its own: {record}")
+
+
 def parse_declaration(parser, t):
     """distinct type Name = Base [{ wrap, unwrap, base }]"""
     parser.take()  # type
     name = parser.ident()
     if parser.t.text == "(":
-        raise Fault("E402", "Generic distinct types are not supported yet", parser.t,
-                    "Declare one distinct type per base.")
+        raise Fault("E402", "Generic distinct types are not supported yet", parser.t, generic_hint(name.text))
     parser.expect("=")
     base = parser.typ()
     attrs = {"distinct": True}

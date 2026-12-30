@@ -20,6 +20,7 @@ crank workspace run --backend interpreter
 crank workspace test --backend all
 crank workspace bench --repeat 3 --json
 crank workspace build --target native -o artifacts
+crank workspace lock --check
 ```
 
 Each member has its own `crank.toml` and [project entry](project-entry.md). Paths use forward
@@ -34,6 +35,15 @@ and stops at the first failure. Each process uses its own package,
 permissions, collections and lockfile. Workspace membership grants no
 access to another project. Run `crank lock` separately in each member
 when updating pins.
+
+`lock --check` verifies every member's `crank.lock` and writes nothing.
+It runs `crank lock --check` in each member, in list order. Unlike the
+other actions it visits every member after a failure, so one run names
+each missing or stale lockfile. It exits 0 when every lockfile is
+current, 1 when one is missing or stale and 2 when a member cannot be
+checked. `--check` is required: the workspace command never writes a
+lockfile. With `--json`, the report has the same shape as for `doc`, and
+each `result` is the member's `crank.lock.check` object.
 
 `run` and `test` default to the interpreter. `run` executes every member
 without guest arguments and with standard input closed to new data.

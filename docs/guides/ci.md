@@ -647,6 +647,12 @@ missed 59 and 0 ticks in the first order and 1 and 15 in the reverse
 order. Maximum exchange latency stayed below 3.5 ms against a 50 ms tick.
 Neither pair establishes server saturation.
 
+Each new window records `send_schedule`. Lateness starts at the scheduled
+tick and ends at the actual send. Reply latency starts at that send.
+`late_send_ticks`, `exchange_ticks` and `unsent_final_ticks` partition
+missed ticks across late starts, outstanding exchanges and the end of
+the measurement window. Older reports lack this timing detail.
+
 This uses the isolated HTTP launcher and the same descriptor ceiling.
 It checks epoll room for the server and driver together, rechecks live
 headroom per 25,000 new connections and again before each window. One

@@ -116,6 +116,37 @@ work a single claim contains. Per-claim and per-job figures divide the
 elapsed time by the number of claims and jobs. They include parallel
 execution and cannot measure dispatch latency in isolation.
 
+### Compare where the expensive jobs sit
+
+The default sweep puts every expensive job first. To compare that with
+evenly spaced expensive jobs, choose `placement` in the workflow dispatch
+or run the driver with `--placement` on a hosted
+Linux runner:
+
+`python3 tools/bench/task_scaling.py --placement --output task-placement.json --summary "$GITHUB_STEP_SUMMARY"`
+
+This run replaces the sweep. The workflow does not pass the flag, so the
+default cases, totals and binaries stay as they are. The placement build adds
+a `shared_spread` function and the selectors `x`, `y` and `z` to the generated
+program. It measures six cases from the same five binaries: uneven fixed,
+adaptive and bounded, each followed by its spread counterpart.
+
+The spread cases keep the 65,536 seeds, the 1,024 jobs of 256 rounds and the
+326,656 rounds in total. One expensive job starts every 64 jobs, so claims of
+one size hold equal work. A fixed grain of 64 gives each claim one expensive
+job. The sum differs from the uneven sum because other seeds get the
+expensive rounds. Python computes each sum independently, and the driver
+rejects a run where the two are equal.
+
+The driver requires all six cases to match in jobs, rounds, scopes and drain
+tasks. Within a placement it also requires the same sum and the same number
+of pool-eligible sites. `placement.rows` has one entry per executor setting
+and grain policy. `spread_speedup` divides the prefix median by the spread
+median. Values above one mean the policy ran faster on spread work.
+`largest_claim_share` shows how much of the work a single claim can hold in
+each placement. The two placements use different drain functions, so compare
+their pool-eligible site counts before reading the ratio.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from

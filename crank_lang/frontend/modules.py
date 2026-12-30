@@ -29,6 +29,23 @@ _RENAMED_KINDS = frozenset({"fn", "foreign_allocator", "type", "context", "enum"
 _RESOLVED_ATTRIBUTES = frozenset({"type", "resolved", "return", "trait_self", "enum_type", "instance_type",
                                   "key_policy_type", "key_policy_hash", "key_policy_equal", "using"})
 _WALKED_ATTRIBUTES = frozenset({"params", "type_params", "body", "else", "arms", "fields"})
+# Kinds that bind a local name, and the type of a type operand: one of each for every module of every load.
+_LOCAL_BINDERS = frozenset({"bind", "param", "for"})
+_TYPE_OPERAND = Ty("Type")
+# An entry with at most this many functions is looked for by name; a larger one in the words of the source.
+_FEW_ENTRY_NAMES = 8
+
+
+def _entry_names_read(names, source):
+    """The names that source spells as whole words: names.intersection(re.findall(r"\\w+", source)).
+
+    A few names are searched for one by one, so that no list of every word of every module is made.
+    The substring test is a plain scan; the word test runs only for a spelling that occurs.
+    """
+    if len(names) > _FEW_ENTRY_NAMES: return names.intersection(re.findall(r"\w+", source))
+    return frozenset(name for name in names
+                     if name in source and re.fullmatch(r"\w+", name)
+                     and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", source))
 # Names every non-core module sees without an import (core.host).
 PRELUDE_NAMES = ("Host", "stdio", "Equal")
 # The module each prelude name comes from.
@@ -937,7 +954,7 @@ class ModuleLoader:
         for name, node in decls.items():
             if node.kind == "fn":
                 self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
-                                                     if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")]
+                                                     if p.attrs["comptime"] and p.attrs["type"] == _TYPE_OPERAND]
                 self.runtime_arity[renamed[name]] = sum(not p.attrs["comptime"] for p in node.attrs["params"])
             elif node.kind == "enum":
                 self.enums.add(renamed[name])
@@ -1094,7 +1111,7 @@ class ModuleLoader:
         # Symbols that a namespace member resolved to. They are generated
         # names (E207 keeps them out of source), so none is a key of mapping.
         resolved_symbols = set()
-        local_binders = frozenset({"bind", "param", "for"})
+        local_binders = _LOCAL_BINDERS
         shadowing = None  # the faults of check_local, once there is a first one
         def shadows(code, message, token, hint="", name=None, *, namespace=None):
             """Raise the first fault of check_local with every other one of this file."""
@@ -1236,7 +1253,6 @@ class ModuleLoader:
         # In the order of their spellings here: the names of traits hold the numbers of modules.
         trait_ids = tuple(dict.fromkeys(trait_scope[name] for name in sorted(trait_scope)))
         projections = {}
-        builtin_types = TYPES | {"IO"}
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):
                 for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
@@ -1274,7 +1290,7 @@ class ModuleLoader:
                 # T.Item, an associated type of a type parameter, stays as written.
                 # A type with an element is one of the compiler's own forms: a declaration named slice is not []T.
                 name = t.name if t.elem is not None or t.name in parameters else mapping.get(t.name, t.name)
-                known = (t.name in parameters or t.name in mapping or t.name in builtin_types
+                known = (t.name in parameters or t.name in mapping or t.name in TYPES or t.name == "IO"
                          or t.elem is not None or t.name in resolved_symbols
                          or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"}
                          or t.name.split(".")[0] in parameters)
@@ -1401,7 +1417,7 @@ class ModuleLoader:
                 parameters = {param.value for param in attrs["params"] if param.attrs["comptime"]}
                 # A trait's associated types are names of its signatures only.
                 parameters |= set(attrs.get("trait_types", ()))
-                strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
+                strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == _TYPE_OPERAND
                                           for param in attrs["params"])
             if kind == "name":
                 value = n.value
@@ -1529,7 +1545,7 @@ class ModuleLoader:
         # nothing has. Bundled modules read no such name.
         unseen = frozenset()
         if self.entry_functions and not entry and not in_bundled_folder:
-            unseen = self.entry_functions.intersection(re.findall(r"\w+", source)) - mapping.keys() - namespaces.keys() - TYPES - RESERVED_DECLARATIONS
+            unseen = _entry_names_read(self.entry_functions, source) - mapping.keys() - namespaces.keys() - TYPES - RESERVED_DECLARATIONS
         def hide(n, scope, called):
             if n.value in unseen and not called and n.value not in scope: n.value = f"m{index}__{n.value}"
         # Import names are not runtime namespace objects. A local binding may not

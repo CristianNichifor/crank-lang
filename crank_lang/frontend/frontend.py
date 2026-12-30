@@ -3067,6 +3067,8 @@ class Binding:
     # mut rest: []T. The variable may be set to another view, but nothing is written through it, so
     # `mutable` stays false: whatever asks for a writable slice finds a read-only one.
     moves: bool = False
+    # E110 distinguishes parameters, loop elements and elements that shadow their collection.
+    origin: str = field(default="", compare=False, repr=False)
 
 class FailedBinding:
     """A local whose statement was refused, so that nothing is known of its type.
@@ -3076,6 +3078,7 @@ class FailedBinding:
     mutable, borrowed_alias, alias_mutable, view_sources, site = True, False, False, None, None
     loop_index, literal_start, writable_result, raw_span = False, None, False, None
     slice_symbol, exclusive_slot, view_declaration, moves = None, False, None, False
+    origin = ""
     def __init__(self, name, token): self.name, self.token = name, token
     @property
     def ty(self):
@@ -4553,7 +4556,7 @@ class Checker(ViewTypes):
                                 and not self.readonly_view_record(p.attrs["type"]) and not self.view_enum(p.attrs["type"]))):
                             self.fail("E172", "ref parameters require a storable read-only value type", p)
                         declared = self.scopes[0][p.value] = Binding(p.attrs["type"], p.attrs["mutable"],
-                            bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])))
+                            bool(p.attrs.get("readonly") and self.owns_value(p.attrs["type"])), origin="parameter")
                         if self.index_sink is not None: self.index_declaration(p.value, declared, p)
                     if "constant" in n.attrs:
                         from crank_lang.frontend.constant_values import check_type
@@ -4985,9 +4988,45 @@ class Checker(ViewTypes):
             self.fail("E110", f"{root} can be set to another view, but what it shows is read-only", n,
                       "Change the storage it borrows, or a copy of it.")
         if not b.mutable and not self.atomic_cell_value(n):
-            self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
-                      "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
-                      else f"Declare '{root}' with mut instead of let.")
+            self.fail("E110", f"Cannot mutate immutable binding {root!r}", n, self.immutable_binding_hint(root, b))
+    def hint_local_name(self, candidates):
+        """Avoid a binding in scope and module names forbidden to locals (E205, E293)."""
+        file = self.current.token.file
+        namespaces, imported = getattr(self, "module_scopes", {}).get(file, ({}, {}))
+        declared = {self.display(node) for node in self.program.children
+                    if node.kind in {"fn", "foreign_allocator", "type", "context", "enum"} and node.token.file == file}
+        return next((name for name in candidates if self.slice_binding(name) is None
+                     and name not in namespaces and name not in imported and name not in declared), None)
+    def immutable_binding_hint(self, root, b):
+        """The edit that makes root writable: a let becomes mut, a parameter or a loop variable takes its own form."""
+        view = "It is a read-only view; change the storage it borrows, or a copy of it."
+        local = view if b.ty.name == "slice" else f"Declare '{root}' with mut instead of let."
+        try:
+            if b.origin in {"loop", "loop_shadow"}:
+                if b.borrowed_alias or b.ty.name == "slice": return local
+                if b.origin == "loop_shadow":
+                    return (f"'{root}' also names the collection. Give the element a different name "
+                            "and use for mut over a mut collection to change it in place.")
+                return (f"'{root}' is a copy of each element; write 'for mut {root} in ...' over a mut collection "
+                        f"to change the elements in place.")
+            if b.origin != "parameter": return local
+            p = next((p for p in self.current.attrs["params"] if p.value == root), None)
+            if p is None or self.scopes[0].get(root) is not b or is_function_type(b.ty): return local
+            copy_name = self.hint_local_name(("local", "local_copy"))
+            if p.attrs["comptime"]:
+                example = f": mut {copy_name} = {root}" if copy_name else ""
+                return f"'{root}' is a compile-time parameter; copy it into a local first{example}."
+            shown = self.type_display(b.ty)
+            if b.ty.name == "slice":
+                # A mut view of owning elements is E172, so only the storage can change them.
+                if self.owning_element(b.ty.elem): return view
+                return f"{view} To write through this parameter, declare it '{root}: mut {shown}' and pass 'mut' at each call."
+            mode = "ref" if p.attrs.get("readonly") else "by value"
+            lend = f"'{root}' is a parameter passed {mode}; declare it '{root}: mut {shown}' and pass 'mut' at each call"
+            if not copy_name or p.attrs.get("readonly") or not self.plain_value(b.ty): return lend + "."
+            return f"{lend}, or change a copy: mut {copy_name} = {root}."
+        except (Fault, AttributeError, KeyError, TypeError):
+            return local  # the hint is advice only: the E110 itself must still be reported
     def mut_result_place(self, value):
         """return mut PLACE in a function that returns E!mut V: a place rooted at its one mut parameter.
         It is lowered as a reference; the caller may write through it (writable_result)."""
@@ -5475,7 +5514,8 @@ class Checker(ViewTypes):
                 self.active_iteration[root] = self.active_iteration.get(root, ()) + (path,)
             loop_scope = {}
             declared = loop_scope[n.value] = Binding(ty.elem, n.attrs["mutable"], borrowed or in_place, bool(n.attrs.get("alias_mutable")),
-                view_sources=frozenset() if source.kind == "static_table" and self.view_value(ty.elem) else None)
+                view_sources=frozenset() if source.kind == "static_table" and self.view_value(ty.elem) else None,
+                origin="loop_shadow" if root == n.value else "loop")
             if self.index_sink is not None: self.index_declaration(n.value, declared, n)
             self.scopes.append(loop_scope)
             self.enter_loop(n)
@@ -7155,8 +7195,10 @@ class Checker(ViewTypes):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
+                    midpoint = self.midpoint_hint(old_place, actual) if explicit and was_mut else None
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
-                              "Make an explicit value copy before the call." if explicit and was_mut
+                              midpoint if midpoint
+                              else "Make an explicit value copy before the call." if explicit and was_mut
                               else KEPT_VIEW if self.shows(actual) or not explicit and self.shows(old_place)
                               else "Bind the value with let before the call.")
             taken = None if explicit or readonly else want
@@ -7650,6 +7692,59 @@ class Checker(ViewTypes):
 
         start, end = stable(n.children[1]), stable(n.children[2])
         return (base, start, end) if start and end else None
+    def midpoint_hint(self, left, right):
+        """Advice for two adjacent slices of one base that meet at one unproven expression.
+
+        x[a..n / 2] beside x[n / 2..b] is refused because a rounded quotient has no affine
+        form, though both bounds are one value. Bound once to an immutable integer local it
+        is a plain symbol, and the same proof accepts the split. This only words the
+        refusal: nothing here is accepted.
+        """
+        if left.kind != "slice" or right.kind != "slice": return None
+        base = left.children[0]
+        if base.kind != "name" or right.children[0].kind != "name" or right.children[0].value != base.value:
+            return None
+
+        def text(e, nested=False):
+            # Only what a let can hold unchanged: integer literals, immutable integer
+            # names, this base's length and arithmetic on them. A call, a cast or a
+            # mutable read returns None, and the ordinary hint stays.
+            if e.kind == "literal":
+                return str(e.value) if type(e.value) is int and not e.attrs.get("byte") else None
+            if e.kind == "name":
+                binding = self.slice_binding(e.value)
+                if binding is None or binding.mutable or binding.ty.name not in LANGUAGE_INTEGERS: return None
+                return e.value
+            if e.kind == "member":
+                inner = e.children[0] if len(e.children) == 1 else None
+                if e.value != "len" or inner is None or inner.kind != "name" or inner.value != base.value: return None
+                return f"{base.value}.len"
+            if e.kind == "binary" and e.value in {"+", "-", "*", "/", "%"} and len(e.children) == 2:
+                parts = [text(child, True) for child in e.children]
+                if None in parts: return None
+                joined = f"{parts[0]} {e.value} {parts[1]}"
+                return f"({joined})" if nested else joined
+            return None
+
+        def same(a, b):
+            return (a.kind == b.kind and a.value == b.value and len(a.children) == len(b.children)
+                    and all(same(x, y) for x, y in zip(a.children, b.children)))
+
+        for low, high in ((left, right), (right, left)):
+            middle = low.children[2]
+            # A name is already a symbol and a literal a constant: binding either changes nothing.
+            if middle.kind != "binary" or not same(middle, high.children[1]): continue
+            shown = text(middle)
+            if shown is None: continue
+            # The outer bounds must be provable as they stand, or the bound local would not be enough.
+            outer = Node("slice", low.token, children=[base, low.children[1], high.children[2]])
+            if self.subslice_bounds(outer) is None: continue
+            local = self.hint_local_name(("mid", "middle", "split_at"))
+            if local is None: continue
+            return (f"Both slices meet at {shown}, which is not proven equal to itself across two bounds. "
+                    f"Bind it once before the call with let {local} = {shown}, then write {local} as the end of one slice of "
+                    f"{base.value} and the start of the other.")
+        return None
     def shared_roots(self, n):
         """read_roots, and for a view-carrying record the roots it borrows from."""
         roots = self.read_roots(n)

@@ -364,7 +364,7 @@ class Ownership:
                     elif p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.operand(a,self.affine(p.attrs["type"]))
                     self.protecting.append([a,None])
-            elif name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS:
+            elif name in BUFFER_MUTATION_INTRINSICS or name in BYTE_BUILDER_MUTATION_INTRINSICS:  # No union per call.
                 place = args[0].children[0]
                 self.expr(place)
                 self.protecting.append([place,None])
@@ -486,7 +486,8 @@ class Ownership:
                             self.declared[name].token)
             self.env[name]=(ty,False,borrowed); self.moved[name]=sites[name]
     def block(self,body):
-        before=set(self.env); old_deferred=set(self.deferred); old_discharged=set(self.discharged)
+        # deferred and discharged are replaced, never changed in place, so the entry sets are kept as they are.
+        before=set(self.env); old_deferred=self.deferred; old_discharged=self.discharged
         # Only a name bound by this block's own statements is restored, so the entry state is
         # copied when one of them is already bound here.
         initial={}
@@ -520,7 +521,7 @@ class Ownership:
                     if any(self.must_consume(ty) for ty in n.attrs.get("unbound_payloads",())):
                         raise Fault("E331","This match ends a value that must be consumed, but an arm does not bind its payload",n.token,
                                     "Bind the payload in that arm and consume it, or use match borrow.")
-                    self.discharged.add(n.value)
+                    self.discharged=self.discharged|{n.value}
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
                 if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
@@ -566,8 +567,9 @@ class Ownership:
             elif n.kind=="return":
                 for c in n.children: self.expr(c,self.owned(c))
                 # fail X is an error path, like a try that propagates: owners are abandoned by their plans.
-                failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
+                # Only the MustConsume test asks, and the walk above has already taken this call apart.
                 if self.must_consume is not None:
+                    failing=bool(n.children) and n.children[0].kind=="call" and self.ir.call_parts(n.children[0])[0]=="fail"
                     if failing: self.abandoned(n,"this failing return")
                     # The checker places the return that an E!void body omits at its closing brace.
                     else: self.implicit(n,set(self.env),"the end of the function" if n.token.text=="}" else "this return")
@@ -590,8 +592,9 @@ class Ownership:
                 # It ends with this block, so a later use is told which deferred call took it.
                 for name in taken:
                     if name in self.moved: self.moved[name]=(self.moved[name][0],"moved by a deferred call")
-                self.discharged |= taken
-                self.deferred |= self.roots(n.children[0])
+                if taken: self.discharged=self.discharged|taken
+                needed=self.roots(n.children[0])
+                if needed: self.deferred=self.deferred|needed
             elif n.kind=="if":
                 if n.attrs.get("match_scope"):
                     # A lowered match always enters its scope: nothing to join.

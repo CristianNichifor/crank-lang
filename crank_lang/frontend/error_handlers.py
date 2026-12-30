@@ -743,12 +743,22 @@ def shown_name(declaration):
 def text_function(text, enum): return f"__{text}_{enum}"
 
 
+def text_call_hint(name, ty, declaration):
+    """The help where error_message or error_name is given something that is no error enum value."""
+    if ty.name == "error":  # the result of a fallible call, which may hold a value instead
+        return (f"This is a result that may hold a value, not the error. Handle it with catch |e| {{ ... }} "
+                f"and call {name}(e) in the handler.")
+    if ty == STRING: return f"A str is text already: {name} turns a caught error value into text."
+    if declaration is not None and declaration.kind == "enum": return declare_hint(shown_name(declaration), declaration)
+    return ""
+
+
 def check_text_call(checker, node, name, args):
     if len(args) != 1: checker.fail("E108", f"{name} expects one error enum value", node)
     ty = checker.expr(args[0])
     declaration = checker.records.get(ty.name)
     if declaration is None or not declaration.attrs.get("error_enum"):
-        checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0])
+        checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0], text_call_hint(name, ty, declaration))
     node.children = [Node("name", node.token, text_function(name, ty.name)), args[0]]
     checker.rewritten = True
     return STRING

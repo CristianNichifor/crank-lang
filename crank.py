@@ -949,7 +949,11 @@ def command_parser(only=None):
     benchmarks.add_argument("--repeat", type=int, required=True, help="Timed executions per member (1 to 100)")
     benchmarks.add_argument("--profile", choices=["hosted", "bounded"])
     benchmarks.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
-    for child in (docs, benchmarks):
+    locks = actions.add_parser("lock", formatter_class=DeferredColorHelpFormatter,
+                               description="Verify every member's crank.lock without writing anything.")
+    locks.add_argument("--check", action="store_true", required=True,
+                       help="Required: write nothing; exit 1 when a member's crank.lock is missing or would change")
+    for child in (docs, benchmarks, locks):
         child.add_argument("--json", action="store_true", help="Report results by member in one JSON document")
     builds = actions.add_parser("build", formatter_class=DeferredColorHelpFormatter)
     builds.add_argument("--target", choices=["both", "native", "wasm"], default="both")
@@ -995,8 +999,10 @@ def command_parser(only=None):
     s.add_argument("--json", action="store_true", help="With --dry-run, print one JSON object with the schema crank.add.preview")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
-    s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
-    s.add_argument("--json", action="store_true", help="With --check, report lock status and changes as one JSON object")
+    mode = s.add_mutually_exclusive_group()
+    mode.add_argument("--graph", action="store_true", help="Trace local collection manifests and report conflicting roots without writing")
+    mode.add_argument("--check", action="store_true", help="Write nothing and exit 1 when crank.lock is missing or would change")
+    s.add_argument("--json", action="store_true", help="Report --check or --graph as one JSON object")
     s.add_argument("--collection", action="append", default=[], metavar="NAME=DIR",
                    help="Name a collection root; overrides crank.toml")
     s = sub.add_parser("sbom", help="Print the bill of materials: the package, the roots and files of crank.lock, the compiler and the unsafe places", formatter_class=DeferredColorHelpFormatter)
@@ -1350,8 +1356,17 @@ def run_command(folders, words=None, stored=None):
             except Fault as error:
                 return refused(f"error[{error.diagnostic.code}]: {error}")
         if args.command == "lock":
-            from crank_lang.frontend.lockfile import lock_command
-            return lock_command(args.path, check=args.check, as_json=args.json, flags=args.collection)
+            if args.graph:
+                from crank_lang.tooling.collection_graph import graph_command
+                return graph_command(args.path, as_json=args.json, flags=args.collection)
+            from crank_lang.frontend.lockfile import lock_command, plain
+            try:
+                return lock_command(args.path, check=args.check, as_json=args.json, flags=args.collection)
+            except Fault as error:
+                # A manifest fault precedes loading any source for the program diagnostic renderer.
+                for diagnostic in error.diagnostics:
+                    print(plain(f"error[{diagnostic.code}]: {diagnostic.message}"), file=sys.stderr)
+                return 2
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)

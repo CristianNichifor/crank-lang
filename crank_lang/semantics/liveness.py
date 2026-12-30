@@ -118,10 +118,24 @@ class Bindings:
         return identity
 
     def expression(self, node):
-        if node.kind == "name" and node.value != "context" and node.value in self.env:
-            node.attrs["binding"] = self.env[node.value]
-        for child in expression_children(node):
-            self.expression(child)
+        # One worklist for the whole expression, as in `_collect`: no call per operand,
+        # and no limit on depth. The names of a block do not change while one of its
+        # expressions is resolved, so the order of the visits does not show.
+        binding_of = self.env.get
+        pending = [node]
+        extend = pending.extend
+        for item in pending:  # grows while it is read
+            kind = item.kind
+            if kind == "name":
+                value = item.value
+                if value != "context":
+                    identity = binding_of(value)
+                    if identity is not None:
+                        item.attrs["binding"] = identity
+            if kind == "call" or "fields" in item.attrs:
+                extend(expression_children(item))
+            elif item.children:
+                extend(item.children)
 
     def _collect(self, node):
         """Resolve the operands of statement `node` and record its `uses`.
@@ -151,9 +165,14 @@ class Bindings:
             if kind == "call" or "fields" in attrs:
                 extend(expression_children(item))
             elif item.children:
-                extend(item.children)
-                if (kind == "index" or kind == "slice") and not all([part.kind in _PLAIN for part in item.children[1:]]):
-                    self.indexes.append(item)
+                children = item.children
+                extend(children)
+                if kind == "index" or kind == "slice":
+                    # Listed once, at its first operand that is not plain: no copy of the operands.
+                    for position in range(1, len(children)):
+                        if children[position].kind not in _PLAIN:
+                            self.indexes.append(item)
+                            break
         if node.kind != "name" and node.kind != "call" and "fields" not in node.attrs:
             self.collected[id(node)] = (node, found)
 

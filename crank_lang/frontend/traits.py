@@ -17,6 +17,16 @@ def trait_path(parser):
     return f"{name}.{parser.ident().text}" if parser.accept(".") else name
 
 
+def parameter_example(name):
+    """The supported declaration that stands in for a trait called name with a type parameter."""
+    return f"trait {name} {{ type Item; fn read(self: ref Self) -> Item }}"
+
+
+def parameter_hint(name):
+    return ("Declare an associated type instead; each impl fixes it by the types its methods use. "
+            f"For example: {parameter_example(name)}")
+
+
 def parse_trait(parser, token):
     name = parser.ident()
     supers = []
@@ -24,7 +34,9 @@ def parse_trait(parser, token):
         supers.append(trait_path(parser))
         while parser.accept("+"): supers.append(trait_path(parser))
     if parser.t.text != "{":
-        raise Fault("E220", "Malformed trait declaration: trait parameters are not supported yet", parser.t)
+        # Only an opening bracket shows that parameters were meant.
+        hint = parameter_hint(name.text) if parser.t.text in {"(", "<", "["} else ""
+        raise Fault("E220", "Malformed trait declaration: trait parameters are not supported yet", parser.t, hint)
     parser.expect("{")
     methods, types = [], []
     while parser.t.text != "}" and parser.t.kind != "eof":
