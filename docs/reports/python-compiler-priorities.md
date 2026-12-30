@@ -6,6 +6,25 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #494
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642300)
+compared `735d339b6` with `e25aa02f6` on a Xeon Platinum 8573C. Over five
+fresh references-first sessions per project, median opening changed from
+2,157 to 2,154 ms for formatter, 1,680 to 1,673 ms for build tool and
+953 to 963 ms for KV. Both revisions met 200 ms for navigation and
+75 ms for undo diagnostics on all 15 sessions. Opening remains the gap.
+
+The [private edit tests](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642304)
+recorded a sustained x64 median of 140.4 ms on an EPYC 9V45, with
+135.2–203.2 ms across 18 KV store edits and reversals. The median met
+150 ms on this host. In the separate six-round controls all 36 candidate
+store requests met the 200 ms control threshold on each host. Median
+edit and reversal times were 159.26 and 156.13 ms on a Xeon 6975P-C
+and 114.69 and 113.34 ms on a Neoverse-V3. Both hosts left the 1% cold
+overhead question unresolved. The different CPUs preclude attributing
+the change from the #493 sustained median to compiler work alone.
+
 ## Follow-up on #493
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954401)

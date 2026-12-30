@@ -98,8 +98,9 @@ interface with borrowed slices and bounded buffers.
    their respective 200 ms and 75 ms targets. Compare
    [both architectures](docs/reports/build-watch.md#editor-comparison-on-the-same-runner)
    and track retained memory after close.
-2. Repeat sustained KV edits across hosts. The [#493 edit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52766954403)
-   measured 204.5 ms on x64 against a 150 ms sustained goal.
+2. Repeat sustained KV edits across hosts. The [#494 edit run](docs/reports/python-compiler-priorities.md#follow-up-on-494)
+   measured 140.4 ms on x64 against a 150 ms sustained goal. The prior
+   204.5 ms result was on another CPU.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
 3. Reduce Direct Wasm parsing and result traffic. The
