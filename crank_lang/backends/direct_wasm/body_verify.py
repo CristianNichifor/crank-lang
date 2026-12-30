@@ -1,4 +1,6 @@
 """Read-only checks of encoded Wasm: bodies, the assembled module and what a rewrite deleted."""
+from itertools import accumulate
+
 from crank_lang.backends.direct_wasm.wasm_abi import value_type
 from crank_lang.backends.shared.wasm_binary import uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
@@ -18,42 +20,70 @@ def wasm_body(stage, function, node, code, locals_count, module, *, dead=(), lin
         instructions = decode_structure(code)
     except Unsupported as error:
         invalid(f"missing instruction validation evidence ({error})")
-    depth, pc = [], 0
-    boundaries = set()
+    # Each opcode belongs to one check, and most belong to none. The module is
+    # not written during the walk, so its sizes are read once.
+    depth = []
+    globals_count, functions_count = len(module._globals), len(module._functions)
     for op, index, raw in instructions:
-        boundaries.add(pc)
-        pc += len(raw)
-        if op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= locals_count:
-            invalid(f"Wasm local {index} is outside the {locals_count} declared slots")
-        if op in (GLOBAL_GET, GLOBAL_SET) and index >= len(module._globals):
-            invalid(f"Wasm global {index} is not declared")
-        if op == CALL and (index >= len(module._functions) or index in dead):
-            invalid(f"Wasm call names missing function {index}")
-        if op == 0x11:
-            operand = WasmReader(raw[1:])
-            if operand.leb() >= len(module._signatures) or operand.leb() != 0:
-                invalid("Wasm indirect call has an invalid signature or table index")
-        if op in (BR, BR_IF) and index > len(depth):
-            invalid(f"Wasm branch depth {index} has no enclosing target")
-        if op == BR_TABLE:
-            operand = WasmReader(raw[1:])
-            if any(operand.leb() > len(depth) for _ in range(operand.leb() + 1)):
-                invalid("Wasm branch table has a missing target")
-        if op in (BLOCK, LOOP, IF):
+        if op not in _CHECKED:
+            continue
+        if op in _LOCAL:
+            if index >= locals_count:
+                invalid(f"Wasm local {index} is outside the {locals_count} declared slots")
+        elif op in _OPENING:
             depth.append(op)
-        elif op == ELSE:
-            if not depth or depth[-1] != IF:
-                invalid("Wasm else has no unmatched if")
-            depth[-1] = ELSE
         elif op == END:
             if not depth:
                 invalid("Wasm body has an unmatched end")
             depth.pop()
+        elif op in _GLOBAL:
+            if index >= globals_count:
+                invalid(f"Wasm global {index} is not declared")
+        elif op == CALL:
+            if index >= functions_count or index in dead:
+                invalid(f"Wasm call names missing function {index}")
+        elif op in _BRANCH:
+            if index > len(depth):
+                invalid(f"Wasm branch depth {index} has no enclosing target")
+        elif op == ELSE:
+            if not depth or depth[-1] != IF:
+                invalid("Wasm else has no unmatched if")
+            depth[-1] = ELSE
+        elif op == BR_TABLE:
+            operand = WasmReader(raw[1:])
+            if any(operand.leb() > len(depth) for _ in range(operand.leb() + 1)):
+                invalid("Wasm branch table has a missing target")
+        else:
+            operand = WasmReader(raw[1:])
+            if operand.leb() >= len(module._signatures) or operand.leb() != 0:
+                invalid("Wasm indirect call has an invalid signature or table index")
     if depth:
         invalid("Wasm body has an unclosed control block")
-    for offset, file, line in lines:
-        if offset not in boundaries or not file or line < 1:
-            invalid("Wasm statement source range does not start on an instruction")
+    if lines:
+        # Only the last pass before assembly and the assembled module carry
+        # source ranges, so the other passes skip the instruction offsets.
+        boundaries = set(starts(instructions))
+        for offset, file, line in lines:
+            if offset not in boundaries or not file or line < 1:
+                invalid("Wasm statement source range does not start on an instruction")
+
+
+_CALL_INDIRECT = 0x11
+_LOCAL = frozenset((LOCAL_GET, LOCAL_SET, LOCAL_TEE))
+_GLOBAL = frozenset((GLOBAL_GET, GLOBAL_SET))
+_BRANCH = frozenset((BR, BR_IF))
+_OPENING = frozenset((BLOCK, LOOP, IF))
+_CHECKED = _LOCAL | _GLOBAL | _BRANCH | _OPENING | {CALL, _CALL_INDIRECT, BR_TABLE, ELSE, END}
+
+
+def starts(instructions):
+    """The code offset each instruction starts at, in order. The end of the
+    code is not one of them."""
+    if not instructions:
+        return []
+    sizes = [len(item[2]) for item in instructions]
+    del sizes[-1]
+    return list(accumulate(sizes, initial=0))
 
 
 def wasm_module(stage, backend):

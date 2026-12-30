@@ -30,7 +30,8 @@ inside a loop is entered again often, so a small loop expanded there loses no
 tier-up and saves a call per iteration. V8's optimising tier may not do this:
 its inlining budget is a tenth of the caller's size. An argument pushed by
 local.get or a constant is not copied when the callee never writes that
-parameter (see _forwarded).
+parameter (see _forwarded). Computed arguments that a block-free body reads
+once each, first and in order, stay on the operand stack (see _stacked).
 
 Leaf expansions in one caller never overlap, since a leaf holds no call, so
 they share one pool of locals per caller and value type. A single-call-site
@@ -166,9 +167,10 @@ def _forwarded(body, arguments):
     arguments holds, per parameter, the local.get or constant instruction that
     pushed it right before the call, or None. A parameter the callee never
     writes reads the caller local itself: no expanded code writes a caller
-    local that an argument names, since leaf expansions hold no call and
-    enclosing expansions use fresh locals. A constant replaces a parameter read
-    at most once, so the code does not grow."""
+    local that an argument names, since leaf expansions hold no call,
+    enclosing expansions use fresh locals, and the caller never offers a
+    local.get of one of its pool locals (see inline_calls). A constant replaces
+    a parameter read at most once, so the code does not grow."""
     forwarded = {}
     for index, argument in enumerate(arguments):
         if argument is None or index in body.written:
@@ -195,28 +197,56 @@ def _bare(instructions):
     return True
 
 
-def _expansion(body, mapping, forwarded=None, marks=None):
+def _stacked(body, forwarded, instructions):
+    """How many leading parameters the body can take straight off the stack.
+
+    The arguments that are not forwarded are still on the caller's operand
+    stack, in order. When they are parameters 0..n-1, every forwarded one
+    coming after them, and the body opens with local.get 0 .. local.get n-1
+    and never reads or writes those parameters again, the local.set that
+    stores each and the local.get that pushes it back cancel out: the body
+    finds the same values at the same stack positions. Nothing is reordered,
+    so traps and evaluation order are those of the call. Two kinds of body
+    keep the ordinary form: one that ends by trapping, which returns nothing
+    worth the saving, and one with a local to clear on entry, so that the
+    arguments are always stored before any local is cleared."""
+    count = body.params - len(forwarded)
+    if count <= 0 or body.unset or len(instructions) <= count or instructions[-1][0] == UNREACHABLE:
+        return 0
+    for index in range(count):
+        op, immediate, _ = instructions[index]
+        if (op != LOCAL_GET or immediate != index or index in forwarded or index in body.written
+                or body.reads.get(index) != 1):
+            return 0
+    return count
+
+
+def _expansion(body, mapping, forwarded=None, marks=None, *, stack=False):
     """Code replacing one call of body, given the caller locals it uses.
 
     forwarded maps a parameter to the instruction that replaces its reads; the
     caller has dropped the instruction that pushed that argument. A body whose
     only exit is falling off its end, or a final return, needs no block: its
     result is already on the operand stack, so the block, its branch and its
-    end would only cost executed instructions."""
+    end would only cost executed instructions. With stack set, such a body
+    also leaves its leading arguments on the operand stack (see _stacked);
+    an enclosing block could not reach them, and debuggers need the locals."""
     forwarded = forwarded or {}
-    parts = [local_set(mapping[index]) for index in reversed(range(body.params)) if index not in forwarded]
-    parts += [const(0, body.types[index]) + local_set(mapping[index]) for index in body.unset]
     instructions = body.instructions
     if len(instructions) > 1 and instructions[-1][0] == UNREACHABLE and instructions[-2][0] == RETURN:
         instructions = instructions[:-1]  # dead code after the final return
     bare = _bare(instructions)
-    if bare:
-        if instructions and instructions[-1][0] == RETURN:
-            instructions = instructions[:-1]
-    else:
+    if bare and instructions and instructions[-1][0] == RETURN:
+        instructions = instructions[:-1]
+    stacked = _stacked(body, forwarded, instructions) if stack and bare and not marks else 0
+    parts = [local_set(mapping[index]) for index in reversed(range(stacked, body.params)) if index not in forwarded]
+    parts += [const(0, body.types[index]) + local_set(mapping[index]) for index in body.unset]
+    if not bare:
         parts.append(OP["block"] + (VALTYPE[body.result] if body.result else b"\x40"))
     if marks:
         parts.append(marks[0])
+    if stacked:
+        instructions = instructions[stacked:]
     depth = 0
     for op, immediate, raw in instructions:
         if op == LOCAL_GET and immediate in forwarded:
@@ -376,6 +406,12 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             pool, shared, parts, kinds, done = pools.setdefault(index, {}), {}, [], [], False
             instructions = decoded.instructions
             line, inline_depth, call_sites = None, 0, {}
+            # The pool outlives a round, so code expanded in an earlier round
+            # can push a pool local right before a call that only now becomes
+            # expandable, and this expansion may map its own locals onto that
+            # slot. Such an argument is stored like a computed one. Slots added
+            # during this round cannot occur in instructions.
+            pooled = {slot for slots in pool.values() for slot in slots}
             for position, (op, immediate, raw) in enumerate(instructions):
                 if op == BLOCK or op == LOOP or op == IF:
                     kinds.append(op)
@@ -403,8 +439,10 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     arguments = [None] * callee.params
                     for slot in range(callee.params):
                         start = pushed_at - callee.params + slot
-                        if start >= 0 and all(instructions[at][0] == LOCAL_GET or instructions[at][0] in CONSTS
-                                              for at in range(start, pushed_at)):
+                        if start < 0 or (instructions[start][0] == LOCAL_GET and instructions[start][1] in pooled):
+                            continue
+                        if all(instructions[at][0] == LOCAL_GET or instructions[at][0] in CONSTS
+                               for at in range(start, pushed_at)):
                             arguments[slot] = instructions[start]
                     forwarded = _forwarded(callee, arguments)
                     # parts holds one item per instruction. Pushes are
@@ -419,20 +457,22 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     site = site or line
                     key = (immediate, tuple(sorted(forwarded.items())))
                     cached = shared.get(key) if leaf else None
+                    # A repeated leaf site reuses the decoded expansion too:
+                    # decode() items are shared and never changed in place.
                     if cached is None:
                         mapping = _slots(callee, function, pool if leaf else None)
-                        raw = None if debug else _expansion(callee, mapping, forwarded)
+                        code = None if debug else decode(_expansion(callee, mapping, forwarded, stack=True))
                         if leaf:
-                            shared[key] = mapping, raw
+                            shared[key] = mapping, code
                     else:
-                        mapping, raw = cached
+                        mapping, code = cached
                     if debug and site is not None:
-                        raw = debug.expand(callee, immediate, mapping, forwarded, site, _expansion)
-                    elif raw is None:
-                        raw = _expansion(callee, mapping, forwarded)
+                        code = decode(debug.expand(callee, immediate, mapping, forwarded, site, _expansion))
+                    elif code is None:
+                        code = decode(_expansion(callee, mapping, forwarded))
                     expanded.add(immediate)
                     done = True
-                    parts += decode(raw)
+                    parts += code
                 else:
                     parts.append(instructions[position])
             if not done:

@@ -1,4 +1,7 @@
 """Read-only replay of Direct Wasm frame allocations and encoded module layout."""
+from bisect import bisect_left
+
+from crank_lang.backends.direct_wasm.body_verify import starts
 from crank_lang.backends.direct_wasm.wasm_code import GLOBAL_SET, Unsupported, decode_structure
 from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.ir.pass_verify import failure
@@ -63,11 +66,17 @@ def sites(code, lines):
     """Call indices can shrink during pruning. Compare instruction numbers instead of PCs."""
     if not lines:
         return []
-    positions, pc = {}, 0
-    for ordinal, (_, _, raw) in enumerate(decode_structure(code)):
-        positions[pc] = ordinal
-        pc += len(raw)
-    return [(positions[offset], file, line) for offset, file, line in lines]
+    # Instruction offsets ascend, so each recorded one is found by bisection
+    # and no table of every instruction is built for a handful of lines.
+    offsets = starts(decode_structure(code))
+    count = len(offsets)
+    found = []
+    for offset, file, line in lines:
+        ordinal = bisect_left(offsets, offset)
+        if ordinal == count or offsets[ordinal] != offset:
+            raise KeyError(offset)
+        found.append((ordinal, file, line))
+    return found
 
 
 def declarations(backend, expected):

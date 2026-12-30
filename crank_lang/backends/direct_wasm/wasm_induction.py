@@ -9,8 +9,8 @@ Only spend the extra additions and tees where a projection disappears.
 from collections import Counter
 
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, BR, BR_IF, BR_TABLE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE,
-    LOOP, UNREACHABLE, _signed_leb,
+    BLOCK, BR, BR_IF, BR_TABLE, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE,
+    LOOP, RETURN, UNREACHABLE, _signed_leb,
 )
 from crank_lang.backends.shared.wasm_binary import const, local_tee
 
@@ -44,9 +44,33 @@ def _projection(code, start, end, counter):
     return None
 
 
+def _exit_arm(code, at, tail):
+    """End of the if at `at` when its arm always leaves the loop, else None.
+
+    The arm is straight code closed by a return or by a branch past the
+    loop. Inside it label 0 is the if and label 1 the loop, so only a
+    label of two or more leaves. An else arm would fall through.
+    """
+    if code[at][1] != 0x40:
+        return None
+    for pos in range(at + 1, tail):
+        op, label, _ = code[pos]
+        if op == END:
+            return None
+        if op in (BLOCK, LOOP, IF, ELSE, BR_IF, BR_TABLE, UNREACHABLE):
+            return None
+        if op == RETURN or op == BR:
+            if op == BR and label < 2:
+                return None
+            return pos + 1 if pos + 1 < tail and code[pos + 1][0] == END else None
+    return None
+
+
 def _loop(code, start, stop, uses, edits):
     # The only backedge increments the i64 counter by one. Allow exits
     # and trap guards, but no way to skip a product and reach that edge.
+    # An arm that always exits is skipped whole: a product in it does not
+    # run once per iteration, so it stays a product.
     tail = stop - 5
     read, one, add, write, back = code[tail:stop]
     counter = read[1]
@@ -58,12 +82,18 @@ def _loop(code, start, stop, uses, edits):
         return
     projections, products = {}, {}
     projection = None
+    arm = start
     for at in range(start + 1, tail):
+        if at <= arm:
+            continue
         op, slot, _ = code[at]
         if op in (BLOCK, LOOP, BR, BR_TABLE) or (op == BR_IF and slot == 0):
             return
         if op == IF and (code[at + 1][0] != UNREACHABLE or code[at + 2][0] != END):
-            return
+            arm = _exit_arm(code, at, tail)
+            if arm is None:
+                return
+            continue
         if op in (LOCAL_SET, LOCAL_TEE) and slot == counter:
             return
         if op == LOCAL_SET and uses[slot] == 2:
