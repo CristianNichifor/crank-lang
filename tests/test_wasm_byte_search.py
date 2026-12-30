@@ -16,17 +16,30 @@ def bodies(zero_start=False):
     # A descriptor at address zero holds data at +0, length at +8.
     layout = SimpleNamespace(offset={"data": 0, "len": 8}.__getitem__)
     layouts = SimpleNamespace(layout=lambda ty, target: layout)
-    slots = iter(range(3, 8))
+    slots = []
+    def allocate(ty):
+        slots.append("i64" if ty.name == "u64" else "i32")
+        return 2 + len(slots)
     start = SimpleNamespace(kind="literal", value=0) if zero_start else SimpleNamespace(kind="name")
     setup = const(0, "i64") + local_set(2) if zero_start else b""
     emitter = SimpleNamespace(backend=SimpleNamespace(layouts=layouts),
-                              eager_slots=lambda args: (setup, (0, 1, 2)), local=lambda ty: next(slots))
+                              eager_slots=lambda args: (setup, (0, 1, 2)), local=allocate)
     code = FunctionEmitter.find_byte(emitter, [SimpleNamespace(attrs={"resolved": None}), None, start])
-    locals_ = ("i64",) * 4 + ("i32",)
+    locals_ = tuple(slots)
     return (code, locals_), tidy(code, 3, 1, locals_, None)
 
 
 class ByteSearchTests(unittest.TestCase):
+    def test_dynamic_word_load_uses_absolute_cursor_after_unsigned_guard(self):
+        for code, _ in bodies():
+            ops = bytes(op for op, _, _ in decode(code))
+            before, loop = ops.split(OP["loop"], 1)
+            self.assertIn(OP["i64.load32_u"], before)
+            _, setup = before.split(OP["i64.le_u"] + OP["i32.and"] + OP["if"])
+            self.assertEqual(setup.count(OP["i64.add"]), 2)
+            self.assertTrue(loop.startswith(OP["local.get"] + OP["i32.wrap_i64"] + OP["i64.load"]))
+            self.assertIn(OP["i64.sub"] + OP["local.get"] + OP["i64.ctz"], loop)
+
     def test_only_misses_advance_the_word_loop(self):
         for code, _ in bodies():
             ops = bytes(op for op, _, _ in decode(code))
@@ -64,6 +77,9 @@ class ByteSearchTests(unittest.TestCase):
 const assert = require("node:assert/strict");
 const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
 const view = new DataView(e.memory.buffer);
+// End after a full word and after overlapping tails at a nonzero start.
+// A nonzero padding word must never enter the wasm32 data address.
+view.setUint32(4, 0xffffffff, true);
 for (let n = 0; n <= 65; ++n) {
     const data = new Uint8Array(view.buffer, view.byteLength - n);
     view.setUint32(0, data.byteOffset, true);

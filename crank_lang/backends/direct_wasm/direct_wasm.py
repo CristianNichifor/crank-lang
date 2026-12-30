@@ -1781,25 +1781,37 @@ class FunctionEmitter:
         layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
         code, (source, byte, at) = self.eager_slots(args)
         length, last, pattern, word = (self.local(Ty("u64")) for _ in range(4))
-        data = self.local(Ty("u32"))
-        address = local_get(data) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
+        zero_start = args[2].kind == "literal" and args[2].value == 0
+        data = self.local(Ty("u32" if zero_start else "u64"))
+        address = local_get(data) + local_get(at)
+        address += (OP["i32.wrap_i64"] + OP["i32.add"] if zero_start else OP["i64.add"] + OP["i32.wrap_i64"])
         def step(count): return local_get(at) + const(count, "i64") + OP["i64.add"] + local_tee(at)
         code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
-        code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
+        read_data = memory_op("i32.load" if zero_start else "i64.load32_u", offset=layout.offset("data"))
+        code += local_get(source) + read_data + local_set(data)
         code += OP["block"] + BLOCK_VOID
         # split_once starts at zero, which always fits once a word fits.
         # Other starts still need the unsigned bound, even past the slice end.
         last_word = local_get(length) + const(8, "i64") + OP["i64.sub"]
         code += local_get(length) + const(8, "i64") + OP["i64.ge_u"]
-        zero_start = args[2].kind == "literal" and args[2].value == 0
+        word_address = address
         if zero_start:
             code += OP["if"] + BLOCK_VOID + last_word + local_set(last)
         else:
             code += local_get(at) + last_word + local_tee(last)
             code += OP["i64.le_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
+            # Repeated searches with a moving start walk consecutive words.
+            # Add the base once, after checking the original u64 start (which
+            # may be arbitrarily large). Both addresses now lie in the wasm32
+            # slice. Keep them wide so a one-past cursor of 2**32 cannot wrap
+            # around and continue searching. For short zero-start searches
+            # the two additions would cost more than they save.
+            code += local_get(at) + local_get(data) + OP["i64.add"] + local_set(at)
+            code += local_get(last) + local_get(data) + OP["i64.add"] + local_set(last)
+            word_address = local_get(at) + OP["i32.wrap_i64"]
         code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"] + local_set(pattern)
         code += OP["loop"] + BLOCK_VOID
-        code += address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)
+        code += word_address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)
         # A byte of hits has its high bit set where the word holds the byte. Bits
         # above the first hit may be false, so the lowest counts.
         code += const(low, "i64") + OP["i64.sub"] + local_get(word) + const(-1, "i64") + OP["i64.xor"] + OP["i64.and"]
@@ -1808,12 +1820,21 @@ class FunctionEmitter:
         # loop with its mask intact, so the back edge needs no negation.
         code += OP["i64.eqz"] + OP["if"] + BLOCK_VOID
         code += step(8) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(1)
-        code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(3)
-        # One to seven bytes remain. The final word overlaps only bytes we
-        # already searched without a hit. It ends exactly at the slice end,
-        # so a miss in that word takes the equality exit above.
-        code += local_get(last) + local_set(at) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
-        code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
+        # One to seven bytes remain unless the word just read was the
+        # last. An overlapping final word only repeats known misses.
+        if zero_start:
+            code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(3)
+            code += local_get(last) + local_set(at) + OP["br"] + uleb(1)
+        else:
+            # At the end, ctz(0) is 64 so the common exit returns last + 8
+            # relative to the base. Otherwise retry at the final address.
+            code += local_get(at) + local_get(last) + local_tee(at) + OP["i64.sub"]
+            code += const(8, "i64") + OP["i64.ne"] + OP["br_if"] + uleb(1)
+        code += OP["end"] + OP["end"]
+        code += local_get(at)
+        if not zero_start:
+            code += local_get(data) + OP["i64.sub"]
+        code += local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
         code += OP["else"]
         # Guard the first scalar load once. Thereafter at < length, so a
         # miss increments at without wrapping and stops exactly at length.
