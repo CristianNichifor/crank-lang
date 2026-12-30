@@ -893,6 +893,7 @@ class Server:
         self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
         self.unchecked = {}          # edited paths whose check waits for the edit or the save that follows
         self.last_edited = None
+        self.before_edit = None      # scheduling hint only, no previous buffer retained
         self.edit_waiting = lambda: False  # whether the client has sent another edit or save already
 
     def send(self, message):
@@ -911,6 +912,7 @@ class Server:
     def collect(self):
         self.collection_due, self.uncollected, self.young_at, self.navigation_peer = False, 0, 0, None
         self.deferred_young = False
+        self.before_edit = None
         gc.collect()
 
     def count_garbage(self):
@@ -2461,6 +2463,7 @@ class Server:
                       "textDocument/didSave", "textDocument/didClose"}:
             document = params["textDocument"]
             path = path_from_uri(document["uri"])
+            self.before_edit = None
             if method == "textDocument/didSave":
                 # The check of the save is also the one of the edits before it, unless they are in another file.
                 if self.unchecked.keys() <= {path}: self.unchecked.clear()
@@ -2475,7 +2478,15 @@ class Server:
                 self.reference_stores.held.pop(path, None)
                 self.documents[path] = document["text"]
             elif method == "textDocument/didChange":
-                self.documents[path] = self.apply_changes(self.text_of(path), params["contentChanges"])
+                old = self.text_of(path)
+                changes = params["contentChanges"]
+                self.documents[path] = self.apply_changes(old, changes)
+                if (not self.unchecked and not self.young_at and not self.deferred_young
+                        and len(changes) == 1 and "range" not in changes[0]):
+                    # One full-buffer replacement might immediately be undone.
+                    # Never use this fingerprint to validate or reuse an answer.
+                    self.before_edit = len(old), hash(old)
+                del old
                 self.unchecked[path] = None
                 if not self.edit_waiting(): self._check_edits()
                 return None
@@ -2604,13 +2615,28 @@ def run(server, inbox):
             if server.young_at or server.deferred_young: server.collect()
 
 
-def _same_document_change(server, message):
+def _can_defer_for_change(server, message):
     # This is only a scheduling hint. Malformed requests still go through
     # handle() and its normal error reporting.
     params = message.get("params")
     document = params.get("textDocument") if isinstance(params, dict) else None
-    return (server.last_edited is not None and isinstance(document, dict)
-            and document.get("uri") == uri_from_path(server.last_edited))
+    if (server.last_edited is None or not isinstance(document, dict)
+            or document.get("uri") != uri_from_path(server.last_edited)):
+        return False
+    if server.uncollected < 2 * _COLLECT_AFTER:
+        return True
+    # Workspace navigation can use a second soft budget. Only share the
+    # idle pass with a likely undo if a full soft budget still fits before
+    # the hard limit. A collision affects scheduling alone.
+    if server.before_edit is None or server.uncollected + _COLLECT_AFTER >= _COLLECT_LATEST:
+        return False
+    changes = params.get("contentChanges")
+    if (not isinstance(changes, list) or len(changes) != 1
+            or not isinstance(changes[0], dict) or "range" in changes[0]):
+        return False
+    text = changes[0].get("text")
+    length, fingerprint = server.before_edit
+    return isinstance(text, str) and len(text) == length and hash(text) == fingerprint
 
 
 def _idle(server, inbox):
@@ -2624,6 +2650,7 @@ def _idle(server, inbox):
     # definition. Give it the existing quiet interval to send that request
     # before starting a full index. Incoming messages wake quiet immediately.
     if not inbox.messages and inbox.quiet(_REST):
+        server.before_edit = None
         if server.young_at or server.deferred_young or (server.navigation_peer and server.uncollected >= _COLLECT_AFTER):
             server.collect()
         server.finish_analyses(lambda: bool(inbox.messages))
@@ -2653,11 +2680,11 @@ def _idle(server, inbox):
                 # with its navigation instead of scanning that graph twice.
                 # Never renew this allowance or forgive any analysis debt.
                 if (not server.young_at and not server.deferred_young
-                        and server.uncollected < 2 * _COLLECT_AFTER
-                        and _same_document_change(server, message)):
+                        and _can_defer_for_change(server, message)):
                     server.deferred_young = True
                     return
                 gc.collect(0)
+                server.before_edit = None
                 server.deferred_young = False
                 server.young_at = server.uncollected
             else:
