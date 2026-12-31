@@ -111,7 +111,11 @@ interface with borrowed slices and bounded buffers.
    measured 1,624, 1,272 and 719 ms on x64 and 1,812, 1,381 and 821 ms
    on ARM64. All 36 candidate sessions met the first navigation and undo
    targets. None met the opening target. The [#534 x64 replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
-   also missed it in all 18 sessions. Profile checking and lowering
+   also missed it in all 18 sessions. After indexing enum constructors and
+   shortening editor field searches, [#537 on x64](https://github.com/CristianNichifor/crank-lang/actions/runs/53042665527)
+   measured 1,742, 1,356 and 778 ms respectively against same-host base
+   medians of 1,749, 1,392 and 791 ms. All 18 sessions met navigation
+   and undo targets. Profile checking and lowering
    separately and preserve fresh diagnostics and repeated close behavior.
 2. Profile generated `quick_sort` checks and the remaining module request
    work before caching more instances. In the [#528 KV replay](docs/design/private-edit-design.md#callback-checks-and-edit-latency-after-528),
@@ -200,7 +204,7 @@ and measure address churn before reconsidering the index.
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare 128-bit and word scans in [log-summary](benchmarks/simd-scan/README.md) on both hosts. Verify tails, failed stores, short inputs and code size. |
-| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. Trial migration in a multi-package workspace and measure graph checks after edits. Keep direct mode for Git and registry changes. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Measure graph checks after edits at larger scales. Keep direct mode for Git and registry changes. |
 | 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
@@ -331,8 +335,11 @@ input. The [parser comparisons](tests/test_selfhost_parser.py) include
 wrong answers and resource-limit failures. In the [#533 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53031868029)
 the lexer matched Python on all five inputs. The parser matched the
 scalar fixture and reported E900 at `module` on all four prototype files.
-Add module declarations next, check malformed headers and source spans,
-then rerun the same corpus to locate the next unsupported construct.
+The [#536 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53040837815)
+added two module fixtures. All seven lexer comparisons and three supported
+parser comparisons matched Python. All four prototype files reached
+`import`. Compare quoted imports, aliases and selected names next,
+including positions and malformed forms.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 
