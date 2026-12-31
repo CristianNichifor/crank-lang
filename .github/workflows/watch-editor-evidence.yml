@@ -30,6 +30,8 @@ on:
       - tools/bench/benchmark_build_watch.py
       - tools/bench/benchmark_lsp.py
       - tools/bench/profile_lsp_navigation.py
+      - tools/bench/editor_pairs.py
+      - tests/test_lsp_editor_pairs.py
       - tools/bench/profile_lsp_cold.py
       - tools/bench/profile_lsp_opener.py
       - tests/test_lsp_opener_profile.py
@@ -301,11 +303,17 @@ jobs:
         run: |
           python tools/bench/profile_lsp_opener.py --output "$RUNNER_TEMP/measurements/opener.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Rotate editor openings with a same-revision control
+        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
+        shell: bash
+        run: |
+          python tools/bench/editor_pairs.py --base "$RUNNER_TEMP/base" --samples 3 \
+            --output "$RUNNER_TEMP/measurements/editor-pairs.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare retained editor memory with and without importer reuse
         if: ${{ !inputs.watch_pairs }}
         shell: bash
         run: |
-          python tools/bench/profile_lsp_reference_memory.py --output "$RUNNER_TEMP/measurements/reference-memory.json" \
+          python tools/bench/profile_lsp_reference_memory.py --reopens 5 --output "$RUNNER_TEMP/measurements/reference-memory.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
