@@ -15,7 +15,9 @@ splits are exclusive and sum to that method's time in "module checks".
 "details" splits a subphase in turn, lower by ownership, liveness and its other
 compiler phases, and sums to that subphase. "call_graphs" records how many
 function bodies supplied edges during specialization and liveness. A body
-can supply an empty set. These are counts, separate from the timed phases.
+can supply an empty set. "arena_work" counts the function and loop passes
+inside completed fixed points, by module. These are counts, separate from
+the timed phases.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -306,8 +308,31 @@ def trace_opens(workload):
     from inspect import getattr_static
     from crank_lang.tooling import lsp_server
     from crank_lang.tooling.lsp_index import IndexStore
+    from crank_lang.semantics.arena_provenance import ArenaProvenance
 
     opens, stack = [], []
+    modules = []
+    converge = ArenaProvenance.converge
+
+    def fixed_point(analysis, *args, **kwargs):
+        # Both full provenance and allocation-free module summaries enter
+        # converge. Counting only at the observer would miss the latter.
+        if not modules:
+            return converge(analysis, *args, **kwargs)
+        before = analysis.function_runs, analysis.passes, analysis.replays
+        result = converge(analysis, *args, **kwargs)
+        module = _module_name(Path(modules[-1]), workload)
+        row = active.setdefault("arena_work", {}).setdefault(module, {
+            "fixed_points": 0, "function_runs": 0, "passes": 0, "comparisons": 0, "summary_updates": 0})
+        row["fixed_points"] += 1
+        row["function_runs"] += analysis.function_runs - before[0]
+        row["passes"] += analysis.passes - before[1]
+        # replays counts passes that needed a state comparison. An equal
+        # result stops the iteration without starting another pass.
+        row["comparisons"] += analysis.replays - before[2]
+        row["summary_updates"] += analysis.ir.analysis_stats["owner_summary_updates"]
+        return result
+
     active, opened, place = None, False, None
     handle, idle = lsp_server.Server.handle, lsp_server._idle
     # checking: subphase time of each module check in progress, innermost last.
@@ -468,6 +493,7 @@ def trace_opens(workload):
             stack.append(0)
             below.append(0)
             if module_check:
+                modules.append(args[1])
                 checking.append({})
                 scopes.append([])
             begin = perf_counter_ns()
@@ -485,6 +511,7 @@ def trace_opens(workload):
                 row["ms"] += own / 1e6
                 # The same two clock readings serve the phase and the module.
                 if module_check:
+                    modules.pop()
                     scopes.pop()
                     checked(args[1], own, elapsed - inner, checking.pop())
 
@@ -494,6 +521,7 @@ def trace_opens(workload):
     from contextlib import ExitStack
 
     with (ExitStack() as hooks,
+          patch.object(ArenaProvenance, "converge", fixed_point),
           patch.object(lsp_server.Server, "handle", request), patch.object(lsp_server, "_idle", rest),
           trace("discovery", BufferStore, "_start"), trace("discovery", lsp_server.OverlayLoader, "discover"),
           trace("module checks", BufferStore, "_check"), trace("module checks", lsp_server.OverlayLoader, "check"),

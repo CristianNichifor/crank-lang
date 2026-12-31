@@ -225,6 +225,20 @@ jobs:
                       for graph, row in opening.get(window, {}).get("call_graphs", {}).items():
                           print(f"| {revision} | {opening['document']} | {window} | {graph} | {row['captured']}/{row['bodies']} |")
           print()
+          print("### Formatter arena analysis on first open")
+          print("Completed fixed points. Passes include function bodies and loops. Comparisons can end a pass without a replay.")
+          print("| Revision | Module | Fixed points | Function runs | Passes | Comparisons | Summary updates |")
+          print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+          for revision, run in (("Base", base), ("Candidate", candidate)):
+              opening = run["projects"]["formatter"]["cold_profile"]["stdio"]["opens"][0]
+              work = opening["notification"].get("arena_work", {})
+              if not work:
+                  continue
+              total = {key: sum(row[key] for row in work.values()) for key in next(iter(work.values()))}
+              busiest = sorted(work.items(), key=lambda item: -item[1]["passes"])[:5]
+              for module, row in [("All modules", total), *busiest]:
+                  print(f"| {revision} | {module} | {row['fixed_points']} | {row['function_runs']} | {row['passes']} | {row['comparisons']} | {row['summary_updates']} |")
+          print()
           print("### Editor replay in ms (base → candidate)")
           print("| Project | Edit | First diagnostics | First with navigation | Later median with navigation |")
           print("| --- | --- | ---: | ---: | ---: |")
