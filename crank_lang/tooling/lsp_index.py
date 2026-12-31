@@ -351,6 +351,10 @@ class _CaptureStore(BufferStore):
 class _OpeningUnit(_ReferenceUnit):
     def check(self, program, **options):
         answer = super().check(program, **options)
+        # Importers consume the analysis summaries. No program is joined
+        # or exported from these temporary module IRs.
+        if not self.store.keep_lowered:
+            answer[0]._discard_editor_ir = True
         if self.path in self.store.captured:
             # Keep resolved occurrences and closures. Release the old overlay
             # and lookup tables used only while recording or by whole analyses.
