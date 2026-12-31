@@ -7,7 +7,7 @@ import unittest
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Interpreter, Result
-from tests.fixtures.dispatch_exercise.prepare import EDITS, HERE, prepare
+from tests.fixtures.dispatch_exercise.prepare import EDITS, prepare
 from tools.checks.conformance import checked
 
 
@@ -37,7 +37,7 @@ class DispatchExerciseTests(unittest.TestCase):
             self.assertEqual(self.report(checked(path), b"AA\r\nABBBA"), "parcels 8 batches 5")
 
     def test_reference_handles_route_boundaries(self):
-        program = checked(HERE / "reference.crk")
+        program = checked(Path(__file__).parent / "fixtures" / "dispatch_exercise" / "reference.crk")
         for data, parcels, batches in [
             (b"", 0, 0), (b"\r\n\r", 0, 0), (b"X", 1, 1),
             (b"AA\r\nABBBA", 7, 3), (b"A\rA\nA", 3, 1), (b"A A", 3, 3),
