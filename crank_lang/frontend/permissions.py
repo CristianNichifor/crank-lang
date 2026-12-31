@@ -159,6 +159,7 @@ def parse_permissions(entry, config, raw=None, token=None, *, roots=None, on_tra
             try:
                 roots = (resolve_transitive(document) if resolve_transitive is not None
                          else named_collections(entry, entry_document=document))
+            except ConfigError as error: raise error.fault(_place(config, lines, "resolution") or token) from None
             except ValueError as error: bad(str(error), "Check the entry and dependency collection tables.", "resolution")
     if SECTION not in document: return None
     table = document[SECTION]

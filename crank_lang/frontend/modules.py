@@ -755,7 +755,7 @@ class ModuleLoader:
     def _mark_transitive(self):
         self.transitive = True
     def named_collections(self, entry_document=None):
-        """Named roots of this build, read on the first import that needs them."""
+        """Freeze this build's roots on first use by an import or transitive validation."""
         if self._named_collections is None:
             self._named_collections = named_collections(self._entry, self._config_folders,
                                                         entry_document=entry_document,
@@ -1719,7 +1719,7 @@ class ModuleLoader:
             for at, reason, hint in module_owners(self._entry, self.imports, roots)[1]:
                 raise Fault("E414", f"No library owns this module for certain: {reason}", at, hint)
         if self._named_collections and self._entry not in self.inline_sources:
-            # Only a program that imported from a named root pays for the lock and [package].
+            # check_pinned only reads pins for roots reached by this program.
             from crank_lang.frontend.lockfile import check_pinned
             interfaces = None
             if self.target_files:
