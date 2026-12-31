@@ -1,12 +1,18 @@
 # Self-hosted lexer slice
 
 `selfhost/lexer.crk` is the first bounded ASCII lexer implementation in Crank.
-It mirrors the lossless token categories and matching order in
+It implements a subset of the lossless token categories and matching order in
 [`crank_lang/frontend/frontend.py`](../../crank_lang/frontend/frontend.py)'s `lex` function: horizontal whitespace,
 comments, line feeds, decimal/exponent numbers, quoted strings, identifiers,
 operators, bad single bytes, and EOF. It retains byte offsets and one-based
 line/column numbers. CRLF is represented as horizontal whitespace followed by
 a newline, matching the Python frontend.
+
+The [reference language](../../SPEC.md#grammar-outline) also accepts
+hexadecimal and binary integers and single-quoted byte literals. This
+slice splits prefixed integers after the leading zero and treats the
+single quote as a bad byte. Compare spans and token kinds with the Python
+frontend before expanding the accepted subset.
 
 The lexer source limit is 1 MiB. The stdin example driver buffers the input
 before it calls the lexer, so this limit does not bound the driver's initial

@@ -5,7 +5,11 @@
 parameters/returns, immutable `let` declarations, `return`, number and boolean
 literals, names, named calls, parentheses, unary `-`/`!`, and arithmetic,
 comparison, `and`, and `or` operators. Operator precedence follows
-`frontend.Parser.PRECEDENCE` for the supported operators. Unsupported language
+`frontend.Parser.PRECEDENCE` for the supported operators. The
+[driver type codes](../../tests/test_selfhost_parser.py) cover `i32`,
+`i64`, `u8`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`, `str` and
+`void` returns. The narrower types `i8`, `i16` and `u16` are outside the
+parser subset. Unsupported language
 forms return E900 at the first unsupported construct (including unsupported type
 constructors and compile-time parameters); malformed
 supported syntax returns E002 at the frontend’s first error token. E001

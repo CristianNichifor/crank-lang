@@ -107,23 +107,23 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. The [#514 replay](docs/reports/python-compiler-priorities.md#follow-up-on-514)
-   measured 1,899, 1,460 and 817 ms on x64 and 1,903, 1,461 and 832 ms
-   on ARM64. All 30 sessions met 200 ms for first navigation and 75 ms
-   for undo. Sharing a parse on edits left cold opening work in place.
-   Measure copying and checking separately and track memory after
-   repeated closes.
-2. Repeat sustained KV edits across hosts. The [#494 edit run](docs/reports/python-compiler-priorities.md#follow-up-on-494)
-   measured 140.4 ms on x64 against a 150 ms sustained goal. The prior
-   204.5 ms result was on another CPU.
-   Resolve the 1% cold overhead question with paired controls. Separate
-   C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
-3. Profile remaining Direct Wasm costs in split-once and log-summary.
-   The [#511 paired run](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511)
-   reduced large sort guest time by 16.9% on x64 and 21.4% on ARM64
-   against #510. The module shrank by 69 bytes. Small sort and large
-   log-summary results were inconclusive. Keep checking both input sizes
-   and code size when changing descriptor or byte operations.
+   and KV. The [#522 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
+   measured 1,624, 1,272 and 719 ms on x64 and 1,812, 1,381 and 821 ms
+   on ARM64. All 36 candidate sessions met the first navigation and undo
+   targets. None met the opening target. Profile checking and lowering
+   separately and preserve fresh diagnostics and repeated close behavior.
+2. Repeat [KV edits across hosts](docs/design/private-edit-design.md#hosted-results-for-521-and-524).
+   The sustained x64 medians were 134.6 ms on #521 and 152.3 ms on #524.
+   On the separate #524 x64 control runner both revisions missed the
+   200 ms target on every sample. Isolate host effects, establish a
+   repeatable 150 ms sustained result and check the 1% cold overhead limit.
+   Measure callback checking, C signature generation and linking separately.
+3. Compare Direct Wasm against Clang Wasm on split-once and log-summary.
+   The [#523 trials](docs/reports/wasm-hosts.md#cursor-replacement-and-checked-scans-on-523)
+   removed two loads and two stores per cursor update. Timing gains were
+   inconclusive. The shorter log-summary loop ran more slowly at the median
+   in all four comparisons. #525 restored the original loop. Preserve
+   the [#511 sort gains](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511).
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md) with other
    record distributions and longer-lived processes. For HTTP, separate
    driver capacity from service saturation in the [active-reader trial](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
@@ -176,7 +176,7 @@ and measure address churn before reconsidering the index.
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare first-match masks with word scans on application inputs. Verify tails, failed stores, short inputs and code size. |
-| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Offline parity fixtures compare imports, lock bytes, editor diagnostics and entry permissions with a flattened project. Review the opt-in setting and test session invalidation and backend execution before enabling it. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | The #518 offline fixtures cover warm invalidation, relocation, lock bytes and backend execution. Wire the same resolver through project commands and editor refresh only after reviewing the opt-in setting. |
 | 2 | Compare [table scan windows](applications/table_store/README.md) | #512 added an opt-in four-page window. Measure wasted reads and latency across file systems before changing the one-page default. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
@@ -280,6 +280,53 @@ only after the release and performance gates pass. Python stays the comparison o
 during the migration. Starting points for F: [lexer](docs/internals/selfhost-lexer.md),
 [parser](docs/internals/selfhost-parser.md). Phases 2 to 6 of older pages are explained
 in the [history](docs/history/roadmap-history.md#old-phase-numbers).
+
+### Before self-hosting
+
+**Current decision.** Keep Python authoritative. The
+[lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
+source. The [parser](docs/internals/selfhost-parser.md) handles scalar
+functions and expressions. Neither accepts the full language. Use the
+existing differential tests to measure the gap while the compiler stays
+in Python. The [original checklist](docs/status/completeness.md) and
+[#290 qualification](docs/status/qualification-290.md) describe an earlier
+tree.
+
+| Work remaining | Evidence to collect |
+| --- | --- |
+| Qualify one candidate revision | Run [release checks](docs/design/full-language.md#4-release-evidence) on Linux x64 and ARM64, full Windows and macOS, and the scoped Windows ARM64 probe. Verify concurrency, threads and SIMD within the supported host matrix. Record exclusions and compare portable fixtures on interpreter, native, Clang Wasm and Direct Wasm. A queued or skipped required host leaves a gap. |
+| Complete Phase A | Pin the qualified tree. Compare every native workload with C on identical inputs and output. Resolve each row above 1.0× C in instructions or wall time. Report Direct versus Clang Wasm, cold builds, edits, memory and size separately. Rerun inconclusive pairs. |
+| Decide whether migration pays off | Compare the maintenance cost of two implementations with measured compiler bottlenecks. Preserve the Python compiler, dependencies, flags, corpus and expected answers at one revision. Record the bootstrap steps and rollback path. |
+
+**Preparation while Python is authoritative.** Start a gap inventory with
+the [lexer vectors](tests/test_selfhost_lexer.py) and the
+[parser comparisons](tests/test_selfhost_parser.py). The lexer splits
+`0x2a` and `0b101` and lacks the byte literal form `'a'`. Include invalid
+prefixes, escapes, CRLF and end of input. The parser's scalar table omits
+`i8`, `i16` and `u16`. Record unsupported constructs separately from wrong
+answers and resource-limit failures. Check the current sources before
+reusing work from [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
+
+The 500 ms editor goal, the HTTP driver comparison, the table scan window
+and the transitive collection proposal each have their own acceptance
+tests. They do not add gates to Phase F. The 512-bit vector proposal still
+needs an application benefit and a mask design decision.
+
+**First experiment after those gates.** Run the Crank lexer side by side
+with Python on valid and malformed source. Compare token kinds, spelling,
+byte spans, locations and errors. Inventory unsupported inputs separately.
+Then compare parser trees, precedence, diagnostic codes and ranges on the
+same corpus. Include compiler sources and the showcase programs. Keep
+the Python path available for every comparison.
+
+**Before changing the default.** Move checking, lowering and emitters one
+stage at a time. Compare canonical IR, diagnostics, runtime behavior and
+artifacts with Python. Use one fixed environment to rebuild the compiler
+with its own output and compare successive generations. Reproduce clean
+and incremental builds and measure the [large-build targets](#large-builds-before-self-hosting).
+Those throughput targets apply to the future compiler. The [migration
+sequence](docs/design/full-language.md#after-the-language-release) retains
+the external Clang route.
 
 ## Performance
 

@@ -77,6 +77,9 @@ See the [matched scan results](ROADMAP.md#simd-and-runtime-measurements).
 This is a development snapshot. The [versioning policy](docs/guides/versioning.md)
 uses Git commits to identify builds. Syntax, APIs and artifact formats can
 change. The Python compiler remains authoritative.
+The [self-hosting checklist](ROADMAP.md#before-self-hosting) separates the
+bounded lexer and parser experiments from the work needed to bootstrap
+the compiler.
 
 - The [#290 qualification](docs/status/qualification-290.md) covers Linux, macOS and Windows on four backends.
 - [What works, and its limits](docs/status/capabilities.md) goes by area, and the
@@ -88,10 +91,10 @@ change. The Python compiler remains authoritative.
   can reuse an unchanged linked image.
 - [Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
   now work in nested explicit type arguments and `buffer.reserve`.
-- The [#514 editor replay](docs/reports/python-compiler-priorities.md#follow-up-on-514)
-  met the 200 ms first navigation and 75 ms undo targets in all 30
-  references-first sessions across x64 and ARM64. Median opening across
-  the three projects ranged from 817 to 1,903 ms, above the 500 ms goal.
+- The [#522 editor replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
+  met 200 ms for first navigation and 75 ms for undo in all 36 candidate
+  sessions on x64 and ARM64. Median opening across the three projects
+  ranged from 719 to 1,812 ms, above the 500 ms goal.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.

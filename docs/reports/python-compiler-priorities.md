@@ -6,6 +6,47 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #517, #519 and #522
+
+Each project ran six balanced orders of base, candidate and a second
+candidate control. Each session launches a fresh server. Opening starts
+after initialization and ends at the imported file's diagnostics, excluding
+process launch. The table shows base → candidate opening medians in ms.
+The last column pairs formatter sessions before taking the median ratio,
+then gives the observed control/candidate range.
+
+| Run and CPU | Formatter | Build tool | KV | Formatter ratio and control range |
+| --- | ---: | ---: | ---: | ---: |
+| [#517](https://github.com/CristianNichifor/crank-lang/actions/runs/52986083309) EPYC 9V74 | 1881.6 → 1873.7 | 1392.9 → 1400.2 | 794.7 → 792.9 | 1.007 (0.973–1.002) |
+| [#519 PR](https://github.com/CristianNichifor/crank-lang/actions/runs/52990620590) EPYC 9V74 | 1847.1 → 1821.3 | 1391.3 → 1378.4 | 793.7 → 792.5 | 0.985 (0.996–1.020) |
+| [#519](https://github.com/CristianNichifor/crank-lang/actions/runs/52992897319) EPYC 9V45 | 1582.7 → 1538.8 | 1164.6 → 1156.8 | 632.0 → 632.8 | 0.975 (0.955–1.023) |
+| #519 Neoverse-V3 | 1224.3 → 1203.6 | 933.9 → 935.9 | 547.8 → 542.8 | 0.979 (0.978–1.016) |
+| [#522 PR](https://github.com/CristianNichifor/crank-lang/actions/runs/52998365836) Xeon 8573C | 2247.3 → 2175.6 | 1716.0 → 1711.6 | 998.8 → 986.4 | 0.967 (0.993–1.022) |
+| [#522](https://github.com/CristianNichifor/crank-lang/actions/runs/53001131936) Xeon 6973P-C | 1682.3 → 1623.7 | 1292.2 → 1271.8 | 714.9 → 718.9 | 0.955 (0.987–1.082) |
+| #522 Neoverse-N2 | 1817.6 → 1811.8 | 1409.4 → 1381.4 | 829.8 → 821.2 | 0.991 (0.986–1.007) |
+
+Fresh answers matched. Each row and arm met 200 ms first navigation and
+75 ms undo in 18/18 sessions, and 500 ms opening in 0/18. The slowest
+candidate undo took 73.735 ms on the 8573C. Both #522 x64 formatter
+ratios fell below the observed control range. ARM64 overlapped it.
+The 15% formatter improvement remains open. Compare within each row
+because the processors differ.
+
+Across five additional dependency reopens with main still open and
+importer reuse enabled, live bytes after close grew by 210–212 kB for
+the formatter and 348–351 kB for KV from first to fifth close. Growth
+after the second close stayed below 2.8 kB. Closing all files left zero
+entries and importers, with about 2.41 MB and 3.25 MB respectively
+including the server and reporting objects. Extend the cycle count
+before drawing conclusions about longer sessions.
+
+Next, split expression checking from symbol capture inside function
+blocks. These took 350 ms on x64 and 364 ms on ARM64 in separate #522
+formatter traces. In #517, all repeated source locations together cost
+40 ms including first visits and potentially distinct specializations.
+Check full diagnostics and time through first navigation on both hosts
+before extending reuse.
+
 ## Follow-up on #514
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52909274906)

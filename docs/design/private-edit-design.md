@@ -9,7 +9,7 @@ Status: partly built.
   The KV store edit exceeded 200 ms in the [three-project check](../reports/private-edit-c-profile.md#three-project-check-after-377).
 
 Agreed 2026-12-24. This continues slices F and G of [module
-interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the
+interfaces](module-interfaces-design.md). Original measurements are for commit 6ef25560. Those of the
 prototype came after #311, which made the check cheaper.
 
 **Recommendation.** Build the compiler session on the module store that `crank check --cache on`
@@ -213,6 +213,46 @@ including closure bodies, targets and captures. The [three-project measurements]
 identify the expensive edit but do not prove that a narrower cache is valid.
 
 ## 5. Budget
+
+### Hosted results for #521 and #524
+
+Both runs passed the 240-request correctness schedule in every arm.
+The separate sustained x64 KV replay measured checking through hosted C
+for 18 `store.crk` edits and reversals. Retained memory is the peak of
+traced Python allocations after any KV edit or reversal, measured separately.
+
+| Run | Median ms | Range ms | Retained MB | x64 ≤200 ms | ARM64 ≤200 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [#521](https://github.com/CristianNichifor/crank-lang/actions/runs/52995146343) | 134.6 | 123.9–176.9 | 18.50 | 36/36 | 36/36 |
+| [#524](https://github.com/CristianNichifor/crank-lang/actions/runs/53003707174) | 152.3 | 148.6–161.5 | 18.50 | 0/36 | 36/36 |
+
+The last two columns count candidate requests on separate six-round
+control runners. On #524's x64 control the base also missed all 36.
+Candidate edit and undo medians were 223.7 and 226.6 ms. Paired store
+changes on x64 (+0.93%) and ARM64 (−0.13%) fell within the respective
+same-revision ranges. Comparing sustained jobs across hosts cannot
+establish a regression. The 20 MB budget held. Sustained edits within
+150 ms and cold overhead within 1% remain open.
+
+In #524's paired KV edit replay, exclusive checking cost 45.1 ms, other
+module request work 22.1 ms, C generation 19.1 ms and emitter setup
+14.7 ms. Split the module request cost next. A separate instrumented
+replay (`emission.md`) isolates C costs on one edit per project.
+
+| Edit | Body hits | Generation ms | Signatures ms | Validation ms | Decompression ms | Runtime selection ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter options | 420/422 | 57.09 | 11.22 | 4.91 | 9.88 | 0.49 |
+| Build tool messages | 233/235 | 26.65 | 6.63 | 3.25 | 1.48 | 0.78 |
+| KV store | 175/177 | 19.32 | 4.40 | 2.05 | 0.00 | 0.59 |
+
+Inspect repeated signature decisions across all three projects first.
+Test the plain-text budget separately on the formatter, where 253 hits
+needed decompression. Keep the memory ceiling and compare every C output
+against fresh emission after edits and undo. Per-fragment clocks add
+overhead. Verify any 10% emission gain with repeated matched timings
+outside this replay.
+
+### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
 
