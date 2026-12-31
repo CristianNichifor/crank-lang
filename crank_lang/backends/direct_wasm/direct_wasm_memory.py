@@ -39,7 +39,7 @@ from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferr
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
 from crank_lang.backends.direct_wasm.wasm_code import (FOLD_LIMIT, GLOBAL_GET, GLOBAL_SET, LOCAL_GET, LOCAL_TEE,
-                                                       Unsupported, _leb, _signed_leb, decode)
+                                                       Unsupported, _instructions, _leb, _signed_leb)
 
 
 # SIMD128 memargs: 16-byte alignment hint, zero offset. Array conversions
@@ -382,16 +382,15 @@ def literal_offset(index64, physical_stride):
     if index64[:1] not in (OP["i32.const"], OP["i64.const"]):
         return None
     try:
-        first, *rest = decode(index64)
+        instructions = _instructions(index64)
     except Unsupported:
         return None
-    widened = [item[2] for item in rest]
-    if first[2][:1] == OP["i64.const"]:
-        if widened:
+    if instructions[0][0] == 0x42:
+        if len(instructions) != 1:
             return None
-    elif widened not in ([OP["i64.extend_i32_s"]], [OP["i64.extend_i32_u"]]):
+    elif len(instructions) != 2 or instructions[1][2] not in (OP["i64.extend_i32_s"], OP["i64.extend_i32_u"]):
         return None
-    offset = _signed_leb(first[2]) * physical_stride
+    offset = _signed_leb(instructions[0][2]) * physical_stride
     return offset if 0 < offset < FOLD_LIMIT else None
 
 
@@ -428,7 +427,7 @@ def zero_stores(address, size, limit=INLINE_ZERO_BYTES):
     if size > limit:
         return None
     try:
-        instructions = decode(address)
+        instructions = _instructions(address)
     except Unsupported:
         return None
     if not instructions or instructions[0][0] != LOCAL_GET or len(instructions) % 2 != 1:
@@ -721,7 +720,7 @@ def without_frame(code, saved_sp, frame, stack_global):
     name either local or the global; otherwise the frame is kept.
     """
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return None
     out, index = bytearray(), 0

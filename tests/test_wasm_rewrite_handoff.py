@@ -105,13 +105,18 @@ class DecodeHandoffTests(unittest.TestCase):
                 self.assertEqual(decoder.call_count, 1)
 
     def test_a_shape_inside_a_constant_returns_the_same_object(self):
-        for rewrite, guard in ((flatten_or, wasm_code._OR_SHAPE), (mask_tests, wasm_code._EQ_THEN_OR),
-                               (drop_masked_range_checks, wasm_code._MASKED_SET[0]),
-                               (reuse_checked_byte_loads, wasm_code._CHECKED_BYTE_GUARD),
-                               (thread_width_chains, wasm_code._WIDTH_ARM)):
+        # Put every required byte sequence in an immediate so all guards
+        # succeed, yet no instruction in the body can be rewritten.
+        for rewrite, guards in (
+            (flatten_or, [wasm_code._OR_SHAPE]),
+            (mask_tests, [wasm_code._EQ_THEN_OR]),
+            (drop_masked_range_checks, [wasm_code._MASKED_SET[0]]),
+            (reuse_checked_byte_loads, [wasm_code._CHECKED_BYTE_GUARD, wasm_code._CHECKED_BYTE_ACCESS] * 2),
+            (thread_width_chains, [wasm_code._WIDTH_ARM, wasm_code._WIDTH_END, wasm_code._WIDTH_STARTS[0]] * 2),
+        ):
             with self.subTest(rewrite.__name__):
                 wasm_code._DECODED.clear()
-                code = b"\x44" + guard.ljust(8, b"\x00") + DROP
+                code = b"".join(b"\x44" + guard.ljust(8, b"\x00") + DROP for guard in guards)
                 self.assertIs(rewrite(code), code)
                 self.assertEqual(list(wasm_code._DECODED), [code])
 
