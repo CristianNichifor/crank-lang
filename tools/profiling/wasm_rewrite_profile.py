@@ -33,6 +33,8 @@ PASSES = (
 SCOPES = (
     (direct_wasm_memory.MemoryEmitter, 'generate', 'memory_emission'),
     (wasm_inline, 'inline_calls', 'inlining'),
+    (wasm_inline, '_body', 'inline_bodies'),
+    (wasm_inline, 'move_tail_equality', 'inline_tail_equality'),
     (direct_wasm, 'repeated_functions', 'repeated_functions'),
     (wasm_error_data, 'unused', 'unused_error_data'),
     (Module, 'remove_functions', 'function_removal'),
@@ -122,7 +124,18 @@ def observe(emit):
 
         return counted
 
+    # Only direct _instructions calls in inline_calls read an expansion.
+    # Body analysis and the tail comparator have their own nested scopes.
+    instructions = wasm_inline._instructions
+    fragment = observer(instructions, 'inline_fragments')
+
+    def inline_instructions(code):
+        if current is rows.get('inlining'):
+            return fragment(code)
+        return instructions(code)
+
     with ExitStack() as stack:
+        stack.enter_context(patch.object(wasm_inline, '_instructions', inline_instructions))
         stack.enter_context(patch.object(wasm_code, '_DECODED', Cache()))
         stack.enter_context(patch.object(wasm_code, '_decode', decode_rows))
         # Also intercept direct imports of the mutable scalar list API.
