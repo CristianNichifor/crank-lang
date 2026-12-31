@@ -59,7 +59,9 @@ class NativeWatchStageTests(unittest.TestCase):
               patch.object(bench, "Arm", return_value=fake),
               patch.object(Path, "read_text", return_value="original"),
               patch.object(bench, "edit_source", side_effect=lambda _, amount: amount) as edit):
-            report = bench.benchmark(Path("."), samples=2, lines=5, modules=1)
+            boundaries = []
+            report = bench.benchmark(Path("."), samples=2, lines=5, modules=1, before_save=boundaries.append)
+            self.assertEqual(boundaries, [0, 1, 2, 3])
             self.assertEqual(len(report["samples"]), 2)
             self.assertEqual(report["parity_comparisons"], 3)
             self.assertEqual(report["profiled_edit"]["edit"], 3)

@@ -430,16 +430,20 @@ def edit_source(original, amount):
     return original.replace(before, f"    return total + {amount}\n")
 
 
-def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False):
+def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False, before_save=None):
     work = generate_workload(folder, lines=lines, modules=modules)
     leaf = work.source.with_name("worker0.crk")
     original = leaf.read_text(encoding="utf-8")
     arms = {name: Arm(work.source, folder / name, incremental=(name == "incremental")) for name in ARMS}
     rows = []
     with patch.dict(os.environ, {"CRANK_NATIVE_OBJECT_CACHE": "", "UNI_NATIVE_JOBS": "1"}):
+        # The optional multi-process comparison schedules whole pairs here,
+        # outside both clocks. Its seed and final attribution are separate.
+        if before_save: before_save(0)
         seed = {name: arm.sample(1)[0] for name, arm in arms.items()}
         check_parity(*(seed[name] for name in ARMS), f"{work.expected}\n".encode())
         for amount in range(1, samples + 1):
+            if before_save: before_save(amount)
             order = ARMS if amount % 2 else tuple(reversed(ARMS))
             edit = leaf, edit_source(original, amount)
             measured = {name: arms[name].sample(amount + 1, edit) for name in order}
@@ -450,6 +454,7 @@ def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False):
         # Use a distinct body so this save does not just exercise a
         # cached link. Both arms have the same warm history.
         amount = samples + 1
+        if before_save: before_save(amount)
         edit = leaf, edit_source(original, amount)
         profiled = {name: profile_save(arm, amount + 1, edit) for name, arm in arms.items()}
         check_parity(*(profiled[name][0] for name in ARMS), f"{work.expected + amount}\n".encode())

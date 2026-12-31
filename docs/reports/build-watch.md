@@ -81,6 +81,56 @@ indicate image reuse. The foreign linker identification probe has its own
 `link_tool_identity` row. These single observations diagnose work and
 overlap. They do not establish a timing improvement.
 
+## Interleaved native saves
+
+The [#501 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52876199714)
+used a Xeon Platinum 8573C, Python 3.14.0 and Clang 18.1.3. All five timed
+edits reused seven of eight objects under each lowering on each revision.
+The candidate ran first and the base ran later. Fresh save-to-running medians
+were 130.53 ms on the base and 265.50 ms on the candidate. Incremental medians
+were 127.04 and 182.87 ms. The candidate's fresh samples ranged from 148.30
+to 528.52 ms, compared with 128.12 to 133.41 ms on the base.
+
+One separate instrumented save per lowering gave the following observations.
+Publication here combines cache publication and installation. Link overhead
+subtracts elapsed driver time from the enclosing link stage.
+
+| Lowering | Wall ms, base → candidate | Publication ms | Link overhead ms |
+| --- | ---: | ---: | ---: |
+| Fresh | 128.95 → 218.89 | 3.94 → 84.73 | 2.43 → 3.44 |
+| Incremental | 126.73 → 199.51 | 3.96 → 48.54 | 2.37 → 3.15 |
+
+The largest difference in these two saves occurred during publication.
+Additional time varied even before C emission. A transient host delay is
+plausible. This schedule cannot isolate a revision effect or attribute the
+five timed samples to individual stages. Separately, a shared-library comment
+edit went from one link driver call to zero on both lowering paths. A changed
+body and a replaced foreign object still required one call each.
+
+Select `watch_pairs` on the [watch and editor workflow](../../.github/workflows/watch-editor-evidence.yml)
+to run only the [interleaved comparison](../../tools/bench/watch_pairs.py).
+By default it compares the selected revision with its first parent.
+`watch_candidate` and `watch_base` accept full ancestor commit IDs. To
+compare #501 with #500, set `watch_candidate` to
+`e69a3424dab24b4c66a3bd2575a0258e101660de` and leave `watch_base` empty.
+Select `include_arm64` to request both hosts. Compare each host separately.
+
+Three independent processes run the base compiler and two copies of the
+candidate. Each has private source and output folders, a fresh-lowering watch
+and an incremental watch. Each process checks the generated inputs and
+answers using the same harness. After a seed build, twelve edits rotate
+through all six process orders twice. The order of lowering alternates.
+The coordinator waits outside the clocks and lets one process run each
+pair before starting the next. A thirteenth edit records component timings
+after all timed saves finish.
+
+`watch-pairs.json` holds the revisions, source hashes, process order, raw
+milestones and separate profiles. The summary shows median times to C,
+publication and execution. It also shows median candidate/base ratios paired
+by edit, with the range of control/candidate ratios for those same edits.
+Treat differences within that observed spread as unresolved. A repeat on
+another host is needed before attributing a timing change to the compiler.
+
 ## C records in a linked watch
 
 On hosted Linux, `--watch --watch-compiler incremental` can keep an
