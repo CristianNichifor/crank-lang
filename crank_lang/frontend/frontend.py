@@ -973,8 +973,8 @@ def type_operand(node, qualified=False, *, parameters=(), types=None):
     """
     if "projected_operand" in node.attrs:
         return node.attrs["projected_operand"]
-    if "simd_type_operand" in node.attrs:
-        return node.attrs["simd_type_operand"]
+    if "alias_type_operand" in node.attrs:
+        return node.attrs["alias_type_operand"]
     if node.kind == "name":
         return Ty(node.value) if types is None else _named_type(types, node.value)
     member = qualified_name(node)
@@ -1839,7 +1839,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
 
     def substitute_type(ty, token, shadowed=frozenset()):
         if not isinstance(ty, Ty): return ty
-        if ty.name in aliases and ty.elem is None and ty.size is None and not ty.args:
+        if ty.name in aliases and ty.name not in shadowed and ty.elem is None and ty.size is None and not ty.args:
             return alias(ty.name, token)
         if ty.elem is None and ty.size is None and not ty.args: return ty
         elem = substitute_type(ty.elem, token, shadowed) if ty.elem is not None else None
@@ -1887,6 +1887,12 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         item_docs["constants"].update(constants)
         item_docs["aliases"].update(resolved_aliases)
     def rewrite(value, shadowed):
+        # A declaration's type parameters hide matching aliases in the
+        # signature and the body. Value bindings leave the type scope alone.
+        if aliases and value.kind in {"fn", "type", "enum"}:
+            params = value.attrs.get("type_params", ()) or value.attrs.get("params", ())
+            shadowed = shadowed | {p.value for p in params
+                                   if p.value in aliases and p.attrs.get("type") == Ty("Type")}
         return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, value.token, hidden), shadowed)
 
     kept = [n for n in nodes if n.kind not in _MODULE_CONSTANT_KINDS] + hidden
@@ -1925,6 +1931,12 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
             exports["local_constants"] = {name: (values[name], declarations[name].attrs["type"]) for name in values}
         if constants: exports["exported_constants"] = constants
         if aliases: exports["exported_aliases"] = aliases
+        # Explicit type arguments are parsed as expressions. Keep aliases of
+        # applied records and enums until the loader knows the callee's type slots.
+        applied = {name: target for name, target in resolved_aliases.items()
+                   if target.args and target.elem is None and target.size is None}
+        if applied:
+            exports["applied_aliases"] = applied
         # Retain candidate vector aliases even when unused. The loader binds
         # their namespace before checking the compiler-known shape.
         vector_aliases = {name: target for name, target in resolved_aliases.items() if _has_vector(target)}
@@ -6382,9 +6394,9 @@ class Checker(ViewTypes):
 
     def element_operand(self, name, operand):
         """The element type a storage builtin is given: T, Item or an applied type such as Buffer(u8)."""
-        if operand.kind == "call" or "simd_type_operand" in operand.attrs:
+        if operand.kind == "call" or "alias_type_operand" in operand.attrs:
             element = self.resolve_data_type(type_operand(operand), operand)
-            operand.attrs.pop("simd_type_operand", None)
+            operand.attrs.pop("alias_type_operand", None)
             self.valid_type(element, operand, allow_slice=True)
             operand.kind, operand.value, operand.children = "name", element.name, []
             operand.attrs["comptime_type"] = element
@@ -7931,6 +7943,7 @@ def compile_source(source):
     diagnostics = list(parser.diagnostics)
     from crank_lang.frontend.modules import PRELUDE_NAMES
     if not diagnostics and (re.search(rf"\b(?:{'|'.join(PRELUDE_NAMES)})", source) or program.attrs.get("enums_read")
+                            or program.attrs.get("applied_aliases")
                             or any(trait.attrs["types"] for trait in program.attrs.get("traits", {}).values())
                             or any(node.kind == "import" for node in program.children)):
         # The loader binds concrete associated types even in a single file.

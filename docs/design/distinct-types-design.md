@@ -197,6 +197,32 @@ exported operations and the functions of its module that call `wrap`.
   and `eq(UserId, UserId) -> bool`. They unwrap, so they sit in the declaring
   module or `unwrap` is exported. Registration rules (E184) are unchanged.
 
+### Checker ID trial
+
+The [checker](../../applications/type_checker/checker/ids.crk) already
+separates expression and statement positions with two one-field records.
+The [trial](../../tests/pass/checker-tagged-ids.crk) keeps their names
+as aliases of `Place(ExprTag)` and `Place(StmtTag)`. Both tags use
+`distinct type` over `u8`. Neither is stored. One generic `Equal`
+implementation compares the `at` field. The [negative case](../../tests/reject/checker-tagged-ids.crk)
+requires E103 when a statement position reaches an expression lookup.
+
+The [fixture](../../tests/test_checker_tagged_ids.py) substitutes just
+those declarations in a temporary checker, retaining the original
+[tree accessors](../../applications/type_checker/checker/tree.crk).
+It checks the explicit `buffer.reserve(ids.StmtId, mut heap, 8)` spelling
+used by [inference](../../applications/type_checker/checker/infer.crk).
+For both native64 and wasm32 the original and trial layouts have size
+and alignment four, with `at` at offset zero. The conformance corpus
+checks arena consumption for both buffer types at 16 and 80 elements,
+plus lookup, equality and the absent-expression sentinel. These checks
+make no claim about calling convention or execution speed.
+
+Keep the concrete records. For these two IDs the trial needs six
+declarations in place of four. It preserves the same lookups but adds
+two tags and a generic place type to understand. Reconsider a shared
+type when multiple tables need a common operation beyond equality.
+
 ## 7. Layout and lowering (proposal)
 
 The checker erases every distinct type to its base after type checking and

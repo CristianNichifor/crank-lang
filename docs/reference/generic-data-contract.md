@@ -48,6 +48,16 @@ The identity of a specialization consists of its resolved declaration and the or
 
 The compiler shares repeated instances. The number of distinct data instances has no limit. A concrete storage type involving an instance admits at most 64 nested storage levels. Each displayed specialization name admits at most 4096 characters, including punctuation. Exceeding either bound produces E183. The compiler rejects direct, mutual and expanding declaration cycles even in unused templates. It validates every concrete argument and substituted field, including the element rules of Buffer. Source diagnostics identify a location deterministically.
 
+An alias of a concrete record or enum application can be the explicit
+type argument to a generic function or the element type of
+`buffer.reserve`. For example, after `type Row = Pair(u32, u32)`,
+`buffer.reserve(Row, mut heap, 8)` uses the same element type as
+`buffer.reserve(Pair(u32, u32), mut heap, 8)`. It can also appear inside
+another explicit argument such as `Pair(Row, u32)`. An imported alias
+keeps the template and arguments resolved in its declaring module.
+A `comptime Row: Type` parameter hides the alias inside its declaration.
+See the [checker ID trial](../design/distinct-types-design.md#checker-id-trial).
+
 ## Values and storage
 
 A record can borrow an owner through a shared [reference field](stored-views.md#generic-reference-fields)
