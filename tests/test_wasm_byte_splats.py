@@ -35,7 +35,7 @@ class ByteSplats(unittest.TestCase):
             keep = (*keep, 2)
         inline_calls(functions, {1, *keep}, shift_bounds={} if plain else None)
         self.assertEqual(functions[1].code, caller)
-        self.assertEqual(functions[0].decoded, decode(functions[0].code))
+        self.assertEqual(list(functions[0].decoded), decode(functions[0].code))
         return functions[0].code
 
     def test_literal_word_and_scalar_tail_share_one_value(self):

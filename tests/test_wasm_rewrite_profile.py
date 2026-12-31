@@ -1,0 +1,102 @@
+"""Synthetic pass/decoder work counts. No external tools or project builds."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.direct_wasm import direct_wasm, wasm_code, wasm_temps
+from tools.bench import profile_wasm_applications as profile, wasm_budgets
+from tools.profiling.wasm_rewrite_profile import observe
+from test_wasm_frame_cells import TAKE, LEAVE, SINK, load, store
+
+
+def frame(trap_reports=False):
+    code = TAKE + store(4, 7) + load(4) + SINK + LEAVE
+    result, _ = direct_wasm._rewritten(code, 2, lambda _: (2, 0), repeated=None if trap_reports else False)
+    return result
+
+
+class RewriteProfile(unittest.TestCase):
+    def test_exact_handoffs_per_pass_and_cache_isolation(self):
+        cache = wasm_code._DECODED.copy()
+        result = observe(frame)
+        self.assertEqual(wasm_code._DECODED, cache)
+        passes = result['passes']
+        self.assertEqual(result['totals'], sum((Counter(row) for row in passes.values()), Counter()))
+        self.assertEqual(passes['forward_frame_cells']['scalar_decodes'], 1)
+        self.assertEqual(passes['forward_frame_cells']['handoffs'], 1)
+        self.assertEqual(passes['promote_frame_cells']['row_hits'], 1)
+        self.assertEqual(passes['promote_frame_cells']['handoffs'], 1)
+        self.assertEqual(result['totals']['changed'], 2)
+        self.assertEqual(result['totals']['scalar_decodes'], 1)
+        self.assertEqual(result['module_bytes'], len(frame()))
+
+    def test_scalar_rejection_and_structural_walk_are_independent(self):
+        def emit():
+            result = frame()
+            code = b'\xfd\x0c' + bytes(16)
+            for _ in range(2):
+                wasm_code.decode_structure(code)
+            wasm_temps.decode(result)
+            return result
+
+        other = observe(emit)['passes']['other']
+        self.assertEqual(other['scalar_rejections'], 1)
+        self.assertEqual(other['rejection_hits'], 1)
+        self.assertEqual(other['structural_decodes'], 2)
+        self.assertEqual(other['structural_rows'], 2)
+        self.assertEqual(other['copied_rows'], 2)
+
+    def test_mismatch_and_absent_passes_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, 'changed the emitted'):
+            observe(iter((b'a', b'b')).__next__)
+        with self.assertRaisesRegex(ValueError, 'No Direct Wasm'):
+            observe(lambda: b'')
+
+    def test_observers_restore_after_error(self):
+        saved = wasm_code._DECODED, wasm_code._decode, wasm_temps.decode, direct_wasm.fold_offsets
+        events = iter((False, True))
+
+        def emit():
+            if next(events):
+                raise RuntimeError('interrupted')
+            return frame()
+
+        with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+            observe(emit)
+        for actual, expected in zip((wasm_code._DECODED, wasm_code._decode, wasm_temps.decode,
+                                     direct_wasm.fold_offsets), saved, strict=True):
+            self.assertIs(actual, expected)
+
+    def test_workflow_opt_in_and_both_build_modes(self):
+        builds = []
+
+        def fake_build(checker, folder, **options):
+            traps = options['trap_reports']
+            self.assertEqual(options['build_facts'], not traps)
+            builds.append(traps)
+            (Path(folder) / 'module.wasm').write_bytes(frame(traps))
+
+        compiled = SimpleNamespace(printed_float_widths=())
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.dict(os.environ, GITHUB_ACTIONS='true', GITHUB_EVENT_NAME='workflow_dispatch'),
+              patch.object(sys, 'argv', ['profile', '--compiler-work', '--output-dir', folder]),
+              patch.object(profile, 'measure', side_effect=AssertionError('unexpected guest run')),
+              patch.object(wasm_budgets, '_compile_path_owned', return_value=(compiled, [], None)),
+              patch.object(direct_wasm, 'build', fake_build)):
+            profile.main()
+            report = json.loads((Path(folder) / 'compiler-work.json').read_text())
+        self.assertEqual(report['format'], 'crank.wasm-compiler-work.v1')
+        self.assertEqual(list(report['workloads']), list(profile.PARENT_WORKLOADS))
+        self.assertEqual(builds, [False, False, True, True] * len(profile.PARENT_WORKLOADS))
+        for modes in report['workloads'].values():
+            self.assertIn('expand_small_bulk', modes['plain']['passes'])
+            self.assertNotIn('expand_small_bulk', modes['trap_reports']['passes'])
+        workflow = Path(__file__).resolve().parents[1] / '.github/workflows/wasm-application-evidence.yml'
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.compiler_work", workflow.read_text())
+        self.assertIn('--compiler-work --output-dir', workflow.read_text())

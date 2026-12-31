@@ -28,7 +28,7 @@ from itertools import repeat
 from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, memory_op
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, CALL, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP,
                                                        MEMORY_COPY, MEMORY_FILL, Unsupported, _remember,
-                                                       _signed_leb, _small_const, decode, decode_structure)
+                                                       _signed_leb, _small_const, _instructions, _structure)
 from crank_lang.backends.direct_wasm.wasm_frame import _store_address
 
 # Longest operation expanded where it runs repeatedly, and anywhere else. At 32
@@ -89,7 +89,7 @@ def repeated_functions(functions, roots=()):
     calls, work = {}, list(roots)
     for index, function in functions.items():
         try:
-            instructions = function.decoded or decode_structure(function.code)
+            instructions = function.decoded or _structure(function.code)
         except Unsupported:
             return set(functions)
         calls[index] = [item[1] for item in instructions if item[0] == CALL]
@@ -114,7 +114,7 @@ def expand_small_bulk(code, first_local, repeated=True, arity=None):
     if not any(op in code for op in _BULK):
         return code, ()
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code, ()
     kept, scratch, changed = [], 0, False
@@ -137,7 +137,7 @@ def expand_small_bulk(code, first_local, repeated=True, arity=None):
             local = kept.pop()[1]
         else:
             local, scratch = first_local + which, max(scratch, which + 1)
-        kept.extend(decode(local_set(local)))
+        kept.extend(_instructions(local_set(local)))
         return local, 0
 
     # Everything in a repeated function counts as inside a loop.
@@ -167,7 +167,7 @@ def expand_small_bulk(code, first_local, repeated=True, arity=None):
                         + memory_op(_WORDS[index][1], offset=source_offset + at))
             for at, index in reversed(accesses):
                 new += memory_op(_WORDS[index][2], offset=offset + at)
-        kept.extend(decode(new))
+        kept.extend(_instructions(new))
         changed = True
     if not changed:
         return code, ()

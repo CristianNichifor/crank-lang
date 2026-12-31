@@ -46,10 +46,25 @@ def decode(code):
 
 def _instructions(code):
     """Borrow the cached tuple for a read-only pass. Its rows are shared too."""
-    code = bytes(code)
+    cached = _scalar(bytes(code))
+    if isinstance(cached, str):
+        raise Unsupported(cached)
+    return cached
+
+
+def _scalar(code):
+    """Cache scalar rows or the reason this body must skip scalar passes.
+
+    A vector or worker atomic can follow a long scalar prefix. Retain the
+    rejection text alone so later passes need neither that walk nor a saved
+    traceback. Structural decodes never enter this cache.
+    """
     cached = _DECODED.get(code)
     if cached is None:
-        cached = tuple(_decode(code))
+        try:
+            cached = tuple(_decode(code))
+        except Unsupported as error:
+            cached = str(error)
         if len(_DECODED) >= 8:
             _DECODED.pop(next(iter(_DECODED)))
         _DECODED[code] = cached
@@ -85,10 +100,17 @@ def decode_structure(code):
     Scalar optimizers continue to use decode() and decline such bodies. Never
     cache these instructions or infer scalar stack effects for them.
     """
-    try:
-        return decode(code)
-    except Unsupported:
-        return _decode(bytes(code), structural=True)
+    rows = _structure(code)
+    return rows if isinstance(rows, list) else list(rows)
+
+
+def _structure(code):
+    """Read-only structural walk, borrowing scalar rows when available."""
+    code = bytes(code)
+    cached = _scalar(code)
+    if isinstance(cached, str):
+        return _decode(code, structural=True)
+    return cached
 
 
 # Only the subset emitted by direct_wasm_memory. The lane immediate is one

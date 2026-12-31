@@ -36,7 +36,7 @@ from crank_lang.backends.shared.wasm_binary import const as _const_code, local_g
 
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET,
                                                          LOCAL_SET, LOCAL_TEE, LOOP, RETURN, Unsupported, _encode_s64, _leb,
-                                                         _signed_leb, _stack_effect, decode)
+                                                         _instructions, _remember, _signed_leb, _stack_effect)
 
 _I32_CONST, _I64_CONST, _I32_EQZ, _I32_EQ, _I32_NE, _I32_ADD, _I32_SUB, _I32_AND = 0x41, 0x42, 0x45, 0x46, 0x47, 0x6a, 0x6b, 0x71
 _FULL_STORES = {0x36: 0x28, 0x37: 0x29}
@@ -230,7 +230,7 @@ def forward_frame_cells(code):
     # changes only its own list.
     settled = None
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
         # A removed definition can leave a block that is a constant, which the
         # next round reads.
         for _ in range(_ROUNDS):
@@ -245,7 +245,19 @@ def forward_frame_cells(code):
             settled = instructions = kept
     except Unsupported:
         pass
-    return code if settled is None else b''.join([item[2] for item in settled])
+    return code if settled is None else _frame_code(settled)
+
+
+def _edited(instructions, edits):
+    """Make only the new sequence. The first round borrows its input from the cache."""
+    return [item for at, old in enumerate(instructions) for item in edits.get(at, (old,))]
+
+
+def _frame_code(instructions):
+    """Hand the finished frame edits to the next pass as well as their bytes."""
+    code = b''.join([item[2] for item in instructions])
+    _remember(code, instructions)
+    return code
 
 
 def _forward(instructions, root, offsets, single):
@@ -513,19 +525,20 @@ def promote_frame_cells(code, first_local, arity=None, debug_frames=()):
     if _GUARD_BYTES not in code:
         return code, ()
     try:
-        instructions, added, removed = decode(code), [], False
+        instructions, added, removed = _instructions(code), [], False
         retained = set(debug_frames)
         for _ in range(_ROUNDS * 4):
-            cells = _promote(instructions, first_local + len(added), arity, retained)
-            if cells is None:
+            promoted = _promote(instructions, first_local + len(added), arity, retained)
+            if promoted is None:
                 break
+            instructions, cells = promoted
             added += cells
             removed = True
     except Unsupported:
         return code, ()
     if not removed:
         return code, ()
-    return b''.join(item[2] for item in instructions), tuple(added)
+    return _frame_code(instructions), tuple(added)
 
 
 def _store_address(instructions, index, arity=None, need=2):
@@ -588,8 +601,7 @@ def _scope_end(instructions, start):
 
 
 def _promote(instructions, first_local, arity, retained):
-    """Promote the first frame that allows it, in place. The value types of
-    the locals added, or None."""
+    """Return edited rows and new local types for the first eligible frame, or None."""
     ops = [item[0] for item in instructions]
     if GLOBAL_GET not in ops:
         return None
@@ -623,8 +635,7 @@ def _promote(instructions, first_local, arity, retained):
             # Partial promotion keeps the allocation. Do not retry this
             # frame in a later round after some of its uses disappeared.
             retained.add(root)
-        instructions[:] = [item for at, old in enumerate(instructions) for item in edits.get(at, (old,))]
-        return types
+        return _edited(instructions, edits), types
     return None
 
 
@@ -713,18 +724,18 @@ def _promotion(instructions, ops, reads, writes, stores, start, frame, first_loc
         held = first_local + offset // 8
         edits[at] = ()
         if ops[site] in _LOAD_WIDTH:
-            edits[site] = decode(_get_code(held) + (b'\xa7' if ops[site] == 0x28 else b''))
+            edits[site] = _instructions(_get_code(held) + (b'\xa7' if ops[site] == 0x28 else b''))
         elif ops[site] == 0x37:
-            edits[site] = decode(_set_code(held))
+            edits[site] = _instructions(_set_code(held))
         else:
-            edits[site] = decode(_KEEP_HIGH[0] + _get_code(held) + _const_code(-(1 << 32), 'i64')
-                                 + _KEEP_HIGH[1] + _set_code(held))
+            edits[site] = _instructions(_KEEP_HIGH[0] + _get_code(held) + _const_code(-(1 << 32), 'i64')
+                                        + _KEEP_HIGH[1] + _set_code(held))
     for at, site, first, length in fills:
         zero = b''.join(_const_code(0, 'i64') + _set_code(first_local + step // 8)
                         for step in range(first, first + length, 8))
         for index in range(at, site):
             edits[index] = ()
-        edits[site] = decode(zero)
+        edits[site] = _instructions(zero)
     cells = max((item[1] for parts in edits.values() for item in parts if item[0] in (LOCAL_GET, LOCAL_SET)),
                 default=first_local - 1) - first_local + 1
     return edits, ['i64'] * cells
@@ -768,9 +779,9 @@ def _promote_fields(instructions, accesses, fills, first_local):
                 edits[index] = ()
             op = instructions[site][0]
             if op in _LOAD_WIDTH:
-                edits[site] = decode(_get_code(held) + (b'\xa7' if op != load else b''))
+                edits[site] = _instructions(_get_code(held) + (b'\xa7' if op != load else b''))
             else:
-                edits[site] = decode(_set_code(held))
+                edits[site] = _instructions(_set_code(held))
         if len(types) == _MAX_PROMOTED // 8:
             break
     return (edits, types) if edits else None
@@ -793,14 +804,15 @@ def merge_frames(code):
     if code.count(_GUARD_BYTES) < 2:
         return code
     try:
-        instructions, merged = decode(code), False
+        instructions, merged = _instructions(code), False
         for _ in range(_ROUNDS * 4):
-            if not _merge(instructions):
+            result = _merge(instructions)
+            if result is None:
                 break
-            merged = True
+            instructions, merged = result, True
     except Unsupported:
         return code
-    return b''.join(item[2] for item in instructions) if merged else code
+    return _frame_code(instructions) if merged else code
 
 
 def _taken(instructions, ops, start):
@@ -824,8 +836,7 @@ def _taken(instructions, ops, start):
 
 
 def _merge(instructions):
-    """Merge the last frame that allows it into the one before it, in place.
-    True when one was merged."""
+    """Return the rows after merging the last eligible frame into its predecessor, or None."""
     ops = [item[0] for item in instructions]
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
     count = len(ops)
@@ -868,12 +879,12 @@ def _merge(instructions):
         if not gives_back:
             continue
         added, subtract = size + below, [_I32_SUB, None, bytes([_I32_SUB])]
-        edits[start] = decode(_get_code(outer_root)) + [_const(outer_below + size), subtract] + decode(_set_code(root))
+        edits[start] = (*_instructions(_get_code(outer_root)), _const(outer_below + size), subtract,
+                        *_instructions(_set_code(root)))
         edits[outer_start + 2] = (_const(outer_limit + added),)
         if outer_below:
             edits[outer_end - 3] = (_const(outer_below + added),)
         else:
             edits[outer_end - 1] = (_const(added), subtract, instructions[outer_end - 1])
-        instructions[:] = [item for at, old in enumerate(instructions) for item in edits.get(at, (old,))]
-        return True
-    return False
+        return _edited(instructions, edits)
+    return None

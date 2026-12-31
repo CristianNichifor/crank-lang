@@ -56,7 +56,7 @@ the walk takes in the compiler.
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, IF, LOCAL_GET,
                                                        LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, MEMORY_FILL, RETURN,
                                                        UNREACHABLE, GLOBAL_GET, GLOBAL_SET, Unsupported, _leb,
-                                                       _remember, _signed_leb, _stack_effect, decode)
+                                                       _remember, _signed_leb, _stack_effect, _instructions)
 
 M32, M64 = 0xffffffff, 0xffffffffffffffff
 _TOP = (0, M64)
@@ -721,7 +721,7 @@ def drop_decided_checks(code, arity, *, shift_bound=None):
     if _GUARD not in code or b'\x03\x40' not in code:
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
     # Only track remainder bounds if the code may store one directly.
