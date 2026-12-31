@@ -77,9 +77,33 @@ The `stages` records include calls and inclusive nanoseconds for tool lookup
 compilation, foreign input checks and staging, linking, cache publication,
 installation and receipt production. The `link_driver` row counts actual
 driver launches within `_link_reusing`. Zero calls on a comment edit can
-indicate image reuse. The foreign linker identification probe has its own
-`link_tool_identity` row. These single observations diagnose work and
-overlap. They do not establish a timing improvement.
+indicate image reuse. The `compiler_sha256` stage reads current compiler
+sources as part of `_with_build_facts`.
+
+For a foreign link, `link_driver_trace` times Clang's `-###` query on the
+exact link command. An ordinary staged Linux link can run the query in
+parallel. A wrapper, custom linker, configuration file or LTO build uses
+the serial path. In both cases `link_tool_identity` resolves the selected
+linker and reads its bytes after linking. On the serial path this stage
+also includes the query.
+
+Read `profiled_linked.foreign_object.stages.incremental.link_and_identity`
+for an edit to the C object alone. The same fields appear for the other
+edits and fresh lowering. `inclusive_ns` spans the first start to the last
+finish, including any gap. `driver_intervals_ns`, `trace_intervals_ns` and
+`identity_intervals_ns` contain start and finish pairs relative to that
+first start. `overlap_ns` counts only the time the link driver and query
+ran together, excluding any gap between driver attempts.
+
+| `trace_mode` | Interpretation |
+| --- | --- |
+| `parallel` | The link and query were scheduled together. Observed overlap can still be zero. |
+| `serial` | Identification issued the query after the link. Overlap is zero. |
+| `unavailable` | The compiler did not expose a separate trace interval. Overlap is null. |
+| `none` | No query was needed. Overlap is null. |
+
+These observations diagnose work and overlap on a single save. A speed
+comparison needs repeated equivalent edits on the same host.
 
 ## Interleaved native saves
 

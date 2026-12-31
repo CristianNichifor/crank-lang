@@ -48,7 +48,10 @@ class NativeWatchStageTests(unittest.TestCase):
         self.assertEqual(stages["install"], {"calls": 2, "inclusive_ns": 5})
         self.assertEqual(stages["cached_object_valid"], {"calls": 1, "inclusive_ns": 8})
         self.assertEqual(stages["publish_cache"], {"calls": 0, "inclusive_ns": 0})
-        self.assertEqual(stages["link_and_identity"], {"calls": 0, "inclusive_ns": 0})
+        window = stages["link_and_identity"]
+        self.assertEqual((window["calls"], window["inclusive_ns"]), (0, 0))
+        self.assertEqual(window["trace_mode"], "none")
+        self.assertIsNone(window["overlap_ns"])
 
     def test_profile_parity_is_checked_outside_the_timed_schedule(self):
         def sample(number, edit=None):
@@ -111,6 +114,8 @@ class NativeWatchStageTests(unittest.TestCase):
             self.assertEqual(stages["_link_reusing"]["calls"], 2)
             self.assertEqual(stages["link_driver"]["calls"], 1)
             self.assertEqual(stages["link_tool_identity"]["calls"], 1)
+            self.assertEqual(stages["link_and_identity"]["trace_mode"], "unavailable")
+            self.assertIsNone(stages["link_and_identity"]["overlap_ns"])
             invoke.side_effect = ValueError("driver failed")
             with self.assertRaisesRegex(ValueError, "driver failed"):
                 bench.profile_save(arm, 2)
@@ -140,8 +145,38 @@ class NativeWatchStageTests(unittest.TestCase):
         self.assertEqual(stages["link_driver"]["inclusive_ns"], 7)
         self.assertEqual(stages["link_driver_trace"]["inclusive_ns"], 1)
         self.assertEqual(stages["link_tool_identity"]["inclusive_ns"], 2)
-        self.assertEqual(stages["link_and_identity"], {"calls": 1, "inclusive_ns": 11})
+        self.assertEqual(stages["link_and_identity"], {
+            "calls": 1, "inclusive_ns": 11, "trace_mode": "parallel", "overlap_ns": 1,
+            "driver_intervals_ns": [[0, 7]], "trace_intervals_ns": [[2, 3]], "identity_intervals_ns": [[9, 11]]})
         self.assertEqual(stages["compiler_sha256"], {"calls": 1, "inclusive_ns": 3})
+
+    def test_serial_query_inside_identity_has_zero_overlap_and_includes_gap(self):
+        def sample(number):
+            bench.backend._link_reusing()
+            native_build.link_tool_identity(["driver"], trace=None)
+            return "answer", {}
+        arm = SimpleNamespace(watch=SimpleNamespace(install=None), sample=sample)
+
+        def identify(command, *, trace):
+            self.assertIsNone(trace)
+            return native_build.link_driver_trace(command)
+
+        with (patch.object(bench.backend, "_link_reusing", lambda: bench.backend.compiler_process.run()),
+              patch.object(bench.backend.compiler_process, "run", lambda: None),
+              patch.object(native_build, "link_driver_trace", return_value="trace"),
+              patch.object(native_build, "link_tool_identity", identify),
+              patch.object(bench, "perf_counter_ns", side_effect=[1, 2, 5, 6, 9, 10, 16, 19])):
+            _, stats = bench.profile_save(arm, 1)
+        self.assertEqual(stats["stages"]["link_and_identity"], {
+            "calls": 1, "inclusive_ns": 17, "trace_mode": "serial", "overlap_ns": 0,
+            "driver_intervals_ns": [[0, 3]], "trace_intervals_ns": [[8, 14]], "identity_intervals_ns": [[7, 17]]})
+
+    def test_parallel_scheduling_is_separate_from_observed_overlap(self):
+        for traces, expected in (([(6, 10)], 0), ([(8, 12)], 2), ([(11, 18)], 4), ([(6, 25)], 6)):
+            with self.subTest(traces=traces):
+                window = bench._link_window([(10, 13), (16, 19)], traces, [(26, 30)], True)
+                self.assertEqual(window["trace_mode"], "parallel")
+                self.assertEqual(window["overlap_ns"], expected)
 
     def test_shared_and_foreign_saves_verify_both_clients_and_provider_receipts(self):
         from tempfile import TemporaryDirectory

@@ -186,6 +186,34 @@ def _timed(function, record, intervals=None):
     return measured
 
 
+def _link_window(drivers, traces, identities, supplied):
+    """Time one image, including a serial gap or a driver retry.
+
+    The link and query can run in either order. Each list has sequential
+    calls, so intersections across the two lists cannot double count time.
+    """
+    spans = drivers + traces + identities
+    origin = min((start for start, _ in spans), default=0)
+    end = max((stop for _, stop in spans), default=0)
+
+    def relative(intervals):
+        return [[start - origin, stop - origin] for start, stop in intervals]
+
+    if traces:
+        mode = "parallel" if supplied else "serial"
+        overlap = sum(max(0, min(b, d) - max(a, c))
+                      for a, b in drivers for c, d in traces)
+    else:
+        # Older compilers include the query in link_tool_identity. Its
+        # duration also covers hashing the linker, so never use it as a proxy.
+        mode = "unavailable" if identities else "none"
+        overlap = None
+    return {"calls": int(bool(spans)), "inclusive_ns": end - origin,
+            "trace_mode": mode, "overlap_ns": overlap,
+            "driver_intervals_ns": relative(drivers), "trace_intervals_ns": relative(traces),
+            "identity_intervals_ns": relative(identities)}
+
+
 def profile_save(arm, number, *args, **kwargs):
     """Instrument one separate save. Never include these times in the paired medians.
 
@@ -203,10 +231,17 @@ def profile_save(arm, number, *args, **kwargs):
     # invocations separately from receipt validation and staged copies.
     stages = {"link_driver": {"calls": 0, "inclusive_ns": 0}}
     link = backend._link_reusing
-    link_intervals = []
+    identify = native_build.link_tool_identity
+    supplied = False
+    drivers, traces, identities = [], [], []
+
+    def observe_identity(*args, **kwargs):
+        nonlocal supplied
+        supplied = kwargs.get("trace") is not None
+        return identify(*args, **kwargs)
 
     def observe_link(*args, **kwargs):
-        run = _timed(backend.compiler_process.run, stages["link_driver"], link_intervals)
+        run = _timed(backend.compiler_process.run, stages["link_driver"], drivers)
         with patch.object(backend.compiler_process, "run", run):
             return link(*args, **kwargs)
 
@@ -230,16 +265,13 @@ def profile_save(arm, number, *args, **kwargs):
             (build_facts, "compiler_sha256"),
         ):
             stages[name] = record = {"calls": 0, "inclusive_ns": 0}
-            function = observe_link if name == "_link_reusing" else getattr(module, name)
-            spans = link_intervals if name in {"link_tool_identity", "link_driver_trace"} else None
+            function = getattr(module, name)
+            if name == "_link_reusing": function = observe_link
+            if name == "link_tool_identity": function = observe_identity
+            spans = {"link_tool_identity": identities, "link_driver_trace": traces}.get(name)
             stack.enter_context(patch.object(module, name, _timed(function, record, spans)))
         snapshot, stats = arm.sample(number, *args, **kwargs)
-    # This window includes the gap on a serial build and counts concurrent
-    # driver and receipt work once. A reused image launches neither.
-    window = 0
-    if link_intervals:
-        window = max(end for _, end in link_intervals) - min(start for start, _ in link_intervals)
-    stages["link_and_identity"] = {"calls": int(bool(link_intervals)), "inclusive_ns": window}
+    stages["link_and_identity"] = _link_window(drivers, traces, identities, supplied)
     return snapshot, {**stats, "stages": stages}
 
 
@@ -561,6 +593,13 @@ def main():
         for case, record in report["profiled_linked"].items():
             calls = [record["stages"][name]["link_driver"]["calls"] for name in ARMS]
             print(f"{case:>22} {calls[0]} / {calls[1]}")
+            if case.startswith("foreign_"):
+                for name in ARMS:
+                    window = record["stages"][name]["link_and_identity"]
+                    overlap = window["overlap_ns"]
+                    duration = "unmeasured" if overlap is None else f"{overlap / 1e6:.2f} ms"
+                    print(f"{name:>22} {window['trace_mode']} query, overlap {duration}, "
+                          f"window {window['inclusive_ns'] / 1e6:.2f} ms")
     for arm in ARMS:
         rows = [sample[arm] for sample in report["samples"]]
         for field in CLOCKS:
