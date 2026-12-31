@@ -131,8 +131,11 @@ interface with borrowed slices and bounded buffers.
    renumbering for plain builds.
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
    on fresh inputs and independent hosts. Compare whole-process costs
-   for single batches and sustained workloads. For HTTP, separate
-   driver capacity from service saturation in the [active-reader trial](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
+   for single batches and sustained workloads. Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+   on another host. At 1,024 readers a single driver sent every request.
+   Two drivers missed final sends despite more CPU headroom. Keep one
+   driver as the baseline and measure scheduling delay before attributing
+   a throughput limit to the server.
    Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
 5. Measure linked saves through program start, alternating revisions with
    an independent control. In [#527](docs/reports/build-watch.md#observed-linker-overlap-in-527)
@@ -324,8 +327,11 @@ bounded drivers. The [lexer vectors](tests/test_selfhost_lexer.py) now
 include prefixed integers, byte literals, invalid escapes, CRLF and end of
 input. The [parser comparisons](tests/test_selfhost_parser.py) include
 `i8`, `i16` and `u16`. Track unsupported constructs separately from
-wrong answers and resource-limit failures. Review imports, records and
-control flow against real compiler sources before enlarging the subset.
+wrong answers and resource-limit failures. In the [#533 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53031868029)
+the lexer matched Python on all five inputs. The parser matched the
+scalar fixture and reported E900 at `module` on all four prototype files.
+Add module declarations next, check malformed headers and source spans,
+then rerun the same corpus to locate the next unsupported construct.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 
