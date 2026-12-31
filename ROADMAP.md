@@ -112,12 +112,12 @@ interface with borrowed slices and bounded buffers.
    on ARM64. All 36 candidate sessions met the first navigation and undo
    targets. None met the opening target. Profile checking and lowering
    separately and preserve fresh diagnostics and repeated close behavior.
-2. Repeat KV edits across hosts. In the [#521 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52995146343)
-   the sustained x64 median was 134.6 ms over 18 edits and reversals.
-   Separate paired runs on other hosts had candidate medians of 157–189 ms.
-   All met the 200 ms private edit goal at the median. Establish a repeatable
-   150 ms sustained result, check the 1% cold overhead limit with controls,
-   and separate callback checking from C generation and linking.
+2. Repeat [KV edits across hosts](docs/design/private-edit-design.md#hosted-results-for-521-and-524).
+   The sustained x64 medians were 134.6 ms on #521 and 152.3 ms on #524.
+   On the separate #524 x64 control runner both revisions missed the
+   200 ms target on every sample. Isolate host effects, establish a
+   repeatable 150 ms sustained result and check the 1% cold overhead limit.
+   Measure callback checking, C signature generation and linking separately.
 3. Compare Direct Wasm against Clang Wasm on split-once and log-summary.
    The [#523 trials](docs/reports/wasm-hosts.md#cursor-replacement-and-checked-scans-on-523)
    removed two loads and two stores per cursor update. Timing gains were
