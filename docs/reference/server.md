@@ -219,8 +219,9 @@ have their usual effect. The launcher forwards a stop signal to the child.
 
 On Windows the launcher sets the child's stop event. The server checks
 for stop before accepting and polls in slices of at most 25 ms while
-waiting. Scheduling can delay the response. A console Ctrl+C or Ctrl+Break
-also requests a stop. Direct process termination skips draining.
+waiting. Scheduling can delay the response. Where the server can install
+a console handler, Ctrl+C and Ctrl+Break also request a stop. Direct
+process termination skips draining.
 
 After a stop request, `wait` reports `stopping` on every turn, and `accept`
 gives `Stopping`. Finish existing responses and use `end_all_by` to bound

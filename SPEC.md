@@ -2406,8 +2406,9 @@ requires `--max-per-address` for one address or IPv6 /64. No call opens a socket
   while its place has another client. `drop`, `watch` and `deadline` ignore such a name.
 - `wait` reports watched peers that are ready and peers whose deadline has passed, each at most once, whether
   a client is at the door, and whether the service has to stop. Between `open` and `close`,
-  SIGTERM and SIGINT on Linux and macOS request a stop. Windows uses a launcher stop event
-  or a console Ctrl+C or Ctrl+Break. On stop, `accept` gives `Stopping` and existing peers can drain.
+  SIGTERM and SIGINT on Linux and macOS request a stop. Windows uses a launcher stop event.
+  Where a Windows console handler is installed, Ctrl+C and Ctrl+Break also request a stop.
+  On stop, `accept` gives `Stopping` and existing peers can drain.
 - The permissions are `listen` and `clock`. `read`, `write` and `address` need `network`.
 - The interpreter, both hosted Wasm backends, other native systems, and native builds with connections
   fixed at the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components
