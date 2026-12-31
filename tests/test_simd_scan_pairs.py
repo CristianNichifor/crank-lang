@@ -47,6 +47,14 @@ class MatchedRecordTests(unittest.TestCase):
         self.assertEqual(rows["split_scalar"]["paired_speedup"], 3)
         self.assertEqual(rows["split_scalar"]["candidate_wins"], 4)
 
+    def test_counts_compare_against_the_same_width_within_each_revision(self):
+        rows = pairs.paired_rows(["newline_128", "newline_count_128"], 1024, {
+            "base/newline_128": [4, 8, 24, 32], "base/newline_count_128": [1, 4, 12, 8],
+            "candidate/newline_128": [3, 5, 6, 8], "candidate/newline_count_128": [3, 5, 6, 8]})
+        self.assertEqual(rows["newline_count_128"]["materialized_control"], "newline_128")
+        self.assertEqual(rows["newline_count_128"]["materialized_over_count"], {"base": 3, "candidate": 1})
+        self.assertNotIn("materialized_over_count", rows["newline_128"])
+
     def test_wrong_preflight_rejects_both_before_timing(self):
         for side in pairs.SIDES:
             libraries = {s: mock_records(Mock()) for s in pairs.SIDES}

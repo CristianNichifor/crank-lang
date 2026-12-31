@@ -21,6 +21,8 @@ on:
       - benchmarks/simd-scan/main.crk
       - crank_lang/backends/c/backend.py
       - crank_lang/backends/c/simd_mask.py
+      - crank_lang/backends/c/simd_count.py
+      - tests/test_simd_count.py
       - tools/checks/simd_native_probe/masks.py
       - tools/checks/simd_native_probe/masks.c
       - core/simd_mask.crk

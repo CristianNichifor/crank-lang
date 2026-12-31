@@ -210,6 +210,26 @@ export extern "C" fn newline_4x128(data: []u8) -> u64 {
     return newlines(64, data) catch int.max_value(u64)
 }
 
+// Count-only consumers do not need a materialized mask.
+fn count_newlines(comptime width: usize, data: []u8) -> simd_slice.Error!u64 {
+    mut lines: u64 = 0
+    mut at: usize = 0
+    while data.len - at >= width {
+        let block = try simd_slice.load(u8, width, data, at)
+        lines += simd_mask.count(simd_mask.equal(block, simd.splat(u8, width, '\n'))) as u64
+        at += width
+    }
+    return lines + newline_scalar(data[at..])
+}
+
+export extern "C" fn newline_count_128(data: []u8) -> u64 {
+    return count_newlines(16, data) catch int.max_value(u64)
+}
+
+export extern "C" fn newline_count_256(data: []u8) -> u64 {
+    return count_newlines(32, data) catch int.max_value(u64)
+}
+
 // Sum one-based comma offsets so a leading delimiter contributes to the
 // checksum and moving a split across a block boundary changes the answer.
 fn split_tail(data: []u8, from: usize) -> u64 {
@@ -254,6 +274,8 @@ fn check_full(data: []u8, lines: u64, sum: u64) {
     assert_equal(newline_128(data), lines)
     assert_equal(newline_256(data), lines)
     assert_equal(newline_4x128(data), lines)
+    assert_equal(newline_count_128(data), lines)
+    assert_equal(newline_count_256(data), lines)
     assert_equal(split_scalar(data), sum)
     assert_equal(split_128(data), sum)
     assert_equal(split_256(data), sum)
