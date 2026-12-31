@@ -366,7 +366,7 @@ def compiler_work():
         modes = workloads[name] = {}
         for mode, traps in (('plain', False), ('trap_reports', True)):
             modes[mode] = wasm_rewrite_profile.observe(
-                lambda: wasm_budgets.build_direct(source, trap_reports=traps))
+                lambda: wasm_budgets.build_direct(source, trap_reports=traps), compare_pruning=True)
     return {'format': 'crank.wasm-compiler-work.v1', 'workloads': workloads}
 
 

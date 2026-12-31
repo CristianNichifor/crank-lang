@@ -502,8 +502,8 @@ log-summary and group-by. For each workload the
 [profiler](../../tools/profiling/wasm_rewrite_profile.py) emits a plain
 release module and a hosted module with trap reports. It compares each
 instrumented emission byte for byte with an ordinary emission in the same
-mode. Both start with an empty decoder cache in the same Python process.
-Other compiler caches can stay warm.
+mode. Each emission starts with an empty decoder cache in the same
+Python process. Other compiler caches can stay warm.
 
 The report gives totals and per-pass counts. A missing counter means zero.
 
@@ -536,6 +536,28 @@ scopes below. Their visits count different operations.
 | `inline_bodies` | Analysis of a function body. Rewritten callers can be analyzed again using rows already on the function, without a decoder request. |
 | `inline_fragments` | One request to read the bytes of an expansion. Shared leaf sites can reuse a previous expansion without another request. A decoder cache hit still counts as a request. |
 | `inline_tail_equality` | One attempt to move the byte comparator. Only successful moves need the comparator's instruction rows. |
+
+### Compact call records experiment
+
+The opt-in workflow runs three emissions per mode. Ordinary output is
+the reference for both the observed control and a separate
+[pruning trial](../../tools/profiling/wasm_pruning_profile.py). A byte
+mismatch fails the report. The control keeps the original top-level
+counters. The trial adds `compact_pruning` with its own `totals`,
+`function_removal` and `counts`.
+
+- At function definition, `available` and `available_rows` measure exact
+  scalar cache matches. The lookup never populates the cache. Other
+  definitions count as `missing` or `rejected`.
+- For bodies without source lines, the trial keeps call offsets, ends
+  and targets for at most 512 bodies and 4,096 calls per emission.
+  It retains no instruction rows. Missing records, changed bodies,
+  source lines and exhausted budgets use the ordinary structural walk.
+- `recorded` counts captured bodies. Only bodies reached during removal
+  contribute to `reused`, `reused_rows` or `fallback`. Some might have
+  hit the ordinary cache anyway. Compare fresh rows in both
+  `function_removal` and `totals` against the control. Measure compiler
+  instructions and memory separately before enabling reuse by default.
 
 ### First compiler counts on #500
 

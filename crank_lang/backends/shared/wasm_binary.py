@@ -508,12 +508,17 @@ class Module:
         if lines:
             self._lines[index] = [(len(declarations) + offset, file, line) for offset, file, line in lines]
 
+    def _pruning_parts(self, index, body, position):
+        """Return (opcode, immediate, raw) parts for call and line remapping."""
+        from crank_lang.backends.direct_wasm.wasm_code import _structure
+        return _structure(body[position:-1])
+
     def remove_functions(self, dead) -> dict[int, int]:
         """Cleanup defined functions no remaining code calls; return {old: new} for the rest.
 
         Calls and exports are renumbered. Raises if a kept function or an
         export still refers to a dropped one."""
-        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, _structure
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF
         dead = set(dead)
         for index in dead:
             self._index(index)
@@ -544,7 +549,7 @@ class Module:
             starts, moved, old, new = {}, [], position, position
             for offset, file, line in self._lines.get(index, ()):
                 starts.setdefault(offset, []).append((file, line))
-            for op, immediate, raw in _structure(body[position:-1]):
+            for op, immediate, raw in self._pruning_parts(index, body, position):
                 if old in starts:
                     moved.extend((new, file, line) for file, line in starts[old])
                 old += len(raw)

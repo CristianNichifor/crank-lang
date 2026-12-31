@@ -47,10 +47,21 @@ SCOPES = (
 )
 
 
-def observe(emit):
+def observe(emit, *, compare_pruning=False):
     """Emit from an empty decoder cache and a warm compiler, comparing exact bytes."""
     with patch.object(wasm_code, '_DECODED', {}):
         reference = emit()
+    result = _observe(emit, reference)
+    if compare_pruning:
+        from tools.profiling.wasm_pruning_profile import compact_calls
+        with compact_calls() as counts:
+            trial = _observe(emit, reference)
+        result['compact_pruning'] = dict(counts=dict(counts), totals=trial['totals'],
+                                         function_removal=trial['passes'].get('function_removal', {}))
+    return result
+
+
+def _observe(emit, reference):
     rows = {'other': Counter()}
     seen = set()
     current = rows['other']

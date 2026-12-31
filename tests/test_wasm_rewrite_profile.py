@@ -192,8 +192,10 @@ class RewriteProfile(unittest.TestCase):
             report = json.loads((Path(folder) / 'compiler-work.json').read_text())
         self.assertEqual(report['format'], 'crank.wasm-compiler-work.v1')
         self.assertEqual(list(report['workloads']), list(profile.PARENT_WORKLOADS))
-        self.assertEqual(builds, [False, False, True, True] * len(profile.PARENT_WORKLOADS))
+        self.assertEqual(builds, ([False] * 3 + [True] * 3) * len(profile.PARENT_WORKLOADS))
         for modes in report['workloads'].values():
+            for result in modes.values():
+                self.assertEqual(result['compact_pruning']['totals'], result['totals'])
             self.assertIn('expand_small_bulk', modes['plain']['passes'])
             self.assertNotIn('expand_small_bulk', modes['trap_reports']['passes'])
         workflow = Path(__file__).resolve().parents[1] / '.github/workflows/wasm-application-evidence.yml'
