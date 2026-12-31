@@ -278,6 +278,7 @@ class ArenaProvenance:
     skip_settled_passes = True
     fold_enforcement = True
     reuse_operands = True
+    export_effects = True
 
     def __init__(self, ir, *, defer_index=False):
         self.passes = self.replays = self.function_runs = 0
@@ -403,7 +404,7 @@ class ArenaProvenance:
             ordered = sorted(previous | roots)
             self.info[identity]['arena_roots'] = ordered
             node.attrs['arena_roots'] = ordered.copy()
-        if value.pv and _MARKS[0]:
+        if value.pv and self.export_effects:
             self.info[identity]['owner_provenance'] = describe(value.pv)
             node.attrs['owner_provenance'] = describe(value.pv)
 
@@ -1190,6 +1191,7 @@ class ArenaProvenance:
         for name, fn in self.ir.functions.items():
             summary = self.summaries[name]
             if name not in self.ir.imported: summary.checked = True
+            if not self.export_effects: continue
             fn.attrs['owner_effects'] = {'checked': True, 'return_pv': describe(summary.returned),
                 'return_backing': describe({(): summary.return_backing}),
                 'stores': [{'parameter': i, 'path': list(path), 'pv': describe(pv)} for (i, path), pv in sorted(summary.stores.items())],
@@ -1271,12 +1273,13 @@ def needs_arena_provenance(ir):
 # For incremental/program_join.py: whether the pass runs is a fact of the whole program, so a module
 # that is lowered alone and joined later always runs it.
 ALWAYS = [False]
-_MARKS = [True]  # whether annotate() writes owner_provenance
 
 
-def analyze_arena_provenance(ir):
+def analyze_arena_provenance(ir, *, export_effects=True):
     provenance = ArenaProvenance(ir) if ALWAYS[0] or needs_arena_provenance(ir) else None
-    if provenance is not None: provenance.run()
+    if provenance is not None:
+        provenance.export_effects = export_effects
+        provenance.run()
     if ir.task_functions: TaskAllocators(ir, provenance).run()
     return provenance
 
@@ -1332,9 +1335,8 @@ def summaries_without_allocators(ir, names):
     functions = {name: function for name, function in ir.functions.items() if name in graph}
     analysis.index_functions(functions.values())
     # The program does not run the pass, so its tree gets no mark of it: a kept module is joined as it is.
-    _MARKS[0] = False
-    try: analysis.converge(callers, graph, functions)
-    finally: _MARKS[0] = True
+    analysis.export_effects = False
+    analysis.converge(callers, graph, functions)
     return analysis.summaries
 
 

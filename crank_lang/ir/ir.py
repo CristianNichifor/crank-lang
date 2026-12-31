@@ -1001,7 +1001,14 @@ class Lowerer:
             if audit:
                 pass_verify.slab_proofs(self.ir)
             with phase("arena provenance"):
-                provenance = analyze_arena_provenance(self.ir)
+                # The editor's module observer needs checked summaries and
+                # cleanup roots, but never exports this IR. Native callbacks
+                # and verification still require the complete annotations.
+                if (self._observe is not None and not audit and not self.ir.native_providers
+                        and getattr(self.checker, "_discard_editor_ir", False)):
+                    provenance = analyze_arena_provenance(self.ir, export_effects=False)
+                else:
+                    provenance = analyze_arena_provenance(self.ir)
             if self.ir.task_functions: refuse_extern(self.ir)
             if self._observe is not None: self._observe(self.ir, provenance, brands)
         finally:
