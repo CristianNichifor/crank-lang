@@ -165,3 +165,32 @@ log-summary remain inconclusive on both. In a separate paired comparison
 on the corrected revision, large sort's Direct / Clang Wasm ratio was
 0.979 (0.947–1.049) on x64 and 0.958 (0.952–0.973) on ARM64. Only the
 ARM64 interval excluded equal time.
+
+## Cursor replacement and checked scans on #523
+
+The [instruction profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53001181896)
+tested `5c8ad1a75`. The [first two-host replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53003659224)
+compared merged `4b0b4bcbc` with its parent `bf77e4199`. Both compilers
+used the same workload and library sources. For all three large inputs,
+input hashes and each revision's Direct module hashes matched across
+the profile and both replay hosts.
+
+Each timing cell gives the median of ten paired Direct Wasm guest-time
+ratios (merged / parent) and its within-host 95% bootstrap interval.
+Each revision ran first five times. These were `--release` modules on
+Node 24.11.1 with `--no-wasm-lazy-compilation`. Instruction counts come
+from separate instrumented executions.
+
+| Large input | Module bytes, parent → merged | Instructions removed | Xeon 8573C | Neoverse-N2 |
+| --- | ---: | ---: | ---: | ---: |
+| sort | 3,436 → 3,436 | 0 | 1.0108 (0.9747–1.0822) | 0.9920 (0.9862–0.9945) |
+| split-once | 2,977 → 2,954 | 262,144 | 0.9666 (0.8933–1.1219) | 0.9906 (0.8817–0.9996) |
+| log-summary | 36,742 → 36,733 | 7,459,732 | 1.0338 (1.0073–1.1253) | 1.0029 (0.9743–1.0212) |
+
+Log-summary regressed in nine of ten x64 pairs. Its median ratio was
+1.030 with the parent first and 1.037 with the merged revision first.
+The ARM64 interval includes equal time. Split-once eliminated 65,536
+loads and 65,536 stores. Its apparent 0.9% ARM64 gain is close to the
+0.8% shift for byte-identical sort on that host. Neither the x64
+split-once interval nor the unchanged sort control supports a general
+speedup claim. These runs cover large inputs only.
