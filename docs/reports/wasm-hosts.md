@@ -194,3 +194,21 @@ loads and 65,536 stores. Its apparent 0.9% ARM64 gain is close to the
 0.8% shift for byte-identical sort on that host. Neither the x64
 split-once interval nor the unchanged sort control supports a general
 speedup claim. These runs cover large inputs only.
+
+The [second two-host replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53004010484)
+used the same revisions, flags and pairing method. Source, input and
+module hashes matched the first replay. The x64 host model changed.
+
+| Large input | Xeon 6975P-C | Neoverse-N2 |
+| --- | ---: | ---: |
+| sort | 0.9605 (0.9048–1.0480) | 1.0002 (0.9935–1.0098) |
+| split-once | 0.9975 (0.9321–1.1116) | 1.0939 (0.9747–1.1436) |
+| log-summary | 1.0198 (0.9471–1.0563) | 1.0254 (1.0117–1.0398) |
+
+All four log-summary medians favored the parent. The repeat showed
+a 2.5% slowdown on ARM64, with nine of ten pairs slower. Its x64
+interval included equal time. These results favor restoring the
+parent's checked scan and verifying the resulting module hash.
+Split-once's ARM64 median reversed direction and both repeat intervals
+included equal time. Retain the smaller cursor replacement for its
+reduced memory traffic without claiming a timing gain.
