@@ -1,8 +1,4 @@
-"""Offline collection unions compared with the same project flattened by hand.
-
-Only the test harness supplies indirect bindings via the existing flag hook.
-Nothing opts the compiler or editor into reading nested manifests.
-"""
+"""Transitive local collections compared with the same project flattened by hand."""
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +17,7 @@ from crank_lang.tooling.lsp_server import Server
 from tools.checks.conformance import checked
 
 
+TRANSITIVE = '[resolution]\ntransitive = true\n'
 TOKENS = 'tokens = "../tokens"\n'
 TOKEN_SOURCE = 'pub fn value() -> i32 { return 7 }\n'
 MAIN = ('import "parser:parse"\nimport "printer:show"\nimport "tokens:item"\n'
@@ -58,14 +55,9 @@ class CollectionParityTests(unittest.TestCase):
     @contextmanager
     def project(self, indirect, *, grants="", package=""):
         self.write("app/crank.toml", '[package]\nname = "app"\n' + package +
-                   '[collections]\n' + self.direct + ("" if indirect else TOKENS) +
+                   '[collections]\n' + self.direct + (TRANSITIVE if indirect else TOKENS) +
                    '[permissions]\n' + grants)
         with patch.dict(modules._cli_collections, clear=True):
-            if indirect:
-                direct = modules.named_collections(self.main)
-                roots = validated_union(collection_graph(self.main))
-                modules.set_cli_collections([f"{name}={path}" for name, path in roots.items()
-                                             if name not in direct])
             yield
 
     def pin(self, check=False, expected=0):
@@ -126,7 +118,9 @@ class CollectionParityTests(unittest.TestCase):
                 self.assertEqual(capture_resolution(self.main), reference)
                 self.assertEqual(checked(self.main).dump(), explicit_ir)
                 self.assertEqual(self.editor(), [])
-            # Removing the fixture's bindings must restore direct-only behavior.
+            # The same entry and pins cannot expose indirect names in direct mode.
+            self.write("app/crank.toml", '[collections]\n' + self.direct +
+                       '[resolution]\ntransitive = false\n[permissions]\n')
             self.error("E291", capture_resolution)
 
     def test_entry_controls_output_even_when_dependency_grants_it(self):
@@ -199,21 +193,18 @@ class CollectionParityTests(unittest.TestCase):
     def test_workspace_members_bind_the_same_name_independently(self):
         self.write("crank.toml", '[workspace]\nmembers = ["app", "other"]\n')
         other = self.write("other/main.crk", 'import "lexer:read"\nfn main() { assert(read.number() == 9) }\n')
-        self.write("other/crank.toml", '[collections]\nlexer = "../lexer"\n[permissions]\n')
+        self.write("other/crank.toml", TRANSITIVE + '[collections]\nlexer = "../lexer"\n[permissions]\n')
         self.write("lexer/crank.toml", '[collections]\ntokens = "../v2"\n')
         self.write("lexer/read.crk", 'import "tokens:item"\npub fn number() -> i32 { return item.value() }\n')
         self.write("v2/item.crk", TOKEN_SOURCE.replace("7", "9"))
         with self.project(True):
             pins = self.pin()
             self.assertEqual(modules.named_collections(self.main)["tokens"], self.root / "tokens")
-            roots = validated_union(collection_graph(other))
-            self.assertEqual(roots["tokens"], self.root / "v2")
-            with patch.dict(modules._cli_collections, clear=True):
-                modules.set_cli_collections([f"tokens={roots['tokens']}"])
-                self.assertEqual(lockfile.lock_command(other, out=lambda _: None), 0)
-                checked(other)
-                other_pins = lockfile.read_lock(other.with_name("crank.lock"))
-                self.assertNotEqual(other_pins["tokens"]["tree"], lockfile.read_lock(self.lock)["tokens"]["tree"])
+            self.assertEqual(modules.named_collections(other)["tokens"], self.root / "v2")
+            self.assertEqual(lockfile.lock_command(other, out=lambda _: None), 0)
+            checked(other)
+            other_pins = lockfile.read_lock(other.with_name("crank.lock"))
+            self.assertNotEqual(other_pins["tokens"]["tree"], lockfile.read_lock(self.lock)["tokens"]["tree"])
             self.assertEqual(self.pin(check=True), pins)
             checked(self.main)
 
@@ -232,7 +223,7 @@ class CollectionParityTests(unittest.TestCase):
             self.assertIn(f"project -> printer -> {second}", message)
             self.assertIn(str(self.root / "tokens"), message)
             self.assertIn(str(self.root / ("v2" if second == "tokens" else "printer/crank.toml")), message)
-            self.assertEqual(self.lock.read_bytes(), pins)
+            self.assertEqual(self.pin(expected=2), pins)
 
     def test_fresh_walk_rechecks_a_previously_absent_leaf_manifest(self):
         with self.project(True):
@@ -240,4 +231,4 @@ class CollectionParityTests(unittest.TestCase):
         self.write("tokens/crank.toml", '[collections]\nunused = "../missing"\n')
         with self.assertRaisesRegex(ValueError, "project -> parser -> tokens -> unused"):
             validated_union(collection_graph(self.main))
-        self.assertEqual(self.lock.read_bytes(), pins)
+        self.assertEqual(self.pin(expected=2), pins)

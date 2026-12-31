@@ -59,10 +59,57 @@ It exits 1. Missing directories and invalid manifests also fail the check.
 Within one manifest, two names for the same directory are a table error
 even if that directory is missing.
 
-This is an inventory of declared dependencies. Builds still use the
-entry project's own collection table. The trace neither selects registry
+The trace inventories declared dependencies. It neither selects registry
 versions nor verifies the contents of `crank.lock`. Run `crank lock --check`
 separately for that. Collection overrides are unavailable in graph mode.
+
+## Use transitive local roots
+
+Suppose `app`, `parser` and `tokens` are sibling directories. You can let
+`parser` declare its own dependency on `tokens`. Put this in `parser/crank.toml`.
+
+```toml
+[collections]
+tokens = "../tokens"
+```
+
+By default, `app` must also map `tokens` to build a program that uses it.
+To follow the local manifests instead, use this `app/crank.toml`.
+
+```toml
+[collections]
+parser = "../parser"
+
+[resolution]
+transitive = true
+
+[permissions]
+project = ["output"]
+```
+
+Both the app and the parser can now import `"tokens:item"` from
+`tokens/item.crk`. The app grants itself output. Both libraries have
+empty grants because their lines are absent. When the walk adds indirect
+names, the entry must provide a `[permissions]` table. An empty table is
+valid. Dependency grants, approvals and lockfiles have no effect.
+
+Before enabling this setting, run `crank lock --graph` and review every
+directory, including paths outside the project. Only local directories
+are supported. Resolve conflicting names at their declaring manifests.
+A build rejects conflicts even when a trace can show a preferred path.
+Two explicit names for a single directory are also invalid across the
+combined table. You cannot override a mapping with `--collection`.
+
+Run `crank lock --check` to review changes, then `crank lock` to update the
+entry lock. Commit both files. Moving a declaration from the entry to a
+dependency preserves pins if the combined table and inputs stay identical.
+To return to direct resolution, restore all required mappings in the entry
+and remove the setting. Older compilers reject the `[resolution]` table.
+
+With transitive resolution enabled, `crank add NAME --path DIR` can add or update
+a direct root if only that root's pin changes. To change several roots or
+edit an indirect mapping, review the declaring manifests and use
+`crank lock`. Git and registry additions and restores require direct mode.
 
 ## Restore a checkout with several missing caches
 
