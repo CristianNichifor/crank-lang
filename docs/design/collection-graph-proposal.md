@@ -1,5 +1,11 @@
 # Transitive collections from local manifests
 
+Status: built.
+
+- Built: [opt-in local resolution](../../crank_lang/frontend/collection_graph.py),
+  [warm session checks](../../tests/test_transitive_collection_cache.py) and
+  [editor refresh](../../tests/test_lsp_transitive_collections.py).
+
 An entry can [opt in to transitive local roots](../guides/local-dependencies.md#use-transitive-local-roots)
 with `transitive = true` in `[resolution]`. The compiler uses the validated
 union as one collection table. Direct resolution remains the default.

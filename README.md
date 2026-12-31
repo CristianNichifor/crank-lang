@@ -98,6 +98,8 @@ the compiler.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.
+  [Transitive local roots](docs/guides/local-dependencies.md#use-transitive-local-roots)
+  are opt-in per project. The entry controls permissions and pins.
 - [Native task measurements](docs/status/production-readiness.md#task-grain-and-http-progress)
   showed 2.70× speedup on x64 and 3.51× on ARM64 for four participants
   versus one on a compute-heavy workload. Tiny jobs still favored sequential
