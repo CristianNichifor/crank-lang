@@ -368,10 +368,9 @@ def _source_identity(path, raw, source, plain):
 def manifest_still_holds(manifest, resolved_entry):
     """True when fresh discovery would observe exactly this manifest.
 
-    Resolution reads the file system only through the recorded probes (each a
-    regular-file test, so a negative lookup is a probe with is_file False) and
-    the sources it then reads; there are no directory listings. Every source
-    is re-read and re-hashed; no timestamp is trusted.
+    Recheck the recorded import probes, including negative file tests, and
+    resolve the current entry policy and collection graph afresh. Every
+    source is re-read and re-hashed. No timestamp is trusted.
     """
     try:
         if (manifest.resolved_entry != resolved_entry
@@ -380,9 +379,8 @@ def manifest_still_holds(manifest, resolved_entry):
         for probe in manifest.resolution_probes:
             if Path(probe.path).is_file() != probe.is_file:
                 return False
-        if manifest.collections and _collection_table(manifest.entry_path) != manifest.collections:
-            return False
-        if _permissions_identity(manifest.resolved_entry) != manifest.permissions:
+        if _permissions_identity(resolved_entry, invocation=manifest.entry_path,
+                                 collections=manifest.collections) != manifest.permissions:
             return False
         for edge in manifest.imports:
             if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
@@ -406,26 +404,36 @@ def manifest_still_holds(manifest, resolved_entry):
     return True
 
 
-def _permissions_identity(entry, loaded=False, table=None, *, transitive=False):
-    """The resolution mode, [permissions], [package], crank.lock and --unlocked: a change of any is a miss,
-    so a reused result has passed the lock check (E802, E805) with exactly these."""
+def _permissions_identity(entry, loader=None, *, invocation=None, collections=()):
+    """Check roots, permissions, package and pins against one observation of the graph."""
     from crank_lang.frontend.lockfile import config_identity
     from crank_lang.frontend.modules import ConfigError
-    folders = {}  # one observation lists each folder above entry once
-    # With no named imports or permissions, opting in still changes the
-    # collection table on the IR. An old empty table has no roots to compare.
-    if not loaded:
-        def enabled():
-            nonlocal transitive
-            transitive = True
-        table = load_permissions(entry, seen=folders, on_transitive=enabled)
-    try: extra = config_identity(entry, folders)
+    folders = {}
+    roots = None
+    if loader is None:
+        # The callback runs even without a permissions table or named imports.
+        # Share its validated union only within this observation. A warm hit
+        # walks the graph independently before and after the snapshot copy.
+        def resolve(document):
+            nonlocal roots
+            roots = named_collections(entry, folders, entry_document=document)
+            return roots
+
+        table = load_permissions(entry, seen=folders, resolve_transitive=resolve)
+        if collections:
+            def check(observed):
+                if tuple((name, str(root)) for name, root in observed.items()) != collections:
+                    raise DependencyChanged("Collection roots changed during checking")
+
+            if roots is not None: check(roots)
+            # An invocation through a link may have a different nearest config.
+            if roots is None or invocation != entry: check(named_collections(invocation))
+    else:
+        table = loader.permissions
+        if loader.transitive: roots = loader.named_collections()
+    try: extra = config_identity(entry, folders, roots=roots)
     except ConfigError as error: raise ValueError(str(error)) from None
-    return ("transitive:" if transitive else "") + ("" if table is None else table.identity) + extra
-
-
-def _collection_table(entry):
-    return tuple((name, str(root)) for name, root in named_collections(entry).items())
+    return ("transitive:" if roots is not None else "") + ("" if table is None else table.identity) + extra
 
 
 def capture_manifest(entry, *, parse_cache=None, verify_executable_hash=False):
@@ -484,10 +492,8 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
             _compiler_identity(verify_executable_hash=_verify_executable_hash) != compiler):
         raise DependencyChanged("Compiler implementation changed during checking")
     collections = loader.collection_table()
-    if collections and _collection_table(entry_path) != collections:
-        raise DependencyChanged("Collection roots changed during checking")
-    permissions = _permissions_identity(resolved_entry, True, loader.permissions, transitive=loader.transitive)
-    if _permissions_identity(resolved_entry) != permissions:
+    permissions = _permissions_identity(resolved_entry, loader)
+    if _permissions_identity(resolved_entry, invocation=entry_path, collections=collections) != permissions:
         raise DependencyChanged("The permissions table changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
                               tuple(loader.import_edges), tuple(loader.resolution_probes), compiler,
