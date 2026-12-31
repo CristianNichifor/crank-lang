@@ -105,6 +105,46 @@ ran together, excluding any gap between driver attempts.
 These observations diagnose work and overlap on a single save. A speed
 comparison needs repeated equivalent edits on the same host.
 
+### Observed linker overlap in #527
+
+All 18 candidate queries ran entirely within the corresponding link
+driver interval. The [PR run](https://github.com/CristianNichifor/crank-lang/actions/runs/53011152921)
+tested `19b62f35` on x64. The [merged run](https://github.com/CristianNichifor/crank-lang/actions/runs/53014983316)
+tested `b7efc9f2` on x64 and ARM64. Each compared with `4ac253c2` on the
+same runner using Python 3.14.0 and Clang 18.1.3. The base included the
+query in identification and exposed no separate overlap measurement.
+
+Times are in milliseconds. Each row covers three foreign cases under both
+lowerings. The window runs from the first driver or query start through
+linker identification. The last column isolates the incremental save that
+replaced only the C object.
+
+| Run and CPU | Candidate overlap range | Median window, base → candidate | Object-only window, base → candidate |
+| --- | ---: | ---: | ---: |
+| PR, EPYC 7763 | 20.86–21.44 | 58.77 → 41.72 | 59.31 → 41.78 |
+| Merged, EPYC 7763 | 22.20–23.66 | 60.85 → 44.12 | 58.75 → 42.45 |
+| Merged, Neoverse N2 | 13.70–14.26 | 42.62 → 31.36 | 41.11 → 31.44 |
+
+The linked profiles omit total save-to-running time. The separate scalar
+workload timed five edits per lowering, each reusing seven of eight
+objects. Incremental medians rose on both x64 runs and fell slightly on
+ARM64. The revisions ran in separate blocks, so these results cannot
+establish an overall speedup.
+
+| Run | Median receipt time across 12 linked observations, ms | Median scalar save to running, fresh ms | Incremental ms |
+| --- | ---: | ---: | ---: |
+| PR x64 | 17.58 → 9.59 | 157.45 → 157.50 | 153.12 → 153.90 |
+| Merged x64 | 17.47 → 9.64 | 158.45 → 163.43 | 156.53 → 159.58 |
+| Merged ARM64 | 13.02 → 7.42 | 121.42 → 118.02 | 117.74 → 117.23 |
+
+Each comparison matched sources, providers and edit order. Fresh and
+incremental checks agreed on generated C, public files and client output.
+Each object-only edit reused four generated objects and linked once.
+Shared comment edits skipped linking. Rejected caller, documentation and
+link edits preserved the previous publication on each candidate. To assess
+end-to-end latency, record linked save milestones and alternate revisions
+with an independent control on each host.
+
 ## Interleaved native saves
 
 The [#501 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52876199714)

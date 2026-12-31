@@ -56,6 +56,45 @@ inputs model reuse of an in-memory batch. Fresh files or a continuous
 stream can have different I/O and cache costs. Keep adaptive as the
 default while comparing cap 128 on clustered workloads.
 
+### What the sustained trial found
+
+**Use checked LF search when building the index.** In the
+[#530 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53021770757)
+on `98982b79b`, checked search beat the byte loop in all 864 paired warm
+totals and 832 of 864 single-batch totals. This covers both parallel
+policies, three sizes, three layouts and two four-CPU runners (Xeon
+Platinum 8573C and ARM64 part 0xd49). Warm median paired speedups ranged
+from 1.271× to 1.658× across those cases. The identical serial control
+ranged from 0.996× to 1.013×. Both hosts passed the offset, count, sum
+and cancellation recovery checks. The artifacts contain 23,328 measured
+batches, grouped into 5,184 process observations.
+
+For the clustered prefix, the table shows cap 128 with checked search.
+Times are milliseconds. The first two ratios compare warm totals with
+the same policy using the byte loop and with adaptive using search.
+The last column compares wall time per batch with eight-batch serial.
+
+| Host | Rows | Single | Warm | Warm p95 | Wall/batch | Warm vs loop | Warm vs adaptive | Wall vs serial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 1,024 | 0.200 | 0.100 | 0.102 | 0.335 | 1.403× | 1.000× | 0.660× |
+| x64 | 16,384 | 1.219 | 1.043 | 1.094 | 1.368 | 1.614× | 1.221× | 1.860× |
+| x64 | 65,536 | 4.923 | 4.254 | 4.295 | 4.971 | 1.583× | 1.212× | 2.028× |
+| ARM64 | 1,024 | 0.191 | 0.071 | 0.078 | 0.207 | 1.310× | 1.003× | 1.210× |
+| ARM64 | 16,384 | 0.858 | 0.660 | 0.714 | 0.899 | 1.567× | 1.556× | 2.821× |
+| ARM64 | 65,536 | 3.036 | 2.541 | 2.561 | 3.125 | 1.577× | 1.598× | 3.103× |
+
+Keep adaptive as the default. At the two larger sizes cap 128 won all
+96 warm prefix comparisons against adaptive. On uniform and spread
+inputs at those sizes the ratios ranged from 0.989× to 1.018×. At
+1,024 rows both policies claimed 64 rows, yet the x64 uniform ratio
+was 0.953×. Small differences can arise even with the same grain.
+
+For short commands, compare whole-process costs. At 1,024 rows cap 128
+lost to serial on single-process wall time across all three layouts on
+both hosts. With eight batches it still lost on x64, but won on ARM64.
+A warm processing win alone cannot establish a CLI speedup. Repeat on
+independent hosts and fresh inputs before generalizing these crossovers.
+
 ## Inputs and policies
 
 In the original trial each layout has 16,384 LF-terminated JSON objects.

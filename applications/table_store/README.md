@@ -249,6 +249,28 @@ Times include process startup, row output and statistics. These warm-file
 measurements do not model cold-storage latency. Compare architectures
 separately and repeat on fresh hosts before changing the default.
 
+### What the hosted trial found
+
+Keep one-page reads as the default. In the [#530 hosted trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53019926969)
+at `73a600f63`, the four-page window won all ten sequential pairs and
+lost all ten sparse pairs on each host. The table gives median wall times
+and the median paired speedup of four pages over the one-page control.
+
+| Linux host | Leaf order | One page (ms) | Four pages (ms) | Paired speedup |
+| --- | --- | ---: | ---: | ---: |
+| x64 Xeon 6975P-C | Sequential | 8.774 | 8.531 | 1.028× |
+| x64 Xeon 6975P-C | Sparse | 8.963 | 10.281 | 0.872× |
+| ARM64 part 0xd49 | Sequential | 11.111 | 10.188 | 1.089× |
+| ARM64 part 0xd49 | Sparse | 11.048 | 12.380 | 0.894× |
+
+Every scan returned the same 196,608 rows under the 8 MiB limit. Both
+hosts passed the damaged-neighbor checks. Sequential grouping reduced
+fills from 2,048 to 512 with zero waste. Sparse grouping still required
+2,048 fills and left 6,144 fetched pages (24 MiB) unused per scan.
+Use `--scan-window 4` only as an experiment on physically adjacent leaves.
+The trial compared two explicit window sizes and did not time the ordinary
+cache path.
+
 ## Tests
 
 ```sh

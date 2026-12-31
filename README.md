@@ -91,13 +91,15 @@ the compiler.
   can reuse an unchanged linked image.
 - [Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
   now work in nested explicit type arguments and `buffer.reserve`.
-- The [#522 editor replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
-  met 200 ms for first navigation and 75 ms for undo in all 36 candidate
-  sessions on x64 and ARM64. Median opening across the three projects
-  ranged from 719 to 1,812 ms, above the 500 ms goal.
+- The [#534 x64 editor replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
+  met 200 ms for first navigation and 75 ms for undo in all 18 candidate
+  sessions. Opening medians ranged from 665 to 1,371 ms, above the 500 ms goal.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.
+  Direct resolution remains the default. To follow local dependencies
+  across packages, set `transitive = true` under `[resolution]` in the
+  entry manifest.
   [Transitive local roots](docs/guides/local-dependencies.md#use-transitive-local-roots)
   are opt-in per project. The entry controls permissions and pins.
 - [Native task measurements](docs/status/production-readiness.md#task-grain-and-http-progress)
@@ -106,6 +108,9 @@ the compiler.
   execution. Native `--threads N` includes the caller. For uneven work,
   [compare bounded batches](benchmarks/task-jsonl/README.md) with one worker
   and include preparation and startup costs.
+- The [experimental Windows server](docs/reference/server.md#windows-trial)
+  uses native `WSAPoll` with `--experimental-windows-server`. The launcher
+  caps the connection table at 512 slots. Capacity under load is unmeasured.
 - The [Linux HTTP trial](docs/status/production-readiness.md#task-grain-and-http-progress)
   held 100,000 loopback connections. At 1,024 paced readers it averaged
   20,478 verified replies/s across eight four-second windows.

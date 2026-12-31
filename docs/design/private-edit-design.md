@@ -261,6 +261,55 @@ against fresh emission after edits and undo. Per-fragment clocks add
 overhead. Verify any 10% emission gain with repeated matched timings
 outside this replay.
 
+### Callback checks and edit latency after #528
+
+[Run 53015031092](https://github.com/CristianNichifor/crank-lang/actions/runs/53015031092)
+compared `b7efc9f21138` with `d4702324be07` on Python 3.14.0. All four
+isolated arms passed the 240-request correctness schedule. On the sustained
+Xeon 6975P-C runner, checking through hosted C took 150.8 ms at the median
+for KV store edits and reversals (148.2–157.8 ms). All 18 met 200 ms, but
+only 7 met 150 ms. Peak retained Python allocations after an edit or undo
+were 18.50 MB, within 20 MB. The module worker's 97.4 MiB peak RSS measures
+the whole process separately. Instruction counters were unavailable.
+
+The six-round controls measured the following candidate wall times.
+Paired changes combine edits and undos. The final column shows the
+range across six additional rounds comparing the candidate with itself.
+
+| Control runner | Edit median ms | Undo median ms | ≤200 ms | Paired change | Same revision |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EPYC 9V74 | 155.60 | 154.97 | 36/36 | −0.09% | −7.63% to +2.41% |
+| Neoverse-V3 | 118.76 | 117.14 | 36/36 | −1.02% | −0.42% to +2.31% |
+
+On a separate EPYC 9V74 runner the two paired rounds missed 200 ms on
+both revisions. Candidate medians were 203.89 and 200.85 ms against
+200.32 and 203.50 ms for the base. The ARM64 change warrants a repeat
+because the paired rounds ranged from −2.52% to +0.79%. Neither a
+consistent latency gain nor the 1% cold overhead limit is established.
+
+The Xeon paired body replay recorded ten operations in each cell below
+for imported `core:sort_by` callbacks. Times are CPU ms per group of ten.
+
+| Revision | Change | Snapshot | Clone | Instantiate | Generated checks |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Base | Edit | 1.796 | 2.059 | 0.468 | 7.657 |
+| Base | Undo | 1.799 | 2.050 | 0.459 | 7.649 |
+| Candidate | Edit | 1.577 | 1.846 | 0.484 | 7.486 |
+| Candidate | Undo | 1.608 | 1.793 | 0.443 | 7.383 |
+
+Both revisions reused all ten body walks in each direction and still
+checked each callback. Cloning and instantiation can occur inside those
+checks. Adding the columns would double count work. This single replay
+cannot isolate the effect of cloning on request latency.
+
+Profile the generated `quick_sort` check first (2.975 ms on edit and
+2.969 ms on undo). Separate repeated lookup work from the capture and
+ownership checks that must stay fresh. In the separate phase replay,
+checking cost 42.645 ms and other module request work 18.962 ms on edit.
+Break down that remaining module work before expanding the instance
+cache. Verify fresh IR and C parity and repeat unprofiled paired timings
+on both architectures.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.

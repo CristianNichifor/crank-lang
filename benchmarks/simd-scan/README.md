@@ -240,8 +240,34 @@ speedup compares compilers. Within each build, `word_over_variant` is the
 median per-pass ratio of word time to variant time. Values above one
 favor the variant. Check `eligible_for_grouped_load` before interpreting
 a grouped result, since fields shorter than 64 bytes use the 128-bit
-fallback. Keep word dispatch until repeated end-to-end application runs
-confirm a gain.
+fallback.
+
+### Matched early stops on #529
+
+The [12-pass run](https://github.com/CristianNichifor/crank-lang/actions/runs/53019850598)
+compared `2586c0801` with `9835f2880`. Both compilers produced identical
+module hashes on each host. Cross-revision differences measure timing
+variation. The table compares implementations within the candidate build
+in ns/field, taking the median of the five offset medians.
+
+| Host | Dataset | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x64 Xeon Platinum 8370C | log-service | 5.027 | 2.306 | 10.311 | 3.165 |
+| ARM64 part 0xd49 | log-service | 2.931 | 2.612 | 8.932 | 3.486 |
+| x64 Xeon Platinum 8370C | synthetic-tail | 19.208 | 17.849 | 18.082 | 17.363 |
+| ARM64 part 0xd49 | synthetic-tail | 13.950 | 18.369 | 18.742 | 18.824 |
+
+On log fields, 128 bits beat words in 60 of 60 paired passes on x64
+and 57 of 60 on ARM64. Of 16,384 fields, 16,376 stopped before byte
+offset 16 and eight had no terminator. None reached 64 bytes, so the
+grouped export always used its fallback. On synthetic tails, 13,592
+fields allowed grouped loads. Grouping beat words in 59 of 60 passes
+on x64 and zero on ARM64.
+
+Keep word dispatch. Test the 128-bit path next in end-to-end
+`log-summary` runs on both architectures. These packed batches exclude
+line parsing and aggregation, and the synthetic results give no common
+threshold for switching to grouped scans.
 
 ## Verify native instructions
 

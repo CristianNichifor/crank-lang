@@ -110,31 +110,50 @@ interface with borrowed slices and bounded buffers.
    and KV. The [#522 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
    measured 1,624, 1,272 and 719 ms on x64 and 1,812, 1,381 and 821 ms
    on ARM64. All 36 candidate sessions met the first navigation and undo
-   targets. None met the opening target. Profile checking and lowering
+   targets. None met the opening target. The [#534 x64 replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
+   also missed it in all 18 sessions. Profile checking and lowering
    separately and preserve fresh diagnostics and repeated close behavior.
-2. Repeat [KV edits across hosts](docs/design/private-edit-design.md#hosted-results-for-521-and-524).
-   The sustained x64 medians were 134.6 ms on #521 and 152.3 ms on #524.
-   On the separate #524 x64 control runner both revisions missed the
-   200 ms target on every sample. Isolate host effects, establish a
-   repeatable 150 ms sustained result and check the 1% cold overhead limit.
-   Measure callback checking, C signature generation and linking separately.
+2. Profile generated `quick_sort` checks and the remaining module request
+   work before caching more instances. In the [#528 KV replay](docs/design/private-edit-design.md#callback-checks-and-edit-latency-after-528),
+   the sustained median was 150.8 ms. Seven of 18 edits and undos met
+   150 ms. One x64 control runner still missed 200 ms on both revisions.
+   Repeat paired timings on both architectures, verify fresh IR and C
+   parity and check the 1% cold overhead limit.
 3. Compare Direct Wasm against Clang Wasm on split-once and log-summary.
    The [#523 trials](docs/reports/wasm-hosts.md#cursor-replacement-and-checked-scans-on-523)
    removed two loads and two stores per cursor update. Timing gains were
    inconclusive. The shorter log-summary loop ran more slowly at the median
    in all four comparisons. #525 restored the original loop. Preserve
    the [#511 sort gains](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511).
-4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md) with other
-   record distributions and longer-lived processes. For HTTP, separate
-   driver capacity from service saturation in the [active-reader trial](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
+   On the compiler side, [#525 inline row reuse](docs/reports/python-compiler-priorities.md#inline-row-reuse-and-compact-pruning-on-525)
+   cut fresh scalar rows by 18.5% in plain builds and 15.6% with trap
+   reports. Keep compact pruning opt-in pending paired instruction, time
+   and memory measurements. Try recording call offsets during local
+   renumbering for plain builds.
+4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
+   on fresh inputs and independent hosts. Compare whole-process costs
+   for single batches and sustained workloads. Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+   on another host. At 1,024 readers a single driver sent every request.
+   Two drivers missed final sends despite more CPU headroom. Keep one
+   driver as the baseline and measure scheduling delay before attributing
+   a throughput limit to the server.
    Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
-5. The [Zstandard watch case](tests/test_watch_linked_io.py) now stays
-   incremental through supported cancellation polling (#509). Extend
+5. Measure linked saves through program start, alternating revisions with
+   an independent control. In [#527](docs/reports/build-watch.md#observed-linker-overlap-in-527)
+   all 18 linker queries overlapped the driver completely. The linked
+   profiles omitted total save latency. The [Zstandard watch case](tests/test_watch_linked_io.py)
+   stays incremental through supported cancellation polling (#509). Extend
    C interoperability when another real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.
 6. Collect [independent readability observations](docs/guides/readability.md)
-   with consent. Verified blank archives establish preparation only.
+   with consent. The [dispatch exercise](tests/fixtures/dispatch_exercise/README.md)
+   separates correct behavior from an explanation of ownership. Record
+   first attempts, hints and time to repair before judging readability.
+7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
+   under sustained churn. The #532 hosted contract checked slot reuse,
+   deadlines, shutdown and HTTP persistence. Measure latency and memory
+   within the 512-slot limit before considering a larger table.
 
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
@@ -157,15 +176,20 @@ and 2.16× on ARM64 across 15 size and alignment cases per host. The
 
 Keep the word scan for visible ASCII prefixes. In the [#509 trials](benchmarks/simd-scan/README.md#visible-prefixes-before-and-after-mask-packing)
 four grouped 128-bit blocks won all 15 long cases on x64. Words won all
-15 long cases on ARM64. Measure the x64 crossover on mixed early stops
-before selecting a specialized path.
+15 long cases on ARM64. In [#529](benchmarks/simd-scan/README.md#matched-early-stops-on-529)
+the 128-bit scan beat words on packed log fields in 60 of 60 candidate
+pairs on x64 and 57 of 60 on ARM64. No log field reached 64 bytes.
+On synthetic tails, grouped loads beat words in 59 of 60 pairs on x64
+and none on ARM64. Time the 128-bit path in the full log-summary program
+before changing dispatch.
 
-In the [#513 JSONL trial](benchmarks/task-jsonl/README.md#what-the-paired-line-index-trial-found),
-checked line-feed search beat the byte loop in 1,508 of 1,512 paired
-processing times. With search and clustered records, a cap of 128 beat
-adaptive scheduling by 1.14× on x64 and 1.47× on ARM64. For short-lived
-commands, include startup and input costs. The capped process reached
-only 0.86× serial speed on that x64 input. Keep adaptive as the default.
+Use checked line-feed search for JSONL indexing. In the [#530 sustained trial](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
+it beat the byte loop in all 864 warm comparisons. With heavy records
+clustered at the start, cap 128 beat adaptive scheduling in all 96 warm
+comparisons at 16,384 and 65,536 rows. Uniform and spread inputs showed
+little difference at those sizes. At 1,024 rows the capped policy lost
+to serial on single-batch process wall time across all three layouts on
+both hosts. Keep adaptive as the default.
 
 All 16 runs of the [#506 HTTP quota trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52892575955)
 passed. At 8,192 connections the address index took longer to fill and
@@ -175,9 +199,9 @@ and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare first-match masks with word scans on application inputs. Verify tails, failed stores, short inputs and code size. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare 128-bit and word scans in log-summary on both hosts. Verify tails, failed stores, short inputs and code size. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. Trial migration in a multi-package workspace and measure graph checks after edits. Keep direct mode for Git and registry changes. |
-| 2 | Compare [table scan windows](applications/table_store/README.md) | #512 added an opt-in four-page window. Measure wasted reads and latency across file systems before changing the one-page default. |
+| 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
 The [checker ID trial](docs/design/distinct-types-design.md#checker-id-trial)
@@ -304,8 +328,11 @@ bounded drivers. The [lexer vectors](tests/test_selfhost_lexer.py) now
 include prefixed integers, byte literals, invalid escapes, CRLF and end of
 input. The [parser comparisons](tests/test_selfhost_parser.py) include
 `i8`, `i16` and `u16`. Track unsupported constructs separately from
-wrong answers and resource-limit failures. Review imports, records and
-control flow against real compiler sources before enlarging the subset.
+wrong answers and resource-limit failures. In the [#533 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53031868029)
+the lexer matched Python on all five inputs. The parser matched the
+scalar fixture and reported E900 at `module` on all four prototype files.
+Add module declarations next, check malformed headers and source spans,
+then rerun the same corpus to locate the next unsupported construct.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 
