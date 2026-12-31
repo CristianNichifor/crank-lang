@@ -27,8 +27,9 @@ and call overhead.
 
 The [ASCII scan experiment](../../benchmarks/simd-scan/README.md) compares
 the current word scan, 128 bits, 256 bits and four grouped 128-bit loads.
-It covers moving stop positions on a short input. It cannot measure
-long-buffer throughput or predict the performance of a 512-bit instruction.
+It covers moving stop positions on a short input and sustained scans at
+five alignments. Separate record kernels count newlines and sum comma
+positions. The grouped control uses existing instructions.
 
 For application qualification, start with two independent applications. Compare today's implementation
 with a plain scalar loop compiled with the usual optimizer, then one, two
@@ -76,8 +77,20 @@ record padding, buffer allocation, by-value parameters and return slots.
 
 ## Batch 3. Decide on 512 bits
 
-Require a reproducible win over the best 256-bit version on a real
-workload before expanding the language. Test a four-chunk control first.
+Keep 512-bit vectors deferred. [Packed masks on #498](../../benchmarks/simd-scan/README.md#packed-byte-masks-on-498)
+improved both record kernels at existing widths. [Direct counts on #507](../../benchmarks/simd-scan/README.md#direct-byte-counts-on-507)
+then improved the same 256-bit count-only export over #506 by 2.441× on
+x64 and 2.157× on ARM64. The x64 128-bit result was essentially unchanged.
+Both revisions used the same logical widths and 16-byte blocks.
+
+Within #507, the 256-bit materialized-mask kernels beat four grouped
+128-bit blocks in all 15 cases per host for both record operations.
+The grouped control still constructs a mask. A comparison of direct
+counts would need a grouped version that also skips mask construction.
+These kernel trials leave the real-application gate open. Require a
+reproducible win over the best 256-bit version on a real workload before
+expanding the language.
+
 A 64-byte value would retain alignment 16. A 64-lane byte comparison
 cannot fit in today's public 32-bit mask. Prefer a separate wide-mask
 representation and explicit 64-bit extraction if a use justifies them.
