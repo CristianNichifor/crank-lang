@@ -194,3 +194,26 @@ then checks scalar and vector results against a C oracle with UBSan.
 Each host saves both disassemblies and the probe report in its
 `simd-mask-probe` artifact. The probe verifies instruction selection in
 isolation. Use the linked library disassembly to inspect the timed loops.
+
+## Packed byte masks on #498
+
+The [12-pass hosted trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52870976708)
+compiled the same record kernels with `aa654051b` and `7a11c1b2b` on each
+runner. Each build passed 903 preflight probes. Each cell below gives the
+median of 15 case speedups across three buffer sizes and five alignments.
+Each case uses the median of paired base time divided by candidate time.
+The 256-bit throughput column gives the median of candidate case medians.
+
+| Host and operation | Scalar | 128 | 256 | Four 128-bit blocks | 256-bit throughput (GiB/s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 newline count | 1.000× | 2.155× | 3.417× | 3.581× | 12.639 |
+| x64 comma checksum | 1.000× | 1.811× | 2.156× | 2.141× | 6.437 |
+| ARM64 newline count | 1.001× | 1.914× | 2.176× | 3.100× | 10.535 |
+| ARM64 comma checksum | 1.000× | 1.324× | 1.369× | 1.596× | 5.340 |
+
+The x64 runner used an AMD EPYC 9V74. Its shared library shrank from
+66,552 to 61,920 bytes. The ARM64 runner reported CPU part 0xd84 and its
+library grew from 75,016 to 76,024 bytes. These comparisons cover the
+original record exports before adding the direct count experiment.
+The grouped export still uses four 128-bit blocks. This trial leaves the
+visible-prefix implementation and the 512-bit decision unchanged.
