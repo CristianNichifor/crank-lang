@@ -1527,22 +1527,24 @@ class CBackend(NativeBoundsFacts):
                 bodies = cleanups(caller)
                 destroying.update(bodies)
                 facts = self.linkage_facts(caller)
-                calls.setdefault(caller.value, []).extend(bodies)
-                calls[caller.value].extend(facts[3])
+                # Keep the existing tuple, including repeated call sites, unless
+                # this function has implicit cleanup edges to prepend.
+                calls[caller.value] = tuple(bodies) + facts[3] if bodies else facts[3]
                 referenced_values.update(facts[4])
             roots = ({fn.value for fn in self.ir.tests} | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
-            reachable, pending = set(roots), list(roots)
+            # A count entry also marks a function as reached. Roots start
+            # scheduled, but have no call site until we see one.
+            counts, pending, recursive = dict.fromkeys(roots, 0), list(roots), set()
             while pending:
-                for callee in calls.get(pending.pop(), ()):
-                    if callee not in reachable:
-                        reachable.add(callee)
-                        pending.append(callee)
-            counts, recursive = {}, set()
-            for caller in reachable:
+                caller = pending.pop()
                 for callee in calls.get(caller, ()):
-                    counts[callee] = counts.get(callee, 0) + 1
-                    if callee == caller:
-                        recursive.add(callee)
+                    count = counts.get(callee)
+                    if count is None:
+                        pending.append(callee)
+                        counts[callee] = 1
+                    else:
+                        counts[callee] = count + 1
+                        if callee == caller: recursive.add(callee)
             # Forced inlining of a large single-call body grows its caller
             # past what Clang's own single-use bonus would accept: word-count's
             # core.text validate (129 IR nodes) cost 1.6M instructions when
@@ -1594,10 +1596,16 @@ class CBackend(NativeBoundsFacts):
         if "_call_graph" not in self.__dict__:
             callers, callees = {}, {}
             for caller in self.ir.functions.values():
-                # One entry per call node, in walk order, as a walk of the caller meets them.
-                for callee in self.linkage_facts(caller)[3]:
-                    callers.setdefault(callee, set()).add(caller.value)
-                    callees.setdefault(caller.value, set()).add(callee)
+                # Keep first-encounter order in both maps. Index each edge once
+                # and leave the full list of call sites in the linkage facts.
+                sites = self.linkage_facts(caller)[3]
+                if not sites: continue
+                targets = callees[caller.value] = set()
+                for callee in sites:
+                    if callee in targets: continue
+                    targets.add(callee)
+                    if callee in callers: callers[callee].add(caller.value)
+                    else: callers[callee] = {caller.value}
             self._call_graph = callers, callees
         return self._call_graph
     def function_callers(self):
@@ -1608,11 +1616,28 @@ class CBackend(NativeBoundsFacts):
         """Share one component walk across linkage and stack-size queries."""
         from crank_lang.semantics.arena_provenance import scc_order
 
-        # A cycle cannot pass through a root with no callers or a leaf
-        # with no callees. Keep only the edges between remaining functions.
+        # Direct recursion is handled in cycle_member. Strip edges to self
+        # and repeatedly remove leaves before sorting and walking components.
+        # Removing a leaf cannot break a cycle, and can expose another leaf.
         callers, callees = self.call_graph()
         candidates = callers.keys() & callees.keys()
-        graph = {name: children & candidates for name, children in callees.items() if name in candidates}
+        graph = {}
+        leaves = []
+        for name, children in callees.items():
+            if name not in candidates: continue
+            remaining = children & candidates
+            remaining.discard(name)
+            graph[name] = remaining
+            if not remaining: leaves.append(name)
+        while leaves:
+            leaf = leaves.pop()
+            del graph[leaf]
+            for parent in callers[leaf]:
+                targets = graph.get(parent)
+                if targets:
+                    targets.remove(leaf)
+                    if not targets: leaves.append(parent)
+        if not graph: return frozenset()
         return frozenset(name for group in scc_order(graph, graph) if len(group) > 1 for name in group)
 
     def cycle_member(self, name):
