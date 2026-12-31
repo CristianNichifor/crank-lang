@@ -18,7 +18,7 @@ case "${1:-scale}" in
     readers)
         [[ "$CRANK_SERVICE_RUNNER" == github-hosted && "$CRANK_HTTP_READERS" == true ]]
         windows=${CRANK_READER_WINDOWS:-1}
-        [[ "$windows" == 1 || "$windows" == 8 ]]
+        [[ "$windows" == 1 || "$windows" == 8 || "$windows" == drivers ]]
         shards=${CRANK_READER_SHARDS:-1}
         [[ "$shards" == 1 || ( "$windows" == 1 && ( "$shards" == 2 || "$shards" == 4 ) ) ]]
         pairs=${CRANK_READER_PAIRS:-1}

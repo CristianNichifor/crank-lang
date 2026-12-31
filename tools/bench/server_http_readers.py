@@ -279,7 +279,8 @@ def admit(stage):
         # One epoll registration per active reader in the driver in addition
         # to each server's watches and the event loop wakeup descriptor.
         ceiling = stage["limits"]
-        ceiling["required_epoll_watches"] = SIZE + max(READERS) + 2 * stage.get("shards", 1) + 1
+        loops = 2 if stage.get("compare_drivers") else 1
+        ceiling["required_epoll_watches"] = SIZE + max(READERS) + 2 * stage.get("shards", 1) + loops
         limits.require(ceiling, "combined epoll watches", ceiling["epoll_max_user_watches"],
                        ceiling["required_epoll_watches"])
         if ceiling["blockers"]:
@@ -300,7 +301,11 @@ def run(report, save):
     # The optional comparison shares this deadline with the baseline.
     with tempfile.TemporaryDirectory() as build, capacity.timeout(600):
         program = compile_service(Path(build))
-        if report.get("pairs", 1) > 1:
+        if stage.get("compare_drivers"):
+            from tools.bench import server_http_drivers as drivers
+
+            occupancy.sweep(program, [stage], report, save, measure_stage=drivers.measure)
+        elif report.get("pairs", 1) > 1:
             from tools.bench import server_http_shards as shards
 
             shards.run_pairs(program, report, save)
@@ -317,13 +322,14 @@ def run(report, save):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--windows", type=int, choices=(1, 8), default=1, help="windows per active reader cohort")
+    parser.add_argument("--windows", choices=("1", "8", "drivers"), default="1",
+                        help="windows per cohort or compare one and two driver processes")
     parser.add_argument("--shards", type=int, choices=(1, 2, 4), default=1,
                         help="also run the same load across this many service processes, one window per cohort")
     parser.add_argument("--pairs", type=int, choices=(1, 2, 4), default=1,
                         help="repeat the --shards comparison in alternating order with only the largest cohort")
     args = parser.parse_args(argv)
-    if args.shards > 1 and args.windows != 1:
+    if args.shards > 1 and args.windows != "1":
         parser.error("the sharded comparison supports one window per cohort")
     if args.pairs > 1 and args.shards == 1:
         parser.error("repeated pairs require a sharded comparison")
@@ -332,18 +338,22 @@ def main(argv=None):
             or os.environ.get("CRANK_SERVICE_RUNNER") != "github-hosted"
             or os.environ.get("CRANK_HTTP_READERS") != "true"):
         parser.error("requires a manual HTTP reader run on GitHub-hosted Linux")
+    windows = 4 if args.windows == "drivers" else int(args.windows)
     report = {"schema": "crank.http-readers.v1", "status": "running",
-              "stages": [{"size": SIZE, "status": "pending", "windows_per_cohort": args.windows}],
+              "stages": [{"size": SIZE, "status": "pending", "windows_per_cohort": windows}],
               "reader_counts": READERS,
               "window_seconds": http.WINDOW_SECONDS, "tick_ns": TICK_NS, "pipeline": 1}
-    if args.pairs > 1:
+    if args.windows == "drivers":
+        report["schema"] = "crank.http-reader-drivers.v1"
+        report["stages"][0]["compare_drivers"] = True
+    elif args.pairs > 1:
         from tools.bench import server_http_shards as shards
 
         report.update(pairs=args.pairs, reader_counts=shards.PAIR_READERS,
                       stages=shards.pair_stages(args.pairs, args.shards))
     elif args.shards > 1:
         report["stages"].append({"size": SIZE, "status": "pending", "shards": args.shards,
-                                 "windows_per_cohort": args.windows})
+                                 "windows_per_cohort": windows})
 
     def save():
         capacity.publish(args.output, report)

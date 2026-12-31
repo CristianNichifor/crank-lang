@@ -659,7 +659,10 @@ the same service and sockets. Occupancy checks separate the windows.
 gh workflow run server-contract.yml --ref BRANCH -f http_readers=true -f reader_windows=8
 ```
 
-For a process comparison, set `reader_shards=2` or `reader_shards=4`
+To vary the number of load generators while keeping one service,
+[compare one and two drivers](#compare-one-and-two-http-drivers).
+
+For a service process comparison, set `reader_shards=2` or `reader_shards=4`
 with `http_readers=true` and leave `reader_windows=1`. The same driver
 runs the single service first, then splits the same total connections
 and paced readers across independent loopback ports and stores. Each
@@ -797,6 +800,48 @@ latency and service CPU rise together, investigate service queueing.
 Outstanding requests also include replies waiting for the driver to
 read them. These figures cannot isolate time in an internal server queue.
 Check response counts and run order before drawing conclusions.
+
+##### Compare one and two HTTP drivers
+
+Use the [driver comparison](../../tools/bench/server_http_drivers.py)
+when the single loop may be limiting the offered load. Leave
+`reader_shards` and `reader_pairs` at 1.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_readers=true -f reader_windows=drivers
+```
+
+The service, port, store and 100,000 connections stay open. Each cohort
+of 64, 256 and 1,024 readers runs four four-second windows with one,
+two, two and one generator processes in that order. Each process has
+its own event loop. Two drivers split alternate readers while preserving
+their original sockets, request sequence and positions in the global
+50 ms schedule. All drivers signal readiness before receiving the same
+start time. They return samples after all drivers finish timing.
+
+In the `http-readers-linux` artifact look for `crank.http-reader-drivers.v1`.
+Require a passed report, 12 passed windows, 100,000 verified replies
+before and after each window, 99,999 idle closures and 13 recovered
+items. An interrupted run retains completed comparisons and window
+failure details. Inspect `stages[0].comparisons` for both orders. Each
+pair reports `two_minus_one` and the cohort gives the range and median
+of those differences. A missing scheduler counter stays unmeasured.
+
+- `driver_headroom_pct` is the percentage of one four-second CPU budget
+  left on the busiest generator. It includes the cost of scheduling
+  readers and draining replies, so the budget can go negative. Process
+  startup and result transfer are excluded. Compare runnable wait and
+  send delay too. CPU time alone cannot establish spare capacity.
+- `driver_rss_bytes` sums generator snapshots before returning results.
+  Shared pages can count twice. The coordinator is excluded.
+  `server_task_cpu_ms` covers the service main thread from the common
+  start announcement through the final driver finish message.
+- Check `fewer_skips_in_both_orders` and `all_sends_with_two_drivers`
+  against the actual counts. Fewer misses and lower send delay with two
+  drivers point to generator pressure. Compare exchange and paced p95
+  only at matched delivery. Even two complete pairs establish delivery
+  at that pace only. Repeat on another host before inferring a service
+  limit. The address index and service admission policy stay unchanged.
 
 ##### Reader results at 100,000 connections
 
