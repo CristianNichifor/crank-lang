@@ -235,12 +235,17 @@ def published_digests(output):
     return {str(path.relative_to(output)): digest_file(path) for path in files}
 
 
-def checked_facts(output, source, runtime, *, artifacts=ARTIFACTS, image=None):
+def checked_facts(output, source, runtime, *, artifacts=ARTIFACTS, image=None, c_exports=False):
     """Bind the receipt to the generated project, observed runtime reads and real outputs."""
     names = (*artifacts, "module.ir.json", image or host_target().program_name, "build.json")
     _, facts = build_facts._read_reproduction(output / name for name in names)
     inputs = {path.name: digest_file(path) for path in source.glob("*.crk")}
     inputs.update(("runtime:" + Path(path).name, digest_file(path)) for path in runtime)
+    # Concurrent C exports pin the slot header in the receipt even when
+    # the program uses no arena and the watch reader never opens it.
+    if c_exports:
+        slots = "c_arena_slots_runtime.h"
+        inputs["runtime:" + slots] = digest_file(backend.runtime_files.ROOT / slots)
     if "runtime:c_runtime.h" not in inputs or inputs != facts["inputs"]:
         changed = sorted(name for name in inputs.keys() | facts["inputs"].keys()
                          if inputs.get(name) != facts["inputs"].get(name))
@@ -302,7 +307,7 @@ def profile_linked(folder):
             facts = {}
             for name, current in arms.items():
                 facts[name] = checked_facts(current.output, source, current.watch.files.runtime,
-                                            artifacts=artifacts, image=image)
+                                            artifacts=artifacts, image=image, c_exports=shared)
                 if not shared:
                     native = json.loads((current.output / "module.native.json").read_text())
                     provider, = native["foreign_objects"]
