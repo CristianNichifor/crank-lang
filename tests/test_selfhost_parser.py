@@ -123,7 +123,7 @@ class SelfhostParserTests(unittest.TestCase):
             ('module selfhost.parser\nimport "core:io"\npub error Parse { Bad }', 'pub'),
             ('import a.{f}\nerror Parse { Bad }', 'error'),
             ('type Pair {left:Other}', 'Other'),
-            ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
+            ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
             ('fn needs()->void using IO { return }', 'using'),

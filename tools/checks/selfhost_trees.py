@@ -7,6 +7,7 @@ KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
+    17: 'if', 18: 'while',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -59,6 +60,11 @@ def canonical_tree(root):
             if node.attrs.get('type') is not None:
                 type_code = TYPE_CODES[str(node.attrs['type'])]
             children = [convert(child) for child in node.children]
+        elif kind in {'if', 'while'}:
+            value = len(node.attrs['body'])
+            children = [convert(node.children[0])]
+            children.extend(convert(child) for child in node.attrs['body'])
+            children.extend(convert(child) for child in node.attrs.get('else', ()))
         elif kind == 'return':
             children = [convert(child) for child in node.children]
         elif kind == 'literal':
@@ -149,6 +155,11 @@ def _flat_tree(source, stdout, *, tokens=None):
                     raise AssertionError('Boolean literal value code disagrees with source spelling')
         elif kind in {'prefix', 'binary'}:
             value = tokens[token_index].text
+        elif kind in {'if', 'while'}:
+            if (tokens[token_index].text != kind or aux_index != token_index or type_code != 0
+                    or not 0 <= value_code < count or kind == 'while' and count != value_code + 1):
+                raise AssertionError('Invalid control-flow child range or keyword')
+            value = value_code
         for child in edges[first:first + count]:
             children.append(convert(child))
         return (kind, token, value, type_code, tuple(children))
