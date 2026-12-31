@@ -56,7 +56,14 @@ fn leak() -> Error!Buffer(u8) {
 fn main() { let _ = leak() }'''
 
 
-class Confirming(ArenaProvenance):
+class Snapshots(ArenaProvenance):
+    """Compare the complete value maps, independently of the growth counter."""
+
+    def value_version(self):
+        return dict(self.values)
+
+
+class Confirming(Snapshots):
     """The reference: every fixed point is confirmed by a replayed pass, and
     every function is enforced in a separate run after its summary converges."""
     skip_settled_passes = False
@@ -158,6 +165,82 @@ class SettledPassTests(unittest.TestCase):
         self.assertEqual(differential.mismatches, [])
         self.assertEqual(differential.runs, 2)
         self.assertEqual(differential.faults, 2)
+
+
+class StateVersionTests(unittest.TestCase):
+    def test_domain_growth_roots_and_aliases_follow_snapshot_equality(self):
+        from crank_lang.semantics.arena_provenance import Atom, Place, Value
+        analysis = ArenaProvenance.__new__(ArenaProvenance)
+        analysis.values, analysis.aliases = {}, {}
+        analysis.value_growth = analysis.epoch = analysis.stale = 0
+        analysis.read, analysis.operands, analysis.parameter_index = {}, {}, {}
+        analysis.enforce, analysis.nodes = False, {1: None, 2: None}
+        roots = frozenset({Atom('input', 0)})
+        stored = {('slab',): roots}
+
+        def compare(operation, *args):
+            before = dict(analysis.values)
+            version = analysis.value_version()
+            operation(*args)
+            self.assertEqual(before == analysis.values, version == analysis.value_version())
+
+        compare(analysis.bind, 1, Value(), None)  # rootless first binding
+        compare(analysis.bind, 1, Value(), None)
+        compare(analysis.alias, 1, Place(2))
+        compare(analysis.bind, 1, Value(backing=roots), None)
+        compare(analysis.bind, 1, Value(backing=roots), None)
+        compare(analysis.store, Place(2), {}, None)
+        compare(analysis.store, Place(2), stored, None)
+        compare(analysis.store, Place(2), stored, None)
+
+    def test_nested_passes_match_complete_snapshot_schedule_and_diagnostics(self):
+        runs = []
+
+        def compare(ir):
+            if not needs_arena_provenance(ir): return
+            twin = copy.deepcopy(ir)
+            reference, current = Snapshots(twin), ArenaProvenance(ir)
+            _, expected = Differential.outcome(reference, twin)
+            fault, actual = Differential.outcome(current, ir)
+            self.assertEqual(actual, expected)
+            self.assertEqual((current.passes, current.replays, current.function_runs),
+                             (reference.passes, reference.replays, reference.function_runs))
+            runs.append(current.replays)
+            if fault is not None: raise fault
+
+        nested = (CARRIED % (CHILDREN, LIST)).replace('while n < 2 {', 'while n < 2 { while n < 2 {').replace(
+            'n += 1', 'n += 1 }')
+        with patch.object(arena_provenance, 'analyze_arena_provenance', compare):
+            compile_source(nested)
+            with self.assertRaises(Fault) as failed:
+                compile_source(LEAK)
+        self.assertEqual(failed.exception.diagnostic.code, 'E172')
+        self.assertEqual(len(runs), 2)
+        self.assertGreater(runs[0], 0)
+
+    def test_root_budget_visits_the_binding_table_once_and_keeps_the_limit(self):
+        from crank_lang.semantics.arena_provenance import Atom, Summary, Value
+
+        class Counted(dict):
+            scans = 0
+            def values(self):
+                self.scans += 1
+                return super().values()
+
+        analysis = ArenaProvenance.__new__(ArenaProvenance)
+        roots = frozenset({Atom('input', 0)})
+        owner = {('slab',): roots}
+        analysis.values = Counted({1: Value(owner, roots), 2: Value()})
+        analysis.found = Summary(returned=owner, stores={(0, ()): owner}, borrow_stores={0: roots})
+        function = SimpleNamespace(token=None)
+        with patch.object(arena_provenance, 'MAX_PATHS', 1):
+            # One backing root, three paths with one root each, one borrow.
+            analysis.check_budget(function)
+            self.assertEqual(analysis.values.scans, 1)
+            analysis.found.deferred = roots
+            with self.assertRaises(Fault) as error:
+                analysis.check_budget(function)
+            self.assertEqual(error.exception.diagnostic.code, 'E183')
 
 
 class ScheduleTests(unittest.TestCase):

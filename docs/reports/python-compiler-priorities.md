@@ -36,6 +36,13 @@ and loops, comparisons of binding state and changes to function summaries.
 A comparison can end an iteration without replaying it. Use these counts
 to distinguish a change in work per pass from a change in the schedule.
 
+During one function run, bindings stay in the table and their provenance
+can only grow. The analysis compares a counter of changes plus the table
+length across each pass. The length accounts for a new binding even if
+it carries no roots. Alias changes still invalidate earlier reads, and
+the last pass still has to meet the work budget. Tests compare this
+schedule with one that saves a copy of the complete table on each pass.
+
 ## Follow-up on #494
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642300)
