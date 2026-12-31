@@ -33,6 +33,12 @@ def paired_rows(names, size, samples):
                       "base_gib_per_s": median(size * 1e9 / (t * 2**30) for t in base),
                       "candidate_gib_per_s": median(size * 1e9 / (t * 2**30) for t in candidate),
                       "paired_speedup": median(ratios), "candidate_wins": sum(r > 1 for r in ratios)}
+        if name.startswith("newline_count_"):
+            control = name.replace("_count_", "_")
+            rows[name]["materialized_control"] = control
+            rows[name]["materialized_over_count"] = {
+                side: median(a / b for a, b in zip(samples[f"{side}/{control}"], samples[f"{side}/{name}"], strict=True))
+                for side in SIDES}
     return rows
 
 
@@ -114,6 +120,16 @@ def summary(report):
             lines.append(f"| `{name}` | {case['bytes']:,} | {case['address_mod_64']} | {row['base_gib_per_s']:.3f} | "
                          f"{row['candidate_gib_per_s']:.3f} | {row['paired_speedup']:.3f}× | "
                          f"{row['candidate_wins']}/{passes} |")
+    lines += ["", "### Counting versus materializing an equality mask", "",
+              "Each ratio is the median materialized-mask time divided by direct-count time within one build.", "",
+              "| Export | Bytes | Offset | Base | Candidate |",
+              "| --- | ---: | ---: | ---: | ---: |"]
+    for case in report["cases"]:
+        for name, row in case["rows"].items():
+            if "materialized_over_count" in row:
+                ratios = row["materialized_over_count"]
+                lines.append(f"| `{name}` | {case['bytes']:,} | {case['address_mod_64']} | "
+                             f"{ratios['base']:.3f}× | {ratios['candidate']:.3f}× |")
     return "\n".join(lines) + "\n"
 
 

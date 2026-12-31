@@ -51,9 +51,11 @@ def mask_program():
                       f"        print(simd_mask.equal(changed, top_{ty}).bits)",
                       f"        print(simd_mask.less(base_{ty}, changed).bits)",
                       f"        print(simd_mask.less_equal(top_{ty}, changed).bits)",
+                      f"        print(simd_mask.count(simd_mask.equal(changed, top_{ty})))",
+                      f"        print(simd_mask.count(simd_mask.equal(base_{ty}, changed)))",
                       "    }"])
         for i in range(32):
-            expected.extend([1 << i] * 3)
+            expected.extend([1 << i] * 3 + [1, 31])
     # Every comparison with NaN is unordered, even against the same input.
     lines.extend(["    let f = simd.splat(f32, 4, f32_from_bits(0x7fc0002a))",
                   "    print(simd_mask.less_equal(f, f).bits)", "}"])
@@ -81,7 +83,8 @@ class NativeMaskTests(unittest.TestCase):
                     emitted = (output / "module.c").read_text()
                     # 24 integer comparisons, eight selections and one floating-point comparison.
                     # Six wide byte comparisons add two 128-bit blocks each.
-                    self.assertEqual(emitted.count("vector_size(16)"), 45 if enabled else 0)
+                    # Four direct counts contribute two blocks each.
+                    self.assertEqual(emitted.count("vector_size(16)"), 53 if enabled else 0)
                     self.assertEqual(emitted.count("typedef float u_vector_"), int(enabled))
                     if optimize:
                         cache = json.loads((output / ".native-cache/build.json").read_text())

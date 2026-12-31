@@ -2174,6 +2174,10 @@ class CBackend(NativeBoundsFacts):
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
+        if name == "equal" and shape.elem.name in {"u8", "i8"}:
+            from crank_lang.backends.c.simd_count import byte_equality
+            if not byte_equality(fn, self.ir, vector, shape):
+                return False
         inputs = [self.env[p.value] for p in params]
         self.line("#if defined(__clang__) && !defined(__wasm__)")
         if saturating or name == "square_root":
@@ -3563,6 +3567,11 @@ class CBackend(NativeBoundsFacts):
                 return result
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
+        if (self._native_simd and self._native_simd_int and not foreign and "__count__ct_" in name
+                and len(args) == 1 and not self.audit_ir and not self.debug_lines and not self.no_trap):
+            from crank_lang.backends.c.simd_count import emit_count
+            if (value := emit_count(self, name, args[0])) is not None:
+                return value
         parameters = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
         actuals = [arg.children[0] if p.mutable else arg for p, arg in zip(parameters, args)]
         steps = plan_call((self.ty(arg) for arg in actuals), parameters, self.ir.records)

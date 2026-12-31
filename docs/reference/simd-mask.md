@@ -58,6 +58,13 @@ AArch64, NEON pairs lanes eight positions apart and sums their distinct
 bit weights. Other configurations can extract each bit separately. A
 32-lane comparison puts the second block in bits 16 through 31.
 
+When a byte mask is used only in `simd_mask.count(simd_mask.equal(a, b))`,
+native Clang builds can sum the matching lanes directly. This preserves
+the left-to-right snapshots of both operands. Naming the mask separately
+still allows inspecting or reusing its bits. The [record scan
+trial](../../benchmarks/simd-scan/README.md#newline-counts-and-split-checksums)
+compares both paths.
+
 The [mask benchmark](../../benchmarks/simd-mask/main.crk) counts newlines
 with a packed mask and hexadecimal digits with combined comparisons.
 Run it on all four backends and collect the Direct Wasm instruction

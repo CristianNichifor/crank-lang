@@ -14,7 +14,8 @@ from tools.bench import task_scaling as tasks
 SOURCE = tasks.ROOT / "benchmarks/simd-scan/main.crk"
 EXPORTS = ("scan_word", "scan_128", "scan_256", "scan_4x128")
 LONG_EXPORTS = ("long_word", "long_128", "long_256", "long_4x128")
-NEWLINE_EXPORTS = ("newline_scalar", "newline_128", "newline_256", "newline_4x128")
+NEWLINE_EXPORTS = ("newline_scalar", "newline_128", "newline_256", "newline_4x128",
+                   "newline_count_128", "newline_count_256")
 SPLIT_EXPORTS = ("split_scalar", "split_128", "split_256", "split_4x128")
 RECORD_EXPORTS = NEWLINE_EXPORTS + SPLIT_EXPORTS
 RECORD_GROUPS = {"newline": NEWLINE_EXPORTS, "split": SPLIT_EXPORTS}
@@ -24,8 +25,9 @@ BUFFERS = ((64 * 1024, False), (4 * 1024 * 1024, False), (4 * 1024 * 1024 + 3, T
 
 
 def pass_order(names, turn):
-    # Each four-pass block balances positions and all ordered neighbours.
-    return [names[(turn + offset) % 4] for offset in (0, 1, 3, 2)]
+    # A full rotation balances positions and all ordered neighbours.
+    offsets = {4: (0, 1, 3, 2), 6: (0, 1, 5, 2, 4, 3)}[len(names)]
+    return [names[(turn + offset) % len(names)] for offset in offsets]
 
 
 def checksum(rounds):
