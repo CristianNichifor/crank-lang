@@ -3245,6 +3245,7 @@ class Checker(ViewTypes):
         self._type_answers = (0, {})  # (number of records, {question about a type -> its answer}) (ask_type)
         self._records_synced = (None, None, 0)
         self._enum_tags = None
+        self._field_positions = {}
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
@@ -3661,6 +3662,21 @@ class Checker(ViewTypes):
                     f.attrs.get("private") for f in declaration.children) and declaration.attrs.get("module_id", 0) != accessor:
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
+        return None
+    def record_field(self, declaration, name):
+        """Use declaration validation's positions, but always read the live field."""
+        children = declaration.children
+        entry = self._field_positions.get(declaration.value)
+        if entry is not None and entry[0] is children:
+            positions = entry[1]
+            at = positions.get(name)
+            if at is not None and len(positions) == len(children):
+                field = children[at]
+                if field.value == name: return field
+        # Symbolic declarations have their own fields. An edited declaration or
+        # one with duplicates also needs the first match in its current order.
+        for field in children:
+            if field.value == name: return field
         return None
     def constructor_variant(self, declaration, name):
         """A constructor selects the first matching variant, even after E104."""
@@ -4422,7 +4438,7 @@ class Checker(ViewTypes):
         self.diagnostics.extend(self.data.invalid_cells.values())
         reported_cells = len(self.data.invalid_cells)
         for n in self.records.values():
-            seen = set()
+            positions = {}
             if n.attrs.get("c_layout"):
                 try:
                     for f in n.children:
@@ -4438,8 +4454,8 @@ class Checker(ViewTypes):
                 check_declaration(self, n)
             for f in n.children:
                 try:
-                    if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)
-                    seen.add(f.value)
+                    if f.value in positions: self.fail("E104", f"Duplicate field {f.value}", f)
+                    positions[f.value] = len(positions)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
                     # Stored views (docs/reference/stored-views.md): a record field or a payload may be a view.
                     view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice" and f.attrs["type"].elem is not None
@@ -4473,6 +4489,8 @@ class Checker(ViewTypes):
                         found = Diagnostic(found.code, f"{found.message} (field {f.value} of {n.attrs.get('display_name', n.value)})",
                                            site.token, found.hint)
                     self.diagnostics.append(found)
+            if n.kind != "enum" and positions and len(positions) == len(n.children):
+                self._field_positions[n.value] = n.children, positions
         visited, visiting = set(), set()
         def record_children(name):
             for f in self.records[name].children:
@@ -4637,6 +4655,7 @@ class Checker(ViewTypes):
                         if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
         self._enum_tags = None
+        self._field_positions.clear()
         if self.data.bounded and not self.diagnostics:
             try: self.data.check_bounds(self)
             except Fault as error: self.diagnostics.append(error.diagnostic)
@@ -5001,7 +5020,12 @@ class Checker(ViewTypes):
             base = place.children[0]
             if place.kind == "member" and self.view_record(base.attrs.get("resolved")):
                 # Also the field as a whole: f(mut r.data) and for mut x in r.data write through it.
-                field, held = next((f, t) for f, t in self.value_fields(base.attrs["resolved"]) if f.value == place.value)
+                ty = base.attrs["resolved"]
+                if ty.args:
+                    field, held = next((f, t) for f, t in self.value_fields(ty) if f.value == place.value)
+                else:
+                    field = self.record_field(self.records[ty.name], place.value)
+                    held = field.attrs["type"]
                 if held.name == "slice" and not field.attrs["mutable"]:
                     self.fail("E245", f"View field {place.value} is read-only; declare it mut []T", n)
             place = base
@@ -5013,7 +5037,7 @@ class Checker(ViewTypes):
             while path.kind == "index": path = path.children[0]
             while path.kind == "member" and path.children[0].kind == "member": path = path.children[0]
             if path.kind != "member": self.fail("E110", "Cannot replace the context binding", n)
-            f = next((f for f in self.records[self.caps[-1]].children if f.value == path.value), None)
+            f = self.record_field(self.records[self.caps[-1]], path.value)
             if not f or not f.attrs["mutable"]: self.fail("E110", f"Context field {path.value} is immutable", n)
             return
         if root is None:
@@ -5862,7 +5886,7 @@ class Checker(ViewTypes):
             declaration = self.nominal_declaration(base, n)
             if declaration is not None:
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
-                f = next((f for f in declaration.children if f.value == n.value), None)
+                f = self.record_field(declaration, n.value)
                 if f:
                     if f.attrs.get("dyn_trait") and not n.attrs.get("dyn_argument"):
                         self.fail("E171", "Use a borrowed trait field as a method receiver or forward it", n)
