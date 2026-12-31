@@ -649,17 +649,16 @@ breakdown and cannot be compared directly with #510.
 1. **Check for available rows before pruning.** At function definition,
    count how often the final bytes already have matching scalar rows
    from the last rewrite. A handoff can populate the cache without a
-   fresh decode, so repeat counts alone cannot answer this. If coverage
-   is high, try retaining only call offsets, targets and widths for
-   renumbering. Keep the structural walk for missing records and check
+   fresh decode, so repeat counts alone cannot answer this. The opt-in trial
+   retains only call offsets, targets and widths for renumbering. Keep the structural walk for missing records and check
    source lines, hints, module hashes and peak memory.
 2. **Target expansion in log-summary.** This program accounts for 10,592
    plain and 9,527 trap-report fragment rows. Across all four programs,
    only 11 of 194 plain and 11 of 181 trap-report fragment requests
    hit the cache. With just 18 repeat rows per mode, a larger cache has
-   little room to help. Try building rows directly from unchanged
-   instructions and remapped locals in unmarked leaf expansions. Compare
-   the resulting bytes and rows with the existing encoder and decoder.
+   little room to help. Unmarked leaf expansions now build rows directly
+   from unchanged instructions and remapped locals. Measure fresh rows
+   again and verify output against the previous encoder and decoder.
 3. **Defer lazy temporary edits.** Plain `join_temporaries` accounted
    for all 34,228 copied rows. Just 3,493 came from calls returning
    unchanged bytes. Weigh those savings against tracking edits on the
