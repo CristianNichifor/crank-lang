@@ -285,6 +285,10 @@ class ArenaProvenance:
         self.ir, self.info = ir, ir.binding_info
         self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
         self.shapes = {}
+        self.field_types = {}
+        # Expressions only read their operands' values. Binding updates
+        # replace values, so empty results can share one per analysis.
+        self.empty = Value()
         self.types = ClosureTypes(ir.records)
         self.enforce = False
         self.operands, self.epoch = {}, 0
@@ -636,8 +640,8 @@ class ArenaProvenance:
             if identity in self.aliases:
                 location = self.aliases[identity]
                 self.read[location.binding] = self.tick
-                value = Value(at(self.values.get(location.binding, Value()).pv, location.path), location.backing)
-            else: value = self.values.get(identity) or Value()
+                value = Value(at(self.values.get(location.binding, self.empty).pv, location.path), location.backing)
+            else: value = self.values.get(identity) or self.empty
             self.observe(value)  # Deferred reads use the place's backing too.
             if self.enforce and arena_operand and self.ir.task_functions:
                 self.call_allocators[id(node)] |= {(self.function_node.value, atom) for atom in value.atoms()}
@@ -657,16 +661,16 @@ class ArenaProvenance:
             if node.value == 'ref': return self.observe(Value(value.pv, value.backing | self.address(child)))
             if node.value == 'try': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
             if node.value in {'move', 'mut'}: return value
-            return Value()
+            return self.empty
         if kind == 'call': return self.observe(self.call(node, constructor))
         if kind == 'member':
             if self.enforce and ty == Ty('Arena'):
                 fail(node, 'Unpack a hosted Arena by consuming the whole record')
             base = self.operand(node.children[0])
-            return self.observe(Value(project(base.pv, ('field', node.value)))) if self.rooted(ty) else Value()
+            return self.observe(Value(project(base.pv, ('field', node.value)))) if self.rooted(ty) else self.empty
         if kind == 'index':
             base = self.operand(node.children[0]); self.expr(node.children[1])
-            return self.observe(Value(project(base.pv, ELEMENT))) if self.rooted(ty) else Value()
+            return self.observe(Value(project(base.pv, ELEMENT))) if self.rooted(ty) else self.empty
         if kind in {'enum_take', 'enum_borrow'}:
             value = self.operand(node.children[0])
             if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
@@ -682,36 +686,47 @@ class ArenaProvenance:
             return self.observe(Value(joined(payload.pv, fallback.pv), payload.backing | fallback.backing))
         if kind == 'record':
             pv = {}
-            fields = {f.value: f.attrs['type'] for f in self.ir.records[ty.name].children}
+            fields = self.field_types.get(ty.name)
+            if fields is None:
+                fields = self.field_types[ty.name] = {f.value: f.attrs['type'] for f in self.ir.records[ty.name].children}
             for name, child in node.attrs['fields'].items():
                 hosted = fields[name] == Ty('Arena')
                 if hosted and self.enforce and not self.fresh_hosted(child):
                     fail(child, 'Arena fields require fresh hosted storage')
                 value = self.adapt(self.expr(child, constructor=hosted), child.attrs['resolved'], fields[name])
-                pv = joined(pv, prefix(value.pv, ('field', name)))
-            return self.observe(Value(pv))
+                # Different fields cannot contribute to the same path.
+                for path, atoms in value.pv.items():
+                    if atoms: pv[('field', name) + path] = frozenset(atoms)
+            return self.observe(Value(pv) if pv else self.empty)
         if kind == 'variant':
-            value = self.expr(node.children[0]) if node.children else Value()
+            value = self.expr(node.children[0]) if node.children else self.empty
             if node.children:
                 payload = self.ir.records[ty.name].children[node.attrs['tag'] - 1].attrs['type']
                 value = self.adapt(value, node.children[0].attrs['resolved'], payload)
             return self.observe(Value(prefix(value.pv, ('variant', node.attrs['tag']))))
         if kind == 'array':
-            pv = {}
+            # All elements share one path. Accumulate in private sets and
+            # freeze once, without rejoining every earlier element.
+            roots = {}
             for child in node.children:
                 value = self.adapt(self.expr(child), child.attrs["resolved"], ty.elem)
-                pv = joined(pv, prefix(value.pv, ELEMENT))
-            return self.observe(Value(pv))
+                for path, atoms in value.pv.items():
+                    if not atoms: continue
+                    held = roots.get(path)
+                    if held is None: roots[path] = set(atoms)
+                    else: held.update(atoms)
+            if not roots: return self.observe(self.empty)
+            return self.observe(Value({ELEMENT + path: frozenset(atoms) for path, atoms in roots.items()}))
         if kind == 'cast' and node.attrs.get('raw_slice'):
             # A c.slice_from view addresses C memory, never an arena.
             for child in node.children: self.expr(child)
-            return Value()
+            return self.empty
         for child in node.children: self.expr(child)
         if 'fields' in node.attrs:
             for child in node.attrs['fields'].values(): self.expr(child)
         if self.enforce and (owns(ty, self.ir.records) or ty.name == "slice"):
             fail(node, f"Missing owner transfer rule for expression {kind}")
-        return Value()
+        return self.empty
 
     def fresh_hosted(self, node):
         """A successful factory result has no borrower or live allocations."""
@@ -730,16 +745,16 @@ class ArenaProvenance:
             # and closure_env_read is read-only, so the callee can neither store
             # nor return rooted storage: the call observes its operands only.
             for operand in node.children: self.expr(operand)
-            return Value()
+            return self.empty
         name, args = self.ir.call_parts(node)
         if name in self.ir.foreign_functions:
             for arg in args: self.expr(arg)
             self.found.unknown_foreign = True
-            return Value()
+            return self.empty
         if name == 'system_allocator':
             if self.enforce and not constructor: fail(node, 'system_allocator must be immediately bound to a local authority')
             self.found.constructs |= frozenset({'system'})
-            return Value()
+            return self.empty
         if name == 'allocator_of':
             if self.enforce and not constructor: fail(node, 'allocator_of must be immediately bound to a local authority')
             owner = self.expr(args[0].children[0])
@@ -760,7 +775,7 @@ class ArenaProvenance:
             if self.enforce and not constructor: fail(node, 'arena must be immediately bound with try to a local Arena')
             if name != "native_allocator":
                 for arg in args: self.expr(arg)
-            return Value()
+            return self.empty
         if name == 'byte_builder.with_capacity_in':
             target = args[0].children[0]
             if self.enforce and target.kind != 'name':
@@ -781,13 +796,13 @@ class ArenaProvenance:
             if name == 'arena_reset' and self.enforce:
                 if node is not self.reset_statement or place.attrs['binding'] not in self.local_arenas:
                     fail(node, 'arena_reset must be standalone on a directly constructed local Arena')
-            return Value()
+            return self.empty
         if name in BUFFER_MUTATION_INTRINSICS:
             target = args[0].children[0]
             self.expr(target)
             location = self.place(target)
             if location: self.read[location.binding] = self.tick
-            current = at(self.values.get(location.binding, Value()).pv, location.path) if location else {}
+            current = at(self.values.get(location.binding, self.empty).pv, location.path) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             old = project(current, ELEMENT)
             if name in _BUFFER_GROWTH:
@@ -799,7 +814,7 @@ class ArenaProvenance:
                 self.store(Place(location.binding, location.path + ELEMENT, location.backing) if location else None, incoming.pv, node, offered.attrs['resolved'])
             if name == 'buffer.pop': return Value(prefix(old, SUCCESS))
             if name in {'buffer.replace', 'buffer.swap_remove'}: return Value(old)
-            return Value()
+            return self.empty
         fn = self.ir.functions.get(name)
         if fn:
             result = fn.attrs['return']
@@ -876,7 +891,7 @@ class ArenaProvenance:
             return Value({SLAB: slab}, values[0].backing | self.address(args[0]) | slab)
         if name == 'closure_env_read': return Value(values[0].pv, values[0].backing | frozenset(values[0].pv.get(SLAB, ())))
         if name not in _NO_OWNER_EFFECT_INTRINSICS and self.enforce: fail(node, f'Missing owner effect summary for {name}')
-        return Value()
+        return self.empty
 
     def block(self, body):
         for node in body:
