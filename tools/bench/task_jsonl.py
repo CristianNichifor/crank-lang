@@ -69,19 +69,27 @@ def reference(lines):
     return sum(scores), sum(i * score for i, score in enumerate(scores, 1)), len(scores)
 
 
-def sample(binary, policy, source, deadline, expected, *, cancel=False):
+def invoke(binary, selector, source, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("JSONL trial exceeded eight minutes")
     source.seek(0)
     start = time.perf_counter_ns()
-    selector = POLICIES[policy] + ("!" if cancel else "")
     output = subprocess.run([binary, selector], stdin=source, cwd=tasks.ROOT, check=True,
                             timeout=min(remaining, 15), stdout=subprocess.PIPE).stdout
     wall = time.perf_counter_ns() - start
+    return output, wall
+
+
+def sample(binary, policy, source, deadline, expected, *, cancel=False, search=False):
+    selector = POLICIES[policy]
+    if search and policy != "serial":
+        selector = selector.upper()
+    output, wall = invoke(binary, selector + ("!" if cancel else ""), source, deadline)
     actual, ordered, rows, groups, prep, run = map(int, output.split())
     if ((actual, ordered, rows, groups) != expected or prep < 0 or run < 0
-            or (not cancel and run == 0) or (policy == "serial" and prep)):
+            or (not cancel and run == 0) or (policy == "serial" and prep)
+            or (not cancel and policy != "serial" and not prep)):
         raise ValueError(f"{policy} returned invalid JSONL result {output[:128]!r}")
     return {"prepare_ns": prep, "run_ns": run, "total_ns": prep + run, "wall_ns": wall}
 
@@ -97,13 +105,47 @@ def measured_orders():
             for stride in range(1, n) for turn in range(n)]
 
 
+def summarize_policies(results):
+    for row in results.values():
+        samples = row["samples"]
+        row["median_ns"] = {key: median(s[key] for s in samples) for key in samples[0]}
+        row["p95_total_ns"] = sorted(s["total_ns"] for s in samples)[(95 * REPEATS + 99) // 100 - 1]
+        row["faster_than_adaptive"] = sum(s["total_ns"] < a["total_ns"]
+                                          for s, a in zip(samples, results["adaptive"]["samples"], strict=True))
+        for name, control in (("paired_speedup", "serial"), ("vs_indexed", "indexed"),
+                              ("vs_adaptive", "adaptive"), ("vs_cap_128", "cap-128")):
+            baseline = results[control]["samples"]
+            row[name] = {key: median(a[key] / b[key] for a, b in zip(baseline, samples, strict=True))
+                         for key in ("total_ns", "wall_ns")}
+
+
+def compare_indexes(scan, search):
+    for policy, row in search.items():
+        pairs = list(zip(scan[policy]["samples"], row["samples"], strict=True))
+        # Serial never constructs an index. Repeat it as a same-code noise control.
+        keys = ["total_ns", "wall_ns"]
+        if policy != "serial":
+            keys.append("prepare_ns")
+        row["vs_scan"] = {key: median(a[key] / b[key] for a, b in pairs) for key in keys}
+        row["faster_than_scan"] = sum(b["total_ns"] < a["total_ns"] for a, b in pairs)
+
+
 def trial(binary, lines, source, deadline, *, smoke=False):
     expected = reference(lines)
-    results = {p: {"claim_bytes": partition_sizes(lines, p), "participants": 1 if p in ("serial", "indexed") else 4,
-                   "samples": []} for p in POLICIES}
+    data = {"records": len(lines), "bytes": sum(map(len, lines)), "verified_sum": expected[0],
+            "verified_ordered_sum": expected[1]}
+    verified, _ = invoke(binary, "v", source, deadline)
+    if tuple(map(int, verified.split())) != (len(lines), data["bytes"]):
+        raise ValueError(f"line index coverage mismatch {verified[:128]!r}")
+    data["verified_offsets"] = len(lines) + 1
+    arms = ("policies", "search_policies")
+    for arm in arms:
+        data[arm] = {p: {"claim_bytes": partition_sizes(lines, p), "participants": 1 if p in ("serial", "indexed") else 4,
+                         "samples": []} for p in POLICIES}
+
     # Cancellation probes are correctness checks only. The first claim must
     # finish and no worker may acquire another after cancellation.
-    for policy, entry in results.items():
+    for policy, entry in data["policies"].items():
         if policy == "serial":
             continue
         first = entry["claim_bytes"][0]
@@ -117,34 +159,26 @@ def trial(binary, lines, source, deadline, *, smoke=False):
         if used != first or len(prefix) == len(lines):
             raise ValueError("a cancellation probe needs a nonempty unclaimed suffix")
         prefix_expected = reference(prefix)
-        sample(binary, policy, source, deadline, (*prefix_expected, 1), cancel=True)
-        entry["cancelled_after_rows"] = len(prefix)
+        for arm in arms:
+            sample(binary, policy, source, deadline, (*prefix_expected, 1), cancel=True, search=arm == "search_policies")
+            data[arm][policy]["cancelled_after_rows"] = len(prefix)
 
-    data = {"records": len(lines), "bytes": sum(map(len, lines)), "verified_sum": expected[0],
-            "verified_ordered_sum": expected[1], "policies": results}
-    # Close the cycle with a warmup in the final measured order. This puts
-    # the correct predecessor immediately before the first measured sample.
+    # Keep the original seven-policy order in each arm. Alternate which
+    # block runs first so both arms lead 21 of the 42 measured rounds.
     orders = measured_orders()
-    for policy in orders[-1]:
-        sample(binary, policy, source, deadline, (*expected, len(results[policy]["claim_bytes"])))
-    if smoke:
-        return data
-    for order in orders:
-        for policy in order:
-            entry = results[policy]
-            measured = sample(binary, policy, source, deadline, (*expected, len(entry["claim_bytes"])))
-            entry["samples"].append(measured)
-    for row in results.values():
-        samples = row["samples"]
-        row["median_ns"] = {key: median(s[key] for s in samples) for key in samples[0]}
-        row["p95_total_ns"] = sorted(s["total_ns"] for s in samples)[(95 * REPEATS + 99) // 100 - 1]
-        row["faster_than_adaptive"] = sum(s["total_ns"] < a["total_ns"]
-                                          for s, a in zip(samples, results["adaptive"]["samples"], strict=True))
-        for name, control in (("paired_speedup", "serial"), ("vs_indexed", "indexed"),
-                              ("vs_adaptive", "adaptive"), ("vs_cap_128", "cap-128")):
-            baseline = results[control]["samples"]
-            row[name] = {key: median(a[key] / b[key] for a, b in zip(baseline, samples, strict=True))
-                         for key in ("total_ns", "wall_ns")}
+    rounds = [orders[-1]] if smoke else [orders[-1], *orders]
+    for turn, order in enumerate(rounds):
+        for arm in (arms if turn % 2 == 0 else arms[::-1]):
+            for policy in order:
+                entry = data[arm][policy]
+                measured = sample(binary, policy, source, deadline, (*expected, len(entry["claim_bytes"])),
+                                  search=arm == "search_policies")
+                if turn:
+                    entry["samples"].append(measured)
+    if not smoke:
+        for arm in arms:
+            summarize_policies(data[arm])
+        compare_indexes(data["policies"], data["search_policies"])
     return data
 
 
@@ -154,6 +188,7 @@ def collect(*, smoke=False):
               "repeats": 0 if smoke else REPEATS, "layouts": {}, "smoke": smoke}
     if not smoke:
         report["measured_orders"] = measured_orders()
+        report["first_index_by_round"] = ["search", "scan"] * (REPEATS // 2)
     with tempfile.TemporaryDirectory(prefix="task-jsonl-") as directory:
         folder = Path(directory)
         effects = json.loads(tasks.invoke([*tasks.CRANK, "effects", SOURCE], deadline, 30))
@@ -175,9 +210,9 @@ def summary(report):
     host = report["runner"]
     if report.get("smoke"):
         return (f"## JSONL native correctness ({host['architecture']})\n\n"
-                f"Verified all seven policies and six cancellation probes on each of three "
-                f"{ROWS:,}-record layouts. No timing samples retained.\n")
-    lines = ["## JSONL partition comparison", "",
+                f"Verified every line offset, both indexing paths, all seven policies and six cancellation "
+                f"probes per path on each of three {ROWS:,}-record layouts. No timing samples retained.\n")
+    lines = ["## JSONL partition comparison with the byte loop", "",
              f"{host['architecture']} · {host['available_cpus']} available CPUs · up to four participants",
              "Total includes row indexing, partitioning and execution. Wall includes process startup and stdin. "
              "Speedups divide control by policy time in each paired round before taking the median. "
@@ -194,6 +229,21 @@ def summary(report):
                          f"{row['p95_total_ns']/1e6:.3f} | {ratios['total_ns']:.2f}× | {ratios['wall_ns']:.2f}× | "
                          f"{row['vs_indexed']['total_ns']:.2f}× | {row['vs_cap_128']['total_ns']:.2f}× | "
                          f"{row['vs_adaptive']['total_ns']:.2f}× | {row['faster_than_adaptive']}/{len(row['samples'])} |")
+    lines.extend(["", "## Checked byte search against the byte loop", "",
+                  "Each ratio divides byte-loop time by search time for the same policy and round. "
+                  "Serial repeats the same code in both blocks to show noise. "
+                  "Both indexes matched at every offset on every layout.", "",
+                  "| Layout | Policy | Prep ms | Total ms | P95 ms | Prep ratio | Total ratio | Wall ratio | "
+                  "Total wins | vs serial | Wall vs serial |",
+                  "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    for layout, data in report["layouts"].items():
+        for policy, row in data["search_policies"].items():
+            ms, ratios, serial = row["median_ns"], row["vs_scan"], row["paired_speedup"]
+            prep = "—" if policy == "serial" else f"{ratios['prepare_ns']:.3f}×"
+            lines.append(f"| {layout} | {policy} | {ms['prepare_ns']/1e6:.3f} | {ms['total_ns']/1e6:.3f} | "
+                         f"{row['p95_total_ns']/1e6:.3f} | {prep} | {ratios['total_ns']:.3f}× | "
+                         f"{ratios['wall_ns']:.3f}× | {row['faster_than_scan']}/{len(row['samples'])} | "
+                         f"{serial['total_ns']:.3f}× | {serial['wall_ns']:.3f}× |")
     return "\n".join(lines) + "\n"
 
 

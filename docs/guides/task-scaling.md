@@ -264,6 +264,11 @@ and byte-based partitioning. The three layouts have equal total bytes.
 Use the paired total times to include index construction and partitioning
 and the wall ratios to include process startup and input.
 
+The [seven-policy run](../../benchmarks/task-jsonl/README.md#what-the-seven-policy-trial-found)
+favored caps of 64 or 128 on the clustered input. The expanded trial
+compares checked byte search with a byte loop and verifies identical
+line offsets before timing both paths.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
