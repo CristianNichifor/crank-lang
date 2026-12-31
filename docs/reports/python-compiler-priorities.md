@@ -1,10 +1,98 @@
 # Python compiler performance and cleanup
 
 This plan uses the tested [#477 revision](https://github.com/CristianNichifor/crank-lang/pull/477)
-`40ff3d433`, merged as `ba2a92909`. The measurements below precede the
+`40ff3d433`, merged as `ba2a92909`. The original measurements precede the
 expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
+
+## Follow-up on #514
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52909274906)
+compared `3e99c3f9c` with `6099b9e7c` on an EPYC 9V74. Each cell gives
+base → candidate medians in milliseconds over five fresh sessions per
+revision, with references requested first. Result parity passed.
+
+| Project | Open | Edit diagnostics | First navigation | Undo diagnostics |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 1,927.043 → 1,950.586 | 23.949 → 22.809 | 55.393 → 53.834 | 22.303 → 21.345 |
+| Build tool | 1,440.581 → 1,459.098 | 66.114 → 66.026 | 75.859 → 75.927 | 59.388 → 59.602 |
+| KV | 822.595 → 840.230 | 35.148 → 35.244 | 49.466 → 50.353 | 31.596 → 31.838 |
+
+On each revision, 15 of 15 sessions met the 200 ms first navigation and
+75 ms undo targets. None met 500 ms for opening. Opening medians rose
+1.2–2.1%. These latency targets are advisory.
+
+The [two-host follow-up](https://github.com/CristianNichifor/crank-lang/actions/runs/52914579965)
+compared the same base with `fc09b6a0b` using five new sessions per
+project and revision on each host. Both hosts passed parity. On each
+host and revision, 0 of 15 openings, 15 of 15 first navigations and
+15 of 15 undo diagnostics met their targets.
+
+| Host and project | Open | Edit diagnostics | First navigation | Undo diagnostics |
+| --- | ---: | ---: | ---: | ---: |
+| EPYC 9V74, formatter | 1,813.666 → 1,898.632 | 21.645 → 23.104 | 51.602 → 54.492 | 20.315 → 21.228 |
+| EPYC 9V74, build tool | 1,405.141 → 1,459.582 | 64.999 → 65.703 | 74.592 → 76.878 | 58.643 → 60.553 |
+| EPYC 9V74, KV | 807.643 → 817.242 | 33.538 → 34.711 | 48.892 → 49.126 | 31.312 → 29.769 |
+| Neoverse-N2, formatter | 1,850.128 → 1,903.462 | 23.902 → 23.922 | 57.455 → 57.555 | 22.737 → 22.852 |
+| Neoverse-N2, build tool | 1,422.634 → 1,461.454 | 68.454 → 69.573 | 76.495 → 76.833 | 62.061 → 61.171 |
+| Neoverse-N2, KV | 840.314 → 832.456 | 37.185 → 36.617 | 52.867 → 51.879 | 32.936 → 32.315 |
+
+The edited entry now hands one private syntax copy to its importer
+during the same refresh. Both still check the file. The build tool's
+median undo rose by 1.910 ms on x64 and fell by 0.890 ms on ARM64.
+Its slowest candidate undo took 60.990 and 62.812 ms respectively.
+Neither host reproduced the EPYC 7763 misses in #508, even on the base.
+There is no consistent speedup. Opening medians rose in five of six
+comparisons. Repeat with a same-revision control and measure parsing,
+copying and checking separately before extending reuse.
+
+In the separate memory replay with importer caching enabled, closing
+the edited dependency left no importer stores on either host. With
+`main.crk` still open, live traced allocations for the driver and server
+were 13,094,468 bytes on x64 and 13,094,448 on ARM64 for the formatter.
+KV retained 9,143,602 and 9,141,979 bytes respectively. This replay
+excludes allocations before tracing and measures a single close. Use
+[repeated closes](../../tools/bench/profile_lsp_reference_memory.py)
+to test for growth.
+
+## Follow-up on #508
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52895631371)
+compared `bcc53a7e8` with `eec6b07a2` on an EPYC 7763. Each median
+covers five fresh sessions per revision with references requested first.
+Result parity passed. The latency targets are advisory.
+
+| Project | Base open, ms | Candidate open, ms |
+| --- | ---: | ---: |
+| Formatter | 2,537.14 | 2,514.47 |
+| Build tool | 1,914.98 | 1,897.32 |
+| KV | 1,087.02 | 1,085.38 |
+
+All opening medians missed 500 ms. Each revision met the 200 ms first
+navigation target in 15 of 15 sessions and the 75 ms undo diagnostics
+target in 10 of 15. The build tool missed every undo target on both
+revisions, with a median of 82.17 ms on the base and 81.32 ms on the
+candidate. Opening medians moved by less than 1% on this host. Repeat
+on ARM64 and with a same-revision control before claiming a speedup.
+
+Both instrumented formatter traces on each revision recorded 33 arena
+fixed points, 624 function runs, 882 body passes, six state comparisons
+and 220 summary updates. Tracking binding changes removed 882 table
+copies per opening while preserving the pass counts. Arena time fell
+from 209.10 to 198.36 ms in the ordinary trace and from 207.21 to
+198.85 ms with references first. In the latter trace, total lowering
+barely moved (943.5 to 942.9 ms) and module checking rose from 713.1
+to 720.9 ms. These are single observations. Profile repeated checks in
+the formatter parser and constants modules next (263.0 and 253.9 ms
+inclusive on the candidate) and trace which modules a build tool undo
+invalidates.
+
+Over five timed native saves per lowering and revision, median incremental
+save to running changed from 151.70 to 151.71 ms. The separate
+[interleaved watch controls](build-watch.md) cover both architectures.
+Neither watch measurements nor editor openings establish whether cold
+compiler overhead stays within 1%.
 
 ## Follow-up on #499
 
@@ -460,10 +548,46 @@ access rows from the slot and the encoder's bytes. Moving field offsets
 changed one of the 112 bodies it read, so it now waits for the first
 edit before making a private prefix.
 
-Plain temporary joining changed 96 of the 130 bodies it read. Measure
-the copies attributable to unchanged calls before attempting lazy edits.
-Use new runs with identical module hashes to compare counts and separate
-paired timings to establish any compiler speedup.
+### Follow-up on #510
+
+The [x64 run at `9d3fb90f7`](https://github.com/CristianNichifor/crank-lang/actions/runs/52901173680)
+also used Python 3.14.0. The four program directories and bundled `base`
+and `core` trees were unchanged since #500. Only sort produced matching
+module hashes across both revisions in each mode. Its plain build went
+from 69 to 65 scalar decodes and from 2,082 to 1,673 copied rows.
+With trap reports it still needed 77 scalar decodes and copied zero rows,
+down from 430. These runs span multiple compiler changes. They cannot
+isolate the effect of #510 or establish a change in elapsed time.
+
+The following counts cover all four programs at **#510 only**. Fresh
+rows include repeats. A repeat means the decoder already saw identical
+bytes in that mode during this emission. Different functions can share
+the same bytes.
+
+| Operation | Plain fresh rows | Plain repeats | Trap-report fresh rows | Trap-report repeats |
+| --- | ---: | ---: | ---: | ---: |
+| Inlining | 41,450 | 28 | 41,041 | 28 |
+| Function removal | 24,772 | 0 | 29,482 | 207 |
+| Branch hints | 23,467 | 8,322 | 28,020 | 9,458 |
+| All operations | 97,534 | 9,034 | 106,504 | 9,869 |
+
+1. **Reuse branch locations first.** Branch hints account for 92.1% of
+   repeated rows in plain builds and 95.8% with trap reports. During
+   [function removal](../../crank_lang/backends/shared/wasm_binary.py),
+   try recording each call immediately followed by an `if`, using the new
+   callee index and the offset of the `if` after call renumbering. Filter
+   those sites once the failure-status functions are known. Keep the
+   current walk for bodies without a valid record. Compare hint bytes,
+   line offsets and module hashes when a call index crosses 127, when
+   nothing is removed and after repeated encoding.
+2. **Separate inlining costs.** Inlining decoded the most rows, but
+   only 28 repeated in each mode. Count original bodies and newly expanded
+   fragments separately before considering a larger cache.
+3. **Defer lazy temporary edits.** Plain `join_temporaries` accounted
+   for all 34,341 copied rows. Just 3,493 came from calls returning
+   unchanged bytes. Compare that potential saving against the cost of
+   tracking edits on the 95 bodies that changed. Use paired compiler
+   timings and check retained memory with observation disabled.
 
 ## Cleanup and measurement rules
 

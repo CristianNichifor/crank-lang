@@ -40,8 +40,19 @@ now works one cache at a time without rewriting the lock (#451).
 
 ### Recent implementation work
 
-The [editor follow-up](docs/reports/python-compiler-priorities.md#follow-up-on-488)
-breaks down module checks. The largest costs are lowering and checking.
+The compiler [reuses verified call edges](docs/reports/python-compiler-priorities.md)
+during lowering and module checks (#499). Direct Wasm [reuses decoded
+instructions](https://github.com/CristianNichifor/crank-lang/pull/500) across
+optimization and verification. [Incremental checks](docs/design/private-edit-design.md)
+can keep an unchanged importer after an edit beyond the generic declaration
+it uses (#503). The unit of reuse is still the importing module.
+
+[Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
+work inside explicit type arguments and `buffer.reserve` (#505). A local
+type parameter takes precedence over an alias with the same name.
+The editor can [omit a redundant buffer element type](docs/guides/editor-projects.md#omit-a-buffer-element-type)
+when the inferred type and elaboration agree.
+
 Current language work extends disjoint view proofs to exact quotients
 and reports trait, closure and pattern errors closer to the source.
 The contracts view includes [visible implementations](docs/guides/module-api.md).
@@ -66,6 +77,10 @@ check of the exported names. Private C imports with scalar or numeric
 slice arguments can reside in dependencies. Linked Linux watch also
 accepts supported record imports with layouts declared in the entry module
 or kept private to the importing dependency.
+In the [#501 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52876199714),
+a comment-only shared-library edit avoided relinking on both lowering paths.
+A changed body or foreign object still required a link. Repeat with
+interleaved saves to separate compiler changes from host variation.
 Keep whole-program fallback for unsupported C interfaces
 and linked projects with permission tables. The [session inventory](docs/design/session-parity.md)
 records the comparison clients still needed to measure distinct cache
@@ -92,30 +107,30 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. On a Xeon Platinum 8573C, [#494](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642300)
-   measured 2,154, 1,673 and 963 ms against 2,157, 1,680 and 953 ms
-   for the paired base. All 15 first navigation and undo samples met
-   their respective 200 ms and 75 ms targets. Compare
-   [both architectures](docs/reports/build-watch.md#editor-comparison-on-the-same-runner)
-   and track retained memory after close.
+   and KV. The [#514 replay](docs/reports/python-compiler-priorities.md#follow-up-on-514)
+   measured 1,899, 1,460 and 817 ms on x64 and 1,903, 1,461 and 832 ms
+   on ARM64. All 30 sessions met 200 ms for first navigation and 75 ms
+   for undo. Sharing a parse on edits left cold opening work in place.
+   Measure copying and checking separately and track memory after
+   repeated closes.
 2. Repeat sustained KV edits across hosts. The [#494 edit run](docs/reports/python-compiler-priorities.md#follow-up-on-494)
    measured 140.4 ms on x64 against a 150 ms sustained goal. The prior
    204.5 ms result was on another CPU.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
-3. Reduce Direct Wasm parsing and result traffic. The
-   [paired #492 measurements](docs/reports/wasm-hosts.md) put large
-   sort, split-once and log-summary at 1.294×, 1.222× and 1.196× Clang
-   guest time on x64 and 1.237×, 1.161× and 1.423× on ARM64.
-   Preserve the small-input cost and size limits.
-4. Test bounded grain on real skewed work. The
-   [40-round sweep](docs/guides/task-scaling.md#what-the-40-round-sweep-found)
-   favored caps of 128 or 256 for clustered jobs. Keep the default
-   unchanged. Four workers with cap 128 still lost to one on x64.
-   Separate driver capacity from service saturation in the
-   [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
-   The first two orders gave different winners. Shared-port scaling remains open.
-5. Extend C interoperability when a real project exercises a fallback.
+3. Profile remaining Direct Wasm costs in split-once and log-summary.
+   The [#511 paired run](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511)
+   reduced large sort guest time by 16.9% on x64 and 21.4% on ARM64
+   against #510. The module shrank by 69 bytes. Small sort and large
+   log-summary results were inconclusive. Keep checking both input sizes
+   and code size when changing descriptor or byte operations.
+4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md) with other
+   record distributions and longer-lived processes. For HTTP, separate
+   driver capacity from service saturation in the [active-reader trial](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
+   Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
+5. The [Zstandard watch case](tests/test_watch_linked_io.py) now stays
+   incremental through supported cancellation polling (#509). Extend
+   C interoperability when another real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.
 6. Collect [independent readability observations](docs/guides/readability.md)
@@ -126,45 +141,49 @@ The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
 New syntax needs a design and the owner's approval.
 
-### December 30 review and follow-up
+### SIMD and runtime measurements
 
-The [specification](SPEC.md#explicit-simd) defines portable 256-bit
-vectors alongside the original 128-bit shapes. Checked slice operations,
-first-match masks and widening byte sums are available. Measure application
-performance before choosing specialized CPU instructions.
+[Portable SIMD](SPEC.md#explicit-simd) supports 128 and 256 bits. The
+[record scans](benchmarks/simd-scan/README.md) added in #497 compare
+newline counts and comma positions. Native byte comparisons now pack
+masks with SSE2 or little-endian NEON (#498). For a count alone, #507
+can sum matching lanes directly.
 
-The [long scan on #496](https://github.com/CristianNichifor/crank-lang/actions/runs/52784331440)
-favored the word implementation in all 15 size and alignment cases on
-each host. The [short scan](https://github.com/CristianNichifor/crank-lang/actions/runs/52784585498)
-also favored words. Each long entry is the median of 15 case medians.
-Short entries are median times per scan. Each case used 12 passes.
+The [#507 trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52895566594)
+compared the same [newline count kernels](benchmarks/simd-scan/README.md#direct-byte-counts-on-507)
+compiled with #506 and #507. The 256-bit count sped up 2.44× on x64
+and 2.16× on ARM64 across 15 size and alignment cases per host. The
+128-bit count was unchanged on x64 and 1.35× faster on ARM64.
 
-| Linux host and measure | Word | 128 bits | 256 bits | Four 128-bit blocks |
-| --- | ---: | ---: | ---: | ---: |
-| x64 long, GiB/s | 14.406 | 2.252 | 1.818 | 2.167 |
-| ARM64 long, GiB/s | 8.823 | 1.494 | 1.317 | 0.906 |
-| x64 short, ns | 8.33 | 29.41 | 37.95 | 42.84 |
-| ARM64 short, ns | 9.45 | 34.91 | 44.03 | 71.80 |
+Keep the word scan for visible ASCII prefixes. In the [#509 trials](benchmarks/simd-scan/README.md#visible-prefixes-before-and-after-mask-packing)
+four grouped 128-bit blocks won all 15 long cases on x64. Words won all
+15 long cases on ARM64. Measure the x64 crossover on mixed early stops
+before selecting a specialized path.
 
-Keep the word scan. Inspect linked code for mask extraction, calls and
-copies, then measure newline counting and delimiter positions separately.
-These trials compare implementations within each run. They cannot establish
-a speedup over #495 or predict the performance of native 512-bit instructions.
+In the [#513 JSONL trial](benchmarks/task-jsonl/README.md#what-the-paired-line-index-trial-found),
+checked line-feed search beat the byte loop in 1,508 of 1,512 paired
+processing times. With search and clustered records, a cap of 128 beat
+adaptive scheduling by 1.14× on x64 and 1.47× on ARM64. For short-lived
+commands, include startup and input costs. The capped process reached
+only 0.86× serial speed on that x64 input. Keep adaptive as the default.
+
+All 16 runs of the [#506 HTTP quota trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52892575955)
+passed. At 8,192 connections the address index took longer to fill and
+verify the table in two pairs and less time in two. It added 184–244 KiB
+of measured RSS. Keep the [scan](docs/reference/server.md) as the default
+and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md). Use the [ASCII scan experiment](benchmarks/simd-scan/README.md) to compare checked blocks and first-match masks at both widths. | Compare visible ASCII scanning, split checksums and newline counts against current code. Verify all tails, failed stores, small inputs and generated size. |
-| 1 | [Editor assistance for inferred buffer element types](docs/guides/editor-projects.md#omit-a-buffer-element-type) in the [type checker](applications/type_checker/checker/scopes.crk) and [store CLI](applications/store_cli/input.crk). | Offer a refactor only where the checker reconstructs the same type and elaboration. Keep explicit `mut`, comments and ambiguous calls intact. |
-| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md). Review the opt-in manifest setting. | Before enabling it, require the same imports, lock bytes, editor diagnostics and entry permissions as an explicitly flattened project. Preserve the current default. |
-| 2 | [256-bit logical vectors](docs/design/wider-simd.md#batch-2-qualify-256-bits) using the existing type family. | Check scalar and packed variants across hosts. Compare two portable halves with target-specific lowering. |
-| 2 | Run the [JSONL partition trial](benchmarks/task-jsonl/README.md) with skewed line lengths. | Include preparation time, preserve ordering and cancellation, and beat sequential, adaptive and capped controls across repeated runs before adding a scheduler API. |
-| 2 | Index bounded per-address counts in [server admission](docs/reference/server.md) and coalesce adjacent reads in the [table pager](applications/table_store/store/pager.crk) as separate experiments. | Verify exact counts on replacement and failed accepts. For page reads measure waste, preserve memory limits and validate only requested pages. |
-| 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits). | Require a real gain over 256 bits on suitable hardware and an explicit compatibility decision for 64-lane masks. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare first-match masks with word scans on application inputs. Verify tails, failed stores, short inputs and code size. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Offline parity fixtures compare imports, lock bytes, editor diagnostics and entry permissions with a flattened project. Review the opt-in setting and test session invalidation and backend execution before enabling it. |
+| 2 | Compare [table scan windows](applications/table_store/README.md) | #512 added an opt-in four-page window. Measure wasted reads and latency across file systems before changing the one-page default. |
+| 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
-Keep new syntax out of the first experiments. For example, try existing
-generic records with distinct tags for two [type checker IDs](applications/type_checker/checker/ids.crk)
-and verify mixed-ID rejection and layout before reconsidering generic
-distinct types. Keep shared-port work behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
+The [checker ID trial](docs/design/distinct-types-design.md#checker-id-trial)
+preserved layout and rejected mixed IDs. Keep the two concrete records.
+The tagged version needed more declarations. Revisit generic distinct
+types only if another application shows a need.
 
 ### Language work from real programs
 
@@ -247,7 +266,7 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 | Phase | State | Scope |
 | --- | --- | --- |
-| A2. SIMD | Built (#242 to #267) | The original 128-bit shapes were tested on all four backends. [Portable 256-bit extension](docs/design/wider-simd.md). [First-slice proposal](docs/design/simd-first-slice.md) covers the initial type, operations, backend representation and the original Direct Wasm and count-gate questions |
+| A2. SIMD | 128 and 256 bits built | [Portable vectors](docs/design/wider-simd.md), checked slice transfers and [native mask and count measurements](#simd-and-runtime-measurements). The 512-bit decision remains open. |
 | B. Language core depth | Built; the open parts are listed in each [design](docs/design/) | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | Built for #290 | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | Built for #290 | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |

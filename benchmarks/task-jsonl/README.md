@@ -78,6 +78,47 @@ records total and wall ratios against serial, indexed, adaptive and cap
 128. Wins count rounds with a strictly lower total than adaptive. Compare
 like layouts on the same host and inspect p95 before choosing a cap.
 
+## What the paired line-index trial found
+
+**Use checked LF search for indexed inputs like these.** In the
+[#513 trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52909209584)
+on `3e99c3f9c`, search reduced median total time for all six indexed
+policies on all three layouts on both four-CPU runners. It won 753 of
+756 paired totals on x64 (AMD EPYC 9V45) and 755 of 756 on ARM64
+(part 0xd84). The repeated serial control's paired total ratios ranged
+from 0.998× to 1.004×. Both builders matched at all 16,385 offsets per
+layout. Row counts, ordered and unordered sums, claim counts and
+cancellation checks passed.
+
+For cap 128, each time pair below gives **byte loop / checked search**
+in milliseconds. Preparation and total are medians. P95 is the 40th
+ordered total of 42. The speedups are medians of within-round ratios.
+
+| Host and layout | Preparation | Total | P95 total | Total speedup | Wall speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 uniform | 0.509 / 0.132 | 1.147 / 0.767 | 1.355 / 0.922 | 1.488× | 1.185× |
+| x64 prefix | 0.481 / 0.134 | 1.162 / 0.810 | 1.287 / 0.918 | 1.449× | 1.107× |
+| x64 spread | 0.485 / 0.147 | 1.187 / 0.846 | 1.281 / 0.966 | 1.436× | 1.130× |
+| ARM64 uniform | 0.610 / 0.211 | 1.184 / 0.778 | 1.274 / 0.833 | 1.524× | 1.270× |
+| ARM64 prefix | 0.590 / 0.209 | 1.151 / 0.766 | 1.290 / 0.803 | 1.503× | 1.257× |
+| ARM64 spread | 0.592 / 0.208 | 1.154 / 0.774 | 1.269 / 0.819 | 1.499× | 1.260× |
+
+On the x64 prefix input, search beat the loop on total time in all 42
+rounds but on wall time in only 25. Independent wall medians even
+reversed the ranking (2.504 ms for the loop, 2.993 ms for search).
+Against one-pass serial, cap 128 with search reached 1.494× on total
+time and 0.856× on wall time on this input. The corresponding ARM64
+ratios were 2.747× and 1.903×. Keep serial as a control for short-lived
+commands.
+
+With search in both runs, cap 128 beat adaptive on the prefix by
+1.135× on x64 and 1.469× on ARM64. On uniform and spread inputs the
+ratios ranged from 0.996× to 1.012×. Keep adaptive as the default and
+test 64 or 128 for clustered records. Retain the byte loop for paired
+comparisons. The results cover one synthetic input size and one runner
+per architecture. Both CPUs differ from the earlier #504 trial, so
+compare index builders within #513 only.
+
 ## What the seven-policy trial found
 
 The [#504 trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52885040912)
