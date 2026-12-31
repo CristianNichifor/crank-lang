@@ -27,6 +27,8 @@ on:
       - tools/checks/simd_native_probe/masks.c
       - core/simd_mask.crk
       - tests/test_simd_native_masks.py
+      - tests/test_simd_scan_mixed.py
+      - tools/bench/simd_scan_mixed.py
       - tests/test_simd_scan_pairs.py
       - tools/bench/simd_scan_pairs.py
       - tools/bench/simd_scan.py
@@ -82,7 +84,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha || inputs.base }}
           path: comparison-base
-      - name: Compare both compilers on identical record scans
+      - name: Compare both compilers on identical record and early-stop scans
         if: github.event_name == 'pull_request' || inputs.base != ''
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || steps.baseline.outputs.commit }}
@@ -91,7 +93,7 @@ jobs:
           mv comparison-base "$RUNNER_TEMP/scan-base"
           options=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then options+=(--smoke); fi
-          python3 -m tools.bench.simd_scan_pairs "${options[@]}" \
+          python3 -m tools.bench.simd_scan_pairs --mixed "${options[@]}" \
             --base "$RUNNER_TEMP/scan-base" --base-sha "$BASE_SHA" \
             --output simd-scan-code/matched --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
