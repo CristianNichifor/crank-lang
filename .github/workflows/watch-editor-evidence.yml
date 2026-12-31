@@ -12,6 +12,7 @@ on:
       - .github/workflows/watch-editor-evidence.yml
       - crank_lang/frontend/modules.py
       - crank_lang/incremental/module_store.py
+      - crank_lang/semantics/arena_provenance.py
       - crank_lang/tooling/lsp_index.py
       - crank_lang/tooling/lsp_store.py
       - crank_lang/tooling/lsp_server.py
@@ -22,6 +23,7 @@ on:
       - tools/bench/profile_lsp_cold.py
       - tools/bench/profile_lsp_opener.py
       - tests/test_lsp_opener_profile.py
+      - tests/test_lsp_lowering_profile.py
       - tests/test_lsp_navigation_profile.py
       - tests/test_lsp_benchmark_samples.py
       - tools/bench/profile_lsp_reference_memory.py
