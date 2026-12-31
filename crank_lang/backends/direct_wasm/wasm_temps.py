@@ -264,7 +264,8 @@ def join_temporaries(code):
       of T the test reads the second operand too, which often lets S be T.
     - `local.tee T` of a temporary that nothing reads goes.
     Only locals change: no other instruction is added, removed or moved."""
-    if LOCAL_SET not in code and LOCAL_TEE not in code:
+    # Every join either uses a tee or copies a read to a local.
+    if LOCAL_TEE not in code and (LOCAL_SET not in code or LOCAL_GET not in code):
         return code
     try:
         instructions = decode(code)
@@ -440,20 +441,25 @@ def float_offsets(code):
     address of an element, so base + offset is an address inside the same
     object and adding c to it cannot wrap either (see fold_offsets). Nothing
     is reordered: base and offset are computed as before, c is not added."""
-    if _I32_ADD not in code:
+    # The field constant and both additions must be present before the
+    # first edit. The variable offset can span many instructions.
+    if _I32_CONST not in code or code.count(_I32_ADD) < 2:
         return code
     try:
         instructions = _instructions(code)
     except Unsupported:
         return code
-    kept, changed = [], False
-    for instruction in instructions:
+    # The address walk only looks backwards. Use the borrowed input
+    # until an offset actually moves, then follow the edited prefix.
+    kept = instructions
+    for at, instruction in enumerate(instructions):
         op, _, raw = instruction
-        kept.append(instruction)
+        if kept is not instructions:
+            kept.append(instruction)
         if not 0x28 <= op <= 0x3e:
             continue
         # The instruction that leaves the address: below the value of a store.
-        end = len(kept) - 1
+        end = at if kept is instructions else len(kept) - 1
         if op >= 0x36:
             end = _value_start(kept, end)
             if end is None:
@@ -470,10 +476,11 @@ def float_offsets(code):
         constant = _small_const(kept[start - 2][2])
         if constant is None or offset + constant >= FOLD_LIMIT * 64:
             continue
+        if kept is instructions:
+            kept = list(instructions[:at + 1])
         del kept[start - 2:start]
         kept[-1] = [op, None, raw[:position] + _encode_u32(offset + constant)]
-        changed = True
-    if not changed:
+    if kept is instructions:
         return code
     floated = b''.join([item[2] for item in kept])
     _remember(floated, kept)

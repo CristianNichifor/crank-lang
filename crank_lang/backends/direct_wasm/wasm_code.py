@@ -802,9 +802,10 @@ def mask_tests(code):
 _CHECKED_BYTE = (LOCAL_GET, LOCAL_TEE, LOCAL_GET, 0x29, 0x5a, IF, UNREACHABLE, END,
                  LOCAL_GET, 0x28, LOCAL_GET, 0xa7, 0x6a, 0x2d, LOCAL_TEE)
 _MEMORY_WRITES = frozenset(range(0x36, 0x3f)) | {CALL, _CALL_INDIRECT, MEMORY_COPY, MEMORY_FILL, 0x40}
-# i64.ge_u; if (no result); unreachable; end: instructions 4 to 7 of every
-# checked byte load, whose bytes are fixed. Code without them has no such load.
+# Each of the two non-overlapping loads must have both fixed sequences.
+# Leave the local indices and memory arguments to the decoded check.
 _CHECKED_BYTE_GUARD = bytes((0x5a, IF, 0x40, UNREACHABLE, END))
+_CHECKED_BYTE_ACCESS = bytes((0xa7, 0x6a, 0x2d))
 
 
 def _checked_byte(instructions, index):
@@ -839,7 +840,7 @@ def reuse_checked_byte_loads(code):
     memory may be written (a store, call or bulk operation), the enclosing
     region ends or an else starts another arm. A loop header starts with no
     facts. The replaced check cannot trap: the same check already passed."""
-    if _CHECKED_BYTE_GUARD not in code:
+    if code.count(_CHECKED_BYTE_GUARD) < 2 or code.count(_CHECKED_BYTE_ACCESS) < 2:
         return code
     try:
         instructions = _instructions(code)
@@ -954,6 +955,8 @@ def drop_masked_range_checks(code):
 _BRANCHES = frozenset((BR, BR_IF, BR_TABLE, RETURN))
 _I32_LT_U = 0x49
 _WIDTH_ARM = bytes((_I32_LT_U, IF, 0x40))
+_WIDTH_END = bytes((END, LOCAL_SET))
+_WIDTH_STARTS = (bytes((BLOCK, 0x7f, LOCAL_GET)), bytes((BLOCK, 0x7e, LOCAL_GET)))
 
 
 def _matching_end(instructions, index):
@@ -1080,8 +1083,11 @@ def thread_width_chains(code):
     then local.get W) with the same constants in the same order, V is not
     written after PREFIX, and no arm branches anywhere but out of its block,
     so the arm the second chain takes is always the one the first took."""
-    # Every chain has an arm, which opens with i32.lt_u; if (no result).
-    if _WIDTH_ARM not in code:
+    # Both chains require at least one arm and end with end, local.set.
+    # Only the second must start with local.get. A hit in an immediate
+    # merely sends the candidate through the complete decoded proof.
+    if (code.count(_WIDTH_ARM) < 2 or code.count(_WIDTH_END) < 2
+            or (_WIDTH_STARTS[0] not in code and _WIDTH_STARTS[1] not in code)):
         return code
     try:
         instructions = _instructions(code)
@@ -1114,7 +1120,7 @@ def _thread_at(instructions, index, reads):
     if first is None:
         return None
     end, prefix, arms, tail = first
-    if end + 2 >= len(instructions) or instructions[end + 1][0] != LOCAL_SET:
+    if end + 3 >= len(instructions) or instructions[end + 1][0] != LOCAL_SET:
         return None
     result = instructions[end + 1][1]
     second_block = end + 2

@@ -327,7 +327,8 @@ class EmittedModuleTests(unittest.TestCase):
         with mock.patch.object(DirectWasmBackend, "_start", start), \
                 mock.patch.object(wasm_code, "_decode_fast", wasm_code._decode, create=True), \
                 mock.patch.object(wasm_code, "_decode", decode_in_full), \
-                mock.patch.object(wasm_code, "_CHECKED_BYTE_GUARD", b""):
+                mock.patch.object(wasm_code, "_CHECKED_BYTE_GUARD", b""), \
+                mock.patch.object(wasm_code, "_CHECKED_BYTE_ACCESS", b""):
             return emit(ir, **options)[1]
 
     def test_release_and_debug_modules_are_byte_identical(self):

@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.direct_wasm import direct_wasm, wasm_code, wasm_temps
+from crank_lang.backends.direct_wasm import body_verify, direct_wasm, direct_wasm_memory, wasm_code, wasm_inline, wasm_temps
+from crank_lang.backends.shared.wasm_binary import Module, call, const, local_get, local_set
 from tools.bench import profile_wasm_applications as profile, wasm_budgets
 from tools.profiling.wasm_rewrite_profile import observe
 from test_wasm_frame_cells import TAKE, LEAVE, SINK, load, store
@@ -51,6 +52,55 @@ class RewriteProfile(unittest.TestCase):
         self.assertEqual(other['structural_decodes'], 2)
         self.assertEqual(other['structural_rows'], 2)
         self.assertEqual(other['copied_rows'], 2)
+        self.assertEqual(other['repeat_decodes'], 1)
+        self.assertEqual(other['repeat_rows'], 1)
+
+    def test_inlining_removal_verification_and_nested_branch_hints_have_separate_counts(self):
+        def emit():
+            frame()
+            fn = wasm_inline.Function(('i32',), None, (), local_get(0) + SINK)
+            wasm_inline.inline_calls({0: fn}, {0})
+            module = Module()
+            for result, body in ((None, b''), ('i32', const(12, 'i32')), (None, call(1) + b'\x04\x40\x0b')):
+                module.define_function(module.declare_function((), result), (), body)
+            module.remove_functions({0})
+            module.failure_status_functions = {0}
+            binary = module.encode()
+            backend = SimpleNamespace(module=module, functions={}, ir=SimpleNamespace(functions={}))
+            body_verify.wasm_module('assembly', backend)
+            return binary
+
+        result = observe(emit)
+        passes = result['passes']
+        self.assertEqual(passes['inlining']['scalar_rows'], 2)
+        self.assertEqual(passes['function_removal']['scalar_rows'], 4)
+        # Removal renumbered call 1 to 0. Only its three-row body needs a
+        # fresh decode during hint generation. Neither parent double counts.
+        self.assertEqual(passes['branch_hints']['scalar_rows'], 3)
+        self.assertEqual(passes['branch_hints']['cached_rows'], 1)
+        self.assertEqual(passes['body_verification']['cached_rows'], 4)
+        for group in ('module_encoding', 'module_verification'):
+            self.assertEqual(passes[group], {'visits': 1, 'handoffs': 0})
+        self.assertEqual(result['totals'], sum((Counter(row) for row in passes.values()), Counter()))
+
+    def test_repeat_rows_count_only_fresh_decodes_after_eviction(self):
+        def generate():
+            for value in (11, 11, *range(12, 21), 11):
+                wasm_code.decode(const(value, 'i32') + SINK)
+
+        def emit():
+            direct_wasm_memory.MemoryEmitter.generate()
+            direct_wasm.join_temporaries(local_get(0) + local_set(1))
+            return frame()
+
+        with patch.object(direct_wasm_memory.MemoryEmitter, 'generate', generate):
+            passes = observe(emit)['passes']
+        memory = passes['memory_emission']
+        self.assertEqual(memory['repeat_decodes'], 1)
+        self.assertEqual(memory['repeat_rows'], 2)
+        self.assertEqual(memory['cached_rows'], 2)
+        self.assertEqual(memory['copied_rows'], 24)
+        self.assertEqual(passes['join_temporaries']['unchanged_copied_rows'], 2)
 
     def test_mismatch_and_absent_passes_fail_closed(self):
         with self.assertRaisesRegex(ValueError, 'changed the emitted'):

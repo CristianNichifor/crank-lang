@@ -424,13 +424,46 @@ The report gives totals and per-pass counts. A missing counter means zero.
   that traffic each time. `module_bytes` gives the final size.
 - `scalar_decodes` counts fresh attempts, including rejected bodies.
   `row_hits` and `rejection_hits` count reuse of rows and refusals.
-  `handoffs` counts cache writes of already decoded rows.
+  `cached_rows` sums sequence lengths on successful hits. `handoffs`
+  counts cache writes of already decoded rows.
 - `scalar_rows` and `structural_rows` count successful decoder output.
-  `copied_rows` counts entries copied by the mutable scalar `decode()`
+  `repeat_decodes` and `repeat_rows` count a fresh successful decode of
+  bytes previously decoded in the same mode during this emission. The
+  profiler keeps those byte strings for comparison. Measure memory
+  separately with profiling off.
+- `copied_rows` counts entries copied by the mutable scalar `decode()`
   API. It excludes a pass's own edits and temporary slices.
-- `other` includes work outside the listed rewrites, such as inlining,
-  validation and module assembly. These counters describe compiler work.
-  Use separate timing samples and hardware counters to assess speed.
+  `unchanged_copied_rows` counts the subset copied inside rewrites
+  whose output bytes match their input.
+- `visits` counts calls to other compiler operations such as inlining,
+  function removal, branch hints and verification. The innermost observed
+  operation gets the decode counts. `other` holds the remainder.
+
+### First compiler counts on #500
+
+The [x64 run at `39e4dd1ad`](https://github.com/CristianNichifor/crank-lang/actions/runs/52875399323)
+used Python 3.14.0. Totals below cover all four programs. The original
+`other` bucket included every stage outside the byte rewrites. The run
+predates the finer attribution and repeat counters above.
+
+| Mode | Fresh scalar rows | Of which in `other` | Rows copied by `decode()` | Of which in `join_temporaries` |
+| --- | ---: | ---: | ---: | ---: |
+| Plain | 98,820 | 96,394 | 40,277 | 34,700 |
+| Trap reports | 107,668 | 107,555 | 5,929 | 0 |
+
+The width-chain pass fetched cached rows 80 times in plain mode and 88
+with trap reports. Checked byte reuse fetched them 41 times in plain
+mode. Neither pass changed a body on these inputs. Both now require
+two candidate patterns before scanning. Plain cell reuse decoded 464
+single instructions, 374 in log-summary. It now constructs those local
+access rows from the slot and the encoder's bytes. Moving field offsets
+changed one of the 112 bodies it read, so it now waits for the first
+edit before making a private prefix.
+
+Plain temporary joining changed 96 of the 130 bodies it read. Measure
+the copies attributable to unchanged calls before attempting lazy edits.
+Use new runs with identical module hashes to compare counts and separate
+paired timings to establish any compiler speedup.
 
 ## Cleanup and measurement rules
 
