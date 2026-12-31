@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from crank_lang.frontend import lockfile, modules, permissions
 from crank_lang.frontend.package_origins import license_id as _license, registry_revision
-from crank_lang.tooling.add_collection import install_snapshot, preview_snapshot
+from crank_lang.tooling.add_collection import check_snapshot_mode, install_snapshot, preview_snapshot
 from crank_lang.tooling.versions import parse_version, satisfies, select_version
 
 
@@ -63,6 +63,7 @@ def publish(registry, version, license_id):
     config = project / "crank.toml"
     _plain(config, False)
     loaded = permissions.read_config(config)
+    permissions.transitive_resolution(loaded[1])  # Validate even a standalone project's settings.
     package = lockfile.read_package(config, loaded=loaded)
     if not package or not package.name:
         raise ValueError("publish requires [package] name")
@@ -105,6 +106,8 @@ def add_registry(name, registry, constraint, *, update=False, preview=False, dif
     modules._checked_collection_table({name: project})
     if not config or config.is_symlink() or lock.is_symlink():
         raise ValueError("expected a project manifest and no linked project files")
+    _, document = permissions.read_config(config)
+    check_snapshot_mode(permissions.transitive_resolution(document))
     pin = lockfile.read_lock(lock).get(name) if lock.exists() else None
     origin = (pin or {}).get("origin") or ""
     locked = None

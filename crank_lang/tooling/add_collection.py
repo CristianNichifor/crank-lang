@@ -94,6 +94,14 @@ class _Edit:
                 "after": lockfile.bytes_digest(self.after)}
 
 
+def check_snapshot_mode(transitive):
+    # Snapshot restores use temporary root overrides. In transitive mode
+    # discovery is local and every binding must come from a manifest.
+    if transitive:
+        raise ValueError("Git and registry adds require direct resolution. "
+                         "Use --path with a local directory for transitive collections.")
+
+
 def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
     """Validate a candidate once, before choosing whether to publish it."""
     entry = Path.cwd() / "main.crk"
@@ -104,6 +112,9 @@ def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
         raise ValueError("crank add cannot replace a symlinked manifest or lock")
     before = config.read_bytes()
     loaded = permissions.read_config(config, before)
+    transitive = permissions.transitive_resolution(loaded[1])
+    if origin is not None:
+        check_snapshot_mode(transitive)
     previous = lock.read_bytes() if lock.exists() else None
     old = lockfile.read_lock_text(previous.decode("utf-8")) if previous is not None else {}
     # A checkout can lack several caches at once. Only an exact replay
@@ -127,10 +138,12 @@ def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
         roots = modules.named_collections(entry, flags=[f"{name}={stage}"], pending_cache=pending_cache)
         roots[name] = Path(path)
     else:
-        roots = modules.named_collections(entry, pending_cache=pending_cache)
+        roots = modules.named_collections(entry, entry_document=loaded[1], pending_cache=pending_cache)
     # Validate the original policy first. A dangling grant must never become active.
     package = lockfile.read_package(config, roots, loaded)
     permissions.parse_permissions(entry, config, before, roots=roots)
+    if transitive and name in roots and name not in declared:
+        raise ValueError(f"{name} is indirect. Review its declaring manifest and run crank lock.")
     roots_before = frozenset(roots)
     # Only snapshot previews have a stage. Their destination was checked
     # by _snapshot_target and may not exist yet.
@@ -151,6 +164,15 @@ def _prepare_add(name, path, update, origin, *, stage=None, restoring=False):
     if name not in roots:
         after = _insert(config, before, loaded[1], name, lockfile.relative_root(root, project) or root.as_posix())
         roots[name] = root
+        if transitive:
+            # Preview and publication must see the same graph as a later
+            # build. An add for one name cannot approve other new pins.
+            candidate = permissions.read_config(config, after)[1]
+            resolved = modules.named_collections(entry, entry_document=candidate)
+            if resolved != roots:
+                raise ValueError(f"adding {name} would change other transitive roots. "
+                                 "Review [collections] and run crank lock.")
+            permissions.parse_permissions(entry, config, after, roots=resolved)
 
     if name in old and after != before:
         raise ValueError(f"unexpected existing pin for {name}, review crank.lock")
@@ -327,6 +349,8 @@ def _snapshot_target(name, kind, origin, update):
     project, lock, config = lockfile.lock_place(entry)
     if config is None or config.is_symlink() or lock.is_symlink():
         raise ValueError("expected a project manifest and no linked project files")
+    _, document = permissions.read_config(config)
+    check_snapshot_mode(permissions.transitive_resolution(document))
     modules._checked_collection_table({name: project})
     cache = project / f".crank-{kind}"
     root = cache / name
