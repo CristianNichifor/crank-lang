@@ -604,6 +604,30 @@ counters. The trial adds `compact_pruning` with its own `totals`,
   `function_removal` and `totals` against the control. Measure compiler
   instructions and memory separately before enabling reuse by default.
 
+### Paired pruning costs
+
+The same manual `compiler_work` dispatch also saves `pruning-pairs.json`.
+Enable `include_arm64` to repeat on that architecture. The
+[paired runner](../../tools/profiling/wasm_pruning_pairs.py) starts a fresh
+Python process per arm with a fixed hash seed. It compares normal and
+compact pruning on the same revision, separately for each program and
+mode. Every module must match the ordinary SHA-256 from
+`compiler-work.json`. Compact builds must reproduce its record counts.
+
+- Four pairs alternate which arm starts. Wall time covers checking,
+  lowering, emission and reading the module. Peak RSS in KiB covers
+  the worker process including imports. Each trial pays for recording
+  every call site and tracking coverage, including records that removal
+  never consults. The rewrite pass observer stays off.
+- Separate whole-process instruction samples include startup. Where
+  hardware counters work, two pairs run in opposite orders. Otherwise
+  Cachegrind counts one pair per mode on log-summary, the largest
+  source of avoided rows in #537. Other counts remain unavailable.
+- The artifact preserves raw samples and order. The job summary shows
+  medians of compact/control ratios. Compare the same counter on the
+  same architecture and repeat before changing defaults. A single
+  Cachegrind pair estimates cost without establishing repeatability.
+
 ### First compiler counts on #500
 
 The [x64 run at `39e4dd1ad`](https://github.com/CristianNichifor/crank-lang/actions/runs/52875399323)
