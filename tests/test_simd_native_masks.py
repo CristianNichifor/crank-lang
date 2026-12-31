@@ -83,8 +83,11 @@ class NativeMaskTests(unittest.TestCase):
                     emitted = (output / "module.c").read_text()
                     # 24 integer comparisons, eight selections and one floating-point comparison.
                     # Six wide byte comparisons add two 128-bit blocks each.
-                    # Four direct counts contribute two blocks each.
-                    self.assertEqual(emitted.count("vector_size(16)"), 53 if enabled else 0)
+                    # Debug line reporting keeps the two source calls separate.
+                    # Each fused count in optimized builds adds two blocks.
+                    direct = 4 if enabled and optimize else 0
+                    self.assertEqual(emitted.count("__builtin_reduce_add((("), direct)
+                    self.assertEqual(emitted.count("vector_size(16)"), 45 * enabled + 2 * direct)
                     self.assertEqual(emitted.count("typedef float u_vector_"), int(enabled))
                     if optimize:
                         cache = json.loads((output / ".native-cache/build.json").read_text())
