@@ -1332,14 +1332,20 @@ class MemoryEmitter(FunctionEmitter):
         neither evaluating it nor running the leaf can replace this descriptor.
         """
         source = actuals[0]
+        # An explicit view of the same place is the same borrow. Only
+        # unwrap the built-in, then apply every storage and reader check.
+        if (source.kind == "call" and source.attrs["resolved"] == target
+                and source.attrs.get("callee") == "view" and "indirect" not in source.attrs
+                and len(source.children) == 2 and source.children[0].value == "view"):
+            source = source.children[1]
         ty = source.attrs["resolved"]
         if (ty.name != "buffer" or ty.size is not None or ty.elem.name not in INTEGER_TYPES
                 or target != Ty("slice", ty.elem) or source.kind != "name" or self.backend.line_table
                 or not fn.children or fn.attrs.get("using")):
-            return False
+            return None
         params = fn.attrs["params"]
         if params[0].attrs["mutable"] or params[0].attrs.get("readonly"):
-            return False
+            return None
 
         def private(node):
             binding = node.attrs.get("binding")
@@ -1347,25 +1353,25 @@ class MemoryEmitter(FunctionEmitter):
                     and not any(p.attrs["binding"] == binding for p in self.params))
 
         if not private(source):
-            return False
+            return None
         for param, other in zip(params[1:], actuals[1:]):
             expected = param.attrs["type"]
             if param.attrs.get("readonly") or expected != other.attrs["resolved"]:
-                return False
+                return None
             if param.attrs["mutable"]:
                 if (expected.name != "buffer" or expected.elem.name not in INTEGER_TYPES or not private(other)
                         or self.bindings[other.attrs["binding"]] == self.bindings[source.attrs["binding"]]):
-                    return False
+                    return None
             elif other.kind != "literal" or expected.name not in INTEGER_TYPES:
-                return False
+                return None
         buffer, view = self.layout(ty), self.layout(target)
         if view.size > buffer.offset("capacity") or any(view.offset(k) != buffer.offset(k) for k in ("data", "len")):
-            return False
+            return None
         readers = self.__dict__.setdefault("buffer_readers", {})
         if fn.value not in readers:
             readers[fn.value] = cacheable_buffer_parameter(
                 fn, params[0].attrs["binding"], FunctionIndex(fn), read_iteration=True)
-        return readers[fn.value]
+        return source if readers[fn.value] else None
 
     def compared_operand(self, n, settled):
         """The address equality reads for operand `n`.
@@ -3838,8 +3844,9 @@ class MemoryEmitter(FunctionEmitter):
                 elif (step.kind == StepKind.EVALUATE and actuals[i].kind == "variant"
                       and self.unused_variant(fn, i, actuals[i])):
                     parts[i] = const(0, "i32")
-                elif step.kind == StepKind.BORROW and i == 0 and self.lends_buffer_prefix(fn, actuals, step.target_type):
-                    parts[i] = self.place(actuals[i])
+                elif (step.kind == StepKind.BORROW and i == 0
+                      and (prefix := self.lends_buffer_prefix(fn, actuals, step.target_type))):
+                    parts[i] = self.place(prefix)
                 elif (step.kind == StepKind.BORROW and len(args) == 1 and not fn.attrs.get("using")
                       and self.stable_slice_member(actuals[i], step.target_type)):
                     parts[i] = self.place(actuals[i])

@@ -75,6 +75,10 @@ class BufferPrefixTests(unittest.TestCase):
                 source = reader + SETUP + invocation + " }"
                 baseline, copied = descriptor_snapshots(source, allow_prefix=False)
                 candidate, borrowed = descriptor_snapshots(source, allow_prefix=True)
+                explicit = reader + SETUP + invocation.replace("(values", "(view(values)") + " }"
+                viewed, explicit_snapshots = descriptor_snapshots(explicit, allow_prefix=True)
+                self.assertEqual(explicit_snapshots, [])
+                self.assertEqual(viewed.encode(), candidate.encode())
                 self.assertEqual(copied, ["values"])
                 self.assertEqual(borrowed, [])
                 self.assertLess(len(candidate.encode()), len(baseline.encode()))
