@@ -2420,6 +2420,18 @@ class Server:
         """Refresh each affected open entry once, including transitive users.
 
         typed: after an edit in a buffer, which will not be the last one, so the entries get stores."""
+        # Two resident stores otherwise parse the same buffer independently
+        # on every edit and undo. Never retain the copy for another refresh.
+        if typed and len(edited) == 1 and edited[0] in self.stores.held:
+            path = Path(edited[0])
+            if any(store.entry != path and path in store.modules for store, _ in self.stores.held.values()):
+                self.parse_cache.share_edit = path
+        try:
+            self._refresh_affected(changed, edited, rediscover, saved, typed, opening)
+        finally:
+            self.parse_cache.share_edit = self.parse_cache.edit_copy = None
+
+    def _refresh_affected(self, changed, edited, rediscover, saved, typed, opening):
         self.stores.begin_refresh()
         # Only one recently navigated open importer can benefit from
         # collecting spans during a cold check. Drop unclaimed spans before

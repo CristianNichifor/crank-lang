@@ -97,6 +97,23 @@ class EditorParseReuseTests(unittest.TestCase):
         self.assertEqual(changed.children[0].value, "updated")
         self.assertEqual(self.cache.hits, 3)
 
+    def test_edit_copy_matches_one_path_and_revision_and_preserves_task_marker(self):
+        source = "fn ignore(clock: time.Clock) {}\n"
+        digest = sha256(source.encode()).hexdigest()
+        tree = self.parse(self.worker, source)
+        self.cache.offer_edit(self.worker, digest, tree, True)
+        tree.children.clear()
+        self.assertIsNone(self.cache.for_store(self.entry, digest))
+        self.assertIsNone(self.cache.for_store(self.worker, sha256(self.source.encode()).hexdigest()))
+        _TASK_FORMS_PARSED[0] = False
+        self.assertEqual(self.cache.for_store(self.worker, digest).children[0].value, "ignore")
+        self.assertTrue(_TASK_FORMS_PARSED[0])
+        self.assertIsNone(self.cache.for_store(self.worker, digest))
+        self.assertFalse(self.cache._entries)
+        with patch("crank_lang.tooling.lsp_store.clone_ast", side_effect=RecursionError):
+            self.cache.offer_edit(self.worker, digest, tree, True)
+        self.assertIsNone(self.cache.edit_copy)
+
     def test_copy_recursion_falls_back_to_fresh_parse(self):
         self.cache.parse(self.worker, self.source)
         with patch.object(self.cache, "_restore", side_effect=RecursionError):
