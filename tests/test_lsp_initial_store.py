@@ -161,6 +161,46 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(expected[0]["range"]["start"]["line"], 1)
         self.assertEqual(server.definition(params), expected)
 
+    def test_resident_edit_and_undo_parse_once_but_check_both_graphs(self):
+        from crank_lang.incremental import module_store
+        original = 'import "core:bytes"\n' + self.worker.read_text()
+        self.worker.write_text(original)
+        server = Server(io.BytesIO(), stores=2)
+        for file in (self.main, self.worker): self.open(server, file)
+        for source in (original.replace("7", "8"), original, original + 'test "entry" { missing() }\n', original):
+            with patch.object(module_store, "_parse_module", wraps=module_store._parse_module) as parse:
+                server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": source}]}})
+            self.assertEqual([call.args[0] for call in parse.call_args_list].count(self.worker), 1)
+            self.assertIsNone(server.parse_cache.edit_copy)
+            self.assertIsNone(server.parse_cache.share_edit)
+            fresh = Server(io.BytesIO(), stores=0)
+            self.open(fresh, self.main)
+            self.open(fresh, self.worker, source)
+            self.assertEqual(server.published, fresh.published)
+            self.assertEqual(bool(server.published[str(self.worker)][str(self.worker)]), "missing" in source)
+            self.assertFalse(any(server.published[str(self.main)].values()))
+            for method in ("references", "definition"):
+                self.assertEqual(self.query(server, method), self.query(fresh, method))
+
+    def test_interrupted_refresh_discards_unclaimed_syntax(self):
+        self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
+        server = Server(io.BytesIO(), stores=2)
+        for file in (self.main, self.worker): self.open(server, file)
+        original = server._update_diagnostics
+
+        def interrupt(*args, **kwargs):
+            original(*args, **kwargs)
+            self.assertIsNotNone(server.parse_cache.edit_copy)
+            raise Superseded
+
+        with patch.object(server, "_update_diagnostics", interrupt), self.assertRaises(Superseded):
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.worker.as_uri()},
+                "contentChanges": [{"text": self.worker.read_text().replace("7", "8")}]}})
+        self.assertIsNone(server.parse_cache.edit_copy)
+        self.assertIsNone(server.parse_cache.share_edit)
+
     def test_first_edit_of_open_dependency_supplies_its_own_reference_spans(self):
         self.worker.write_text('import "core:bytes"\n' + self.worker.read_text())
         server, fresh = Server(io.BytesIO(), stores=2), Server(io.BytesIO(), stores=0)

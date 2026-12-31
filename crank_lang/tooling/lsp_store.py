@@ -50,6 +50,7 @@ class EditorParseCache(ParseCache):
     def __init__(self, **options):
         super().__init__(**options)
         self.store_hits = self.store_misses = 0
+        self.share_edit = self.edit_copy = None
         self._preflighting = False
 
     def preflight(self, path, source):
@@ -106,11 +107,25 @@ class EditorParseCache(ParseCache):
         held = self._entries.get((str(path), bytes.fromhex(text_digest)))
         return None if held is None else error_text_uses(held[0])
 
+    def offer_edit(self, path, text_digest, tree, tasks):
+        """Pass one pristine copy to an importer in the same refresh."""
+        key = str(path), bytes.fromhex(text_digest)
+        if key in self._entries: return  # ordinary hits already get private trees
+        try: copy = clone_ast(tree)
+        except RecursionError: return  # the importer can parse independently
+        self.edit_copy = key, copy, tasks
+
     def for_store(self, path, text_digest):
         # The store already hashed its decoded text. Its disk byte digest
         # can differ after newline conversion. Never populate the cache on
         # a miss here, or each keystroke would evict a loader snapshot.
         key = str(path), bytes.fromhex(text_digest)
+        if self.edit_copy is not None and self.edit_copy[0] == key:
+            _, tree, tasks = self.edit_copy
+            self.edit_copy = None
+            self.store_hits += 1
+            _TASK_FORMS_PARSED[0] |= tasks
+            return tree
         held = self._entries.get(key)
         if held is not None:
             try:
@@ -171,6 +186,14 @@ class BufferStore(FaultStore):
         super().__init__(entry)
         self.buffers, self.from_buffers = buffers, set()
         self.turn, self.index = 0, None  # turn: counts the checks, as a Later belongs to one of them; index: lsp_index.IndexStore
+
+    def _parse(self, path):
+        program = super()._parse(path)
+        # Importers resolve different names and omit the entry's tests.
+        # Only the parser's untouched syntax can cross that boundary.
+        if self.parse_cache is not None and path == self.parse_cache.share_edit and path == self.entry:
+            self.parse_cache.offer_edit(path, self.texts[path], program, path in self.tasks)
+        return program
 
     def check_modules(self):
         self.turn += 1
