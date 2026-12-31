@@ -502,26 +502,26 @@ class _Recorder(_FragmentRecorder):
         self.emitted_functions.append((str(function.token.file), name))
         return None
 
+    def _stage(self, key, body, dependencies, types, selections):
+        if FORGET:
+            dependencies = tuple(pair for pair in dependencies if "dependencies" not in FORGET
+                                 and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
+            if "types" in FORGET: types = ()
+            if "selections" in FORGET: selections = ()
+        kept = self._dependencies(key, dependencies)
+        recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network, _MarkerFacts())
+        super()._stage(key, recorded, kept, types, selections)
+        return recorded  # cache only the markers this request actually asks about
+
     def capture(self, body):
         pending = self._pending
-        recorded = None
-        super().capture(body)
+        recorded = super().capture(body)
         reason, self.reason = self.reason, None
-        if pending is not None and pending[0] not in self.staged:
+        if pending is not None and recorded is None:
             # Emitted in every request: the text is not kept.
             reason = "read the whole of a table" if self._functions.whole else "read a function without a canonical form"
-        elif pending is not None:
-            fragment = self.staged[pending[0]]
-            dependencies = fragment.dependencies
-            if FORGET:
-                dependencies = tuple(pair for pair in dependencies if "dependencies" not in FORGET
-                                     and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
-            kept = self._dependencies(pending[0], dependencies)
-            recorded = type(body)(body.text, body.helpers, body.uses_process, body.uses_network, _MarkerFacts())
-            self.staged[pending[0]] = type(fragment)(recorded, kept, () if "types" in FORGET else fragment.types,
-                                                     () if "selections" in FORGET else fragment.selections)
         if reason: REASONS[reason] += 1
-        return recorded  # cache only the markers this request actually asks about
+        return recorded
 
 
 class NotChecked(Exception):

@@ -37,6 +37,30 @@ class FragmentIndexTests(unittest.TestCase):
         self.recorder._spellings = _ObservedSpellings({})
         self.fn = SimpleNamespace(value="caller", token=SimpleNamespace(file="test"))
 
+    def test_capture_stages_one_complete_fragment_or_skips_whole_reads(self):
+        class Once(dict):
+            def __setitem__(self, key, value):
+                if key in self: raise AssertionError("fragment staged twice")
+                super().__setitem__(key, value)
+
+        module_c.REASONS.clear()
+        staged = self.recorder.staged = Once()
+        self.assertIsNone(self.recorder.lookup(self.fn, "edited"))
+        self.recorder._functions.read["target"] = None
+        self.recorder._spellings.used["Box"] = None
+        self.recorder.backend.uses_files = True
+        body = self.recorder.capture(self.body)
+        kept = staged["caller", "edited", 1]
+        self.assertIs(kept.body, body)
+        self.assertIsNotNone(body.markers)
+        self.assertEqual((kept.dependencies, kept.types, kept.selections), ((self.pair,), ("Box",), ("uses_files",)))
+        self.assertIsNone(self.recorder.lookup(self.fn, "whole"))
+        self.recorder._functions.whole = True
+        self.assertIsNone(self.recorder.capture(self.body))
+        self.assertEqual(len(staged), 1)
+        self.assertTrue(self.recorder.backend.uses_files)
+        self.assertEqual(module_c.REASONS["read the whole of a table"], 1)
+
     def test_profile_only_times_decompression_for_packed_hits(self):
         self.recorder.clock = iter([1, 4, 6, 8, 11, 16, 20, 27]).__next__
         self.assertIs(self.recorder.lookup(self.fn, "sig"), self.body)

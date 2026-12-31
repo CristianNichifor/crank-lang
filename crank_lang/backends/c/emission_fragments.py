@@ -349,7 +349,11 @@ class _FragmentRecorder:
             if content is None:
                 return
             dependencies.append((name, content[0]))
-        self.staged[key] = _Fragment(body, tuple(dependencies), types, selections)
+        return self._stage(key, body, tuple(dependencies), types, selections)
+
+    def _stage(self, key, body, dependencies, types, selections):
+        """Store a complete fragment. Only module emission returns a body for marker indexing."""
+        self.staged[key] = _Fragment(body, dependencies, types, selections)
 
 
 class _EmissionTransaction:
