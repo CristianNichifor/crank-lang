@@ -11,7 +11,14 @@ For a project built with a different snapshot, follow the
 [migration guide](docs/guides/migration.md) and check the
 [host support matrix](docs/status/production-readiness.md#general-purpose-candidate).
 The [#290 qualification record](docs/status/qualification-290.md) identifies the tested tree and host exclusions.
-Editor diagnostics and debugger displays do not change program semantics.
+The Python frontend is the reference implementation for this draft. The
+[ASCII lexer](docs/internals/selfhost-lexer.md) and
+[scalar parser](docs/internals/selfhost-parser.md) in `selfhost/` implement
+bounded subsets for differential testing. Their input limits, accepted
+forms and driver error codes apply only to those tools. In particular,
+a parser driver rejection of an unsupported form does not make that form
+invalid Crank. Editor diagnostics and debugger displays do not change
+program semantics.
 
 ## Trust boundary and assumptions
 
@@ -3287,8 +3294,12 @@ a file digest mismatch identifies the collection and relative path (E802).
 stale lock or 2 for malformed input.
 
 `crank lock --graph` reads local collection manifests breadth first,
-in name order within each manifest. It reports conflicting paths and
-missing roots without fetching packages or writing locks. It does not
+in name order within each manifest. For each dependency it checks only
+the declared root for `crank.toml`. A root without a manifest is a leaf.
+An unrelated ancestor manifest cannot supply its dependencies or invalidate
+that leaf. The exact spelling rule still applies in the root itself.
+Each new walk probes the roots again, including former leaves. It reports
+conflicting paths and missing roots without fetching packages or writing locks. It does not
 change which collections a build can import. The
 [graph reference](docs/guides/local-dependencies.md) describes tie breaking.
 
