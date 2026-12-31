@@ -25,8 +25,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("type Pair {left:i32}", b"ERR E900 0 0 4 1 1", "unsupported"),
-            ("type Pair {left:i32}", b"ERR E900 2 0 4 1 1", "mismatch"),
+            ("enum Code {Ok}", b"ERR E900 0 0 4 1 1", "unsupported"),
+            ("enum Code {Ok}", b"ERR E900 2 0 4 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -72,17 +72,35 @@ class InventoryTests(unittest.TestCase):
         for bad in (rows.splitlines()[0], rows + rows, rows.replace(b"8 ", b"9 ")):
             self.assertEqual(scan.lexer_result(tokens, bad)["status"], "mismatch")
 
-    def test_supported_fixtures_keep_their_header_coverage(self):
+    def test_supported_fixtures_keep_their_syntax_coverage(self):
         names = []
         for path in scan.FIXTURES:
             frontend = Parser((FIXTURE.parents[2] / path).read_text(encoding="ascii"))
             declarations = frontend.program().children
             self.assertFalse(frontend.diagnostics)
             self.assertTrue(any(node.kind == "fn" for node in declarations))
-            names.append([node.value for node in declarations if node.kind == "module"])
-        self.assertEqual(names, [[], ["quantities"], ["inventory.samples.bytes"]])
+            module = next((node.value for node in declarations if node.kind == "module"), None)
+            names.append(module)
+            if module == "inventory.imports":
+                self.assertEqual([node.value for node in declarations if node.kind == "import"],
+                                 ["shapes.{width,height}", '"core:bytes"', '"core:host"ascore_host'])
+            elif module == "inventory.records":
+                self.assertEqual([node.value for node in declarations if node.kind == "type"],
+                                 ["Sample", "Position"])
+                self.assertIn("pub", {token.text for token in frontend.tokens})
+            elif module == "inventory.flow":
+                self.assertTrue({"if", "else", "while"} <= {token.text for token in frontend.tokens})
+        self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
+                                      "inventory.records", "inventory.flow"])
 
-    def test_baseline_requires_module_fixtures_and_first_import_in_each_prototype(self):
+    def test_first_gap_uses_declaration_start_including_visibility(self):
+        source = 'module tools\nimport "core:bytes"\n// note\npub error Fail { Missing }'
+        result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
+        self.assertEqual(result["status"], "unsupported")
+        self.assertEqual(result["declaration_index"], 2)
+        self.assertEqual(result["header_imports"], 1)
+
+    def test_baseline_requires_all_imports_in_each_prototype(self):
         def simulate(path, lexer, parser):
             source = path.read_text(encoding="ascii")
             frontend = Parser(source)
@@ -91,26 +109,28 @@ class InventoryTests(unittest.TestCase):
             result = dict(status="match")
             if path.as_posix() in scan.PROTOTYPES:
                 self.assertEqual(tree.children[0].kind, "module")
-                target = tree.children[import_index].token
-                self.assertEqual(target.text, "import")
+                last = [node for node in tree.children if node.kind == "import"][-1]
+                following = [t for t in frontend.tokens if t.line > last.token.line]
+                target = {0: following[0], -1: last.token, 1: following[1]}[offset]
                 index = frontend.lossless.index(target)
                 fields = " ".join(map(str, [index, *scan.span(target)]))
                 result = scan.parser_result(Parser(source), f"ERR E900 {fields}".encode())
             return dict(path=path.as_posix(), sha256="test", lexer=dict(status="match"), parser=result)
 
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "inspect", side_effect=simulate):
-            for import_index in (1, 2):
+            for offset in (0, -1, 1):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     code = scan.main(["--lexer", __file__, "--parser", __file__, "--baseline"])
                 report = json.loads(out.getvalue())
-                self.assertEqual(report["unsupported_tokens"], {"import": len(scan.PROTOTYPES)})
-                self.assertEqual(code, int(import_index != 1))
-                self.assertEqual(len(report["baseline_errors"]), 0 if import_index == 1 else len(scan.PROTOTYPES))
+                self.assertEqual(sum(report["unsupported_tokens"].values()), len(scan.PROTOTYPES))
+                self.assertEqual(code, int(offset != 0))
+                self.assertEqual(len(report["baseline_errors"]), 0 if offset == 0 else len(scan.PROTOTYPES))
 
         for row in report["files"]:
             if row["path"] in scan.FIXTURES:
                 row["parser"] = dict(status="source_limit")
             else:
-                row["parser"] = dict(status="unsupported", token="module", declaration_index=0, python=None)
+                row["parser"] = dict(status="unsupported", token="module", declaration_index=0,
+                                     header_imports=1, python=None)
         self.assertEqual(len(list(scan.baseline_errors(report))), len(scan.FIXTURES) + len(scan.PROTOTYPES))

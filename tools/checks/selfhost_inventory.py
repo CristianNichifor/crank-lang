@@ -17,7 +17,10 @@ LIMITS = dict(source_bytes=1 << 20, expression_depth=24, nodes=65536, edges=6553
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
 FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-module.crk",
-            "tests/fixtures/selfhost-parser-dotted.crk")
+            "tests/fixtures/selfhost-parser-dotted.crk",
+            "tests/fixtures/selfhost-parser-imports.crk",
+            "tests/fixtures/selfhost-parser-records.crk",
+            "tests/fixtures/selfhost-parser-control.crk")
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/lexer.crk",
               "selfhost/parser-driver.crk", "selfhost/parser.crk")
 
@@ -36,7 +39,10 @@ def lexer_result(tokens, output):
 
 
 def parser_result(parser, output):
-    root = parser.program()
+    # Preserve declaration starts before the frontend folds visibility modifiers,
+    # aliases and constants into the canonical tree.
+    items = dict(declarations=[], constants={}, aliases={})
+    root = parser.program(item_docs=items)
     tokens = parser.lossless
     diagnostic = parser.diagnostics[0] if parser.diagnostics else None
     reference = dict(code=diagnostic.code, span=span(diagnostic.token)) if diagnostic else None
@@ -63,9 +69,16 @@ def parser_result(parser, output):
         status = "diagnostic_match" if reference == worker else "mismatch"
     result = dict(status=status, worker=worker, python=reference, token=tokens[index].text[:48])
     if status == "unsupported":
-        # A later import can have the same spelling as the actual first gap.
-        result["declaration_index"] = next((i for i, node in enumerate(root.children)
-                                            if node.token == tokens[index]), None)
+        declarations = items["declarations"]
+        result["declaration_index"] = next((i for i, (start, _, _) in enumerate(declarations)
+                                            if start == tokens[index]), None)
+        imports = 0
+        if declarations and declarations[0][1] == "module":
+            for _, kind, _ in declarations[1:]:
+                if kind != "import":
+                    break
+                imports += 1
+        result["header_imports"] = imports
     return result
 
 
@@ -132,9 +145,10 @@ def baseline_errors(report):
         if path in FIXTURES:
             if result["status"] != "match":
                 yield f"{path}: expected parser match, got {result['status']}"
-        elif (result["status"] != "unsupported" or result["token"] != "import"
-              or result["declaration_index"] != 1 or result["python"] is not None):
-            yield f"{path}: expected first import after module, got {result}"
+        elif (result["status"] != "unsupported" or result["python"] is not None
+              or not result["header_imports"]
+              or result["declaration_index"] != 1 + result["header_imports"]):
+            yield f"{path}: expected first declaration after module and imports, got {result}"
 
 
 def main(argv=None):
