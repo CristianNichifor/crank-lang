@@ -1,6 +1,7 @@
 """Offline checks for the manual Winsock echo trial."""
 import json
 import socket
+from threading import Barrier
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -29,10 +30,10 @@ class WindowsChurn(unittest.TestCase):
         self.replace(churn, "print", Mock())
         self.child = MagicMock(_crank_server_event=123)
         self.child.poll.return_value = None
-        self.report = {"windows": [], "passed": False}
+        self.report = {"windows": [], "passed": False, "requested_windows": 2, "arrivals": 1}
         self.clients = [client() for _ in range(4)]
         self.replace(churn, "SLOTS", 2)
-        self.replace(churn, "WINDOWS", 2)
+        self.replace(churn, "ROUNDS", (2,))
         self.connect = self.replace(churn.socket, "create_connection", Mock(side_effect=self.clients))
         self.ended = self.replace(churn._listen, "ended", Mock(side_effect=self.stop))
         self.close = self.replace(churn._listen, "close_server_event", Mock())
@@ -65,6 +66,51 @@ class WindowsChurn(unittest.TestCase):
             peer.shutdown.assert_called_once_with(socket.SHUT_WR)
             peer.__exit__.assert_called_once()
             self.assertEqual(peer.sendall.call_args.args[0], f"{1 + i // 2:02}/{i % 2:03}/again".encode())
+
+    def test_arrival_clock_separates_setup_and_echo(self):
+        ticks = [0, 1000, 4000, 11000, 12000, 17000, 26000, 27000, 30000, 31000, 36000, 40000]
+        with patch.object(churn.time, "perf_counter_ns", side_effect=ticks):
+            row = churn.window(self.child, 1234, 1)
+        self.assertEqual(row["connect_us"]["p50"], 3)
+        self.assertEqual(row["first_echo_us"]["p50"], 7)
+        self.assertEqual(row["connect_and_echo_us"]["p100"], 14)
+        self.assertEqual(row["full_table_echo_us"]["p100"], 5)
+
+    def test_simultaneous_arrivals_and_memory_trend(self):
+        simultaneous = Barrier(2)
+        peers = iter(self.clients)
+
+        def connect(address, timeout):
+            simultaneous.wait(timeout=2)
+            return next(peers)
+
+        self.connect.side_effect = connect
+        self.report["arrivals"] = 2
+        self.memory.side_effect = [{"working_set_bytes": n, "peak_working_set_bytes": 100}
+                                   for n in (82, 64, 83, 68)]
+        churn.exercise(self.child, 1234, self.report)
+        self.assertEqual(self.report["replies"], 8)
+        self.assertEqual(self.report["drained_quarter_medians_bytes"], {"first": 64, "last": 68, "change": 4})
+        for peer in self.clients:
+            peer.__exit__.assert_called_once()
+
+    def test_failed_parallel_batch_closes_successful_sibling(self):
+        self.report["arrivals"] = 2
+        self.connect.side_effect = [TimeoutError, self.clients[0]]
+        with self.assertRaises(TimeoutError):
+            churn.exercise(self.child, 1234, self.report)
+        self.clients[0].__exit__.assert_called_once()
+        self.child.kill.assert_called_once()
+        self.close.assert_called_once_with(self.child)
+        self.assertFalse(self.report["passed"])
+
+    def test_limits_fail_before_build_or_connect(self):
+        with patch.object(churn.sys, "platform", "win32"), patch.object(churn._listen, "built") as build:
+            for rounds, arrivals in [(999, 1), (2, 0), (2, 512)]:
+                with self.assertRaises(ValueError):
+                    churn.run(None, rounds, arrivals)
+            build.assert_not_called()
+            self.connect.assert_not_called()
 
     def test_wrong_generation_and_missing_reply_fail_and_release(self):
         self.clients[2].recv.side_effect = [b"01/000/first"]
@@ -118,7 +164,7 @@ class WindowsChurn(unittest.TestCase):
         self.clients[2].recv.side_effect = TimeoutError
         output = Mock()
         with self.assertRaises(TimeoutError):
-            churn.run(output)
+            churn.run(output, rounds=2)
         self.assertEqual(start.call_args.args[4:], ("2,19,2,2,1234,127.0.0.1,127.0.0.1/32",
                                                    churn._listen.SERVER_VARIABLE))
         partial = json.loads(output.write_text.call_args.args[0])
@@ -127,7 +173,11 @@ class WindowsChurn(unittest.TestCase):
 
     def test_manual_windows_only(self):
         workflow = (churn.ROOT / ".github/workflows/server-windows-churn.yml").read_text(encoding="utf-8")
-        self.assertEqual(workflow.split("\non:\n")[1].split("permissions:")[0].strip(), "workflow_dispatch:")
+        triggers = workflow.split("\non:\n")[1].split("permissions:")[0].splitlines()
+        self.assertEqual([line for line in triggers if not line.startswith("    ")], ["  workflow_dispatch:"])
+        self.assertIn("max-parallel: 1", workflow)
+        self.assertIn("trial-${{ matrix.trial }}", workflow)
+        self.assertIn("--rounds $env:ROUNDS --arrivals $env:ARRIVALS", workflow)
         self.assertIn("runs-on: windows-latest", workflow)
         self.assertIn("python -m tools.bench.server_windows_churn --output windows-churn.json", workflow)
         with patch.object(churn.sys, "platform", "linux"), self.assertRaisesRegex(RuntimeError, "native Windows"):

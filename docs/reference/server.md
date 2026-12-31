@@ -62,21 +62,32 @@ range, quota and clock requirements below still apply. The experiment
 leaves `core:listener` unchanged.
 
 To measure turnover, manually dispatch [Windows server churn](../../.github/workflows/server-windows-churn.yml).
-It runs the echo fixture below in one hosted Windows process. A loopback
-client fills all 512 places, checks a second echo on every open connection,
-half-closes each one and requires EOF. Sixteen rounds require 8,192
-connections, 16,384 exact replies and a clean exit on the stop event.
-The 7,680 reuses follow from refilling the same bounded table after each
-drain. The driver does not inspect individual slot IDs.
+The defaults match #538. One hosted Windows runner starts one echo
+process. A loopback driver fills all 512 places serially, checks a second
+echo on every open connection, half-closes each one and requires EOF.
+Sixteen rounds require 8,192 connections, 16,384 exact replies and a
+clean exit on the stop event. The 7,680 reuses follow from refilling the
+same bounded table after each drain. The driver does not inspect slot IDs.
 
-The workflow saves `windows-churn.json` with completed rounds, including
-partial results on failure. Each round reports client p50, p95, p99 and
-maximum latency in microseconds for connect through first echo and for
-echo at full occupancy. Requests are serial. The first round includes
-startup delay. Full and drained samples give the server process working
-set and its running peak in bytes. These exclude the Python driver and
-kernel socket buffers. Check `passed` and compare the drained samples
-across rounds before drawing conclusions about memory growth.
+For a longer comparison choose 24 rounds and two or three repeats. Run
+once with `arrivals` set to 1, then repeat with 8 or 32. In parallel mode
+client threads wait at a barrier before connecting. Each group finishes
+its first echoes before the next group starts. Full-table echoes stay
+serial in all modes. Each repeat gets a fresh runner in sequence, limiting
+each runner to 12,288 connections to reduce pressure on local client ports.
+
+Each repeat saves `windows-churn.json` with completed rounds, including
+partial results on failure. Check `passed` first. Per-round p50, p95, p99
+and maximum times are in microseconds. The driver measures client socket
+setup, first echo after connect, the combined interval for each client,
+and echo at full occupancy. These include client scheduling and exclude
+the barrier wait. The first round can include server startup delay.
+
+Full and drained samples give the server process working set and its
+running peak in bytes. These exclude the Python driver and kernel socket
+buffers. Compare the median drained working set for the first and last
+quarters of each repeat in `drained_quarter_medians_bytes`. The change is
+last minus first. Inspect the individual rounds before inferring a trend.
 
 [Windows Server 2025 run 53048000560](https://github.com/CristianNichifor/crank-lang/actions/runs/53048000560)
 at `44f0614b` passed all 16 rounds and shut down cleanly in 32.2 ms.

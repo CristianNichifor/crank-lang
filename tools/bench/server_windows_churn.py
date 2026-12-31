@@ -1,13 +1,16 @@
 """Manual Windows loopback trial. One experimental server, fixed limits."""
 import argparse
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
 import platform
 import socket
+import statistics
 import sys
 import tempfile
+from threading import Barrier
 import time
 
 from tools.connected_stream import _listen
@@ -15,6 +18,8 @@ from tools.connected_stream import _listen
 ROOT = Path(__file__).resolve().parents[2]
 SLOTS = 512
 WINDOWS = 16
+ROUNDS = (16, 24)
+ARRIVALS = (1, 8, 32)
 TIMEOUT = 10
 LOCAL = "127.0.0.1"
 
@@ -58,18 +63,39 @@ def echo(peer, payload):
         raise RuntimeError(f"expected {payload!r}, received {answer!r}")
 
 
-def window(child, port, number):
-    fresh, resident = [], []
+def arrive(owner, port, number, index, gate):
+    payload = f"{number:02}/{index:03}/first".encode("ascii")
+    if gate is not None:
+        gate.wait(timeout=TIMEOUT)
+    then = time.perf_counter_ns()
+    peer = owner.enter_context(socket.create_connection((LOCAL, port), timeout=TIMEOUT))
+    connected = time.perf_counter_ns()
+    echo(peer, payload)
+    done = time.perf_counter_ns()
+    return peer, connected - then, done - connected
+
+
+def window(child, port, number, arrivals=1):
+    setup, first, fresh, resident = [], [], [], []
     start = time.perf_counter_ns()
     with ExitStack() as stack:
         peers = []
-        for index in range(SLOTS):
-            payload = f"{number:02}/{index:03}/first".encode("ascii")
-            then = time.perf_counter_ns()
-            peer = stack.enter_context(socket.create_connection((LOCAL, port), timeout=TIMEOUT))
-            peers.append(peer)
-            echo(peer, payload)
-            fresh.append(time.perf_counter_ns() - then)
+        # Each worker owns a separate stack. Join the pool before closing any
+        # sockets, including peers whose siblings failed to connect or echo.
+        with (ThreadPoolExecutor(max_workers=arrivals) if arrivals > 1 else nullcontext()) as pool:
+            for base in range(0, SLOTS, arrivals):
+                if pool is None:
+                    batch = [arrive(stack, port, number, base, None)]
+                else:
+                    gate = Barrier(arrivals)
+                    pending = [pool.submit(arrive, stack.enter_context(ExitStack()), port, number, i, gate)
+                               for i in range(base, base + arrivals)]
+                    batch = [job.result() for job in pending]
+                for peer, connect_ns, first_ns in batch:
+                    peers.append(peer)
+                    setup.append(connect_ns)
+                    first.append(first_ns)
+                    fresh.append(connect_ns + first_ns)
         # A second echo on every still-open connection proves simultaneous
         # occupancy. The next window must refill the same bounded table.
         for index, peer in enumerate(peers):
@@ -84,14 +110,16 @@ def window(child, port, number):
             if peer.recv(1):
                 raise RuntimeError("unexpected data before EOF")
     return {"window": number, "connections": len(fresh), "replies": len(fresh) + len(resident),
+            "connect_us": latency(setup), "first_echo_us": latency(first),
             "connect_and_echo_us": latency(fresh), "full_table_echo_us": latency(resident),
             "full": full, "drained": memory(child), "elapsed_ms": (time.perf_counter_ns() - start) / 1e6}
 
 
 def exercise(child, port, report):
     try:
-        for number in range(1, WINDOWS + 1):
-            row = window(child, port, number)
+        rounds = report["requested_windows"]
+        for number in range(1, rounds + 1):
+            row = window(child, port, number, report["arrivals"])
             report["windows"].append(row)
             print(json.dumps(row), flush=True)
         if child.poll() is not None or not getattr(child, "_crank_server_event", None):
@@ -111,19 +139,26 @@ def exercise(child, port, report):
     rows = report["windows"]
     connections = sum(row["connections"] for row in rows)
     replies = sum(row["replies"] for row in rows)
-    if connections != WINDOWS * SLOTS or replies != connections * 2:
+    if connections != rounds * SLOTS or replies != connections * 2:
         raise RuntimeError("incomplete churn trial")
-    report.update(connections=connections, replies=replies, reused_slots=connections - SLOTS,
+    drained = [row["drained"]["working_set_bytes"] for row in rows]
+    span = max(1, len(rows) // 4)
+    early = statistics.median(drained[:span])
+    late = statistics.median(drained[-span:])
+    report.update(drained_quarter_medians_bytes={"first": early, "last": late, "change": late - early},
+                  connections=connections, replies=replies, reused_slots=connections - SLOTS,
                   peak_working_set_bytes=max(row["drained"]["peak_working_set_bytes"] for row in rows),
                   passed=True)
 
 
-def run(output):
+def run(output, rounds=WINDOWS, arrivals=1):
     if sys.platform != "win32":
         raise RuntimeError("requires native Windows")
+    if rounds not in ROUNDS or arrivals not in ARRIVALS or SLOTS % arrivals:
+        raise ValueError("unsupported round or arrival count")
     _listen.allow_descriptors(SLOTS, experimental_windows_server=True)
     report = {"revision": os.getenv("GITHUB_SHA"), "host": platform.platform(), "slots": SLOTS,
-              "requested_windows": WINDOWS, "windows": [], "passed": False}
+              "requested_windows": rounds, "arrivals": arrivals, "windows": [], "passed": False}
     try:
         with tempfile.TemporaryDirectory() as folder:
             typed, _ = _listen.lowered(ROOT / "tests/fixtures/server/echo.crk")
@@ -143,4 +178,7 @@ def run(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    run(parser.parse_args().output)
+    parser.add_argument("--rounds", type=int, choices=ROUNDS, default=WINDOWS)
+    parser.add_argument("--arrivals", type=int, choices=ARRIVALS, default=1)
+    args = parser.parse_args()
+    run(args.output, args.rounds, args.arrivals)
