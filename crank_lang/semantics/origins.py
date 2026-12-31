@@ -31,6 +31,9 @@ INSPECTING_INTRINSICS = frozenset({
     "host_file_write", "host_dir_open", "host_dir_open_file"})
 
 
+_PROJECTIONS = frozenset({"member", "index", "slice", "enum_borrow", "deref"})
+
+
 class Origins:
     def __init__(self, ir, *, _analysis_reuse=None):
         if _analysis_reuse is not None:
@@ -309,15 +312,15 @@ class Origins:
 
     def access_path(self, node):
         # The binding and leading field names of a place, up to the first index.
-        chain = []
-        while node.kind in {"member", "index", "slice", "enum_borrow", "deref"} or (node.kind == "prefix" and node.value == "mut"):
-            if node.kind != "prefix": chain.append(node)
+        # Walk from the outside in. An index or dereference cuts off
+        # fields above it, leaving only those leading from the binding.
+        path = []
+        while node.kind in _PROJECTIONS or (node.kind == "prefix" and node.value == "mut"):
+            if node.kind == "member": path.append(node.value)
+            elif node.kind != "prefix": path.clear()
             node = node.children[0]
         if node.kind != "name" or node.attrs.get("binding") is None: return None
-        path = []
-        for item in reversed(chain):
-            if item.kind != "member": break
-            path.append(item.value)
+        path.reverse()
         return node, node.attrs["binding"], tuple(path)
 
     def disjoint_iteration(self, identity, node):
@@ -836,7 +839,7 @@ class Origins:
                         f"Change {names()} before or after that, or declare a new view with let.")
             self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node, hint, notes=notes)
 
-    def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
+    def expression(self, node, borrowed=frozenset(), exclusive=frozenset(), path_known=False):
         kind = node.kind
         if kind == "name":  # not a call's own result, so views_temporary has nothing to add
             identity = node.attrs.get("binding")
@@ -856,6 +859,11 @@ class Origins:
         if kind == "literal" and not node.children:
             resolved = node.attrs.get("resolved")
             if resolved is None or resolved.elem is None: return set()
+        if not path_known and kind in _PROJECTIONS:
+            place = self.access_path(node)
+            if place is not None and id(place[0]) not in self.access_paths:
+                self.access_paths[id(place[0])] = place[1:]
+                self.place_nodes[id(place[0])] = node
         roots = self.origins_of(node, borrowed, exclusive)
         if roots or not self.enforce: return roots
         # Only a slice can be a view of a call's own result: leave every other type out first.
@@ -891,12 +899,10 @@ class Origins:
     def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
         if kind == "static_table": return {STATIC}
-        if kind in {"member", "index", "slice", "enum_borrow", "deref"}:
-            place = self.access_path(node)
-            if place is not None and id(place[0]) not in self.access_paths:
-                self.access_paths[id(place[0])] = place[1:]
-                self.place_nodes[id(place[0])] = node
-            roots = self.expression(node.children[0], borrowed, exclusive)
+        if kind in _PROJECTIONS:
+            # The outermost projection has already walked this base.
+            # Index and range operands still start independent paths.
+            roots = self.expression(node.children[0], borrowed, exclusive, path_known=True)
             for child in node.children[1:]:
                 self.expression(child, borrowed | roots, exclusive)
             if self.stored_inside(node) and not self.in_static_table(node):

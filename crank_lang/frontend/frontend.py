@@ -4537,9 +4537,10 @@ class Checker(ViewTypes):
                         from crank_lang.frontend.c_interop import validate_c_export
                         validate_c_export(n, c_records)
                     if n.attrs.get("trait_dispatch") and not n.attrs.get("trait_default"): continue
-                    self.assumptions = affine.constraints(n.attrs.get("constraints", []), self.integer_params)
-                    for condition in self.assumptions:
-                        if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
+                    if constraints := n.attrs.get("constraints"):
+                        self.assumptions = affine.constraints(constraints, self.integer_params)
+                        for condition in self.assumptions:
+                            if not condition.terms and condition.constant < 0: self.fail("E182", "Unsatisfied compile-time constraint", n)
                     seen_runtime = False
                     for p in params:
                         if p.attrs["comptime"]:
@@ -7128,14 +7129,20 @@ class Checker(ViewTypes):
                     self.index_sink.excess_mut(arg.token, fn, p)
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg,
                           self.argument_mode_hint(fn, p, source_args, arg))
-            if unbound and expected is not None and _untyped_argument(p, actual):
-                self.infer_result(fn, expected, mapping, unbound, sources, n)
-                expected = None
-            generic = unbound is not None and self.mentions_unbound(p.attrs["type"], comptime_names)
-            pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
-            want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)
+            declared = p.attrs["type"]
+            mentioned = None
+            pending = untyped = False
+            if unbound is not None:
+                untyped = _untyped_argument(p, actual)
+                if unbound and expected is not None and untyped:
+                    self.infer_result(fn, expected, mapping, unbound, sources, n)
+                    expected = None
+                # Only the unbound set shrinks during inference. Walk the declared
+                # type once, even when this argument supplies the last missing name.
+                mentioned = self.unbound_in(declared, comptime_names)
+                pending = not mentioned.isdisjoint(unbound)
+            want = declared if pending else self.substitute(declared, mapping)
             readonly = p.attrs.get("readonly", False)
-            untyped = _untyped_argument(p, actual)
             if pending and untyped:
                 self.untyped_argument_error(fn, name, p, arg, actual, unbound, sources)
             if not pending: self.expect_data(want, actual)
@@ -7155,10 +7162,10 @@ class Checker(ViewTypes):
                 finally: self.pointer_operand -= 1
             else:
                 got = self.typed_constant(actual, want) or self.expr(actual, readonly_slice=want.name == "slice")
-            if generic and not untyped:
-                self.infer_comptime(p.attrs["type"], got, mapping, unbound, sources, (p.value, got), name, arg, fn)
+            if mentioned and not untyped:
+                self.infer_comptime(declared, got, mapping, unbound, sources, (p.value, got), name, arg, fn)
             if pending:
-                missing = self.unbound_in(want, unbound)
+                missing = mentioned & unbound
                 if missing:
                     hint = f"Argument {p.value} has type {self.type_display(got)}, which does not match {want} exactly; write the comptime arguments."
                     storage = self.slice_storage_hint(fn, name, p, want, got, actual, explicit, missing)
@@ -7219,15 +7226,15 @@ class Checker(ViewTypes):
                 accesses.setdefault(r, []).append((actual, path, explicit, span, taken))
         if unbound: self.infer_result(fn, expected, mapping, unbound, sources, n)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
-        constraints = fn.attrs.get("constraints", [])
-        integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
-        for condition in affine.constraints(constraints, integer_names):
-            required = condition.substitute(mapping,n.token)
-            if not affine.proves(required,self.assumptions,self.integer_params):
-                arguments = ", ".join(f"{key} = {value}" for key,value in mapping.items())
-                declaration = ", ".join(affine.describe(c) for c in fn.attrs.get("constraints", []))
-                self.fail("E182", f"Cannot prove compile-time requirements for {name} with {arguments}", n,
-                          f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
+        if constraints := fn.attrs.get("constraints"):
+            integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
+            for condition in affine.constraints(constraints, integer_names):
+                required = condition.substitute(mapping,n.token)
+                if not affine.proves(required,self.assumptions,self.integer_params):
+                    arguments = ", ".join(f"{key} = {value}" for key,value in mapping.items())
+                    declaration = ", ".join(affine.describe(c) for c in constraints)
+                    self.fail("E182", f"Cannot prove compile-time requirements for {name} with {arguments}", n,
+                              f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
         if mapping and self.distinct: self.generic_calls.setdefault(self.current.value, []).append((name, mapping, n))
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
         return self.substitute(fn.attrs["return"], mapping)

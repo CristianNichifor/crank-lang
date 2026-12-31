@@ -20,7 +20,7 @@ import re
 
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
 from crank_lang.frontend.frontend import Fault, RAW_POINTER_TYPES, VOID, in_source_order, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
-from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, parse_import, COLLECTION_ROOTS, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
+from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, COLLECTION_ROOTS, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.frontend.target_files import asked, file_target
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
@@ -355,7 +355,7 @@ class ModuleStore:
                 elif not (self.scalar_exports or self.scalar_imports) or not all(
                         _value_interface(node, importing=self.scalar_imports, slices=self.slice_imports) for node in interface):
                     raise WholeProgram("C interface")
-            spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
+            spellings = [(loader.import_parts(node)[0], node.token) for node in program.children if node.kind == "import"]
         if self.scalar_imports:
             # One foreign declaration affects pointer erasure and task
             # reachability in the entire graph, even on warm modules read

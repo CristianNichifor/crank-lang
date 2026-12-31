@@ -345,6 +345,12 @@ class ModuleUnit(ModuleLoader):
         self.store, self.path, self.program = store, path, program
         self.number, self.files = store.number(path), store.files
         self._entry, self._named_collections = store.entry, store.named
+        # The request already parsed the spellings. Whether a resolved
+        # path belongs to bundled core is also independent of the importer.
+        # A later index request starts with empty tables of its own.
+        if store._request_loader is not None:
+            self._parsed_imports = store._request_loader._parsed_imports
+            self._core_paths = store._request_loader._core_paths
         self.adopted, self.named, self.asked = {}, set(), []
         self.full_mentions = {}
 
