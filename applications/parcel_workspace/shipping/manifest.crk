@@ -1,0 +1,27 @@
+import "core:bytes"
+import "core:parse"
+import "rates:postage"
+
+pub error Input { Weight = "expected one positive weight in grams per line" }
+
+pub type Shipment { grams: u64, separate: u64 }
+
+/// Each line describes one parcel. Keep only the totals for this shipment.
+pub fn scan(data: []u8) -> Input!Shipment {
+    mut grams: u64 = 0
+    mut separate: u64 = 0
+    let lines = bytes.split_terminated(data, 10)
+    for line in lines {
+        let weight = parse.value(u32, bytes.trim_end(line, "\r")) catch fail Input.Weight
+        if weight == 0 { fail Input.Weight }
+        grams += weight as u64
+        separate += postage.cents(weight as u64)
+    }
+    return Shipment { grams, separate }
+}
+
+test "preserve individual prices and accept a final unterminated line" {
+    let order = try scan("500\r\n1001")
+    assert_equal(order.grams, 1501)
+    assert_equal(order.separate, postage.cents(500) + postage.cents(1001))
+}

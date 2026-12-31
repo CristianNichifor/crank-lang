@@ -1,0 +1,7 @@
+[package]
+name = "shipping"
+
+[collections]
+rates = "../rates"
+
+[permissions]

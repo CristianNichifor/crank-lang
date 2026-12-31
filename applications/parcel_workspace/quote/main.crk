@@ -1,0 +1,15 @@
+import "core:host" as core_host
+import "core:io"
+import "shipping:manifest"
+import "rates:postage"
+
+fn main(host: core_host.Host) -> io.Error!i32 {
+    with IO = core_host.stdio(host) {
+        mut heap = system_allocator()
+        let input = try io.read_all(mut heap)
+        let order = manifest.scan(view(input)) catch return 2
+        let together = postage.cents(order.grams)
+        print(together)
+    }
+    return 0
+}
