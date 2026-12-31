@@ -25,7 +25,8 @@ SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz clzll constant_p ctz ctzll frame_address memchr memcpy memmove memset
     mul_overflow offsetof popcount popcountll sqrt sqrtf sub_overflow trap trunc unreachable""".split())
 # Named only behind __has_builtin, __clang__ or __wasm__.
-GUARDED_BUILTINS = frozenset("""assume ia32_psadbw128 elementwise_add_sat elementwise_sub_sat elementwise_sqrt reduce_and rotate
+GUARDED_BUILTINS = frozenset("""assume ia32_psadbw128 ia32_pmovmskb128 elementwise_add_sat elementwise_sub_sat elementwise_sqrt
+                               reduce_add reduce_and rotate
     shufflevector wasm_memory_grow wasm_memory_size""".split())
 
 

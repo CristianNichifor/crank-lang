@@ -107,7 +107,7 @@ def long_case(functions, data, last_stop, orders):
             "rows": timed_buffer(functions, LONG_EXPORTS, address, size, expected, orders)}
 
 
-def timed_buffer(functions, names, address, size, expected, orders):
+def buffer_samples(functions, names, address, size, expected, orders):
     for name in names:
         verify(name, size, expected, functions[name](address, size))
     samples = {name: [] for name in names}
@@ -122,6 +122,11 @@ def timed_buffer(functions, names, address, size, expected, orders):
                 raise ValueError(f"nonpositive duration for {name}")
             samples[name].append(elapsed)
 
+    return samples
+
+
+def timed_buffer(functions, names, address, size, expected, orders):
+    samples = buffer_samples(functions, names, address, size, expected, orders)
     rows = {}
     wins = "faster_than_word" if names == LONG_EXPORTS else "faster_than_scalar"
     for name, times in samples.items():
@@ -191,27 +196,34 @@ def check_records(functions):
     return count
 
 
+def record_inputs(buffers, offsets):
+    """Reuse one allocation and keep it alive across the calls on each input."""
+    storage = ctypes.create_string_buffer(max(size for size, _ in buffers) + 126)
+    base = ctypes.addressof(storage)
+    aligned = base + (-base) % 64
+    # Odd record size cycles both delimiters through every lane.
+    record = b"north,west,,42,valid\n"
+    for size, _ in buffers:
+        data = (record * (size // len(record) + 1))[:size - 2] + b",\n"
+        answers = record_answers(data)
+        for offset in offsets:
+            address = aligned + offset
+            ctypes.memmove(address, data, size)
+            yield address, data, answers
+
+
 def measure_records(library):
     functions = slice_exports(library, RECORD_EXPORTS, ctypes.c_uint64)
     checks = check_records(functions)
     orders = {kind: [pass_order(names, i) for i in range(12)]
               for kind, names in RECORD_GROUPS.items()}
-    storage = ctypes.create_string_buffer(max(size for size, _ in BUFFERS) + 126)
-    base = ctypes.addressof(storage)
-    aligned = base + (-base) % 64
     cases = []
-    # Odd record size cycles both delimiters through every lane.
-    record = b"north,west,,42,valid\n"
-    for size, _ in BUFFERS:
-        data = (record * (size // len(record) + 1))[:size - 2] + b",\n"
-        answers = record_answers(data)
-        for offset in OFFSETS:
-            address = aligned + offset
-            ctypes.memmove(address, data, size)
-            for kind, names in RECORD_GROUPS.items():
-                rows = timed_buffer(functions, names, address, size, answers[kind], orders[kind])
-                cases.append({"kind": kind, "bytes": size, "address_mod_64": address % 64,
-                              "verified_result": answers[kind], "rows": rows})
+    for address, data, answers in record_inputs(BUFFERS, OFFSETS):
+        size = len(data)
+        for kind, names in RECORD_GROUPS.items():
+            rows = timed_buffer(functions, names, address, size, answers[kind], orders[kind])
+            cases.append({"kind": kind, "bytes": size, "address_mod_64": address % 64,
+                          "verified_result": answers[kind], "rows": rows})
     return {"format": "crank.simd-scan.records.v1", "preflight_cases": checks,
             "orders": orders, "cases": cases}
 

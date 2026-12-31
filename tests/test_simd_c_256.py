@@ -74,9 +74,16 @@ class WideCEmission(unittest.TestCase):
         self.assertNotIn("vector_size(32)", self.packed)
         self.assertIn("ext_vector_type(4)", self.packed)
         self.assertIn("ext_vector_type(2)", self.packed)
-        self.assertNotIn("ext_vector_type(8)", self.packed)
-        self.assertNotIn("__builtin_shufflevector(", self.packed)
-        self.assertIn(" & 1u) << 31)", self.packed)
+        self.assertNotRegex(self.packed, r"typedef float .*ext_vector_type\(8\)")
+        # Only the two byte comparisons shuffle, never the wide float reduction.
+        shuffles = [line for line in self.packed.splitlines() if "__builtin_shufflevector(" in line]
+        self.assertEqual(len(shuffles), 2)
+        for line in shuffles:
+            self.assertIn("0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15", line)
+        self.assertEqual(self.packed.count("(uni_u32)__builtin_ia32_pmovmskb128("), 2)
+        self.assertEqual(self.packed.count(" = __builtin_reduce_add("), 2)
+        self.assertEqual(self.packed.count(" & 1u) << 15)"), 2)
+        self.assertRegex(self.packed, r"\.f_bits=u_bits_\d+ \| \(u_bits_\d+ << 16\)")
         self.assertIn(".f_bits >> 24)", self.packed)
         writes = re.findall(r"__builtin_memcpy\(&\w+\.f_lanes\.data\[(\d+)\], &u_left_", self.packed)
         self.assertEqual(writes.count("16"), 4)

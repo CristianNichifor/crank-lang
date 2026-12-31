@@ -2205,14 +2205,19 @@ class CBackend(NativeBoundsFacts):
             self.native_float_extreme(extreme, shape.elem, x, y)
             self.line(f"return {x}[0];")
         elif comparison:
-            # Pack both blocks into one u32. The 1u keeps the shift by 31 unsigned.
+            # Pack each block into the corresponding bits of a u32.
             bits = []
             block = vector_block_lanes(shape.elem)
             for start in range(0, shape.size, block):
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, start=start)
                 lanes = self.fresh("mask")
                 self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
-                bits.extend(f"((({lanes}[{i}]) & 1u) << {start + i})" for i in range(block))
+                if block == 16:
+                    from crank_lang.backends.c.simd_mask import emit_byte_mask
+                    packed = emit_byte_mask(self, lanes)
+                    bits.append(f"({packed} << {start})" if start else packed)
+                else:
+                    bits.extend(f"((({lanes}[{i}]) & 1u) << {start + i})" for i in range(block))
             self.line(f"return ({self.ctype(result)}){{.f_bits={' | '.join(bits)}}};")
         else:
             mask = None
