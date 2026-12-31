@@ -6,6 +6,43 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #499
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52871180585)
+compared `7a11c1b2b` with `e0aeb86cd` on an EPYC 9V74. Each opening
+median uses five fresh sessions with references requested first. Neither
+revision met the 500 ms opening goal. Both met the 200 ms navigation and
+75 ms undo targets in all 15 sessions.
+
+| Project | Base open, ms | Candidate open, ms |
+| --- | ---: | ---: |
+| Formatter | 1,805.77 | 1,810.78 |
+| Build tool | 1,376.61 | 1,372.37 |
+| KV | 783.67 | 783.24 |
+
+The two instrumented formatter traces on the candidate supplied runtime
+call edges for 933 of 933 bodies and recursion edges for 590 of 933. In
+the references-first trace, mutual recursion took 7.55 ms against 13.75 ms
+on the base, while liveness took 26.79 ms against 23.73 ms. Total lowering
+took 691.76 ms against 693.79 ms. The opening medians changed by less
+than 0.4% on each project, with no established overall improvement.
+This replay had no ARM64 samples.
+
+Arena provenance accounted for 152.24 ms of lowering in that trace,
+including 46.2 ms in the formatter parser and 28.9 ms in constants.
+The first-open profile now reports `notification.arena_work` by module.
+It counts completed fixed points, function runs, passes through bodies
+and loops, comparisons of binding state and changes to function summaries.
+A comparison can end an iteration without replaying it. Use these counts
+to distinguish a change in work per pass from a change in the schedule.
+
+During one function run, bindings stay in the table and their provenance
+can only grow. The analysis compares a counter of changes plus the table
+length across each pass. The length accounts for a new binding even if
+it carries no roots. Alias changes still invalidate earlier reads, and
+the last pass still has to meet the work budget. Tests compare this
+schedule with one that saves a copy of the complete table on each pass.
+
 ## Follow-up on #494
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642300)

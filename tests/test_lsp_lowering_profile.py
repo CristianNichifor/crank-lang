@@ -152,6 +152,37 @@ class PartProfile(unittest.TestCase):
         self.assertEqual(opens[0]["notification"]["call_graphs"], {
             "recursion": {"bodies": 4, "captured": 1}, "runtime": {"bodies": 4, "captured": 1}})
 
+    def test_fixed_points_belong_to_the_innermost_checked_module(self):
+        from types import SimpleNamespace
+        from crank_lang.semantics.arena_provenance import ArenaProvenance
+
+        def handle(server, message):
+            cold.BufferStore._check(None, ROOT / "main.crk")
+
+        def check(store, path):
+            if path.name == "main.crk":
+                cold.BufferStore._check(None, ROOT / "child.crk")
+            work = SimpleNamespace(function_runs=1, passes=3, replays=2,
+                                   ir=SimpleNamespace(analysis_stats={}))
+            for _ in range(2 if path.name == "main.crk" else 1):
+                ArenaProvenance.converge(work)
+
+        def converge(work):
+            work.function_runs += 2
+            work.passes += 5
+            work.replays += 3
+            work.ir.analysis_stats["owner_summary_updates"] = 1
+
+        with (patch.object(lsp_server.Server, "handle", handle),
+              patch.object(cold.BufferStore, "_check", check),
+              patch.object(ArenaProvenance, "converge", converge)):
+            with cold.trace_opens(ROOT) as opens:
+                lsp_server.Server.handle(None, OPEN)
+            self.assertIs(ArenaProvenance.converge, converge)
+        self.assertEqual(opens[0]["notification"]["arena_work"], {
+            "child.crk": {"fixed_points": 1, "function_runs": 2, "passes": 5, "comparisons": 3, "summary_updates": 1},
+            "main.crk": {"fixed_points": 2, "function_runs": 4, "passes": 10, "comparisons": 6, "summary_updates": 2}})
+
     def test_a_revision_without_a_part_is_traced_without_it(self):
         for label, part, owner, name in cold._check_details():
             self.assertTrue(callable(getattr(owner, name)), f"{label}: {part}")

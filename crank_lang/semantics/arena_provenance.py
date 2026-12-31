@@ -441,9 +441,13 @@ class ArenaProvenance:
         self.aliases[identity] = location
 
     def bind(self, identity, value, node):
-        previous = self.values.get(identity, Value())
-        merged = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
-        if merged != previous: self.changed(identity)
+        previous = self.values.get(identity) or Value()
+        merged = previous
+        if value.pv or value.backing:
+            merged = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
+            if merged != previous:
+                self.value_growth += 1
+                self.changed(identity)
         self.invalidate()
         self.values[identity] = merged
         self.annotate(identity, node)
@@ -574,9 +578,13 @@ class ArenaProvenance:
                 self.store(Place(location.binding, location.path[:choice] + path + location.path[choice + 1:], location.backing), pv, node, ty)
             return
         self.check_store_order(location, all_atoms(pv), node, ty)
-        current = self.values.get(location.binding, Value())
-        merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
-        if merged != current: self.changed(location.binding)
+        current = self.values.get(location.binding) or Value()
+        merged = current
+        if pv:
+            merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
+            if merged != current:
+                self.value_growth += 1
+                self.changed(location.binding)
         self.invalidate()
         self.values[location.binding] = merged
         if location.binding in self.parameter_index:
@@ -1022,12 +1030,12 @@ class ArenaProvenance:
                                 fail(node, 'Cannot normalize an owning or rooted iteration authority')
                     self.bind(node.attrs['binding'], Value(project(source.pv, ELEMENT), source.backing | self.address(node.children[0]) if borrowed else frozenset()), node)
                 for attempt in range(MAX_PATHS):
-                    before = dict(self.values)
+                    before = self.value_version()
                     self.tick += 1; opened = self.tick
                     self.invalidate()
                     if node.kind == 'while': self.expr(node.children[0])
                     self.block(node.attrs['body'])
-                    if self.settled(opened, attempt) or before == self.values: break
+                    if self.settled(opened, attempt) or before == self.value_version(): break
                 else: fail(node, 'Owner loop provenance exceeds the bounded work budget', 'E183')
                 continue
             else:
@@ -1035,6 +1043,17 @@ class ArenaProvenance:
             attrs = node.attrs
             if 'body' in attrs: self.block(attrs['body'])
             if 'else' in attrs: self.block(attrs['else'])
+
+    def value_version(self):
+        """A pass can compare its starting state without copying every binding.
+
+        After parameter setup only bind and store write values. They never
+        remove a key, and joining can only add provenance or backing roots.
+        Count growth of existing values and the domain separately so even
+        the first binding of a rootless value changes the version. An alias
+        can invalidate a read but does not itself change this dictionary.
+        """
+        return len(self.values) + self.value_growth
 
     def settled(self, opened, attempt):
         """Whether the pass opened at this tick proves its own fixed point.
@@ -1050,10 +1069,12 @@ class ArenaProvenance:
         return False
 
     def check_budget(self, function):
-        pvs = [value.pv for value in self.values.values()]
-        pvs += [self.found.returned, *self.found.stores.values()]
-        weight = sum(len(pv) + sum(len(atoms) for atoms in pv.values()) for pv in pvs)
-        weight += sum(len(value.backing) for value in self.values.values())
+        weight = 0
+        for value in self.values.values():
+            weight += len(value.backing)
+            if value.pv: weight += len(value.pv) + sum(map(len, value.pv.values()))
+        for pv in (self.found.returned, *self.found.stores.values()):
+            weight += len(pv) + sum(map(len, pv.values()))
         weight += len(self.found.return_backing) + len(self.found.deferred) + len(self.found.restricted) + len(self.found.allocates_from) + len(self.found.constructs)
         weight += sum(len(atoms) for atoms in self.found.borrow_stores.values())
         if weight > MAX_PATHS * 8:
@@ -1065,6 +1086,7 @@ class ArenaProvenance:
         self.parameter_index = {p.attrs['binding']: i for i, p in enumerate(self.params)}
         self.packed_arenas = set()
         self.values, self.aliases, self.local_arenas = {}, {}, set()
+        self.value_growth = 0
         self.found, self.defer_mode, self.reset_statement = Summary(), False, None
         self.read, self.tick, self.stale = {}, 0, 0
         self.operands, self.epoch = {}, 0
@@ -1082,12 +1104,12 @@ class ArenaProvenance:
         # body to a value-state fixed point conservatively analyzes every defer
         # against roots that its captured containers can acquire before any exit.
         for attempt in range(MAX_PATHS):
-            before = dict(self.values)
+            before = self.value_version()
             self.tick += 1; opened = self.tick
             self.invalidate()
             self.block(function.children)
             self.check_budget(function)
-            if self.settled(opened, attempt) or before == self.values: break
+            if self.settled(opened, attempt) or before == self.value_version(): break
         else: fail(function, 'Owner/deferred provenance exceeds the bounded work budget', 'E183')
         return self.found
 

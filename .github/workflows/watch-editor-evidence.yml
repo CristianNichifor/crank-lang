@@ -2,8 +2,18 @@ name: watch and editor evidence
 on:
   workflow_dispatch:
     inputs:
+      watch_pairs:
+        description: Run only interleaved native saves with an identical-revision control
+        type: boolean
+        default: false
+      watch_base:
+        description: Optional full baseline commit for interleaved saves (defaults to candidate first parent)
+        type: string
+      watch_candidate:
+        description: Optional full candidate commit for interleaved saves (defaults to selected revision)
+        type: string
       include_arm64:
-        description: Compare this revision with its first parent on x64 and ARM64
+        description: Include ARM64 alongside x64
         type: boolean
         default: false
   pull_request:
@@ -12,6 +22,7 @@ on:
       - .github/workflows/watch-editor-evidence.yml
       - crank_lang/frontend/modules.py
       - crank_lang/incremental/module_store.py
+      - crank_lang/semantics/arena_provenance.py
       - crank_lang/tooling/lsp_index.py
       - crank_lang/tooling/lsp_store.py
       - crank_lang/tooling/lsp_server.py
@@ -22,6 +33,7 @@ on:
       - tools/bench/profile_lsp_cold.py
       - tools/bench/profile_lsp_opener.py
       - tests/test_lsp_opener_profile.py
+      - tests/test_lsp_lowering_profile.py
       - tests/test_lsp_navigation_profile.py
       - tests/test_lsp_benchmark_samples.py
       - tools/bench/profile_lsp_reference_memory.py
@@ -48,7 +60,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: ${{ inputs.watch_pairs && '0' || '2' }}
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
@@ -62,7 +74,29 @@ jobs:
             uname -a
             lscpu
           } > "$RUNNER_TEMP/measurements/host.txt"
+      - name: Alternate saves across isolated compiler processes
+        if: inputs.watch_pairs
+        env:
+          WATCH_BASE: ${{ inputs.watch_base }}
+          WATCH_CANDIDATE: ${{ inputs.watch_candidate }}
+        shell: bash
+        run: |
+          candidate=${WATCH_CANDIDATE:-$GITHUB_SHA}
+          [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$candidate" HEAD
+          base=${WATCH_BASE:-$(git rev-parse "$candidate^")}
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$base" "$candidate"
+          out="$RUNNER_TEMP/measurements"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$candidate"
+          for tree in base candidate; do
+            cp tools/bench/benchmark_build_watch.py "$RUNNER_TEMP/$tree/tools/bench/"
+          done
+          python tools/bench/watch_pairs.py --base "$RUNNER_TEMP/base" --candidate "$RUNNER_TEMP/candidate" \
+            --json "$out/watch-pairs.json" | tee "$out/watch-pairs.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare fresh and incremental watch
+        if: ${{ !inputs.watch_pairs }}
         shell: bash
         run: |
           python tools/bench/benchmark_build_watch.py --profile-linked --samples 5 --lines 150 --modules 3 \
@@ -70,7 +104,7 @@ jobs:
           echo '### Native watch' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' "$RUNNER_TEMP/measurements/watch.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare editor responses to fresh analysis
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.watch_pairs }}
         run: |
           python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
@@ -96,7 +130,7 @@ jobs:
                     f"{navigation['first_ms']} | {navigation['later']['median_ms']} |")
           PY
       - name: Replay saves and editor requests with the base compiler
-        if: github.event_name == 'pull_request' || inputs.include_arm64
+        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -225,6 +259,20 @@ jobs:
                       for graph, row in opening.get(window, {}).get("call_graphs", {}).items():
                           print(f"| {revision} | {opening['document']} | {window} | {graph} | {row['captured']}/{row['bodies']} |")
           print()
+          print("### Formatter arena analysis on first open")
+          print("Completed fixed points. Passes include function bodies and loops. Comparisons can end a pass without a replay.")
+          print("| Revision | Module | Fixed points | Function runs | Passes | Comparisons | Summary updates |")
+          print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+          for revision, run in (("Base", base), ("Candidate", candidate)):
+              opening = run["projects"]["formatter"]["cold_profile"]["stdio"]["opens"][0]
+              work = opening["notification"].get("arena_work", {})
+              if not work:
+                  continue
+              total = {key: sum(row[key] for row in work.values()) for key in next(iter(work.values()))}
+              busiest = sorted(work.items(), key=lambda item: -item[1]["passes"])[:5]
+              for module, row in [("All modules", total), *busiest]:
+                  print(f"| {revision} | {module} | {row['fixed_points']} | {row['function_runs']} | {row['passes']} | {row['comparisons']} | {row['summary_updates']} |")
+          print()
           print("### Editor replay in ms (base → candidate)")
           print("| Project | Edit | First diagnostics | First with navigation | Later median with navigation |")
           print("| --- | --- | ---: | ---: | ---: |")
@@ -233,13 +281,14 @@ jobs:
               print(f"| {name} | {kind} | " + " | ".join(cells) + " |")
           PY
       - name: Profile editor navigation separately from the timing comparison
+        if: ${{ !inputs.watch_pairs }}
         shell: bash
         run: |
           echo '### Open, first queries and importer analysis' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$RUNNER_TEMP/measurements/navigation.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare navigation locations and workspace analysis on the base revision
-        if: github.event_name == 'pull_request' || inputs.include_arm64
+        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
         shell: bash
         run: |
           cd "$RUNNER_TEMP/base"
@@ -247,11 +296,13 @@ jobs:
           echo '### Base navigation profile' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$out/navigation-base.json" --compare "$out/navigation.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare the candidate's default editor opening with the initial store disabled
+        if: ${{ !inputs.watch_pairs }}
         shell: bash
         run: |
           python tools/bench/profile_lsp_opener.py --output "$RUNNER_TEMP/measurements/opener.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare retained editor memory with and without importer reuse
+        if: ${{ !inputs.watch_pairs }}
         shell: bash
         run: |
           python tools/bench/profile_lsp_reference_memory.py --output "$RUNNER_TEMP/measurements/reference-memory.json" \
