@@ -1,0 +1,11 @@
+[package]
+name = "quote"
+
+[collections]
+shipping = "../shipping"
+
+[resolution]
+transitive = true
+
+[permissions]
+project = ["input", "output"]

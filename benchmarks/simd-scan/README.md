@@ -304,6 +304,26 @@ A median paired word/SIMD ratio above one favors SIMD. Compare the
 same-binary ratio with one to gauge variation. Repeat on independent
 hosts and check small inputs and binary size before changing dispatch.
 
+### Whole-program results on #538
+
+**Keep the word scan.** In the [12-pass run](https://github.com/CristianNichifor/crank-lang/actions/runs/53047995270)
+at `44f0614b6`, both builds passed all 15 oracle cases on both hosts.
+The table shows median paired ratios, with SIMD wins out of 12 in
+parentheses. The control compares two runs of the word binary.
+
+| Input | x64 EPYC 7763 word/SIMD | Control | ARM64 part 0xd49 word/SIMD | Control |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 0.992 (5) | 0.993 | 0.989 (5) | 0.982 |
+| Medium | 1.007 (9) | 1.017 | 0.952 (0) | 0.995 |
+| Large | 0.998 (3) | 0.999 | 0.936 (0) | 0.998 |
+| Boundaries | 0.996 (5) | 0.988 | 0.977 (0) | 0.998 |
+
+The only median gain, x64 medium, was smaller than the control shift.
+On ARM64, SIMD lost every medium, large and boundary pair. Large median
+wall time rose from 42.65 to 45.45 ms there. SIMD added 2,296 bytes on
+x64 and 2,984 on ARM64. The packed-field wins from #529 did not carry
+through to a consistent application gain on these runners.
+
 ## Verify native instructions
 
 The workflow selects LLVM 22 on both hosts before building the scan kernels.

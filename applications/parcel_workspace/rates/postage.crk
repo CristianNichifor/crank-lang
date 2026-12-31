@@ -1,0 +1,13 @@
+const EXTRA_KG: u64 = 125
+
+/// First kilogram and each additional started kilogram, in cents.
+pub fn cents(grams: u64) -> u64 {
+    if grams == 0 { return 0 }
+    return 500 + ((grams - 1) / 1000) * EXTRA_KG
+}
+
+test "bill each started kilogram" {
+    assert_equal(cents(0), 0)
+    assert_equal(cents(1000), 500)
+    assert_equal(cents(1001), 500 + EXTRA_KG)
+}

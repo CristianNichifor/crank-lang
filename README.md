@@ -110,7 +110,9 @@ the compiler.
   and include preparation and startup costs.
 - The [experimental Windows server](docs/reference/server.md#windows-trial)
   uses native `WSAPoll` with `--experimental-windows-server`. The launcher
-  caps the connection table at 512 slots. Capacity under load is unmeasured.
+  caps the connection table at 512 slots. A [Windows loopback run](https://github.com/CristianNichifor/crank-lang/actions/runs/53048000560)
+  filled and drained the table 16 times, verifying 16,384 replies across
+  8,192 connections. Concurrent occupancy never exceeded 512.
 - The [Linux HTTP trial](docs/status/production-readiness.md#task-grain-and-http-progress)
   held 100,000 loopback connections. At 1,024 paced readers it averaged
   20,478 verified replies/s across eight four-second windows.

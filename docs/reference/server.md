@@ -78,6 +78,15 @@ set and its running peak in bytes. These exclude the Python driver and
 kernel socket buffers. Check `passed` and compare the drained samples
 across rounds before drawing conclusions about memory growth.
 
+[Windows Server 2025 run 53048000560](https://github.com/CristianNichifor/crank-lang/actions/runs/53048000560)
+at `44f0614b` passed all 16 rounds and shut down cleanly in 32.2 ms.
+Across rounds, p99 latency ranged from 21.25 to 21.67 ms for connect
+through first echo and from 208 to 327 µs for an echo at full occupancy.
+The server working set peaked at 5.59 MiB. Its drained size grew from
+5,028 to 5,588 KiB between the first and last rounds. Keep the 512-place
+opt-in limit. Before raising it, measure connection setup separately and
+run longer to see whether drained memory levels off.
+
 ## An echo server
 
 ```crk

@@ -65,6 +65,10 @@ separately for that. Collection overrides are unavailable in graph mode.
 
 ## Use transitive local roots
 
+The [parcel workspace](../../applications/parcel_workspace/README.md)
+walks through migrating two shipping tools and updating a shared rate
+without changing both tools at once.
+
 Suppose `app`, `parser` and `tokens` are sibling directories. You can let
 `parser` declare its own dependency on `tokens`. Put this in `parser/crank.toml`.
 

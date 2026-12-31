@@ -723,10 +723,21 @@ total fresh rows by 39.9% and scalar decode attempts by 9.5% (791 to
 memory before enabling this path. Row counts cannot verify the 5%
 instruction goal.
 
-Plain builds had zero cache matches in 230 definitions. The next trial
-records call offsets as [local renumbering](../../crank_lang/backends/direct_wasm/wasm_tidy.py)
-emits the final bytes. Compare fresh rows against the control and check
-that ordinary structural walks still handle missing records and source lines.
+### Plain call records on #537
+
+The [x64 trial at `38925e0ea`](https://github.com/CristianNichifor/crank-lang/actions/runs/53045271582)
+matched ordinary module bytes for all four programs in both modes.
+Plain builds again had zero cache matches across 230 definitions.
+Recording call offsets during [local renumbering](../../crank_lang/backends/direct_wasm/wasm_tidy.py)
+captured 170 definitions. Pruning reused 67 records and walked 44
+bodies normally. Fresh scalar rows during removal fell from 24,733 to
+2,802. Across all passes, fresh rows fell 36.4% (60,197 to 38,266)
+and decode attempts fell 7.6% (881 to 814). Trap-report totals matched
+#525 at 66,088 control rows and 39,704 trial rows.
+
+**Keep pruning opt-in.** Measure paired compiler instructions, elapsed
+time and peak memory on both architectures. Include the cost of recording
+calls for the 103 plain definitions whose records pruning never used.
 
 ## Cleanup and measurement rules
 
@@ -761,6 +772,12 @@ control ran the candidate again in a separate session.
 
 All 18 candidate sessions met the 200 ms navigation and 75 ms undo goals.
 None opened within 500 ms. The smaller number of declaration lookups
-produced no clear opening gain beyond control variation. Profile repeated
-enum scans in the checker and compare with lowering time on both hosts.
-This run supplied no ARM64 editor measurements.
+produced no clear opening gain beyond control variation.
+
+After indexing enum constructors and shortening field searches, the
+[#537 x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53042665527)
+measured median openings of 1,742, 1,356 and 778 ms for the formatter,
+build tool and KV against same-host base medians of 1,749, 1,392 and
+791 ms. All 18 candidate sessions met navigation and undo goals. None
+opened within 500 ms. Profile checking and lowering separately on both
+architectures. Neither replay supplied ARM64 editor measurements.

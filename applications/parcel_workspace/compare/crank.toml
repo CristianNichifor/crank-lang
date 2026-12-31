@@ -1,0 +1,11 @@
+[package]
+name = "compare"
+
+[collections]
+shipping = "../shipping"
+
+[resolution]
+transitive = true
+
+[permissions]
+project = ["input", "output"]
