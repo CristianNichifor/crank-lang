@@ -188,6 +188,18 @@ fn main() { print(1) }
         self.assertGreater(answered, 5)
         self.assertGreater(faults, 0)
 
+    def test_fragment_staging_error_preserves_prior_bundle_and_retry(self):
+        self.request()
+        held = self.store.keep_lowered.c
+        self.write("main.crk", STATES["main.crk"][1])
+        with patch.object(module_c._Recorder, "_dependencies", side_effect=ValueError("fragment dependency")):
+            with self.assertRaisesRegex(ValueError, "fragment dependency"):
+                self.request()
+        self.assertIs(self.store.keep_lowered.c, held)
+        self.assertIsNone(self.wrong(self.request(verified=True)))
+        self.write("main.crk", MAIN)
+        self.assertIsNone(self.wrong(self.request(verified=True)))
+
     def test_a_fault_leaves_what_was_kept(self):
         self.request()
         held = self.store.keep_lowered.c

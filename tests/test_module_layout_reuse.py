@@ -1,8 +1,9 @@
 """Synthetic layout line bundles for the module recorder, without C emission."""
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.frontend import Node, Token, Ty
 from crank_lang.incremental import module_c
 
@@ -22,12 +23,12 @@ class LayoutReuseTests(unittest.TestCase):
         backend = SimpleNamespace(ir=ir, audit_ir=False, trap_reports=False, release_reports=False,
                                   debug_lines=mode == "debug", no_trap=False, memory_limit=None,
                                   provider_enabled=False, task_file_pair_experiment=False,
-                                  layout_types=lambda: list(names), ctype=names.__getitem__, layout_assertion_lines={})
+                                  ctype=names.__getitem__, layout_assertion_lines={})
         emission = module_c.Emission(self.store, ir)
         recorder = module_c._Recorder(backend, emission.held, emission.transaction.contents)
         facts = recorder._program_facts()
         recorder.environment = None if facts is None else (mode, facts)
-        recorder.reuse_layouts()
+        recorder.reuse_layouts(list(names))
         hits = backend.layout_assertion_lines.copy()
         self.assertEqual(len(hits), 2 * recorder.layout_hits)
         for ty in names:
@@ -38,6 +39,16 @@ class LayoutReuseTests(unittest.TestCase):
             emission.transaction.staged_references = ({}, {})
             emission._publish(recorder)
         return hits
+
+    def test_assertions_use_one_ordered_snapshot_for_both_targets(self):
+        types = [Ty("Box"), Ty("Pair")]
+        backend = SimpleNamespace(layout_types=Mock(return_value=types),
+                                  layout_assertion=lambda ty, target: [f"{target} {ty}"])
+        source = CBackend.layout_assertions(backend)
+        self.assertEqual(source, CBackend.layout_assertions(backend, types))
+        backend.layout_types.assert_called_once_with()
+        self.assertEqual([line for line in source.splitlines() if not line.startswith(("#", "_"))],
+                         ["wasm32 Box", "wasm32 Pair", "native64 Box", "native64 Pair"])
 
     def test_equal_types_reuse_both_targets_and_dropped_types_leave(self):
         box, pair = Ty("Box"), Ty("Pair")
