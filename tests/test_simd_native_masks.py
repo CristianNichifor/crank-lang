@@ -119,6 +119,16 @@ class MaskProbeTests(unittest.TestCase):
                                  counts)
                 subprocess.run([*clang, "-fsyntax-only", "-Werror"], text=True, input=code, check=True, timeout=30)
 
+                if counts[0] or counts[1]:
+                    # Simulate the same CPU features with a compiler lacking the intrinsic.
+                    missing = "ia32_pmovmskb128" if counts[0] else "reduce_add"
+                    fallback = code.replace(f"__builtin_{missing}", "__builtin_missing_byte_pack")
+                    plain = subprocess.check_output([*clang, "-E", "-P"], text=True, input=fallback, timeout=30)
+                    self.assertNotIn("__builtin_missing_byte_pack", plain)
+                    self.assertEqual(plain.count(" & 1u) << 15)"), 6)
+                    subprocess.run([*clang, "-fsyntax-only", "-Werror"], text=True, input=fallback,
+                                   check=True, timeout=30)
+
     def test_byte_comparisons_require_packed_extraction(self):
         from tools.checks.simd_native_probe.masks import check_codegen
 
