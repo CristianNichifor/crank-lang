@@ -1,0 +1,5 @@
+module quantities
+
+fn twice(value: i32) -> i32 { return value * 2 }
+
+fn main() -> i32 { return twice(21) - 42 }

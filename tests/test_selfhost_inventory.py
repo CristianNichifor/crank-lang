@@ -71,3 +71,46 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(scan.lexer_result(tokens, rows), dict(status="match", tokens=2))
         for bad in (rows.splitlines()[0], rows + rows, rows.replace(b"8 ", b"9 ")):
             self.assertEqual(scan.lexer_result(tokens, bad)["status"], "mismatch")
+
+    def test_supported_fixtures_keep_their_header_coverage(self):
+        names = []
+        for path in scan.FIXTURES:
+            frontend = Parser((FIXTURE.parents[2] / path).read_text(encoding="ascii"))
+            declarations = frontend.program().children
+            self.assertFalse(frontend.diagnostics)
+            self.assertTrue(any(node.kind == "fn" for node in declarations))
+            names.append([node.value for node in declarations if node.kind == "module"])
+        self.assertEqual(names, [[], ["quantities"], ["inventory.samples.bytes"]])
+
+    def test_baseline_requires_module_fixtures_and_first_import_in_each_prototype(self):
+        def simulate(path, lexer, parser):
+            source = path.read_text(encoding="ascii")
+            frontend = Parser(source)
+            tree = frontend.program()
+            self.assertFalse(frontend.diagnostics)
+            result = dict(status="match")
+            if path.as_posix() in scan.PROTOTYPES:
+                self.assertEqual(tree.children[0].kind, "module")
+                target = tree.children[import_index].token
+                self.assertEqual(target.text, "import")
+                index = frontend.lossless.index(target)
+                fields = " ".join(map(str, [index, *scan.span(target)]))
+                result = scan.parser_result(Parser(source), f"ERR E900 {fields}".encode())
+            return dict(path=path.as_posix(), sha256="test", lexer=dict(status="match"), parser=result)
+
+        with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "inspect", side_effect=simulate):
+            for import_index in (1, 2):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = scan.main(["--lexer", __file__, "--parser", __file__, "--baseline"])
+                report = json.loads(out.getvalue())
+                self.assertEqual(report["unsupported_tokens"], {"import": len(scan.PROTOTYPES)})
+                self.assertEqual(code, int(import_index != 1))
+                self.assertEqual(len(report["baseline_errors"]), 0 if import_index == 1 else len(scan.PROTOTYPES))
+
+        for row in report["files"]:
+            if row["path"] in scan.FIXTURES:
+                row["parser"] = dict(status="source_limit")
+            else:
+                row["parser"] = dict(status="unsupported", token="module", declaration_index=0, python=None)
+        self.assertEqual(len(list(scan.baseline_errors(report))), len(scan.FIXTURES) + len(scan.PROTOTYPES))

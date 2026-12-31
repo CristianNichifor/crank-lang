@@ -7,7 +7,8 @@ on:
       - .github/workflows/selfhost-inventory.yml
       - selfhost/**
       - tools/checks/selfhost_*.py
-      - tests/fixtures/selfhost-parser-input.crk
+      - tests/fixtures/selfhost-parser-*.crk
+      - tests/test_selfhost_inventory.py
 permissions: { contents: read }
 jobs:
   compare:
@@ -24,18 +25,21 @@ jobs:
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
-      - name: Check the supported fixture and inventory the prototypes
+      - name: Check supported fixtures and the first unsupported declaration
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
-            --parser "$RUNNER_TEMP/parser/program" tests/fixtures/selfhost-parser-input.crk selfhost > inventory.json
+            --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
+      - name: Show first unsupported tokens and regressions
+        if: always() && hashFiles('inventory.json') != ''
+        run: |
           python - <<'PY'
           import json
           from pathlib import Path
           rows = json.loads(Path('inventory.json').read_text())
           print(rows["corpus_sha256"], rows["counts"])
-          fixture = next(r for r in rows['files'] if r['path'] == 'tests/fixtures/selfhost-parser-input.crk')
-          if any(fixture[stage]['status'] != 'match' for stage in ('lexer', 'parser')):
-              raise SystemExit('supported fixture must match the Python frontend')
+          print("First unsupported tokens", rows["unsupported_tokens"])
+          for error in rows["baseline_errors"]:
+              print(error)
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()

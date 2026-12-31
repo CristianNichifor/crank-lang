@@ -1,0 +1,6 @@
+// Keep trivia ahead of a qualified module name.
+module inventory.samples.bytes
+
+fn is_space(value: u8) -> bool { return value == ' ' }
+
+fn check_space() -> bool { return is_space(0x20) }
