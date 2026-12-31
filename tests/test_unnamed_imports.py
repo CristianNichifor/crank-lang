@@ -289,10 +289,23 @@ class UnnamedImportTests(unittest.TestCase):
         """A sample. All of them: python3 tests/test_unnamed_imports.py --corpus [seed]"""
         chosen, groups, said = random.Random(1), {}, Counter()
         for path in corpus(): groups.setdefault(("impl " in path.read_text(encoding="utf-8"), "reject" in path.parts), []).append(path)
-        for path in [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 11)]:
+        sample = [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 11)]
+
+        def compare(path):
             for answer, differs, files in taken_apart(path, self.folder, 1, modules=(chosen.choice((2, 3)),)):
                 said[answer] += 1
                 with self.subTest(path.name, files=files): self.assertIsNone(differs)
+
+        for path in sample: compare(path)
+        # Some rejects cannot be split or require the whole program. Adding
+        # a fixture changes the seeded draw, so top up diagnostic comparisons
+        # from a bounded set of other rejects without dropping the original sample.
+        if said["fault"] <= 10:
+            remaining = [path for (_, reject), group in sorted(groups.items()) if reject
+                         for path in group if path not in sample]
+            for path in chosen.sample(remaining, min(len(remaining), 32)):
+                compare(path)
+                if said["fault"] > 10: break
         self.assertGreater(min(said["ok"], said["fault"]), 10, said)
 
     def answers(self, store, entry, cache):
