@@ -524,11 +524,12 @@ def read_package(config, roots=None, loaded=None):
     return Package(str(config), name, *(tuple(sorted(allowed)) for allowed in lists.values()))
 
 
-def config_identity(entry, seen=None):
+def config_identity(entry, seen=None, *, roots=None):
     """What a cached result depends on besides [permissions]: [package], the bytes of crank.lock and --unlocked.
 
     "" for a program with neither, so its cached results stay as they were.
-    seen is the caller's table of nearest_config."""
+    seen is the caller's table of nearest_config. roots can supply the validated
+    collection directories from this observation. Always reread their C inputs."""
     project, lock, config = lock_place(entry, seen)
     package = read_package(config) if config is not None else None
     locked = ""
@@ -542,7 +543,7 @@ def config_identity(entry, seen=None):
     if config is not None:
         from crank_lang.frontend.c_inputs import disk_identity
         from crank_lang.frontend.modules import named_collections
-        try: brought = disk_identity(named_collections(entry, seen))
+        try: brought = disk_identity(roots if roots is not None else named_collections(entry, seen))
         except ValueError: pass  # E296 at the first import that names a root
     if package is None and not locked and not _unlocked and not brought: return ""
     return repr((package, locked, _unlocked)) + brought

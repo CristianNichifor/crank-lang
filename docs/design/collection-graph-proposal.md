@@ -92,3 +92,56 @@ Direct Wasm and checks the same output as the interpreter.
 | `a -> b -> a` in manifests, then in source imports | Finish the walk once per root. Only the source cycle raises E201, including on an incremental check. |
 | Add a manifest to a cached leaf naming a missing directory. | Invalidate the result, report the chain and perform no network or lock writes. |
 | Two workspace members map `tokens` differently. One dependency requests C access. | No cross-member conflict or inherited approval. Deny unapproved C input even with `--unlocked`. |
+
+## Hosted workspace scaling trial
+
+The [parcel workflow](../../.github/workflows/parcel-workspace.yml) runs
+[three workspace sizes](../../tools/bench/parcel_workspace.py) on one
+Linux host. Each region has two real [parcel clients](../../applications/parcel_workspace/README.md),
+`quote` and `compare`. The clients import shipping and regional rates.
+The rates module takes the cheapest offer across all carriers. Every
+carrier imports the same regional tariff. Other regions use the same
+collection names with independent directories, prices and locks.
+
+| Scale | Members | Carriers per region | Explicit roots per member | Manifest edges per member | Requests per compiler |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| small | 4 | 2 | 5 | 6 | 84 |
+| medium | 8 | 16 | 19 | 34 | 168 |
+| large | 8 | 64 | 67 | 130 | 168 |
+
+Each size starts a new bootstrapped Python process. After a first check
+of every member, the trial rotates the edited region through four rounds.
+At every stage it checks **all** members. The other regions provide a
+control for changes to an unrelated package.
+
+| Stage | Expected result for the edited region |
+| --- | --- |
+| warm | Repeat both requests and reuse both answers. |
+| broken | Add a missing dependency to the shared tariff manifest. Reject both requests with E296. |
+| repair | Restore the manifest. Reuse the previous successful answers. |
+| stale | Raise the price of an extra kilogram by 25 cents. Both locks are stale and both requests fail with E802. |
+| accepted | Refresh and verify both locks. Recompile and check the new prices. |
+
+Each request compares a fresh compiler invocation in the same process
+with the persistent semantic session, alternating which runs first.
+The trial requires matching canonical IR hashes including permissions,
+and checks both interpreter outputs against the expected price.
+For failures it compares the first diagnostic code, text, hint and
+source location and verifies that the session published no change.
+
+The job summary shows median milliseconds per request. A separate
+`named_collections` probe runs before the pair, so filesystem caches
+may already be warm. Fresh and session timings include their own
+resolution work. The probe, edits, lock commands, digest computation
+and interpreter execution fall outside both compiler timers. Use the
+medium and large runs to compare carrier counts at fixed membership.
+The artifact includes host and revision information, compiler identity,
+individual nanosecond samples, request order and hit or miss outcomes.
+Correctness gates the job. Timings are descriptive.
+
+Run the workflow manually or use this small untimed correctness check
+from the repository root.
+
+```sh
+python3 -I -S crank_lang/incremental/compiler_bootstrap.py tools/bench/parcel_workspace.py --verify-only
+```

@@ -5,10 +5,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from crank_lang.frontend import lockfile
+from crank_lang.frontend import collection_graph, lockfile
 from crank_lang.frontend.modules import ModuleLoader
 from crank_lang.incremental import module_cache, program_join, semantic_dependencies as dep
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+from crank_lang.incremental.semantic_session import SemanticSession, _Published, _Staged
 from crank_lang.tooling import build_receipt, build_watch
 
 
@@ -38,6 +39,60 @@ class CollectionCacheTests(unittest.TestCase):
         loader = dep._RecordingLoader()
         loader.load(self.entry)
         return dep._manifest_for_loader(loader, str(self.entry), str(self.entry), None, _check_compiler=False)
+
+    def test_one_graph_walk_per_observation_even_on_a_verified_hit(self):
+        self.leaf.write_text(INDIRECT)
+        with patch.object(collection_graph, "walk", wraps=collection_graph.walk) as walk:
+            manifest = self.manifest()
+            # Discovery freezes a table. Manifest validation takes another.
+            self.assertEqual(walk.call_count, 2)
+            walk.reset_mock()
+            self.assertTrue(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(walk.call_count, 1)
+            walk.reset_mock()
+
+            # Exercise the actual pre/post-copy validation with a small snapshot.
+            entry = str(self.entry)
+            snapshot = SimpleNamespace(thaw_at=lambda roots: roots)
+            state = _Staged(manifest.key, entry, snapshot, manifest).onto(_Published(), 1)
+            session = SimpleNamespace(_runtime=SimpleNamespace(dependencies=dep),
+                                      _validate=lambda: None, max_entries=1, _published=state)
+            session._publish = lambda base, staged: SemanticSession._publish(session, base, staged)
+
+            def warm():
+                return SemanticSession._verified_reuse(session, session._published, entry, entry)
+
+            self.assertEqual(warm().result, manifest.collections)
+            self.assertEqual(walk.call_count, 2)
+            walk.reset_mock()
+            # A new manifest appearing during the copy must veto publication.
+            nested = self.root / "tokens/crank.toml"
+            session._validate = lambda: nested.write_text(INVALID)
+            self.assertIsNone(warm())
+            self.assertEqual(walk.call_count, 2)
+            self.assertEqual(session._published.hits, 1)
+            session._validate = lambda: None
+            nested.unlink()
+            self.assertEqual(warm().result, self.manifest().collections)
+            self.assertEqual(session._published.hits, 2)
+
+    def test_reused_roots_do_not_hide_lock_or_c_input_edits(self):
+        self.leaf.write_text(INDIRECT)
+        self.assertEqual(lockfile.lock_command(self.entry, out=lambda line: None), 0)
+        manifest = self.manifest()
+        entry = str(self.entry)
+        lock = self.entry.with_name("crank.lock")
+        original = lock.read_bytes()
+        lock.write_text("invalid")
+        self.assertFalse(dep.manifest_still_holds(manifest, entry))
+        lock.write_bytes(original)
+        self.assertTrue(dep.manifest_still_holds(manifest, entry))
+        inputs = self.root / "tokens/c-inputs.toml"
+        inputs.write_text("invalid")
+        self.assertFalse(dep.manifest_still_holds(manifest, entry))
+        inputs.unlink()
+        self.assertTrue(dep.manifest_still_holds(manifest, entry))
+        self.assertEqual(manifest, self.manifest())
 
     def test_graph_changes_without_a_source_change(self):
         store = program_join.keep(ModuleStore(self.entry))
