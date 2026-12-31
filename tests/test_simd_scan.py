@@ -3,6 +3,7 @@ from collections import Counter
 import contextlib
 import ctypes
 import io
+from itertools import count
 import json
 from pathlib import Path
 import tempfile
@@ -199,6 +200,14 @@ class NativeScanTests(unittest.TestCase):
             collect.assert_called_once_with(False, long_buffers=True, records=False, capture_dir=None)
             summary.assert_called_once_with({})
 
+    def test_count_controls_balance_positions_and_neighbours(self):
+        names = scan.NEWLINE_EXPORTS
+        orders = [scan.pass_order(names, turn) for turn in range(len(names))]
+        for column in zip(*orders, strict=True):
+            self.assertCountEqual(column, names)
+        self.assertCountEqual([pair for order in orders for pair in zip(order, order[1:])],
+                              [(a, b) for a in names for b in names if a != b])
+
     def test_records_check_boundaries_and_correct_outputs(self):
         self.assertEqual(scan.record_answers(b",,x,\nx\n,"), {"newline": 2, "split": 15})
         self.assertEqual(scan.record_answers(b"," * 100000)["split"], 5000050000)
@@ -243,7 +252,7 @@ class NativeScanTests(unittest.TestCase):
     def test_records_size_alignment_and_raw_passes(self):
         library = mock_records(Mock())
         with patch.object(scan, "BUFFERS", ((128, False), (131, True))), \
-                patch.object(scan.time, "perf_counter_ns", side_effect=iter(range(2000))):
+                patch.object(scan.time, "perf_counter_ns", side_effect=count()):
             report = scan.measure_records(library)
         self.assertEqual(report["format"], "crank.simd-scan.records.v1")
         self.assertEqual([(case["bytes"], case["address_mod_64"], case["kind"]) for case in report["cases"]],
@@ -254,7 +263,7 @@ class NativeScanTests(unittest.TestCase):
             self.assertEqual(list(case["rows"]), list(names))
             self.assertGreater(case["verified_result"], 0)
             for column in zip(*report["orders"][case["kind"]], strict=True):
-                self.assertCountEqual(column, 3 * names)
+                self.assertCountEqual(column, (12 // len(names)) * names)
             for name in names:
                 self.assertEqual(getattr(library, name).call_args_list, getattr(library, names[0]).call_args_list)
                 row = case["rows"][name]

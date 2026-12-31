@@ -119,6 +119,12 @@ has a checksum of 10. The checksum exercises delimiter discovery without
 allocating fields. Each family compares a scalar source loop with 128,
 256 and grouped 4 × 128 implementations.
 
+The newline family additionally measures `newline_count_128` and
+`newline_count_256`. These pass an equality comparison directly to
+`simd_mask.count`. Compare each with `newline_128` or `newline_256`, which
+extracts mask bits and counts them with `int.count_ones`. Each family
+balances export position and immediate neighbours over 12 timed passes.
+
 Both the PR smoke run and the record trial check 903 cases against Python
 answers. They cover lengths from zero through 65, adjacent delimiters,
 empty and full masks, first and last matches, a single match at each
@@ -171,6 +177,9 @@ verified results and raw samples. Compare each module hash with the
 corresponding `matched/base/exports.json` or `matched/candidate/exports.json`.
 The ratio is the median of base time divided by candidate time for the
 same export in each pass. A ratio above one favors the candidate.
+For count-only kernels, `materialized_over_count` also compares both
+source forms within each revision at the same width, offset and size.
+A ratio above one favors direct counting.
 Repeat beyond smoke runs and check scalar controls before attributing
 any difference to mask packing.
 
