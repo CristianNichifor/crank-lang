@@ -157,6 +157,7 @@ class ModuleStore:
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
         self.modules, self.named, self.permissions = {}, None, None
+        self.transitive = False
         self._request_loader = None
         self.modules_checked = False  # whether the current request finished without a fault
         self._linked_tokens = {}  # path -> last text digest and task marker admitted for C imports
@@ -244,7 +245,10 @@ class ModuleStore:
         loader = self._request_loader = ModuleLoader()
         loader._entry = self.entry
         if not self.exists(self.entry): raise WholeProgram("no entry")
-        permissions = loader.load_permissions(None)
+        # A failed graph can become valid when a dependency manifest changes.
+        # Editors need the mode even when this request cannot publish a check.
+        try: permissions = loader.load_permissions(None)
+        finally: self.transitive = loader.transitive
         # Only a check under a table keeps who calls what.
         if permissions is not None and not self.keeps_calls: self.modules.clear()
         if permissions is None:
@@ -256,6 +260,7 @@ class ModuleStore:
         if permissions is not None:
             loader._named_collections = {name: Path(root) for name, root in permissions.roots}
         self.named = loader.named_collections()
+        self._consulted_roots = self.transitive
         pending, seen = [self.entry], set()
         while pending:
             path = pending.pop()
@@ -275,6 +280,11 @@ class ModuleStore:
         if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()
         self.checked_names = self.names()
         if self.keep_lowered: self.keep_lowered.started(self)
+
+    def source_collections(self):
+        """The roots fresh lowering would attach to this request, even on a full module hit."""
+        if not self._consulted_roots: return ()
+        return tuple((name, str(root)) for name, root in self.named.items())
 
     def check_pins(self):
         """crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check."""
@@ -387,7 +397,9 @@ class ModuleStore:
             # disappeared, and only the ordinary loader has every import token.
             if ":" in name:
                 collection = name.partition(":")[0]
-                if collection not in COLLECTION_ROOTS and collection not in self.named: raise WholeProgram("E291")
+                if collection not in COLLECTION_ROOTS:
+                    if collection not in self.named: raise WholeProgram("E291")
+                    self._consulted_roots = True
             targets[name] = self._file(loader.resolve_import(path, name))
         self.targets[path] = spellings, targets
         self.imports += [(path, name, targets[name], token) for name, token in spellings if name in targets]

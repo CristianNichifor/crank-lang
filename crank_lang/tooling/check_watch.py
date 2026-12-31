@@ -43,7 +43,12 @@ class Closed(Exception):
 def stamp(path):
     """What the file system says about a path without reading it, or None when there is nothing."""
     try: found = os.stat(path)
-    except (OSError, ValueError): return None
+    except (OSError, ValueError):
+        # A dangling crank.toml is an invalid manifest, unlike a missing
+        # leaf. Notice both its creation and removal while watching.
+        if os.path.basename(path) != "crank.toml": return None
+        try: found = os.lstat(path)
+        except (OSError, ValueError): return None
     return found.st_mode, found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
 
 
@@ -53,7 +58,9 @@ def content(path, seen):
     try:
         if S_ISDIR(seen[0]):
             # nearest_config refuses another spelling of crank.toml; crank.toml itself is watched as a file.
-            return "folder", tuple(sorted(name for name in os.listdir(path) if name != "crank.toml" and name.lower() == "crank.toml"))
+            # Retargeting a collection directory link can change the graph
+            # even when both directories have the same manifest spelling.
+            return "folder", os.path.realpath(path), tuple(sorted(name for name in os.listdir(path) if name != "crank.toml" and name.lower() == "crank.toml"))
         if not S_ISREG(seen[0]): return "other", S_IFMT(seen[0])
         # The place matters too: a link to an equal file elsewhere gives other imports.
         with open(path, "rb") as stream: return "file", os.path.realpath(path), sha256(stream.read()).digest()

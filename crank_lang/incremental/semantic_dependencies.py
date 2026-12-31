@@ -180,9 +180,9 @@ class DependencyManifest:
     compiler: CompilerIdentity
     format: str = FORMAT
     # Named collection roots the program consulted, as (name, resolved
-    # directory) in name order; () when no import names one.
+    # directory) in name order. Transitive entries consult even unused roots.
     collections: tuple[tuple[str, str], ...] = ()
-    # Identity of the [permissions] table that limits the program, "" without one.
+    # Entry permissions, resolution mode and lock settings. Empty with defaults.
     permissions: str = ""
 
     def to_dict(self):
@@ -406,16 +406,22 @@ def manifest_still_holds(manifest, resolved_entry):
     return True
 
 
-def _permissions_identity(entry, loaded=False, table=None):
-    """The [permissions] table, [package], crank.lock and --unlocked of entry: a change of any is a miss,
+def _permissions_identity(entry, loaded=False, table=None, *, transitive=False):
+    """The resolution mode, [permissions], [package], crank.lock and --unlocked: a change of any is a miss,
     so a reused result has passed the lock check (E802, E805) with exactly these."""
     from crank_lang.frontend.lockfile import config_identity
     from crank_lang.frontend.modules import ConfigError
     folders = {}  # one observation lists each folder above entry once
-    if not loaded: table = load_permissions(entry, seen=folders)
+    # With no named imports or permissions, opting in still changes the
+    # collection table on the IR. An old empty table has no roots to compare.
+    if not loaded:
+        def enabled():
+            nonlocal transitive
+            transitive = True
+        table = load_permissions(entry, seen=folders, on_transitive=enabled)
     try: extra = config_identity(entry, folders)
     except ConfigError as error: raise ValueError(str(error)) from None
-    return ("" if table is None else table.identity) + extra
+    return ("transitive:" if transitive else "") + ("" if table is None else table.identity) + extra
 
 
 def _collection_table(entry):
@@ -480,7 +486,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     collections = loader.collection_table()
     if collections and _collection_table(entry_path) != collections:
         raise DependencyChanged("Collection roots changed during checking")
-    permissions = _permissions_identity(resolved_entry, True, loader.permissions)
+    permissions = _permissions_identity(resolved_entry, True, loader.permissions, transitive=loader.transitive)
     if _permissions_identity(resolved_entry) != permissions:
         raise DependencyChanged("The permissions table changed during checking")
     return DependencyManifest(entry_path, resolved_entry, tuple(identities),
