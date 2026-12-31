@@ -329,7 +329,7 @@ class _Recorder(_FragmentRecorder):
         self.records = {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
 
-    def reuse_layouts(self):
+    def reuse_layouts(self, types):
         """Prime only the current types, after the emitter has fixed all C names.
 
         A nested field can change offsets without changing the enclosing
@@ -337,7 +337,7 @@ class _Recorder(_FragmentRecorder):
         """
         if self.environment is None or FORGET: return
         backend = self.backend
-        self.layout_types = backend.layout_types()
+        self.layout_types = types
         if self.environment != self.previous_environment or not self.previous_layouts: return
         for ty in self.layout_types:
             entry = self.previous_layouts.get(ty)
@@ -464,11 +464,24 @@ class _Recorder(_FragmentRecorder):
             self._digests[name] = found
         return found
 
+    # Only the separate profiling replay enables per-lookup clocks.
+    clock = None
+    validation_ns = decompression_ns = compressed_hits = 0
+
     def lookup(self, function, signature):
+        clock = self.clock
+        if clock: start = clock()
         found = super().lookup(function, signature)
+        if clock: self.validation_ns += clock() - start
         if found is not None:
             REASONS["kept"] += 1
-            text = unpacked(found.text)
+            if clock and type(found.text) is bytes:
+                start = clock()
+                text = unpacked(found.text)
+                self.decompression_ns += clock() - start
+                self.compressed_hits += 1
+            else:
+                text = unpacked(found.text)
             self.reused[self._hit_key] = text
             return found if text is found.text else type(found)(text, found.helpers, found.uses_process, found.uses_network, found.markers)
         name = function.value
@@ -579,10 +592,15 @@ class Emission:
             if profiler is None:
                 source, manifest = backend.generate()
             else:
+                from time import perf_counter_ns
+                recorder.clock = perf_counter_ns
                 with profiler.scope("C generation"):
                     transaction.generation_timer = _generation_timer(profiler)
                     try: source, manifest = backend.generate()
                     finally: del transaction.generation_timer
+                profiler.add_counter("fragment validation ns", recorder.validation_ns)
+                profiler.add_counter("fragment decompression ns", recorder.decompression_ns)
+                profiler.add_counter("compressed hits", recorder.compressed_hits)
                 profiler.add_counter("layout types reused", recorder.layout_hits)
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)

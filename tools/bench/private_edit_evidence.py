@@ -366,7 +366,8 @@ def describe_paired_profiles(report):
     expected = _profile_answers(report["samples"], edits)
     lines = ["## Paired KV phase costs", "",
              "Instrumented replay in exclusive milliseconds. Change is candidate minus base. "
-             "Repeated phases are summed. Totals use unrounded times.", ""]
+             "Repeated phases are summed. Totals use unrounded times. Per-fragment clock coverage can vary by "
+             "revision. Use the separate uninstrumented comparison for elapsed time.", ""]
     for turn in range(rounds):
         order = arms[::-1] if turn % 2 else arms
         pair = []
@@ -397,6 +398,24 @@ def describe_paired_profiles(report):
     return "\n".join(lines)
 
 
+def generation_row(profile):
+    """Split inclusive generation once. Validation and inflate are inside the body loop."""
+    counters = profile["counters"]
+    generation, = [e["inclusive_ns"] for e in profile["events"] if e["phase"] == "C generation"]
+    names = ("C generation ns: signatures", "C generation ns: bodies", "C generation ns: runtime selection",
+             "fragment validation ns", "fragment decompression ns", "compressed hits")
+    values = [counters.get(name) for name in names]
+    if any(type(value) is not int or value < 0 for value in values):
+        raise ValueError("Incomplete C generation counters")
+    signatures, bodies, runtime, validation, inflate, packed = values
+    other_bodies = bodies - validation - inflate
+    other = generation - signatures - bodies - runtime
+    if (other_bodies < 0 or other < 0 or packed > counters["fragment hits"]
+            or (not packed and inflate)):
+        raise ValueError("Inconsistent C generation counters")
+    return [signatures, validation, inflate, other_bodies, runtime, other, generation], packed
+
+
 def describe_profiles(report):
     """Check only the candidate breakdown. A base compiler can predate the phase scopes."""
     if report["failures"] or not (report["emit_c"] and report["profile_passes"] and report.get("profile_bodies")):
@@ -406,6 +425,12 @@ def describe_profiles(report):
              "Totals use unrounded times. The final three columns count fragments or bodies.", "",
              "| Project | Round | Edit | Direction | IR join | Setup | Generate | Publish | Nested | Outer | Total | "
              "Hits | Emitted | Published |", "| --- | ---: | --- | --- |" + " ---: |" * 10]
+    regions = ["", "### Inside C generation", "",
+               "Inclusive generation split into disjoint milliseconds. Validation includes replaying type declarations. "
+               "Inflate includes UTF-8 decoding. Runtime covers header selection and assembly. "
+               "Per-fragment clocks add overhead in this replay. Compare elapsed times separately.", "",
+               "| Project | Round | Edit | Direction | Signatures | Validation | Inflate | Other body work | "
+               "Runtime | Other generation | Total | Compressed hits |", "| --- | ---: | --- | --- |" + " ---: |" * 8]
     for name, edits in private.APP_EDITS.items():
         workers = report["projects"].get(name, {}).get("candidate", [])
         if not workers or len(workers) != report["rounds"]:
@@ -421,12 +446,15 @@ def describe_profiles(report):
                 for direction, profile in zip(("edit", "undo"), profiles, strict=True):
                     try:
                         times, counts = emission_row(profile)
+                        parts, packed = generation_row(profile)
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
                     cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
                              *map(str, counts)]
                     lines.append("| " + " | ".join(cells) + " |")
-    return "\n".join(lines) + "\n"
+                    values = [*cells[:4], *(f"{value / 1e6:.3f}" for value in parts), str(packed)]
+                    regions.append("| " + " | ".join(values) + " |")
+    return "\n".join(lines + regions) + "\n"
 
 
 def write_json(path, value):

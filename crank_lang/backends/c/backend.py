@@ -1054,12 +1054,13 @@ class CBackend(NativeBoundsFacts):
             target: {str(ty): self.describe_layout(self.layouts.representation(ty),
                          self.layouts.layout(ty, target)) for ty in self.layout_types()}
             for target in ("native64", "wasm32")}}
-    def layout_assertions(self):
+    def layout_assertions(self, types=None):
+        if types is None: types = self.layout_types()
         lines = []
         for target, pointer_size in (("wasm32", 4), ("native64", 8)):
             lines.append("#ifdef __wasm__" if target == "wasm32" else "#else")
             lines.append(f'_Static_assert(sizeof(void *) == {pointer_size} && _Alignof(void *) == {pointer_size}, "unsupported pointer ABI");')
-            for ty in self.layout_types(): lines += self.layout_assertion(ty, target)
+            for ty in types: lines += self.layout_assertion(ty, target)
         lines.append("#endif")
         return "\n".join(lines)
     def layout_assertion(self, ty, target):
@@ -5015,7 +5016,9 @@ class CBackend(NativeBoundsFacts):
     def generate(self):
         measure = getattr(self._function_emission_reuse, "generation_timer", None)
         if self.watch_stack is None: self.watch_stack = watches_stack(self, profile=self.profile)
-        signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
+        if measure: measure("stack watch")
+        headers = [self.signature(fn) for fn in self.ir.functions.values()]
+        signatures = [header + ";" for header in headers]
         if measure: measure("signatures")
         bodies = []
         search = _BodySearch(bodies)
@@ -5038,8 +5041,7 @@ class CBackend(NativeBoundsFacts):
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,
                 self.parallel_file_writes, self.parallel_io, self.windows_files, self.windows_slice_abi)
             self._function_emission_reuse.set_environment(emission_environment)
-        for index, fn in enumerate(self.ir.functions.values()):
-            signature = signatures[index].removesuffix(";")
+        for fn, signature in zip(self.ir.functions.values(), headers, strict=True):
             cached = None
             if self._function_emission_reuse is not None and not self.audit_ir:
                 cached = self._function_emission_reuse.lookup(
@@ -5259,6 +5261,7 @@ void crank_run_guarded(void (*test)(void)) {
 }
 #endif
 #endif""")
+        if measure: measure("entry and wrappers")
         header=self.runtime_text("c_runtime.h")
         if self.preserved_recursive_functions:
             header = PRESERVE_RECURSIVE + header
@@ -5491,6 +5494,7 @@ void crank_run_guarded(void (*test)(void)) {
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if search.os_host():
             header += OS_HOST_C
+        if measure: measure("runtime selection")
         structs = ""
         if self.c_records:
             from crank_lang.frontend.c_interop import c_struct_definitions
@@ -5517,10 +5521,13 @@ void crank_run_guarded(void (*test)(void)) {
         emitted = [declared, helpers, *signatures]
         self.small_integers = frozenset(name for name, c_name in _SMALL_INTEGERS.items()
                                         if any(c_name in text for text in emitted) or search.has(c_name))
+        # Declaration order and the small integer set are now fixed. Both
+        # targets, fragment replay and the native scalar checks use this order.
+        layout_types = self.layout_types()
         if self._function_emission_reuse is not None:
             reuse_layouts = getattr(fragments, "reuse_layouts", None)
-            if reuse_layouts is not None: reuse_layouts()
-        support=small_integer_typedefs(self.small_integers)+declared+self.layout_assertions()+"\n"+helpers
+            if reuse_layouts is not None: reuse_layouts(layout_types)
+        support=small_integer_typedefs(self.small_integers)+declared+self.layout_assertions(layout_types)+"\n"+helpers
         prints_floats = "uni_float(" in support or search.has("uni_float(")
         # Clang can fold the formatter's 64-bit arithmetic into a 128-bit
         # multiply, which on wasm32 calls __multi3.
@@ -5530,7 +5537,7 @@ void crank_run_guarded(void (*test)(void)) {
         if self.debug_lines: runtime += HIDDEN_LOCAL
         prelude = runtime + support
         if self.debug_lines: self.macro_words = macro_words(prelude)
-        if measure: measure("runtime and declarations")
+        if measure: measure("declarations")
         # The order of a unit comes from its source alone: specialisations are
         # created in the order in which the program meets them.
         for parts in native_modules.values():
@@ -5625,7 +5632,7 @@ void crank_run_guarded(void (*test)(void)) {
             return _native_prologue(names, given, needs, inline_functions, definitions,
                                     shared_signatures, self.function_symbols)
         pointers = '_Static_assert(sizeof(void *) == 8 && _Alignof(void *) == 8, "unsupported pointer ABI");'
-        scalars = [line for ty in self.layout_types() if ty not in self.types and ty.name not in self.small_integers
+        scalars = [line for ty in layout_types if ty not in self.types and ty.name not in self.small_integers
                    for line in self.layout_assertion(ty, "native64")]
         common, given = prologue(runtime_references)
         self.native_header = self.with_debug_lines(runtime + "\n".join([pointers, *scalars, access_helpers]) + common)

@@ -37,6 +37,18 @@ class FragmentIndexTests(unittest.TestCase):
         self.recorder._spellings = _ObservedSpellings({})
         self.fn = SimpleNamespace(value="caller", token=SimpleNamespace(file="test"))
 
+    def test_profile_only_times_decompression_for_packed_hits(self):
+        self.recorder.clock = iter([1, 4, 6, 8, 11, 16, 20, 27]).__next__
+        self.assertIs(self.recorder.lookup(self.fn, "sig"), self.body)
+        with patch.object(module_c, "PACK", True):
+            packed = _Body(module_c.packed("π"), frozenset())
+        self.fragments["caller", "sig", 1] = _Fragment(packed, (self.pair,), (), ())
+        self.assertEqual(self.recorder.lookup(self.fn, "sig").text, "π")
+        self.assertIsNone(self.recorder.lookup(self.fn, "new"))
+        self.assertEqual(self.recorder.validation_ns, 3 + 2 + 7)
+        self.assertEqual(self.recorder.decompression_ns, 5)
+        self.assertEqual(self.recorder.compressed_hits, 1)
+
     def test_runtime_search_reuses_exact_matches_on_capture_and_hit(self):
         class CountedText(str):
             probes = 0

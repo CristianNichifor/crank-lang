@@ -113,7 +113,21 @@ class EmissionEvidenceTests(unittest.TestCase):
                            event(5, 1, "C generation", 7, 7),
                            event(6, 1, "fragment publication", 2, 2),
                            event(1, None, "C emission", 3, 19)],
-                "counters": {"fragment hits": 0, "bodies emitted": 3, "fragments published": 3}}
+                "counters": {"fragment hits": 0, "bodies emitted": 3, "fragments published": 3,
+                             "C generation ns: signatures": 500_000, "C generation ns: bodies": 4_000_000,
+                             "C generation ns: runtime selection": 1_000_000, "fragment validation ns": 1_500_000,
+                             "fragment decompression ns": 0, "compressed hits": 0}}
+
+    def test_fragment_clocks_partition_body_time_and_require_real_hits(self):
+        profile = self.profile()
+        counters = profile["counters"]
+        counters.update({"fragment hits": 2, "compressed hits": 1, "fragment decompression ns": 300_000})
+        self.assertEqual(evidence.generation_row(profile),
+                         ([500_000, 1_500_000, 300_000, 2_200_000, 1_000_000, 1_500_000, 7_000_000], 1))
+        for key, value in (("compressed hits", 3), ("compressed hits", 0), ("fragment validation ns", 4_000_000),
+                           ("C generation ns: signatures", 3_000_000), ("fragment decompression ns", None)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "C generation counters"):
+                evidence.generation_row(dict(profile, counters={**counters, key: value}))
 
     def test_profile_breakdown_does_not_count_nested_time_twice(self):
         times, counts = evidence.emission_row(self.profile())
@@ -188,6 +202,7 @@ class EmissionEvidenceTests(unittest.TestCase):
         for name in ("kv", "formatter", "build_tool"):
             self.assertIn(f"| {name} | 1 |", table)
         self.assertIn("| undo | 2.000 | 4.000 | 7.000 | 2.000 | 1.000 | 3.000 | 19.000 | 0 | 3 | 3 |", table)
+        self.assertIn("| undo | 0.500 | 1.500 | 0.000 | 2.500 | 1.000 | 1.500 | 7.000 | 0 |", table)
         kv = report["projects"]["kv"]["candidate"][0]
         kv["answers_compared"] -= 1
         with self.assertRaisesRegex(ValueError, "did not verify"):
