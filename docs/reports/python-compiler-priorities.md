@@ -498,10 +498,46 @@ access rows from the slot and the encoder's bytes. Moving field offsets
 changed one of the 112 bodies it read, so it now waits for the first
 edit before making a private prefix.
 
-Plain temporary joining changed 96 of the 130 bodies it read. Measure
-the copies attributable to unchanged calls before attempting lazy edits.
-Use new runs with identical module hashes to compare counts and separate
-paired timings to establish any compiler speedup.
+### Follow-up on #510
+
+The [x64 run at `9d3fb90f7`](https://github.com/CristianNichifor/crank-lang/actions/runs/52901173680)
+also used Python 3.14.0. The four program directories and bundled `base`
+and `core` trees were unchanged since #500. Only sort produced matching
+module hashes across both revisions in each mode. Its plain build went
+from 69 to 65 scalar decodes and from 2,082 to 1,673 copied rows.
+With trap reports it still needed 77 scalar decodes and copied zero rows,
+down from 430. These runs span multiple compiler changes. They cannot
+isolate the effect of #510 or establish a change in elapsed time.
+
+The following counts cover all four programs at **#510 only**. Fresh
+rows include repeats. A repeat means the decoder already saw identical
+bytes in that mode during this emission. Different functions can share
+the same bytes.
+
+| Operation | Plain fresh rows | Plain repeats | Trap-report fresh rows | Trap-report repeats |
+| --- | ---: | ---: | ---: | ---: |
+| Inlining | 41,450 | 28 | 41,041 | 28 |
+| Function removal | 24,772 | 0 | 29,482 | 207 |
+| Branch hints | 23,467 | 8,322 | 28,020 | 9,458 |
+| All operations | 97,534 | 9,034 | 106,504 | 9,869 |
+
+1. **Reuse branch locations first.** Branch hints account for 92.1% of
+   repeated rows in plain builds and 95.8% with trap reports. During
+   [function removal](../../crank_lang/backends/shared/wasm_binary.py),
+   try recording each call immediately followed by an `if`, using the new
+   callee index and the offset of the `if` after call renumbering. Filter
+   those sites once the failure-status functions are known. Keep the
+   current walk for bodies without a valid record. Compare hint bytes,
+   line offsets and module hashes when a call index crosses 127, when
+   nothing is removed and after repeated encoding.
+2. **Separate inlining costs.** Inlining decoded the most rows, but
+   only 28 repeated in each mode. Count original bodies and newly expanded
+   fragments separately before considering a larger cache.
+3. **Defer lazy temporary edits.** Plain `join_temporaries` accounted
+   for all 34,341 copied rows. Just 3,493 came from calls returning
+   unchanged bytes. Compare that potential saving against the cost of
+   tracking edits on the 95 bodies that changed. Use paired compiler
+   timings and check retained memory with observation disabled.
 
 ## Cleanup and measurement rules
 
