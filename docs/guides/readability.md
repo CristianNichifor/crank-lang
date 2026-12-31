@@ -25,6 +25,10 @@ starter and keeps its own task names and scoring sheet.
 No trials are recorded here. Human comprehension and agent performance
 are both **unknown**. Passing fixture checks says nothing about either.
 
+For a standalone application task, use the [dispatch exercise](../../tests/fixtures/dispatch_exercise/README.md).
+It combines generic slice inference, transfer of an owned manifest and a
+line-ending bug. Keep its observations separate from both paired suites.
+
 ## Prepare a trial
 
 Pin the Git commit, toolchain, task order and allowed context before starting.
