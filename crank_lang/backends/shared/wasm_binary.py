@@ -68,6 +68,14 @@ def _read_uleb(data, position):
         shift += 7
 
 
+def _code_start(body):
+    """Skip the local declarations emitted by define_function."""
+    groups, position = _read_uleb(body, 0)
+    for _ in range(groups):
+        position = _read_uleb(body, position)[1] + 1  # count and one-byte type
+    return position
+
+
 def _u32(value):
     if type(value) is not int or not 0 <= value < 1 << 32:
         raise ValueError('Index or length must be an unsigned 32-bit integer')
@@ -312,6 +320,9 @@ class Module:
         # Functions whose nonzero i32 result reports a failure: an if that
         # tests a call to one of them right away is hinted as not taken.
         self.failure_status_functions = frozenset()
+        # Pruning precedes the choice of status functions. Keep the
+        # renumbered call/if pairs alongside their exact immutable body.
+        self._hint_sites = {}
         # Debug data, all keyed by function index: names, local names and
         # the source place of each declaration. None of it is in a module
         # until set_debug_data() is called, so a release module names no source.
@@ -502,7 +513,7 @@ class Module:
 
         Calls and exports are renumbered. Raises if a kept function or an
         export still refers to a dropped one."""
-        from crank_lang.backends.direct_wasm.wasm_code import CALL, decode_structure
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, _structure
         dead = set(dead)
         for index in dead:
             self._index(index)
@@ -523,32 +534,38 @@ class Module:
         if any(index in dead for index in self._table):
             raise ValueError('A table slot refers to a removed function')
         self._table = [mapping[index] for index in self._table]
-        bodies = {}
+        bodies, hint_sites = {}, {}
         for index, body in self._bodies.items():
             if index in dead:
                 continue
-            # Skip the local declarations: a vector of (count, type) pairs.
-            position = 0
-            for _ in range(_read_uleb(body, 0)[0] * 2 + 1):
-                position = _read_uleb(body, position)[1]
-            parts = [body[:position]]
+            position = _code_start(body)
+            parts, sites = [body[:position]], []
             # A renumbered call may change size, which moves the lines after it.
             starts, moved, old, new = {}, [], position, position
             for offset, file, line in self._lines.get(index, ()):
                 starts.setdefault(offset, []).append((file, line))
-            for op, immediate, raw in decode_structure(body[position:-1]):
-                moved.extend((new, file, line) for file, line in starts.get(old, ()))
+            for op, immediate, raw in _structure(body[position:-1]):
+                if old in starts:
+                    moved.extend((new, file, line) for file, line in starts[old])
                 old += len(raw)
                 if op == CALL:
                     if immediate in dead:
                         raise ValueError(f'Function {index} calls removed function {immediate}')
-                    raw = OP['call'] + _u32(mapping[immediate])
+                    target = mapping[immediate]
+                    raw = call(target)
+                    # old is now the next opcode or the final function end.
+                    # Its new offset includes the remapped call's LEB width.
+                    if body[old] == IF:
+                        sites.append((target, new + len(raw)))
                 parts.append(raw)
                 new += len(raw)
-            bodies[mapping[index]] = b''.join(parts) + OP['end']
+            slot = mapping[index]
+            bodies[slot] = b''.join(parts) + OP['end']
+            hint_sites[slot] = bodies[slot], tuple(sites)
             if moved:
-                lines[mapping[index]] = moved
+                lines[slot] = moved
         self._functions, self._bodies, self._lines = kept, bodies, lines
+        self._hint_sites = hint_sites
         for attribute in ('_function_names', '_local_names', '_places'):
             setattr(self, attribute, {mapping[index]: value for index, value in getattr(self, attribute).items()
                                       if index in mapping})
@@ -605,6 +622,18 @@ class Module:
             self._exports[export] = (3, index)
         return index
 
+    @staticmethod
+    def _walk_hint_sites(body):
+        """Find call/if pairs for a body that has no pruning record."""
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, _structure
+        position = _code_start(body)
+        previous = None
+        for op, immediate, raw in _structure(body[position:-1]):
+            if op == IF and previous is not None:
+                yield previous, position
+            previous = immediate if op == CALL else None
+            position += len(raw)
+
     def _branch_hints(self, first_defined):
         """Hint every if fed straight by a failure-status call as unlikely.
 
@@ -612,19 +641,13 @@ class Module:
         declarations included; a hint is (offset, size 1, value 0)."""
         if not self.failure_status_functions:
             return []
-        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, decode_structure
         result = []
         for index in range(first_defined, len(self._functions)):
             body = self._bodies[index]
-            position = 0
-            for _ in range(_read_uleb(body, 0)[0] * 2 + 1):
-                position = _read_uleb(body, position)[1]
-            hints, previous = [], None
-            for op, immediate, raw in decode_structure(body[position:-1]):
-                if op == IF and previous in self.failure_status_functions:
-                    hints.append(_u32(position) + _u32(1) + b'\x00')
-                previous = immediate if op == CALL else None
-                position += len(raw)
+            record = self._hint_sites.get(index)
+            sites = record[1] if record is not None and record[0] is body else self._walk_hint_sites(body)
+            hints = [_u32(offset) + b'\x01\x00' for callee, offset in sites
+                     if callee in self.failure_status_functions]
             if hints:
                 result.append(_u32(index) + _vector(hints))
         return result

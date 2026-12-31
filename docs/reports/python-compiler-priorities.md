@@ -527,6 +527,16 @@ The report gives totals and per-pass counts. A missing counter means zero.
   function removal, branch hints and verification. The innermost observed
   operation gets the decode counts. `other` holds the remainder.
 
+For comparison with #510, sum decoder counters across the four inlining
+scopes below. Their visits count different operations.
+
+| Scope | One visit means |
+| --- | --- |
+| `inlining` | One inliner invocation. Only work outside the nested scopes stays here, such as decoding debug operands. |
+| `inline_bodies` | Analysis of a function body. Rewritten callers can be analyzed again using rows already on the function, without a decoder request. |
+| `inline_fragments` | One request to read the bytes of an expansion. Shared leaf sites can reuse a previous expansion without another request. A decoder cache hit still counts as a request. |
+| `inline_tail_equality` | One attempt to move the byte comparator. Only successful moves need the comparator's instruction rows. |
+
 ### First compiler counts on #500
 
 The [x64 run at `39e4dd1ad`](https://github.com/CristianNichifor/crank-lang/actions/runs/52875399323)
@@ -571,18 +581,25 @@ the same bytes.
 | Branch hints | 23,467 | 8,322 | 28,020 | 9,458 |
 | All operations | 97,534 | 9,034 | 106,504 | 9,869 |
 
-1. **Reuse branch locations first.** Branch hints account for 92.1% of
-   repeated rows in plain builds and 95.8% with trap reports. During
-   [function removal](../../crank_lang/backends/shared/wasm_binary.py),
-   try recording each call immediately followed by an `if`, using the new
-   callee index and the offset of the `if` after call renumbering. Filter
-   those sites once the failure-status functions are known. Keep the
-   current walk for bodies without a valid record. Compare hint bytes,
-   line offsets and module hashes when a call index crosses 127, when
-   nothing is removed and after repeated encoding.
-2. **Separate inlining costs.** Inlining decoded the most rows, but
-   only 28 repeated in each mode. Count original bodies and newly expanded
-   fragments separately before considering a larger cache.
+1. **Measure branch location reuse.** In #510, hints accounted for
+   92.1% of repeated rows in plain builds and 95.8% with trap reports.
+   [Function removal](../../crank_lang/backends/shared/wasm_binary.py)
+   now records each call immediately followed by an `if`, using the new
+   callee index and the offset of the `if` after renumbering. Encoding
+   filters those sites by the current failure-status set and walks bodies
+   without a matching record. [Tests](../../tests/test_wasm_branch_hints.py)
+   compare repeated encodings with a fresh walk and check hint bytes and
+   source lines as both an index and an offset shrink from 128 to 127.
+   In the [synthetic profile](../../tests/test_wasm_rewrite_profile.py),
+   three fresh rows move from hints to verification. Compare **total**
+   rows in both `compiler_work` modes and check module hashes against
+   a control. Measure compiler instructions and retained memory with
+   profiling off before claiming a speedup.
+2. **Compare inlining costs.** Inlining decoded the most rows, but
+   only 28 repeated in each mode. Use the separate scopes above to
+   compare fresh rows with cache hits. If fragments dominate fresh
+   rows, investigate constructing their instruction rows during expansion.
+   Require evidence of repeated decodes before enlarging the cache.
 3. **Defer lazy temporary edits.** Plain `join_temporaries` accounted
    for all 34,341 copied rows. Just 3,493 came from calls returning
    unchanged bytes. Compare that potential saving against the cost of

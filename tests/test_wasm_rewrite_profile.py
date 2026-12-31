@@ -56,7 +56,7 @@ class RewriteProfile(unittest.TestCase):
         self.assertEqual(other['repeat_rows'], 1)
 
     def test_inlining_removal_verification_and_nested_branch_hints_have_separate_counts(self):
-        def emit():
+        def emit(reuse=True):
             frame()
             fn = wasm_inline.Function(('i32',), None, (), local_get(0) + SINK)
             wasm_inline.inline_calls({0: fn}, {0})
@@ -64,6 +64,8 @@ class RewriteProfile(unittest.TestCase):
             for result, body in ((None, b''), ('i32', const(12, 'i32')), (None, call(1) + b'\x04\x40\x0b')):
                 module.define_function(module.declare_function((), result), (), body)
             module.remove_functions({0})
+            if not reuse:
+                module._hint_sites.clear()
             module.failure_status_functions = {0}
             binary = module.encode()
             backend = SimpleNamespace(module=module, functions={}, ir=SimpleNamespace(functions={}))
@@ -72,16 +74,60 @@ class RewriteProfile(unittest.TestCase):
 
         result = observe(emit)
         passes = result['passes']
-        self.assertEqual(passes['inlining']['scalar_rows'], 2)
+        self.assertEqual(passes['inlining'], {'visits': 1, 'handoffs': 0})
+        self.assertEqual(passes['inline_bodies']['scalar_rows'], 2)
+        self.assertNotIn('inline_fragments', passes)
         self.assertEqual(passes['function_removal']['scalar_rows'], 4)
-        # Removal renumbered call 1 to 0. Only its three-row body needs a
-        # fresh decode during hint generation. Neither parent double counts.
-        self.assertEqual(passes['branch_hints']['scalar_rows'], 3)
-        self.assertEqual(passes['branch_hints']['cached_rows'], 1)
-        self.assertEqual(passes['body_verification']['cached_rows'], 4)
+        # Without the second hint walk, verification is the first consumer
+        # of the three-row body with call 1 remapped to call 0.
+        self.assertEqual(passes['branch_hints'], {'visits': 1, 'handoffs': 0})
+        self.assertEqual(passes['body_verification']['scalar_rows'], 3)
+        self.assertEqual(passes['body_verification']['cached_rows'], 1)
+        control = observe(lambda: emit(False))
+        self.assertEqual(result['sha256'], control['sha256'])
+        self.assertEqual(control['passes']['branch_hints']['scalar_rows'], 3)
+        self.assertEqual(control['passes']['branch_hints']['cached_rows'], 1)
+        self.assertEqual(control['passes']['body_verification']['cached_rows'], 4)
         for group in ('module_encoding', 'module_verification'):
             self.assertEqual(passes[group], {'visits': 1, 'handoffs': 0})
         self.assertEqual(result['totals'], sum((Counter(row) for row in passes.values()), Counter()))
+
+    def test_inline_fragments_count_reads_including_cache_hits_and_shared_leaf_sites(self):
+        def emit(debug):
+            frame()
+            leaf = wasm_inline.Function(('i32',), None, (), local_get(0) + SINK)
+            site = const(43, 'i32') + call(0)
+            caller = wasm_inline.Function((), None, (), site * 2)
+            wasm_inline.inline_calls({0: leaf, 1: caller}, {1}, debug=debug)
+            self.assertEqual(caller.code, (const(43, 'i32') + SINK) * 2)
+            return caller.code
+
+        # No debug marks here. The debug path still requests the fragment
+        # at both sites, while the plain path shares its decoded expansion.
+        for debug, hits in ((None, 0), (object(), 1)):
+            with self.subTest(debug=bool(debug)):
+                passes = observe(lambda: emit(debug))['passes']
+                bodies = passes['inline_bodies']
+                self.assertEqual(bodies['scalar_decodes'], 2)
+                self.assertEqual(bodies['scalar_rows'], 6)
+                self.assertEqual(bodies['visits'], 3)  # includes the rewritten caller
+                fragments = passes['inline_fragments']
+                self.assertEqual(fragments['visits'], 1 + hits)
+                self.assertEqual(fragments['scalar_rows'], 2)
+                self.assertEqual(fragments.get('cached_rows', 0), hits * 2)
+                self.assertEqual(passes['inlining'], {'visits': 1, 'handoffs': 0})
+
+    def test_tail_comparator_is_neither_a_function_body_nor_an_expansion_fragment(self):
+        from test_wasm_tail_equality import move
+
+        def emit():
+            frame()
+            return move()[0].code
+
+        passes = observe(emit)['passes']
+        self.assertEqual(passes['inline_bodies']['scalar_decodes'], 2)
+        self.assertEqual(passes['inline_tail_equality']['scalar_decodes'], 1)
+        self.assertNotIn('inline_fragments', passes)
 
     def test_repeat_rows_count_only_fresh_decodes_after_eviction(self):
         def generate():
@@ -109,7 +155,11 @@ class RewriteProfile(unittest.TestCase):
             observe(lambda: b'')
 
     def test_observers_restore_after_error(self):
-        saved = wasm_code._DECODED, wasm_code._decode, wasm_temps.decode, direct_wasm.fold_offsets
+        def bindings():
+            return (wasm_code._DECODED, wasm_code._decode, wasm_temps.decode, direct_wasm.fold_offsets,
+                    wasm_inline.inline_calls, wasm_inline._body, wasm_inline._instructions, wasm_inline.move_tail_equality)
+
+        saved = bindings()
         events = iter((False, True))
 
         def emit():
@@ -119,8 +169,7 @@ class RewriteProfile(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, 'interrupted'):
             observe(emit)
-        for actual, expected in zip((wasm_code._DECODED, wasm_code._decode, wasm_temps.decode,
-                                     direct_wasm.fold_offsets), saved, strict=True):
+        for actual, expected in zip(bindings(), saved, strict=True):
             self.assertIs(actual, expected)
 
     def test_workflow_opt_in_and_both_build_modes(self):
