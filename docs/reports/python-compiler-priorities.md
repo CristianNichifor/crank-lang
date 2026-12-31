@@ -687,23 +687,42 @@ breakdown and cannot be compared directly with #510.
 | Function removal | 24,741 | 0 | 29,446 | 207 |
 | All operations | 73,908 | 712 | 78,320 | 401 |
 
-1. **Check for available rows before pruning.** At function definition,
-   count how often the final bytes already have matching scalar rows
-   from the last rewrite. A handoff can populate the cache without a
-   fresh decode, so repeat counts alone cannot answer this. The opt-in trial
-   retains only call offsets, targets and widths for renumbering. Keep the structural walk for missing records and check
-   source lines, hints, module hashes and peak memory.
-2. **Target expansion in log-summary.** This program accounts for 10,592
-   plain and 9,527 trap-report fragment rows. Across all four programs,
-   only 11 of 194 plain and 11 of 181 trap-report fragment requests
-   hit the cache. With just 18 repeat rows per mode, a larger cache has
-   little room to help. Unmarked leaf expansions now build rows directly
-   from unchanged instructions and remapped locals. Measure fresh rows
-   again and verify output against the previous encoder and decoder.
-3. **Defer lazy temporary edits.** Plain `join_temporaries` accounted
-   for all 34,228 copied rows. Just 3,493 came from calls returning
-   unchanged bytes. Weigh those savings against tracking edits on the
-   95 bodies that changed.
+On #520, defer lazy edits in `join_temporaries`. Only 3,493 of
+34,228 copied rows came from calls returning unchanged bytes. Weigh
+those savings against tracking edits on the 95 bodies that changed.
+
+### Inline row reuse and compact pruning on #525
+
+The [#525 run at `c326da249`](https://github.com/CristianNichifor/crank-lang/actions/runs/53009890779)
+produced identical compiler counts on x64 and Arm64. Both the control
+and compact pruning trial matched ordinary output byte for byte for
+all four programs in both modes on each host. The table gives **fresh
+scalar rows per host**. The baseline uses matching module hashes from
+[#523](https://github.com/CristianNichifor/crank-lang/actions/runs/53003659224)
+except for plain log-summary, which matched
+[#520](https://github.com/CristianNichifor/crank-lang/actions/runs/52995093502).
+
+| Mode | Matched baseline | #525 control | #525 compact pruning |
+| --- | ---: | ---: | ---: |
+| Plain | 73,884 | 60,197 | 60,197 |
+| Trap reports | 78,304 | 66,088 | 39,704 |
+
+Unmarked inline expansions now build rows directly. The control's
+reductions of 18.5% plain and 15.6% with trap reports exactly match
+the earlier fragment decodes in each module.
+
+**Keep compact pruning opt-in.** With trap reports, 170 of 230
+definitions had cached rows. Pruning reused 75 records and fell back
+46 times. Fresh rows during removal fell from 29,438 to 3,054, cutting
+total fresh rows by 39.9% and scalar decode attempts by 9.5% (791 to
+716). Measure paired compiler instructions, elapsed time and peak
+memory before enabling this path. Row counts cannot verify the 5%
+instruction goal.
+
+Plain builds had zero matches in 230 definitions. Next, try recording
+call offsets as [local renumbering](../../crank_lang/backends/direct_wasm/wasm_tidy.py)
+emits the final bytes. Keep the structural walk for missing records and
+source lines.
 
 ## Cleanup and measurement rules
 
