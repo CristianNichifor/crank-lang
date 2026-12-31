@@ -92,7 +92,7 @@ class RewriteProfile(unittest.TestCase):
             self.assertEqual(passes[group], {'visits': 1, 'handoffs': 0})
         self.assertEqual(result['totals'], sum((Counter(row) for row in passes.values()), Counter()))
 
-    def test_inline_fragments_count_reads_including_cache_hits_and_shared_leaf_sites(self):
+    def test_inline_fragments_reuse_rows_without_decoding_plain_or_unmarked_debug_sites(self):
         def emit(debug):
             frame()
             leaf = wasm_inline.Function(('i32',), None, (), local_get(0) + SINK)
@@ -102,19 +102,14 @@ class RewriteProfile(unittest.TestCase):
             self.assertEqual(caller.code, (const(43, 'i32') + SINK) * 2)
             return caller.code
 
-        # No debug marks here. The debug path still requests the fragment
-        # at both sites, while the plain path shares its decoded expansion.
-        for debug, hits in ((None, 0), (object(), 1)):
+        for debug in (None, object()):
             with self.subTest(debug=bool(debug)):
                 passes = observe(lambda: emit(debug))['passes']
                 bodies = passes['inline_bodies']
                 self.assertEqual(bodies['scalar_decodes'], 2)
                 self.assertEqual(bodies['scalar_rows'], 6)
                 self.assertEqual(bodies['visits'], 3)  # includes the rewritten caller
-                fragments = passes['inline_fragments']
-                self.assertEqual(fragments['visits'], 1 + hits)
-                self.assertEqual(fragments['scalar_rows'], 2)
-                self.assertEqual(fragments.get('cached_rows', 0), hits * 2)
+                self.assertNotIn('inline_fragments', passes)
                 self.assertEqual(passes['inlining'], {'visits': 1, 'handoffs': 0})
 
     def test_tail_comparator_is_neither_a_function_body_nor_an_expansion_fragment(self):
@@ -192,8 +187,10 @@ class RewriteProfile(unittest.TestCase):
             report = json.loads((Path(folder) / 'compiler-work.json').read_text())
         self.assertEqual(report['format'], 'crank.wasm-compiler-work.v1')
         self.assertEqual(list(report['workloads']), list(profile.PARENT_WORKLOADS))
-        self.assertEqual(builds, [False, False, True, True] * len(profile.PARENT_WORKLOADS))
+        self.assertEqual(builds, ([False] * 3 + [True] * 3) * len(profile.PARENT_WORKLOADS))
         for modes in report['workloads'].values():
+            for result in modes.values():
+                self.assertEqual(result['compact_pruning']['totals'], result['totals'])
             self.assertIn('expand_small_bulk', modes['plain']['passes'])
             self.assertNotIn('expand_small_bulk', modes['trap_reports']['passes'])
         workflow = Path(__file__).resolve().parents[1] / '.github/workflows/wasm-application-evidence.yml'

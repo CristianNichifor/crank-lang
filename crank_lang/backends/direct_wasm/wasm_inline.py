@@ -38,7 +38,8 @@ they share one pool of locals per caller and value type. A single-call-site
 expansion may enclose later expansions, so it gets fresh locals.
 """
 from crank_lang.backends.shared.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
-from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, _instructions, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
+from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, _instructions, _ONE_BYTE_ROWS, _TWO_BYTE_ROWS,
+                       BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
                        BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE, _signed_leb, _stack_effect)
 
 MAX_LEAF_BYTES = 256
@@ -175,9 +176,8 @@ def _forwarded(body, arguments):
     for index, argument in enumerate(arguments):
         if argument is None or index in body.written:
             continue
-        op, immediate, raw = argument
-        if op == LOCAL_GET or body.reads.get(index, 0) <= 1:
-            forwarded[index] = raw
+        if argument[0] == LOCAL_GET or body.reads.get(index, 0) <= 1:
+            forwarded[index] = argument
     return forwarded
 
 
@@ -221,8 +221,15 @@ def _stacked(body, forwarded, instructions):
     return count
 
 
-def _expansion(body, mapping, forwarded=None, marks=None, *, stack=False):
-    """Code replacing one call of body, given the caller locals it uses.
+def _indexed(op, index):
+    """Reuse the decoder's shared rows for canonical single-byte indices."""
+    if index < 128:
+        return _TWO_BYTE_ROWS[op][index]
+    return [op, index, bytes((op,)) + uleb(index)]
+
+
+def _expansion(body, mapping, forwarded, *, stack=False, debug_span=None):
+    """Instruction rows replacing one call of body, given the caller locals it uses.
 
     forwarded maps a parameter to the instruction that replaces its reads; the
     caller has dropped the instruction that pushed that argument. A body whose
@@ -231,40 +238,55 @@ def _expansion(body, mapping, forwarded=None, marks=None, *, stack=False):
     end would only cost executed instructions. With stack set, such a body
     also leaves its leading arguments on the operand stack (see _stacked);
     an enclosing block could not reach them, and debuggers need the locals."""
-    forwarded = forwarded or {}
     instructions = body.instructions
     if len(instructions) > 1 and instructions[-1][0] == UNREACHABLE and instructions[-2][0] == RETURN:
         instructions = instructions[:-1]  # dead code after the final return
     bare = _bare(instructions)
     if bare and instructions and instructions[-1][0] == RETURN:
         instructions = instructions[:-1]
-    stacked = _stacked(body, forwarded, instructions) if stack and bare and not marks else 0
-    parts = [local_set(mapping[index]) for index in reversed(range(stacked, body.params)) if index not in forwarded]
-    parts += [const(0, body.types[index]) + local_set(mapping[index]) for index in body.unset]
+    stacked = _stacked(body, forwarded, instructions) if stack and bare else 0
+    parts = [_indexed(LOCAL_SET, mapping[index]) for index in reversed(range(stacked, body.params))
+             if index not in forwarded]
+    for index in body.unset:
+        zero = const(0, body.types[index])
+        parts.append([zero[0], None, zero])
+        parts.append(_indexed(LOCAL_SET, mapping[index]))
     if not bare:
-        parts.append(OP["block"] + (VALTYPE[body.result] if body.result else b"\x40"))
-    if marks:
-        parts.append(marks[0])
+        parts.append(_TWO_BYTE_ROWS[BLOCK][VALTYPE[body.result][0] if body.result else 0x40])
+    if debug_span is not None:
+        debug_span.append(len(parts))
     if stacked:
         instructions = instructions[stacked:]
     depth = 0
-    for op, immediate, raw in instructions:
+    for row in instructions:
+        op, immediate, _ = row
         if op == LOCAL_GET and immediate in forwarded:
-            raw = forwarded[immediate]
+            row = forwarded[immediate]
         elif op == LOCAL_GET or op == LOCAL_SET or op == LOCAL_TEE:
-            raw = bytes((op,)) + uleb(mapping[immediate])
+            row = _indexed(op, mapping[immediate])
         elif op == RETURN:
-            raw = OP["br"] + uleb(depth)
+            row = _indexed(BR, depth)
         elif op == BLOCK or op == LOOP or op == IF:
             depth += 1
         elif op == END:
             depth -= 1
-        parts.append(raw)
-    if marks:
-        parts.append(marks[1])
+        parts.append(row)
+    if debug_span is not None:
+        debug_span.append(len(parts))
     if not bare:
-        parts.append(OP["end"])
-    return b"".join(parts)
+        parts.append(_ONE_BYTE_ROWS[END])
+    return parts
+
+
+def _debug_expansion(body, mapping, forwarded, marks):
+    """The debugger rewrites nested location markers in encoded fragments."""
+    span = []
+    code = [row[2] for row in _expansion(body, mapping, forwarded, debug_span=span)]
+    # Only the body carries source locations. Keep argument stores, local
+    # clearing and any surrounding result block outside the marked span.
+    code.insert(span[1], marks[1])
+    code.insert(span[0], marks[0])
+    return b"".join(code)
 
 
 # Cheap candidate filter only. The proof comes from the decoded calls below.
@@ -563,21 +585,21 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                         del parts[-callee.params:]
                         parts += [part for slot, part in enumerate(tail) if slot not in forwarded]
                     site = site or line
-                    key = (immediate, tuple(sorted(forwarded.items())))
+                    key = (immediate, tuple((slot, row[2]) for slot, row in forwarded.items()))
                     cached = shared.get(key) if leaf else None
                     # A repeated leaf site reuses the decoded expansion too:
-                    # _instructions() items are shared and never changed in place.
+                    # rows are shared and never changed in place.
                     if cached is None:
                         mapping = _slots(callee, function, pool if leaf else None)
-                        code = None if debug else _instructions(_expansion(callee, mapping, forwarded, stack=True))
+                        code = None if debug else _expansion(callee, mapping, forwarded, stack=True)
                         if leaf:
                             shared[key] = mapping, code
                     else:
                         mapping, code = cached
                     if debug and site is not None:
-                        code = _instructions(debug.expand(callee, immediate, mapping, forwarded, site, _expansion))
+                        code = _instructions(debug.expand(callee, immediate, mapping, forwarded, site, _debug_expansion))
                     elif code is None:
-                        code = _instructions(_expansion(callee, mapping, forwarded))
+                        code = _expansion(callee, mapping, forwarded)
                     expanded.add(immediate)
                     done = True
                     parts += code

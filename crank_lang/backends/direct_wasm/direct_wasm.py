@@ -975,12 +975,11 @@ class DirectWasmBackend:
         return (mark, 0), 0, None
 
     def expand(self, callee, index, mapping, forwarded, line, expansion):
-        from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, _signed_leb, decode
+        from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, _signed_leb
         name = self.inline_names[index]
         # An integer is a local index. A one-element tuple is a signed constant.
         carriers = list(mapping)
-        for slot, raw in forwarded.items():
-            (op, immediate, _), = decode(raw)
+        for slot, (op, immediate, raw) in forwarded.items():
             carriers[slot] = immediate if op == LOCAL_GET else (_signed_leb(raw),)
         start = self._location_mark(name, "inline_start", (line, tuple(carriers), tuple(mapping)))
         stop = self._location_mark(name, "inline_end")

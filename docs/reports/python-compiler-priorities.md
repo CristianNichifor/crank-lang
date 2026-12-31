@@ -502,8 +502,8 @@ log-summary and group-by. For each workload the
 [profiler](../../tools/profiling/wasm_rewrite_profile.py) emits a plain
 release module and a hosted module with trap reports. It compares each
 instrumented emission byte for byte with an ordinary emission in the same
-mode. Both start with an empty decoder cache in the same Python process.
-Other compiler caches can stay warm.
+mode. Each emission starts with an empty decoder cache in the same
+Python process. Other compiler caches can stay warm.
 
 The report gives totals and per-pass counts. A missing counter means zero.
 
@@ -536,6 +536,28 @@ scopes below. Their visits count different operations.
 | `inline_bodies` | Analysis of a function body. Rewritten callers can be analyzed again using rows already on the function, without a decoder request. |
 | `inline_fragments` | One request to read the bytes of an expansion. Shared leaf sites can reuse a previous expansion without another request. A decoder cache hit still counts as a request. |
 | `inline_tail_equality` | One attempt to move the byte comparator. Only successful moves need the comparator's instruction rows. |
+
+### Compact call records experiment
+
+The opt-in workflow runs three emissions per mode. Ordinary output is
+the reference for both the observed control and a separate
+[pruning trial](../../tools/profiling/wasm_pruning_profile.py). A byte
+mismatch fails the report. The control keeps the original top-level
+counters. The trial adds `compact_pruning` with its own `totals`,
+`function_removal` and `counts`.
+
+- At function definition, `available` and `available_rows` measure exact
+  scalar cache matches. The lookup never populates the cache. Other
+  definitions count as `missing` or `rejected`.
+- For bodies without source lines, the trial keeps call offsets, ends
+  and targets for at most 512 bodies and 4,096 calls per emission.
+  It retains no instruction rows. Missing records, changed bodies,
+  source lines and exhausted budgets use the ordinary structural walk.
+- `recorded` counts captured bodies. Only bodies reached during removal
+  contribute to `reused`, `reused_rows` or `fallback`. Some might have
+  hit the ordinary cache anyway. Compare fresh rows in both
+  `function_removal` and `totals` against the control. Measure compiler
+  instructions and memory separately before enabling reuse by default.
 
 ### First compiler counts on #500
 
@@ -581,30 +603,66 @@ the same bytes.
 | Branch hints | 23,467 | 8,322 | 28,020 | 9,458 |
 | All operations | 97,534 | 9,034 | 106,504 | 9,869 |
 
-1. **Measure branch location reuse.** In #510, hints accounted for
-   92.1% of repeated rows in plain builds and 95.8% with trap reports.
-   [Function removal](../../crank_lang/backends/shared/wasm_binary.py)
-   now records each call immediately followed by an `if`, using the new
-   callee index and the offset of the `if` after renumbering. Encoding
-   filters those sites by the current failure-status set and walks bodies
-   without a matching record. [Tests](../../tests/test_wasm_branch_hints.py)
-   compare repeated encodings with a fresh walk and check hint bytes and
-   source lines as both an index and an offset shrink from 128 to 127.
-   In the [synthetic profile](../../tests/test_wasm_rewrite_profile.py),
-   three fresh rows move from hints to verification. Compare **total**
-   rows in both `compiler_work` modes and check module hashes against
-   a control. Measure compiler instructions and retained memory with
-   profiling off before claiming a speedup.
-2. **Compare inlining costs.** Inlining decoded the most rows, but
-   only 28 repeated in each mode. Use the separate scopes above to
-   compare fresh rows with cache hits. If fragments dominate fresh
-   rows, investigate constructing their instruction rows during expansion.
-   Require evidence of repeated decodes before enlarging the cache.
+### Branch location reuse and inlining on #520
+
+The [x64 run at `cf4b48947`](https://github.com/CristianNichifor/crank-lang/actions/runs/52995093502)
+used Python 3.14.0. The four program directories, bundled `base` and
+`core` trees and compiler workload driver were unchanged since #510.
+Only group-by and split-once produced matching module SHA-256 hashes
+in each mode. Exclude sort and log-summary from the paired comparison.
+
+| Matching module | Mode | #510 fresh scalar rows | #520 fresh scalar rows | #510 repeat rows | #520 repeat rows |
+| --- | --- | ---: | ---: | ---: | ---: |
+| group-by | Plain | 19,579 | 14,722 | 2,183 | 207 |
+| group-by | Trap reports | 22,066 | 15,958 | 2,680 | 13 |
+| split-once | Plain | 3,018 | 3,018 | 0 | 0 |
+| split-once | Trap reports | 3,191 | 3,191 | 0 | 0 |
+
+[Function removal](../../crank_lang/backends/shared/wasm_binary.py)
+records each call immediately followed by an `if`, using the new callee
+index and the offset of the `if` after renumbering. Encoding filters those
+sites by the current failure-status set and walks bodies without a valid
+record. [Tests](../../tests/test_wasm_branch_hints.py) compare repeated
+encodings with a fresh walk and check source lines and hint bytes as
+both an index and an offset shrink from 128 to 127.
+
+Across all eight #520 emissions, branch hints requested zero decodes.
+The group-by reductions of 24.8% and 27.7% exactly match the old hint
+walk's 4,857 and 6,108 fresh rows. Split-once already needed zero hint
+decodes. These receipts span multiple compiler changes. A
+[separate test](../../tests/test_wasm_rewrite_profile.py) shows that
+verification can inherit some of the work. The 5% compiler instruction
+goal still needs paired measurements with profiling disabled.
+
+The following totals cover **all four programs at #520 only**. Fresh
+scalar rows include repeats. Visit counts changed with the inlining
+breakdown and cannot be compared directly with #510.
+
+| Operation | Plain fresh rows | Plain repeats | Trap-report fresh rows | Trap-report repeats |
+| --- | ---: | ---: | ---: | ---: |
+| Inline bodies | 27,342 | 10 | 28,656 | 10 |
+| Inline fragments | 13,687 | 18 | 12,216 | 18 |
+| Inline tail comparator | 252 | 0 | 0 | 0 |
+| Function removal | 24,741 | 0 | 29,446 | 207 |
+| All operations | 73,908 | 712 | 78,320 | 401 |
+
+1. **Check for available rows before pruning.** At function definition,
+   count how often the final bytes already have matching scalar rows
+   from the last rewrite. A handoff can populate the cache without a
+   fresh decode, so repeat counts alone cannot answer this. The opt-in trial
+   retains only call offsets, targets and widths for renumbering. Keep the structural walk for missing records and check
+   source lines, hints, module hashes and peak memory.
+2. **Target expansion in log-summary.** This program accounts for 10,592
+   plain and 9,527 trap-report fragment rows. Across all four programs,
+   only 11 of 194 plain and 11 of 181 trap-report fragment requests
+   hit the cache. With just 18 repeat rows per mode, a larger cache has
+   little room to help. Unmarked leaf expansions now build rows directly
+   from unchanged instructions and remapped locals. Measure fresh rows
+   again and verify output against the previous encoder and decoder.
 3. **Defer lazy temporary edits.** Plain `join_temporaries` accounted
-   for all 34,341 copied rows. Just 3,493 came from calls returning
-   unchanged bytes. Compare that potential saving against the cost of
-   tracking edits on the 95 bodies that changed. Use paired compiler
-   timings and check retained memory with observation disabled.
+   for all 34,228 copied rows. Just 3,493 came from calls returning
+   unchanged bytes. Weigh those savings against tracking edits on the
+   95 bodies that changed.
 
 ## Cleanup and measurement rules
 
