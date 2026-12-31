@@ -70,6 +70,7 @@ class Bindings:
         # an answer recorded earlier may be out of date and none can be used. The
         # same holds when one of the `unresolved` names has a binding at the end.
         self.collected = None
+        self.callees = None  # optional direct calls in the current function
         self.rebound = False
         self.unresolved = []
         self.indexes = []  # with collected: the indexes and ranges that capture_bases has to look at
@@ -175,6 +176,30 @@ class Bindings:
                             break
         if node.kind != "name" and node.kind != "call" and "fields" not in node.attrs:
             self.collected[id(node)] = (node, found)
+        else:
+            self.callees = None  # operands only, never the statement itself
+            return
+        if self.callees is not None:
+            self._collect_calls(node, pending)
+
+    def _collect_calls(self, node, operands):
+        # The completed binding worklist contains exactly the runtime
+        # operands, including fields. Read it only for module summaries,
+        # keeping the ordinary binding loop free of per-operand checks.
+        if node.kind in {"bind", "destructure", "for"}:
+            if "else" in node.attrs or node.kind != "for" and "body" in node.attrs:
+                self.callees = None
+                return
+        for item in operands:
+            attrs = item.attrs
+            if "body" in attrs or "else" in attrs:
+                # The binding walk cannot see scopes inside expressions.
+                # Decline the entire function, even its preceding calls.
+                self.callees = None
+                return
+            if item.kind == "call" and "indirect" not in attrs:
+                callee = item.children[0].value
+                if callee in self.ir.functions: self.callees.add(callee)
 
     def block(self, body):
         # Names of this block go to a copy, made at its first declaration.
@@ -209,6 +234,7 @@ class Bindings:
 
     def run(self):
         starts = self.starts = {}  # function -> the number of its first binding; they follow each other
+        summary = getattr(self.ir, "_summary_callees", None) if self.collected is not None else None
         for name, function in self.ir.functions.items():
             if self.first: starts[function.value] = self.first + len(self.info)
             self.env, self.function = {}, name
@@ -224,7 +250,12 @@ class Bindings:
                 self._prefix_identities[self._stable_prefix] = self._function_identity
             for index, parameter in enumerate(function.attrs["params"]):
                 self.declare(parameter, parameter.attrs["type"], "parameter", index)
+            if summary is not None and function.attrs.keys().isdisjoint(("fields", "body", "else")):
+                self.callees = set()
             self.block(function.children)
+            if self.callees is not None:
+                summary[name] = self.callees
+                self.callees = None
         self.ir.binding_info = self.info
         return self.info
 

@@ -260,6 +260,7 @@ def _is_parameter(ty, mapping):
 class Lowerer:
     # Whether node() is in a copied template, whose attribute dicts only this instance holds.
     _active_attrs_private = False
+    _active_calls = None  # direct callees of one already checked body
 
     def __init__(self, checker, *, stable_bindings=False, _function_reuse=None,
                  _owned_entry=False, _observe=None):
@@ -733,8 +734,9 @@ class Lowerer:
             # Only indirect calls need the special IR spelling. Avoid slicing
             # every direct call's arguments again just to recover the name.
             n.attrs["callee"] = self.ir.call_parts(n)[0] if indirect else name
-            if not indirect and self._active_source_function is not None and name == self._active_source_function.value:
-                self._self_recursive.add(name)
+            if not indirect and self._active_source_function is not None:
+                if name == self._active_source_function.value: self._self_recursive.add(name)
+                elif self._active_calls is not None and name in self.ir.functions: self._active_calls.add(name)
             type_operand = TYPE_OPERAND_POSITIONS.get(name)
             for i, a in enumerate(args):
                 if i == type_operand:
@@ -795,6 +797,12 @@ class Lowerer:
         if spawns: refuse_pointers(self.checker)
         self.ir.closure_environments = self.checker.program.attrs.get("closure_environments", {})
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
+        # Record edges while visiting each resolved call. The concrete
+        # checker can rewrite a body, so only settled bodies may use these
+        # facts. They belong to this lowering alone, never to the IR.
+        from crank_lang.ir import pass_verify
+        audit = pass_verify.enabled()
+        settled_calls = {}
         with phase("specialization"):
             include_tests = getattr(self.checker, "include_tests", True)
             for name, fn in self.checker.functions.items():
@@ -830,6 +838,9 @@ class Lowerer:
                 self.ir.functions[fn.value] = fn
                 self.ir.tests.append(entry)
                 self.pending.append((fn, {}, False))
+            # A single body needs no mutual recursion graph. If specializing
+            # it adds another function, the ordinary walk handles both.
+            capture_calls = not audit and self._function_reuse is None and len(self.ir.functions) > 1
             while self.pending:
                 fn, mapping, source_replayed = self.pending.popleft()
                 if source_replayed:
@@ -851,6 +862,10 @@ class Lowerer:
                         self.ir.functions[fn.value] = reused
                         self._self_recursive.add(fn.value)
                         continue
+                self._active_calls = None
+                if (capture_calls and not mapping and fn.value in self.checker.checked_bodies
+                        and "test_name" not in fn.attrs):
+                    self._active_calls = settled_calls[fn.value] = set()
                 try: self.node(fn, mapping)
                 except Fault as error:
                     link = self.chains.links.get(fn.value)
@@ -881,8 +896,6 @@ class Lowerer:
         checked = Checker(program, _analysis_reuse=self._function_reuse, _lowered=True)
         checked.imported = self.ir.imported
         checked.source_allocating = self.checker.allocating
-        from crank_lang.ir import pass_verify
-        audit = pass_verify.enabled()
         # A function that is no copy of a template comes out of lowering with the types and marks of
         # its check. Where erased types make instances one, only a full recheck finds the clash.
         # A body with an error in it has parts without a type.
@@ -908,7 +921,10 @@ class Lowerer:
             endless = endless_recursion(fn for name, fn in self.ir.functions.items() if name in self._self_recursive)
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
-            endless = mutual_recursion(self.ir.functions)
+            endless = mutual_recursion(self.ir.functions, settled_calls={
+                name: calls for name, calls in settled_calls.items() if name in checked.settled_bodies})
+        self._active_calls = None
+        del settled_calls
         if audit:
             pass_verify.concrete_calls(self.ir, "concrete specialization", self.source_function_names)
         from crank_lang.ir.allocator_lowering import lower_allocators
@@ -956,36 +972,42 @@ class Lowerer:
                     _validate_literals(fn)
         from crank_lang.semantics.liveness import analyze_liveness, insert_last_use_drops
         from crank_lang.semantics.origins import analyze_origins
-        with phase("liveness"):
-            # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
-            first = getattr(self.checker, "first_binding", 0)
-            indexes = analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
-        if audit:
-            from crank_lang.ir.ownership_verify import verify_moves
-            verify_moves(self.ir, "bound ownership replay")
-            pass_verify.task_handles(self.ir, "task binding", table=False)
-        # Task properties come from marker impls in this program. The parser
-        # latch can also be set by an unrelated, earlier compilation.
-        if getattr(self.checker, "trait_methods", {}).get(""):
-            mark_shareable(self.checker, self.ir.records)
-        with phase("origins"):
-            analyze_origins(weak_ir, _analysis_reuse=self._function_reuse)
-        with phase("brands"):
-            from crank_lang.semantics.origins import analyze_brands
-            brands = analyze_brands(self.ir)
-        if audit:
-            pass_verify.slab_proofs(self.ir)
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
-        # Request the gate's allocation finding only for the pre-drop observer.
-        # It is no longer valid once lowering resumes and rewrites the bodies.
-        if self._observe is not None: self.ir._summary_default_allocation = None
+        # The module observer needs runtime call edges after match and
+        # allocator lowering. Record them in the binding walk, recomputing
+        # them independently during verification. Neither these edges nor
+        # the allocation gate's finding survive drop insertion.
+        if self._observe is not None:
+            self.ir._summary_default_allocation = None
+            if not audit: self.ir._summary_callees = {}
         try:
+            with phase("liveness"):
+                # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
+                first = getattr(self.checker, "first_binding", 0)
+                indexes = analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
+            if audit:
+                from crank_lang.ir.ownership_verify import verify_moves
+                verify_moves(self.ir, "bound ownership replay")
+                pass_verify.task_handles(self.ir, "task binding", table=False)
+            # Task properties come from marker impls in this program. The parser
+            # latch can also be set by an unrelated, earlier compilation.
+            if getattr(self.checker, "trait_methods", {}).get(""):
+                mark_shareable(self.checker, self.ir.records)
+            with phase("origins"):
+                analyze_origins(weak_ir, _analysis_reuse=self._function_reuse)
+            with phase("brands"):
+                from crank_lang.semantics.origins import analyze_brands
+                brands = analyze_brands(self.ir)
+            if audit:
+                pass_verify.slab_proofs(self.ir)
             with phase("arena provenance"):
                 provenance = analyze_arena_provenance(self.ir)
             if self.ir.task_functions: refuse_extern(self.ir)
             if self._observe is not None: self._observe(self.ir, provenance, brands)
         finally:
-            if self._observe is not None: del self.ir._summary_default_allocation
+            if self._observe is not None:
+                del self.ir._summary_default_allocation
+                if not audit: del self.ir._summary_callees
         with phase("drop insertion"):
             if audit:
                 evidence = pass_verify.CleanupEvidence(self.ir)

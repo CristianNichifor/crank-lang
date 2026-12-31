@@ -34,6 +34,28 @@ class InitialStoreTests(unittest.TestCase):
         return server.handle({"method": "textDocument/" + method, "params": {
             "textDocument": {"uri": self.main.as_uri()}, "position": {"line": 2, "character": 26}}})
 
+    def test_first_open_reuses_resolved_calls_without_changing_answers(self):
+        from crank_lang.semantics import self_recursion
+        self.worker.write_text("fn read_value() -> i32 { return 7 }\npub fn value() -> i32 { return read_value() }\n")
+        original = self_recursion.mutual_recursion
+        reused = []
+
+        def observe(functions, *, settled_calls):
+            for name, calls in settled_calls.items():
+                self.assertEqual(calls, self_recursion._callees(functions[name], functions) - {name})
+                if calls: reused.append(name)
+            return original(functions, settled_calls=settled_calls)
+
+        with patch.object(self_recursion, "mutual_recursion", observe):
+            self.open(self.server, self.main)
+        self.assertIn("main", reused)
+        self.assertIsInstance(self.server.analyses.unfinished(str(self.main)), Later)
+        with patch.object(self_recursion, "mutual_recursion", lambda f, **kw: original(f)):
+            self.open(self.control, self.main)
+        self.assertEqual(self.server.published, self.control.published)
+        for method in ("definition", "references", "hover"):
+            self.assertEqual(self.query(self.server, method), self.query(self.control, method))
+
     def test_one_capture_source_map_covers_the_graph_and_expires(self):
         maps, original = [], _Sink.__init__
 

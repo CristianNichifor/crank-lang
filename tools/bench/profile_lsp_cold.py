@@ -13,7 +13,9 @@ Each opening also splits its BufferStore._check time by module and by subphase
 (parse, load, declare, check, lower, infer, keep, other) under "checks". Both
 splits are exclusive and sum to that method's time in "module checks".
 "details" splits a subphase in turn, lower by ownership, liveness and its other
-compiler phases, and sums to that subphase.
+compiler phases, and sums to that subphase. "call_graphs" records how many
+function bodies supplied edges during specialization and liveness. A body
+can supply an empty set. These are counts, separate from the timed phases.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -176,7 +178,9 @@ def _check_subphases():
 
 # Calls inside one subphase that the compiler marks with no phase: subphase, part, module, name.
 _DETAILS = (("check", "generic data", "crank_lang.frontend.generic_data", "GenericData.run"),
-            ("check", "traits", "crank_lang.frontend.traits", "index"))
+            ("check", "traits", "crank_lang.frontend.traits", "index"),
+            ("lower", "mutual recursion", "crank_lang.semantics.self_recursion", "mutual_recursion"),
+            ("lower", "module observer", "crank_lang.incremental.module_unit", "CheckedModule._observe"))
 
 
 def _check_details():
@@ -400,6 +404,11 @@ def trace_opens(workload):
         inner = phase(name)
         return Marked(name, inner) if checking else inner
 
+    def count_graph(key, functions, captured):
+        counters = active.setdefault("call_graphs", {}).setdefault(key, {"bodies": 0, "captured": 0})
+        counters["bodies"] += len(functions)
+        counters["captured"] += len(captured) if captured is not None else 0
+
     def detail(parent, name, owner, attribute):
         original = getattr(owner, attribute)
 
@@ -407,6 +416,11 @@ def trace_opens(workload):
             found = part(name, parent)
             if found is None:
                 return original(*args, **kwargs)
+            if attribute == "mutual_recursion":
+                count_graph("recursion", args[0], kwargs.get("settled_calls"))
+            elif attribute == "_observe":
+                ir = args[1]
+                count_graph("runtime", ir.functions, getattr(ir, "_summary_callees", None))
             below.append(0)
             begin = perf_counter_ns()
             try:

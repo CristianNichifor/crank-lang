@@ -1914,7 +1914,9 @@ class Origins:
 
         One reading gives both the summary and the checks where the summaries it used are the final
         ones (read_once). A later round reads only the functions that call one whose summary grew."""
-        callees = {name: self.summary_callees(self.ir.functions[name]) for name in self.summaries}
+        captured = getattr(self.ir, "_summary_callees", {})
+        callees = {name: captured[name] & self.summaries.keys() if name in captured
+                   else self.summary_callees(self.ir.functions[name]) for name in self.summaries}
         iterations = 0
         checked = set()  # functions that passed every check against final summaries
         for group in scc_order(self.summaries, callees):

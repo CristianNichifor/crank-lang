@@ -156,12 +156,20 @@ def _cycle(edges, start):
     return None
 
 
-def mutual_recursion(functions):
+def mutual_recursion(functions, *, settled_calls=None):
     """The fault for a cycle of two or more functions that each call the next on every path, or None.
 
-    functions maps a name to its function. The message names the cycle: a -> b -> a."""
-    graph = {name: _callees(fn, functions) - {name} for name, fn in functions.items()}
-    for members in _components({name: calls & graph.keys() for name, calls in graph.items()}):
+    functions maps a name to its function. The message names the cycle: a -> b -> a.
+    settled_calls holds direct edges to other functions collected when
+    lowering bodies that the concrete checker did not need to revisit."""
+    graph = {}
+    for name, fn in functions.items():
+        calls = None if settled_calls is None else settled_calls.get(name)
+        if calls is None:
+            calls = _callees(fn, functions)
+            calls.discard(name)
+        graph[name] = calls
+    for members in _components(graph):
         # The calls a function makes on every path; a cycle needs one in each member.
         always = {name: {callee for callee in graph[name] & members if not _block(functions[name].children, callee)}
                   for name in members}
