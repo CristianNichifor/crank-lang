@@ -49,6 +49,22 @@ class TransitiveResolutionTests(unittest.TestCase):
                 self.assertEqual(roots["parser"], self.root / "tokens")
                 self.assertEqual(lock_command(self.entry, out=lambda _: None), 0)
 
+    def test_import_hints_only_recommend_overrides_in_direct_mode(self):
+        self.entry.write_text('import "missing:thing"\nfn main() {}\n')
+        for mode in ("", ENABLED):
+            for code, table in (("E291", DIRECT), ("E296", '[collections]\nparser = "../absent"\n')):
+                with self.subTest(mode=mode, code=code):
+                    self.config.write_text(mode + table + "[permissions]\n")
+                    with self.assertRaises(Fault) as caught:
+                        modules.ModuleLoader().discover(self.entry)
+                    diagnostic = caught.exception.diagnostic
+                    self.assertEqual(diagnostic.code, code)
+                    if mode:
+                        self.assertNotIn("--collection", diagnostic.hint)
+                        self.assertIn("[collections]", diagnostic.hint)
+                    else:
+                        self.assertIn("--collection", diagnostic.hint)
+
     def test_resolution_schema_is_checked_before_lock_replacement(self):
         self.lock.write_bytes(b"keep")
         for value in ("true", "{}", "{transitive=1}", "{transitive='yes'}",

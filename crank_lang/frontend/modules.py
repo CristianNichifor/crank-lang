@@ -354,6 +354,14 @@ def _checked_collection_table(table, *, pending_cache=None):
     return roots
 
 
+class _TransitiveRoots(dict):
+    """Keep the resolution mode through lazy import callbacks for diagnostic hints."""
+
+
+class _TransitiveError(ValueError):
+    """A graph error for which command-line collection overrides cannot help."""
+
+
 def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
                       entry_document=None, on_transitive=None):
     """The sorted roots for one request, including the implicit project root.
@@ -365,7 +373,7 @@ def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
     overrides = _cli_collections if flags is None else _collection_flags(flags)
     project = Path(entry).absolute().parent
     config = nearest_config(entry, seen)
-    roots = None
+    transitive = False
     table = {}
     if config is not None or entry_document is not None:
         from crank_lang.frontend.permissions import read_config, transitive_resolution
@@ -380,9 +388,10 @@ def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
             from crank_lang.frontend.collection_graph import validated_union, walk
             if on_transitive is not None: on_transitive()
             if overrides:
-                raise ValueError("--collection overrides are unavailable with transitive resolution")
-            graph = walk(config, project.resolve(), document)
-            roots = validated_union(graph)
+                raise _TransitiveError("--collection overrides are unavailable with transitive resolution")
+            try: roots = validated_union(walk(config, project.resolve(), document))
+            except ConfigError: raise
+            except ValueError as error: raise _TransitiveError(str(error)) from None
             indirect = next((name for name in roots if name not in section), None)
             if indirect is not None and not isinstance(document.get("permissions"), dict):
                 raise ConfigError(f"{config}: indirect collection {indirect} requires an entry [permissions] table",
@@ -392,12 +401,13 @@ def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
                 raise ValueError(f"{config}: [collections] must map names to directory strings")
             table = {name: project / _collection_directory(name, value)
                      for name, value in section.items() if name not in overrides}
-    if roots is None:
+    if not transitive:
         table.update(overrides)
         roots = _checked_collection_table(table, pending_cache=pending_cache)
     # One explicit name may refer to the entry project itself.
     roots[PROJECT_COLLECTION] = project.resolve()
-    return dict(sorted(roots.items()))
+    ordered = sorted(roots.items())
+    return _TransitiveRoots(ordered) if transitive else dict(ordered)
 
 
 class ConfigError(ValueError):
@@ -555,12 +565,17 @@ def parse_import(node, named=None):
             roots = {} if named is None or collection in RESERVED_COLLECTIONS else named()
         except ConfigError as error: raise error.fault(node.token) from None
         except ValueError as error:
-            raise Fault("E296", f"Invalid collection table: {error}", node.token,
-                        "Fix the --collection flags or the [collections] section of crank.toml") from None
+            hint = ("Check [collections] in the entry and dependency manifests."
+                    if isinstance(error, _TransitiveError) else
+                    "Fix the --collection flags or the [collections] section of crank.toml")
+            raise Fault("E296", f"Invalid collection table: {error}", node.token, hint) from None
         if collection not in roots:
+            advice = ("declare a root in [collections] in crank.toml"
+                      if isinstance(roots, _TransitiveRoots) else
+                      "name a root with --collection name=dir or crank.toml")
             raise Fault("E291", f"Unknown collection {collection}", node.token,
                         "Known collections: " + ", ".join(sorted({*COLLECTION_ROOTS, *roots}))
-                        + "; name a root with --collection name=dir or crank.toml")
+                        + "; " + advice)
     if collection == "base" and module_path not in BASE_MODULES and f"base:{module_path}" not in COMPILER_MODULES:
         known = sorted({*BASE_MODULES, *(name.removeprefix("base:") for name in COMPILER_MODULES)})
         in_core = has_module(BUNDLED_CORE.joinpath(*module_path.split("/")).with_suffix(SOURCE_SUFFIX))
