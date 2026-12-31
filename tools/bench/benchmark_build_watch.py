@@ -6,6 +6,8 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
 import json
+import math
+import re
 import os
 import shutil
 from pathlib import Path
@@ -28,6 +30,8 @@ from tools.bench.benchmark_scalability import generate_workload, mutate  # noqa:
 FORMAT = "crank.build-watch.v1"
 ARTIFACTS = ("module.c", "module.h", "module.json", "module.layouts.json")
 ARMS = ("fresh", "incremental")
+CLOCKS = ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms")
+FLAGS = ("build", "--watch", "--scalar")
 MISSING_INPUT = "watch-missing-input.o"
 
 
@@ -59,7 +63,7 @@ class Arm:
         self.executable = output / host_target().program_name
         self.client = client or [self.executable]
         self.artifacts = artifacts
-        words = ["build", "--watch", "--scalar", "-o", str(output), str(entry), *options]
+        words = [*FLAGS, "-o", str(output), str(entry), *options]
         if facts:
             words.append("--build-facts")
         if check_items:
@@ -445,6 +449,7 @@ def edit_source(original, amount):
 
 def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False, before_save=None):
     work = generate_workload(folder, lines=lines, modules=modules)
+    inputs = {path.name: digest_file(path) for path in sorted((folder / "bench").glob("*.crk"))}
     leaf = work.source.with_name("worker0.crk")
     original = leaf.read_text(encoding="utf-8")
     arms = {name: Arm(work.source, folder / name, incremental=(name == "incremental")) for name in ARMS}
@@ -462,7 +467,8 @@ def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False, 
             measured = {name: arms[name].sample(amount + 1, edit) for name in order}
             check_parity(*(measured[name][0] for name in ARMS), f"{work.expected + amount}\n".encode())
             rows.append({"edit": amount, "order": order, **{name: measured[name][1] for name in ARMS}})
-        report = {"format": FORMAT, "source_lines": work.lines, "worker_modules": modules,
+        report = {"format": FORMAT, "inputs": inputs, "flags": list(FLAGS),
+                  "source_lines": work.lines, "worker_modules": modules,
                   "samples": rows, "parity_comparisons": len(rows) + 1}
         # Use a distinct body so this save does not just exercise a
         # cached link. Both arms have the same warm history.
@@ -480,15 +486,41 @@ def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False, 
     return report
 
 
+def validate_saves(report):
+    """Check one uninstrumented save sequence and return its comparable inputs."""
+    try:
+        rows, modules, lines = report["samples"], report["worker_modules"], report["source_lines"]
+        if (report["format"] != FORMAT or not isinstance(rows, list) or not rows
+                or type(report["parity_comparisons"]) is not int or report["parity_comparisons"] != len(rows) + 1
+                or type(modules) is not int or modules < 1 or type(lines) is not int or lines < 1):
+            raise ValueError("incomplete watch comparison")
+        # Old watch reports recorded only dimensions. Compare those only
+        # with equally old reports. Paired replay always requires hashes.
+        inputs = report.get("inputs")
+        if "inputs" in report or "flags" in report:
+            if (not isinstance(inputs, dict) or len(inputs) != modules + 2
+                    or set(inputs) != {"main.crk", "generic.crk", *(f"worker{i}.crk" for i in range(modules))}
+                    or not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in inputs.values())):
+                raise ValueError("incomplete watch input hashes")
+        if "flags" in report and report["flags"] != list(FLAGS):
+            raise ValueError("unexpected watch compiler flags")
+        for index, row in enumerate(rows, 1):
+            if (type(row["edit"]) is not int or row["edit"] != index
+                    or tuple(row["order"]) != (ARMS if index % 2 else ARMS[::-1])):
+                raise ValueError("edit or lowering order differs")
+            for arm in ARMS:
+                times = [row[arm][key] for key in CLOCKS]
+                if ("stages" in row[arm] or times != sorted(times)
+                        or not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in times)):
+                    raise ValueError("invalid or instrumented watch timing")
+        return lines, modules, inputs, report.get("flags"), len(rows)
+    except (KeyError, TypeError, AttributeError, OverflowError) as error:
+        raise ValueError("malformed watch sample or workload") from error
+
+
 def compare_saves(base, candidate):
     """Report separate medians only for matching, parity-checked edit sequences."""
-    def schedule(report):
-        rows = report["samples"]
-        if not rows or report["format"] != FORMAT or report["parity_comparisons"] != len(rows) + 1:
-            raise ValueError("incomplete watch comparison")
-        return report["source_lines"], report["worker_modules"], [(r["edit"], r["order"]) for r in rows]
-
-    if schedule(base) != schedule(candidate):
+    if validate_saves(base) != validate_saves(candidate):
         raise ValueError("watch workloads differ")
     return [(arm, *(median(row[arm]["save_to_running_ms"] for row in report["samples"])
                     for report in (base, candidate))) for arm in ARMS]
@@ -531,7 +563,7 @@ def main():
             print(f"{case:>22} {calls[0]} / {calls[1]}")
     for arm in ARMS:
         rows = [sample[arm] for sample in report["samples"]]
-        for field in ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms"):
+        for field in CLOCKS:
             times = [row[field] for row in rows]
             print(f"{arm:>11} {field:>22} {median(times):8.2f} ms "
                   f"[{min(times):.2f}, {max(times):.2f}]")

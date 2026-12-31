@@ -15,8 +15,10 @@ from tools.bench.benchmark_scalability import generate_workload
 class BuildWatchBenchmarkTests(unittest.TestCase):
     def test_watch_comparison_checks_workload_and_parity(self):
         def report(delay):
-            rows = [{"edit": i, "order": list(ARMS), "fresh": {"save_to_running_ms": t},
-                     "incremental": {"save_to_running_ms": t + delay}} for i, t in enumerate([20, 70, 10])]
+            def sample(t):
+                return dict(save_to_c_ms=1, save_to_published_ms=2, save_to_running_ms=t)
+            rows = [{"edit": i, "order": list(ARMS if i % 2 else ARMS[::-1]),
+                     "fresh": sample(t), "incremental": sample(t + delay)} for i, t in enumerate([20, 70, 10], 1)]
             return dict(format=FORMAT, samples=rows, source_lines=150, worker_modules=3, parity_comparisons=4)
 
         base, candidate = report(5), report(2)

@@ -131,6 +131,15 @@ by edit, with the range of control/candidate ratios for those same edits.
 Treat differences within that observed spread as unresolved. A repeat on
 another host is needed before attributing a timing change to the compiler.
 
+To revisit a saved run without compiling or timing anything, run
+`python tools/bench/watch_pairs.py --read watch-pairs.json`. The reader
+checks the two distinct revision IDs and the candidate control, host and
+tool metadata, generated source hashes, process and lowering order, parity
+counts and complete uninstrumented timing rows. New paired reports also
+record the watch command flags and rechecked revision for each process.
+The reader marks flags as unrecorded in older v1 artifacts. It checks consistency within each
+report and does not authenticate the recorded checkout.
+
 ### Matched rerun of #501 against #500
 
 The [December 31 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52897239832)

@@ -4,7 +4,7 @@ import argparse
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
-import math
+import re
 from pathlib import Path
 import platform
 from select import select
@@ -17,7 +17,9 @@ NAMES = ("base", "candidate", "control")
 ARMS = ("fresh", "incremental")
 CLOCKS = ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms")
 DRIVER = "tools/bench/benchmark_build_watch.py"
-FORMAT = "crank.native-watch-pairs.v1"
+FORMAT = "crank.native-watch-pairs.v2"
+LEGACY = "crank.native-watch-pairs.v1"
+STAGES = ("_link_reusing", "link_driver", "publish_cache", "install")
 
 
 def orders(samples):
@@ -46,6 +48,8 @@ def worker(tree, folder, samples):
             raise ValueError("save coordinator stopped")
 
     result = bench.benchmark(folder, samples=samples, lines=150, modules=3, before_save=before_save)
+    if result.get("inputs", inputs) != inputs:
+        raise ValueError("generated watch inputs changed before seed")
     print(json.dumps({**result, "inputs": inputs}), flush=True)
 
 
@@ -108,8 +112,10 @@ def measure(base, candidate, samples):
         workers = {name: stack.enter_context(process(tree, Path(root) / name, samples))
                    for name, tree in trees.items()}
         reports = interleave(workers, schedule)
-    if any(revision(tree) != commits[name] for name, tree in trees.items()):
-        raise ValueError("a measured revision changed during replay")
+    for name, tree in trees.items():
+        reports[name]["revision"] = revision(tree)
+        if reports[name]["revision"] != commits[name]:
+            raise ValueError("a measured revision changed during replay")
     return {"format": FORMAT, "commits": commits, "harness_sha256": sha256(harness).hexdigest(),
             "machine": platform.machine(), "python": platform.python_version(),
             "clang": subprocess.check_output(["clang", "--version"], text=True).splitlines()[0],
@@ -117,33 +123,54 @@ def measure(base, candidate, samples):
 
 
 def validate(report):
-    commits, workers = report["commits"], report["workers"]
-    if report["format"] != FORMAT or commits["base"] == commits["candidate"] or commits["control"] != commits["candidate"]:
-        raise ValueError("expected two revisions and an independent candidate control")
-    samples = len(report["orders"])
-    if list(map(tuple, report["orders"])) != orders(samples):
-        raise ValueError("expected balanced revision order")
-    for name in NAMES:
-        run = workers[name]
-        if (run["format"] != "crank.build-watch.v1" or run["parity_comparisons"] != samples + 1
-                or len(run["samples"]) != samples or run["profiled_edit"]["edit"] != samples + 1
-                or not run["inputs"] or any(run[key] != workers["base"][key]
-                                           for key in ("source_lines", "worker_modules", "inputs"))):
-            raise ValueError(f"{name} workload or verified save count differs")
-        for index, row in enumerate(run["samples"], 1):
-            if row["edit"] != index or tuple(row["order"]) != (ARMS if index % 2 else ARMS[::-1]):
-                raise ValueError(f"{name} edit or lowering order differs")
+    # Import after selecting the worker tree. An isolated worker must
+    # never import the coordinator's compiler before loading its own.
+    if __package__:
+        from .benchmark_build_watch import validate_saves
+    else:
+        from benchmark_build_watch import validate_saves
+    try:
+        commits, workers = report["commits"], report["workers"]
+        if (report["format"] not in (FORMAT, LEGACY) or set(commits) != set(NAMES) or set(workers) != set(NAMES)
+                or not all(re.fullmatch("[0-9a-f]{40}", commits[name]) for name in NAMES)
+                or commits["base"] == commits["candidate"] or commits["control"] != commits["candidate"]):
+            raise ValueError("expected two revisions and an independent candidate control")
+        if (not re.fullmatch("[0-9a-f]{64}", report["harness_sha256"])
+                or not all(isinstance(report[k], str) and report[k].strip() for k in ("machine", "python", "clang"))):
+            raise ValueError("missing watch harness or host identity")
+        samples = len(report["orders"])
+        if list(map(tuple, report["orders"])) != orders(samples):
+            raise ValueError("expected balanced revision order")
+        reference = None
+        for name in NAMES:
+            run = workers[name]
+            identity = validate_saves(run)
+            if (report["format"] == FORMAT or "revision" in run) and run.get("revision") != commits[name]:
+                raise ValueError(f"{name} revision changed during replay")
+            if (not run.get("inputs") or (report["format"] == FORMAT and "flags" not in run)
+                    or len(run["samples"]) != samples or (reference is not None and identity != reference)):
+                raise ValueError(f"{name} workload or verified save count differs")
+            reference = identity
+            profile = run["profiled_edit"]
+            if type(profile["edit"]) is not int or profile["edit"] != samples + 1:
+                raise ValueError(f"{name} attribution save differs")
             for arm in ARMS:
-                times = [row[arm][key] for key in CLOCKS]
-                if ("stages" in row[arm] or not all(math.isfinite(x) and x > 0 for x in times)
-                        or times != sorted(times)):
-                    raise ValueError(f"{name} invalid or instrumented timing")
-    return workers
+                for stage in STAGES:
+                    elapsed = profile[arm]["stages"][stage]["inclusive_ns"]
+                    if type(elapsed) is not int or elapsed < 0:
+                        raise ValueError(f"{name} invalid {stage} timing")
+        return workers
+    except (KeyError, TypeError, AttributeError, OverflowError) as error:
+        raise ValueError("malformed watch comparison") from error
 
 
 def describe(report):
     workers = validate(report)
+    commits = report["commits"]
+    flags = " ".join(workers["base"].get("flags", ())) or "unrecorded in legacy artifact"
     lines = ["### Interleaved native saves", "",
+             f"Base `{commits['base']}`, candidate and control `{commits['candidate']}`.",
+             f"{report['machine']}, Python {report['python']}, {report['clang']}. Flags `{flags}`.", "",
              "Medians in ms. Ratios pair the same edit. Control repeats the candidate independently.",
              "", "| Lowering | Milestone | Base | Candidate | Control | Candidate/base | Control/candidate range |",
              "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
@@ -162,20 +189,28 @@ def describe(report):
     for name in NAMES:
         for arm in ARMS:
             stages = workers[name]["profiled_edit"][arm]["stages"]
-            fields = ("_link_reusing", "link_driver", "publish_cache", "install")
-            times = " | ".join(f"{stages[field]['inclusive_ns']/1e6:.2f}" for field in fields)
+            times = " | ".join(f"{stages[field]['inclusive_ns']/1e6:.2f}" for field in STAGES)
             lines.append(f"| {name} | {arm} | {times} |")
     return "\n".join(lines)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--samples", type=int, default=12)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--read", type=Path, help="validate and summarize an existing watch-pairs.json offline")
     parser.add_argument("--worker", nargs=3, help=argparse.SUPPRESS)
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
+    if options.read:
+        if options.worker or options.base or options.candidate or options.json:
+            parser.error("--read cannot be combined with measurement paths")
+        try:
+            print(describe(json.loads(options.read.read_text(encoding="utf-8"))))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return
     if options.worker:
         tree, folder, samples = options.worker
         return worker(Path(tree), Path(folder), int(samples))
