@@ -656,6 +656,7 @@ class ModuleLoader:
         # The file each import spelling named in this load: (spelling, target[, importer folder]) -> file.
         # Only an answer is kept, never a fault, and the table dies with the loader.
         self._resolved_imports = {}
+        self._parsed_imports = {}
         self._enum_files = {}  # core.name of an enum a builtin fails with -> its file for this target
         self._config_folders = {}  # the table of nearest_config for this load: the entry is asked about several times
         self.modules = {}
@@ -695,6 +696,16 @@ class ModuleLoader:
         self._certify_source_call = _certify_source_call
         self._scalar_call_bodies = set()
         self._release_visit = None  # breaks the closure cycles of a visit that has not finished
+    def import_parts(self, node):
+        """Share a successful spelling within one load of one collection table.
+
+        The result contains no location or file. Resolution, visibility and
+        conflicts still use each importer's own paths, symbols and tokens.
+        """
+        parts = self._parsed_imports.get(node.value)
+        if parts is None:
+            parts = self._parsed_imports[node.value] = parse_import(node, self.named_collections)
+        return parts
     def resolve_import(self, importer, module_name, token=None):
         # A collection import names one file whatever imports it; a file import one per importing folder.
         key = ((module_name, self.target) if ':' in module_name
@@ -954,9 +965,12 @@ class ModuleLoader:
                                 if n.attrs.get("export_core")} | set(program.attrs.get("package_constants", ()))
         for name, node in decls.items():
             if node.kind == "fn":
-                self.type_operands[renamed[name]] = [i for i, p in enumerate(node.attrs["params"])
-                                                     if p.attrs["comptime"] and p.attrs["type"] == _TYPE_OPERAND]
-                self.runtime_arity[renamed[name]] = sum(not p.attrs["comptime"] for p in node.attrs["params"])
+                operands, runtime = [], 0
+                for i, param in enumerate(node.attrs["params"]):
+                    if not param.attrs["comptime"]: runtime += 1
+                    elif param.attrs["type"] == _TYPE_OPERAND: operands.append(i)
+                self.type_operands[renamed[name]] = operands
+                self.runtime_arity[renamed[name]] = runtime
             elif node.kind == "enum":
                 self.enums.add(renamed[name])
             elif node.attrs.get("distinct"):
@@ -970,7 +984,7 @@ class ModuleLoader:
         namespaces, namespace_sites = {}, {}
         for n in program.children:
             if n.kind != "import": continue
-            module_name, names, namespace = parse_import(n, self.named_collections)
+            module_name, names, namespace = self.import_parts(n)
             if module_name in COMPILER_MODULES:
                 if module_name == "base:simd": self.has_simd = True
                 # Compiler-provided module: its members are intrinsics, not source.
