@@ -123,22 +123,45 @@ executed 3,994,248 fewer loads and 3,196,716 fewer stores. Only ARM64
 log-summary improved in all ten pairs with an interval excluding equal
 time. Sort's module was byte-identical across revisions.
 
-In sort, `piece_count` accounted for 109,123,334 of 699,961,813 executed
-instructions. It counts line feeds to size the output before `parse`
-reads the digits. Keep both passes for parity with the C workload. The
-next experiment counts eight bytes at a time for a wrapping equality
-count over a stable byte slice. The mask must count every matching byte
-exactly once, including adjacent matches. A search that stops at the
-first hit can tolerate extra later bits. A count cannot. Check short
-inputs, module size and paired times separately before drawing a
-performance conclusion.
+## Counting byte matches and borrowing buffer descriptors on #511
 
-The word loop adds code before the existing scalar tail. To reduce
-descriptor traffic at the same time, a direct slice reader can borrow
-the matching data and length fields of a private buffer. The reader
-must use only indexing, length reads or iteration by value, with no
-calls except wrapping arithmetic and constant error exits. Other
-arguments must be integer literals or distinct local buffer destinations.
-The [transfer and count test](../../tests/test_wasm_buffer_prefix.py)
+The [final instrumented run](https://github.com/CristianNichifor/crank-lang/actions/runs/52902682435)
+and [paired timings](https://github.com/CristianNichifor/crank-lang/actions/runs/52902681636)
+compare `9d3fb90f7` with the corrected `88fe9e995`, merged as `c0de23585`.
+These results supersede the first #511 run. Both revisions' Direct module
+hashes for sort and log-summary matched across profiling and both timing
+hosts. The other five profiled Direct modules were unchanged.
+
+Sort keeps both passes. `piece_count` counts line feeds to size the output
+before `parse` reads digits. For a wrapping equality count over a stable
+unsigned byte slice, Direct counts every match in each eight-byte group
+with an exact mask, then scans the tail one byte at a time. Checked
+increments stay scalar. A reader limited to length, indexing or iteration
+by value can borrow a private buffer's data and length fields when other
+arguments are integer literals or distinct local buffer destinations.
+Other cases retain snapshots. The [transfer and count test](../../tests/test_wasm_buffer_prefix.py)
 compares the combined module with scalar iteration and copied descriptors.
-The application's own static and dynamic budgets still apply.
+
+On large sort, `piece_count` fell from 109,123,334 to 30,661,037 executed
+instructions. Total instructions fell from 699,961,813 to 621,499,455
+and loads from 35,521,703 to 27,856,453. The count body grew by 85 bytes
+plus one length byte, while `main` shrank by 155 bytes. The code section
+payload fell from 3,027 to 2,958 bytes and the module from 3,505 to 3,436.
+Log-summary shrank from 36,769 to 36,742 bytes and executed just 11 fewer
+instructions on the large input.
+
+Each cell shows the median of ten alternating candidate / base Direct
+guest-time ratios and its within-host 95% bootstrap interval.
+
+| Input | EPYC 9V74 | Neoverse-N2 |
+| --- | ---: | ---: |
+| sort small | 0.915 (0.819–1.019) | 1.003 (0.908–1.048) |
+| sort medium | 0.871 (0.794–1.029) | 0.805 (0.777–0.841) |
+| sort large | 0.831 (0.790–0.900) | 0.786 (0.772–0.796) |
+| log-summary large | 0.994 (0.967–1.031) | 1.002 (0.965–1.023) |
+
+Large sort improved in all ten pairs on each host. Small sort and large
+log-summary remain inconclusive on both. In a separate paired comparison
+on the corrected revision, large sort's Direct / Clang Wasm ratio was
+0.979 (0.947–1.049) on x64 and 0.958 (0.952–0.973) on ARM64. Only the
+ARM64 interval excluded equal time.
