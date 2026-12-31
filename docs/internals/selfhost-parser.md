@@ -1,10 +1,11 @@
 # Bounded self-hosted parser
 
-`selfhost/parser.crk` parses a limited scalar program subset using
-`selfhost/lexer.crk`. It accepts `module` and `import` lines plus `fn` declarations with typed scalar
-parameters/returns, immutable `let` declarations, `return`, number and boolean
-literals, names, named calls, parentheses, unary `-`/`!`, and arithmetic,
-comparison, `and`, and `or` operators. Operator precedence follows
+`selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
+lines, scalar record declarations and functions with scalar parameters and
+returns. Function bodies support immutable `let` declarations, `return`,
+branches and loops. Expressions include numeric and boolean literals,
+names, named calls, parentheses, unary `-` and `!`, arithmetic, comparisons,
+`and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
 fixed-width integers, `usize`, `f32`, `f64`, `bool`, `str` and `void` returns.
@@ -28,6 +29,12 @@ Aliases, generic parameters, explicit alignment, scoped visibility,
 record construction and references to record types remain outside this
 slice. The parser does no field type checking or layout.
 
+Statements may include `if`, `else if`, `else` and `while` with the same
+scalar expressions and nested statements as the function body. Blocks
+may be empty. Conditions are parsed without checking their type. Mutable
+bindings, assignments, `break`, `continue`, labelled loops and `for` remain
+outside the supported subset.
+
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
 and binary integers such as `0b101`. The [lexer](selfhost-lexer.md) checks
@@ -45,7 +52,7 @@ numeric values or check whether a literal fits its annotated type.
 Unsupported forms return E900 at the first unsupported construct, including
 type constructors and compile-time parameters. Malformed supported syntax
 returns E002 at the frontend’s first error token. E001 marks bad or non-ASCII
-input, E003 marks expression recursion beyond 24 levels and E004 marks
+input, E003 marks statement or expression recursion reaching depth 24 and E004 marks
 input, node, edge, parameter or argument limits. The 257th parameter or
 call argument triggers E004 at its first token.
 
@@ -68,7 +75,7 @@ the result and are released when the caller leaves scope.
 
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
-type=14 and field=15. Type codes are
+type=14, field=15, if=17 and while=18. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters followed by body
@@ -84,8 +91,15 @@ are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. Other nodes
 set both indices to their primary token.
 
+A control-flow node points to the keyword. Its first child is the
+condition, followed by `value_code` body statements. Any remaining
+children of an `if` belong to its alternative. An `else if` is a single
+nested `if` there. As in Python, an absent and an empty alternative both
+contribute zero children. A top-level function statement has depth zero.
+Each condition, nested statement and recursive expression adds one level.
+
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_control_flow -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

@@ -316,8 +316,9 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 
 **Current decision.** Keep Python authoritative. The
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
-source. The [parser](docs/internals/selfhost-parser.md) handles scalar
-functions and expressions. Neither accepts the full language. Use the
+source. The [parser](docs/internals/selfhost-parser.md) handles module and
+import lines, records with scalar fields, and scalar functions with
+expressions, branches and loops. Neither accepts the full language. Use the
 existing differential tests to measure the gap while the compiler stays
 in Python. The [original checklist](docs/status/completeness.md) and
 [#290 qualification](docs/status/qualification-290.md) describe an earlier
@@ -341,8 +342,12 @@ scalar fixture and reported E900 at `module` on all four prototype files.
 The [#536 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53040837815)
 added two module fixtures. All seven lexer comparisons and three supported
 parser comparisons matched Python. All four prototype files reached
-`import`. Compare quoted imports, aliases and selected names next,
-including positions and malformed forms.
+`import`. The current inventory requires matching trees for six fixtures,
+including quoted and selected imports, scalar record declarations and
+nested control flow. Each prototype must reach the first declaration
+after all imports. The next gap is parsing `error` and `pub error`
+declarations with included error sets. Keep module resolution and type
+checking in Python while comparing syntax and diagnostic spans.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 

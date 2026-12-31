@@ -70,6 +70,14 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_mixed_declarations_keep_nested_edges_in_source_order(self):
+        self.assert_matches_frontend(
+            'module sample\nimport shapes.{height}\nimport "core:bytes" as b\n'
+            'pub type Span { private start: u16, count: mut u32 }\n'
+            'fn limit(n:i32)->i32 { if n < 0 { return 0 } else { '
+            'while n > 1 { let x = height(n) return x } } return n }\n'
+            'type Flags { ready: bool }')
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
