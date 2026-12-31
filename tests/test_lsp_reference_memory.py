@@ -1,9 +1,13 @@
 """Check the retained memory comparison on a tiny workspace."""
+import io
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from crank_lang.tooling.lsp_server import Server
+from crank_lang.tooling.lsp_store import Superseded
+from tools.bench.benchmark_lsp import open_document
 from tools.bench.profile_lsp_reference_memory import _reopen, _verify_closed, compare, replay
 
 
@@ -22,21 +26,30 @@ class ReferenceMemoryTests(unittest.TestCase):
                   patch("tools.bench.profile_lsp_reference_memory.gc")):
                 tracing.get_traced_memory.return_value = (123, 456)
                 if reopens:
-                    # Six navigation stages, dependency close, three more closes, final close.
-                    traced = [123] * 7 + [95, 110, 88, 20]
+                    # Six navigation stages, dependency close, five more closes, final close.
+                    traced = [123] * 7 + [95, 110, 89, 84, 88, 20]
                     tracing.get_traced_memory.side_effect = [(live, 456) for live in traced * 2]
                 return tuple(replay(workspace, "worker.crk", "worker.value(", mode, reopens=reopens)
                              for mode in (False, True))
 
     def test_repeated_dependency_close_and_final_close(self):
-        disabled, enabled = self.runs(reopens=3)
-        compare("toy", disabled, enabled)
+        disabled, enabled = self.runs(reopens=5)
+        compare("toy", disabled, enabled, reopens=5)
         for run in (disabled, enabled):
             cycles = run["cycles"]
-            self.assertEqual(cycles["after_close_bytes"], [95, 110, 88])
+            self.assertEqual(cycles["after_close_bytes"], [95, 110, 89, 84, 88])
             self.assertEqual(cycles["last_minus_first_bytes"], -7)
             self.assertEqual(cycles["all_closed"]["bytes"], 20)
             self.assertEqual(cycles["all_closed"]["importers"], 0)
+
+            for field, value, reason in (
+                ("after_close_bytes", [95, 88], "expected 5"),
+                ("after_close_bytes", [95, -1, 89, 84, 88], "invalid live bytes"),
+                ("last_minus_first_bytes", 7, "inconsistent change"),
+                ("all_closed", dict(cycles["all_closed"], importers=1), "retained an importer"),
+            ):
+                with patch.dict(cycles, {field: value}), self.assertRaisesRegex(ValueError, reason):
+                    compare("toy", disabled, enabled, reopens=5)
 
     def test_reopen_rejects_stale_location_or_missing_importer(self):
         opened = {"definition": {"locations": [1]}, "references": {"locations": [1, 2]}}
@@ -49,10 +62,10 @@ class ReferenceMemoryTests(unittest.TestCase):
             _reopen(server, "file:///test", "", opened, True)
 
     def test_close_checks_open_entry_caches_without_finishing_analyses(self):
-        server = Mock(documents={}, analyses={}, last_good={})
+        server = Mock(documents={}, analyses={}, last_good={}, published={})
         server.reference_stores.held = {}
         server.stores.held = {}
-        for entries in (server.stores.held, server.analyses, server.last_good):
+        for entries in (server.stores.held, server.analyses, server.last_good, server.published):
             with patch.dict(entries, {"worker.crk": object()}):
                 with self.assertRaisesRegex(AssertionError, "closed entry retained"):
                     _verify_closed(server, set())
@@ -97,3 +110,64 @@ class ReferenceMemoryTests(unittest.TestCase):
         with patch.dict(enabled["closed"], importers=1):
             with self.assertRaisesRegex(AssertionError, "closed expected 0 retained"):
                 compare("toy", disabled, enabled)
+
+
+class EditorReopenTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.main = self.root / "main.crk"
+        self.worker = self.root / "worker.crk"
+        self.extra = self.root / "extra.crk"
+        self.main.write_text('import "project:worker"\nfn main() { print(worker.value()) }\n')
+        self.worker.write_text("pub fn value() -> i32 { return 7 }\n")
+        self.extra.write_text('import "project:worker"\nfn extra() -> i32 { return worker.value() }\n')
+        self.document = {"uri": self.worker.as_uri()}
+        self.query = {"textDocument": {"uri": self.main.as_uri()},
+                      "position": {"line": 1, "character": self.main.read_text().splitlines()[1].index("value")}}
+
+    def session(self, stores=2):
+        server = Server(io.BytesIO(), stores=stores)
+        server.handle({"method": "initialize", "params": {"rootUri": self.root.as_uri()}})
+        server.handle({"method": "textDocument/didOpen",
+                       "params": open_document(self.main.as_uri(), self.main.read_text())})
+        return server
+
+    def open_worker(self, server, text):
+        server.handle({"method": "textDocument/didOpen", "params": open_document(self.worker.as_uri(), text)})
+
+    def compare_fresh(self, server, text, *, error=False):
+        fresh = self.session(stores=0)
+        if text is not None:
+            self.open_worker(fresh, text)
+        self.assertEqual(server.published, fresh.published)
+        self.assertEqual(any(items for group in fresh.published.values() for items in group.values()), error)
+        for method in ("definition", "references"):
+            request = {"method": "textDocument/" + method, "params": self.query}
+            expected = fresh.handle(request)
+            self.assertEqual(server.handle(request), expected)
+            if not error:
+                self.assertEqual(len(expected), 1 if method == "definition" else 3)
+
+    def test_interrupted_importer_then_edit_undo_and_close_five_times(self):
+        server = self.session()
+        original = self.worker.read_text()
+        for cycle in range(1, 6):
+            with self.subTest(cycle=cycle):
+                self.open_worker(server, original)
+                self.compare_fresh(server, original)
+                moved = "\n" * cycle + original
+                broken = moved.replace("return 7", "return true")
+                for text in (moved, broken, original):
+                    server.handle({"method": "textDocument/didChange", "params": {
+                        "textDocument": self.document, "contentChanges": [{"text": text}]}})
+                    if text == moved:
+                        with patch.object(server, "superseded", return_value=True), self.assertRaises(Superseded):
+                            server._importer_references(str(self.extra))
+                    self.compare_fresh(server, text, error=text == broken)
+                server.handle({"method": "textDocument/didClose", "params": {"textDocument": self.document}})
+                _verify_closed(server, {str(self.main)})
+                self.compare_fresh(server, None)
+        server.handle({"method": "textDocument/didClose", "params": {"textDocument": self.query["textDocument"]}})
+        _verify_closed(server, set())

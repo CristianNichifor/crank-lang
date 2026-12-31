@@ -71,9 +71,9 @@ def _verify_closed(server, remaining):
     if set(server.documents) != remaining or server.reference_stores.held:
         raise AssertionError("unexpected document or importer after close")
     # Inspect the keys only. Reading analysis values can force deferred work.
-    for entries in (server.stores.held, server.analyses, server.last_good):
+    for entries in (server.stores.held, server.analyses, server.last_good, server.published):
         if entries.keys() - remaining:
-            raise AssertionError("a closed entry retained its analysis or store")
+            raise AssertionError("a closed entry retained its analysis, diagnostics or store")
 
 
 def _cycles(server, edited, opened, enabled, samples):
@@ -123,10 +123,25 @@ def replay(workload, edited, anchor, enabled, *, reopens=0):
     return run
 
 
-def compare(name, disabled, enabled):
+def _validate_cycles(label, cycles, count):
+    samples = cycles["after_close_bytes"]
+    final = cycles["all_closed"]
+    if len(samples) != count:
+        raise ValueError(f"{label} expected {count} dependency close samples")
+    if any(type(size) is not int or size < 0 for size in (*samples, final["bytes"])):
+        raise ValueError(f"{label} invalid live bytes after close")
+    if cycles["last_minus_first_bytes"] != samples[-1] - samples[0]:
+        raise ValueError(f"{label} inconsistent change across dependency closes")
+    if final["importers"] or final["importer"] is not None or final["store_turn"]:
+        raise ValueError(f"{label} retained an importer after final close")
+
+
+def compare(name, disabled, enabled, *, reopens=0):
     verify_locations({name: enabled["profile"]}, {name: disabled["profile"]})
     samples = {}
     for mode, run in (("disabled", disabled), ("enabled", enabled)):
+        if reopens:
+            _validate_cycles(f"{name} {mode}", run["cycles"], reopens)
         profile = run["profile"]
         stages = {"open": profile["open"], "edit 1": profile["first_valid_edit"]}
         stages.update((f"edit {i}", stage) for i, stage in enumerate(profile["repeated_valid_edits"], 2))
@@ -178,7 +193,7 @@ def main():
                 subprocess.run([sys.executable, __file__, "--worker", mode, str(root / name),
                                 "--reopens", str(args.reopens), "--output", str(target)], check=True)
                 runs[mode] = json.loads(target.read_text(encoding="utf-8"))
-            projects[name] = compare(name, **runs)
+            projects[name] = compare(name, **runs, reopens=args.reopens)
             if args.reopens:
                 cycles[name] = {mode: run["cycles"] for mode, run in runs.items()}
 
@@ -200,7 +215,9 @@ def main():
             print(f"| {name} | {label} | {off:.2f} | {on:.2f} | {on - off:+.2f} |")
 
     if cycles:
-        print(f"\nAfter {args.reopens} additional dependency closes, then closing main.crk\n")
+        print(f"\nAfter the initial edit and close, {args.reopens} more dependency closes leave main.crk open. "
+              "The change compares the last and first of these additional closes. "
+              "All closed includes the server and reporting objects after collection.\n")
         print("| Project | Store | First close (bytes) | Last close (bytes) | Change (bytes) | All closed (bytes) |")
         print("| --- | --- | ---: | ---: | ---: | ---: |")
         for name, modes in cycles.items():
