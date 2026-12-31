@@ -1,6 +1,7 @@
-"""Observe two specialization inputs during independent module checks of KV.
+"""Observe two specialization inputs during fresh or incremental checks of KV.
 
-Run with python3 -m tools.profiling.trace_kv_specialization. The report covers
+Run with python3 -m tools.profiling.trace_kv_specialization. Add --warm to
+check import selections and fresh lowering across edits. The report covers
 imported arena provenance summaries read by concrete imported generics and
 literal closure lifting in imported calls from store.crk. It samples two
 compiler paths. The trace is evidence for the dependency stop rule in
@@ -199,9 +200,38 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def trace_edits():
+def _warm_case(session, importer):
+    """Check clean equivalence even when a warm check reuses the set of imported names."""
+    from crank_lang.incremental import program_join
+
+    previous = session.modules.get(importer)
+    with observe_store(importer) as report:
+        checked = program_join.check_program(session)
+    if checked.diagnostics:
+        fresh = ModuleStore(session.entry).check()
+        if checked.diagnostics != fresh.diagnostics:
+            raise RuntimeError("Incremental diagnostics differ from a fresh check")
+        return {"diagnostic": checked.diagnostics[0].code, "verified": "diagnostics", **report}
+    program_join.verify(session)
+    module = session.modules[importer]
+    selection = module.kept.selection
+    if module is previous or selection is None:
+        raise RuntimeError("Expected a new check of an importer with template copies")
+    return {
+        "diagnostic": None, "verified": "canonical_ir",
+        "selection_reused": previous is not None and selection is previous.kept.selection,
+        "root_names": len(selection.roots),
+        "dependencies": len(module.used),
+        "available_declarations": sum(len(dep.forms) for dep in module.used.values()),
+        "reached_declarations": len(selection.reached),
+        "instances": len(module.kept.instances),
+        **report,
+    }
+
+
+def trace_edits(*, warm=False):
     with tempfile.TemporaryDirectory(prefix="crank-kv-specialization-") as directory:
-        project = Path(directory) / "kv"
+        project = Path(directory).resolve() / "kv"
         shutil.copytree(ROOT / "applications" / "kv", project)
         store = project / "store.crk"
         baseline = store.read_text(encoding="utf-8")
@@ -214,12 +244,24 @@ def trace_edits():
             "missing_capture": replace_once(reversed_comparison, CAPTURE, "fn [ref missing](a, b)"),
             "restored": baseline,
         }
+        entry = project / "main.crk"
+        if warm:
+            from crank_lang.incremental import program_join
+            from crank_lang.incremental.module_faults import FaultStore
+
+            session = program_join.keep(FaultStore(entry))
+            cases["shifted"] = "\n" + baseline
+            cases["undo_shift"] = baseline
         results = {}
         for case, source in cases.items():
             store.write_text(source, encoding="utf-8")
-            results[case] = trace_project(project / "main.crk")
-    return {"format": "crank.kv-specialization-trace.v1", "cases": results}
+            results[case] = _warm_case(session, store) if warm else trace_project(entry)
+    schema = "crank.kv-specialization-warm.v1" if warm else "crank.kv-specialization-trace.v1"
+    return {"format": schema, "cases": results}
 
 
 if __name__ == "__main__":
-    print(json.dumps(trace_edits(), indent=2))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--warm", action="store_true", help="reuse one module store and verify clean equivalence")
+    print(json.dumps(trace_edits(warm=parser.parse_args().warm), indent=2))

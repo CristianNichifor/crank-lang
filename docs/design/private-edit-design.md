@@ -185,6 +185,20 @@ when available. Compare the baseline with an unrelated edit, reversed
 comparator, missing capture and restored source. This probe covers those two
 paths only. It does not record every input to specialization.
 
+For a caller with imported copies, an incremental build can repeat the
+selection of names without repeating the dependency walk. It checks the
+caller's referenced names, the ordered dependency graph versions, the
+named modules, task use and the implicit base trait decisions from the
+original walk. It then takes new declaration copies and current facts.
+The edited caller is checked and lowered again, including its captures.
+
+Run `python3 -m tools.profiling.trace_kv_specialization --warm` to see which
+KV edits reuse that selection. It compares each successful join to clean
+lowering and a missing capture to fresh diagnostics. The JSON reports
+counts of available declarations, selected names and concrete instances.
+A selection hit says nothing about whether a checked instance could be
+reused or how much time an edit saved.
+
 Whole-module checking compares imported facts via `facts_of` and rechecks
 the changed caller. That comparison includes allocation roots, allocator
 construction and unknown foreign calls. Even a function with only scalar

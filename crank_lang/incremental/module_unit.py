@@ -5,6 +5,7 @@ checked again, so the first check of a program makes none.
 """
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import cached_property
 import re
 
@@ -316,6 +317,26 @@ class CheckedModule(PlainData):
         return True
 
 
+@dataclass(frozen=True, slots=True)
+class _ImportSelection:
+    """Inputs and result of one import reachability walk. No checked trees."""
+
+    roots: frozenset
+    tasks: bool
+    named: frozenset
+    versions: tuple
+    shipped: tuple
+    reached: frozenset
+    providers: frozenset | None
+
+    def matches(self, unit, roots):
+        # A previously accepted interface edit may already have updated
+        # CheckedModule.used. Compare with the graph at selection time.
+        return (self.tasks == unit.tasks and self.named == unit.named and self.roots == roots
+                and self.versions == tuple(module.graph_version for module in unit.adopted.values())
+                and all(unit._shipped(trait) == answer for trait, answer in self.shipped))
+
+
 class ModuleUnit(ModuleLoader):
     """Loads one module. An import gives the tables of its interface and no tree."""
 
@@ -328,6 +349,7 @@ class ModuleUnit(ModuleLoader):
         self.full_mentions = {}
 
     collect_identities = False
+    previous_selection = selection = None
     providers = None  # set by _reached: the modules below that hold a reached declaration, or None if unknown
     stage = "load"  # then "check", which returns what it "found", and "lower"
 
@@ -440,9 +462,16 @@ class ModuleUnit(ModuleLoader):
 
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
-        owner, waiting, single = {}, [], 0
         self.tasks = tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
-        found, pending = set(), [*self._own_names(own)]
+        roots = self._own_names(own)
+        previous = self.previous_selection
+        if previous is not None and previous.matches(self, roots):
+            # _take_imports still takes fresh declarations and current facts.
+            # The checker resolves captures and specializes the new caller.
+            self.selection, self.providers = previous, previous.providers
+            return previous.reached
+        owner, waiting, single = {}, [], 0
+        found, pending = set(), [*roots]
         for module in self.adopted.values():
             forms, constants = dict.fromkeys(module.forms, module), dict.fromkeys(module.constant_names, module)
             single += len(forms) + len(constants)
@@ -496,6 +525,12 @@ class ModuleUnit(ModuleLoader):
         # Every reached declaration stands in the forms of its owner. That
         # names every module to take from only if no name has two owners.
         self.providers = providers if len(owner) == single else None
+        if self.store.keep_lowered and reached:
+            versions = tuple(module.graph_version for module in self.adopted.values())
+            self.selection = _ImportSelection(
+                frozenset(roots), tasks, frozenset(self.named), versions,
+                tuple(shipped.items()), frozenset(reached),
+                None if self.providers is None else frozenset(self.providers))
         return reached
 
     def _shipped(self, trait):

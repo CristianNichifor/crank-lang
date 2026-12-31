@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from crank_lang.incremental.module_unit import CheckedModule
-from tools.profiling.trace_kv_specialization import trace_edits
+from tools.profiling.trace_kv_specialization import ROOT, trace_edits, trace_project
 
 
 def utf8_read(report):
@@ -42,7 +42,7 @@ class KVSpecializationTraceTests(TestCase):
                 module.imported[name] = replace(facts, memory=replace(facts.memory, unknown_foreign=True))
 
         with patch.object(CheckedModule, "_infer", infer_with_changed_fact):
-            perturbed = trace_edits()["cases"]["baseline"]
+            perturbed = trace_project(ROOT / "applications" / "kv" / "main.crk")
         self.assertIsNone(perturbed["diagnostic"])
         changed = utf8_read(perturbed)
         self.assertEqual(changed["declaration_sha256"], actual["declaration_sha256"])
@@ -74,3 +74,26 @@ class KVSpecializationTraceTests(TestCase):
         self.assertIsNone(self.cases["baseline"]["diagnostic"])
         self.assertEqual(self.cases["baseline"], self.cases["unrelated"])
         self.assertEqual(self.cases["baseline"], self.cases["restored"])
+
+    def test_warm_comparator_reuses_names_and_still_rechecks_literals(self):
+        warm = trace_edits(warm=True)
+        self.assertEqual(warm["format"], "crank.kv-specialization-warm.v1")
+        cases = warm["cases"]
+        self.assertFalse(cases["baseline"]["selection_reused"])
+        for name in ("unrelated", "reversed", "restored"):
+            self.assertTrue(cases[name]["selection_reused"])
+        for name, row in cases.items():
+            fresh = self.cases.get(name, self.cases["baseline"])
+            self.assertEqual(row["diagnostic"], fresh["diagnostic"])
+            if name == "missing_capture":
+                self.assertEqual(row["verified"], "diagnostics")
+                continue
+            self.assertEqual(row["verified"], "canonical_ir")
+            self.assertGreater(row["instances"], 0)
+            self.assertGreater(row["reached_declarations"], 0)
+            self.assertLessEqual(row["reached_declarations"], row["available_declarations"])
+            self.assertEqual(utf8_read(row)["memory"], utf8_read(fresh)["memory"])
+            literal, = comparator(row)["literals"]
+            expected, = comparator(fresh)["literals"]
+            self.assertEqual(literal["resolved_captures"], expected["resolved_captures"])
+            self.assertEqual(literal["body_sha256"], expected["body_sha256"])
