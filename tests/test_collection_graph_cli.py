@@ -193,6 +193,25 @@ class CollectionGraphTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             collection_graph(app)
 
+    def test_leaf_ignores_ancestor_faults_and_checks_its_own_manifest_each_walk(self):
+        app = self.project("app", library="../vendor/lib")
+        leaf = self.root / "vendor/lib"
+        leaf.mkdir(parents=True)
+        for name in ("crank.toml", "Crank.toml"):
+            with self.subTest(name=name):
+                parent = leaf.parent / name
+                parent.mkdir()
+                seen = {}
+                self.assertTrue(collection_graph(app, seen).ok)
+                local = leaf / name
+                local.mkdir()
+                [problem] = collection_graph(app, seen).invalid
+                self.assertEqual(problem.config, leaf / "crank.toml")
+                self.assertIn(str(local), problem.reason)
+                local.rmdir()
+                self.assertTrue(collection_graph(app, seen).ok)
+                parent.rmdir()
+
     def test_no_manifest_is_an_empty_graph(self):
         (self.root / "bare").mkdir()
         graph = collection_graph(self.root / "bare" / "main.crk")
