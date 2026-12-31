@@ -2,8 +2,8 @@
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.direct_wasm import wasm_code
-from crank_lang.backends.shared.wasm_binary import Module, OP, call, const
+from crank_lang.backends.direct_wasm import direct_wasm, wasm_code, wasm_tidy
+from crank_lang.backends.shared.wasm_binary import Module, OP, call, const, local_get
 from tools.profiling import wasm_pruning_profile as trial
 from tools.profiling.wasm_rewrite_profile import observe
 from test_wasm_branch_hints import IF, define, hints
@@ -51,6 +51,56 @@ class CompactCalls(unittest.TestCase):
         self.assertEqual(counts['reused_rows'], 8)
         self.assertEqual(result['passes']['function_removal']['scalar_rows'] -
                          candidate['function_removal']['scalar_rows'], 8)
+
+    def test_plain_tidy_handoff_tracks_final_widths_and_skips_the_walk(self):
+        def emit():
+            frame()
+            module = Module()
+            for _ in range(128):
+                define(module)
+            target = define(module, const(1, 'i32'), 'i32')
+            caller = module.declare_function((), None, export='entry')
+            # The first local shrinks in tidy, then the call shrinks in
+            # removal. The i32.const payload looks like a call opcode.
+            prefix = const(16, 'i32') + IF
+            code = prefix + local_get(128) + IF + call(target) + IF
+            code, slots = direct_wasm.tidy(code, 0, 0, ('i32',) * 129, module.function_arity)
+            self.assertEqual(code, prefix + local_get(0) + IF + call(target) + IF)
+            self.assertNotIn(code, wasm_code._DECODED)
+            module.define_function(caller, slots, code)
+            mapping = module.remove_functions({0})
+            module.failure_status_functions = {mapping[target]}
+            binary = module.encode()
+            self.assertEqual(hints(binary), bytes.fromhex('01 8001 01 0f 0100'))
+            return binary
+
+        result = observe(emit, compare_pruning=True)
+        candidate = result['compact_pruning']
+        counts = candidate['counts']
+        self.assertEqual(counts.get('available', 0), 0)
+        self.assertEqual(counts['tidy_matches'], 1)
+        self.assertEqual(counts['calls'], 1)
+        self.assertEqual(counts['reused'], 1)
+        self.assertEqual(counts['reused_rows'], 9)
+        self.assertEqual(result['passes']['function_removal']['scalar_rows'] -
+                         candidate['function_removal']['scalar_rows'], 9)
+
+    def test_tidy_handoff_requires_exact_code_without_lines_and_complete_calls(self):
+        for case in ('changed', 'lines', 'budget', 'complete'):
+            with (self.subTest(case=case), patch.object(trial, 'MAX_CALLS', 1 if case == 'budget' else 2),
+                  trial.compact_calls() as counts):
+                module = Module()
+                dead = define(module)
+                caller = module.declare_function((), None)
+                code, slots = direct_wasm.tidy(call(dead) * 2, 0, 0, (), module.function_arity)
+                wasm_code._DECODED.clear()
+                lines = [(0, 'a', 1)] if case == 'lines' else ()
+                module.define_function(caller, slots, code + b'\x01' if case == 'changed' else code, lines)
+                with self.assertRaisesRegex(ValueError, 'Function 1 calls removed function 0'):
+                    module.remove_functions({dead})
+                self.assertEqual(counts['reused'], int(case == 'complete'))
+                self.assertEqual(counts['fallback'], int(case != 'complete'))
+                self.assertEqual(counts['over_budget'], int(case == 'budget'))
 
     def test_lines_rejections_and_replaced_code_walk_structurally(self):
         def emit():
@@ -115,8 +165,8 @@ class CompactCalls(unittest.TestCase):
                 self.assertEqual(counts['over_budget'], 1 - counts['reused'])
 
     def test_restore_bindings_and_reject_mismatch(self):
-        saved = Module.define_function, Module._pruning_parts
+        saved = Module.define_function, Module._pruning_parts, wasm_tidy._encode_locals
         with self.assertRaisesRegex(ValueError, 'changed the emitted'):
             outputs = iter((b'a', b'a', b'b'))
             observe(lambda: frame() + next(outputs), compare_pruning=True)
-        self.assertEqual((Module.define_function, Module._pruning_parts), saved)
+        self.assertEqual((Module.define_function, Module._pruning_parts, wasm_tidy._encode_locals), saved)
