@@ -56,7 +56,7 @@ class _Again(Exception):
 
 class Kept:
     """What join() reads of one module. Made once, when the module is lowered."""
-    __slots__ = ("ir", "own", "made", "tests", "instances", "needs_provenance", "ends", "marks", "copied", "places", "spans")
+    __slots__ = ("ir", "own", "made", "tests", "instances", "needs_provenance", "ends", "marks", "copied", "places", "spans", "selection")
 
     def __init__(self, ir, number, provenance, checker, path, store):
         self.ir = ir
@@ -94,6 +94,7 @@ class Kept:
                 self.copied[name] = record.attrs.get("module_id")
                 copies.append(record.token)
         self.places = _places(copies, path, store)
+        self.selection = None
 
 
 class Keeping:
@@ -159,6 +160,8 @@ class Keeping:
         finally: generic_data.CONTENT_NAMES[0], arena_provenance.ALWAYS[0] = names, always
         module.kept = Kept(module.lowered, unit.number, self.provenance, module.checker, module.path, unit.store)
         module.kept.spans = spans
+        # Keep the reachability result only for importers with copies.
+        module.kept.selection = unit.selection if module.kept.places else None
         del module.checker
         self.under[module.path] = self.provenance, self.made_at and self.made_at[:5]
         COUNTS["lowered"] += 1

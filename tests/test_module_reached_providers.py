@@ -2,6 +2,7 @@
 import unittest
 
 from crank_lang.frontend.frontend import Node
+from crank_lang.incremental import program_join
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit
 
@@ -95,6 +96,55 @@ class ProvidersOfReachedDeclarations(unittest.TestCase):
         self.assertEqual(unit.providers, {"holder"})
         self.assertEqual(selected, scanned)
         self.assertEqual(selected[0], ["m1__N"])
+
+    def test_warm_reach_skips_form_walk_but_reads_fresh_copies_and_facts(self):
+        dep = below("dep", "m1__a", "m1__b", mentions={"m1__a": {"m1__b"}}, imported={"m1__b": 1})
+        unit = self.unit(dep)
+        program_join.keep(unit.store)
+        reached = unit._reached(["m1__a"])
+        first = unit._take_imports(reached, unit.providers)
+        self.assertEqual(dep.forms.walks, 2)
+        first[0].attrs["mutated"] = True
+        unit.previous_selection = unit.selection
+        dep.imported["m1__b"] = 2
+        again = unit._reached(["m1__a"])
+        self.assertIs(unit.selection, unit.previous_selection)
+        self.assertEqual(dep.forms.walks, 2)
+        second = unit._take_imports(again, unit.providers)
+        self.assertEqual(unit.import_facts, {"m1__b": 2})
+        self.assertEqual(dep.forms.walks, 3)
+        self.assertNotIn("mutated", second[0].attrs)
+        self.assertIsNot(first[1], second[1])
+
+    def test_warm_reach_rechecks_implicit_trait_and_task_inputs(self):
+        dep = below("dep", "m1__host", "m1__apply", "m1__method")
+        dep.hosts = ["m1__host"]
+        dep.implementations = {"m1__method": ("m1__trait", ["m1__apply"])}
+        unit = self.unit(dep)
+        program_join.keep(unit.store)
+        unit.named.add("dep")
+        self.assertEqual(unit._reached(["m1__apply"]), {"m1__apply"})
+        unit.previous_selection = unit.selection
+        unit.trait_table["m1__trait"] = {"f": Node("fn", None, attrs={"trait_module": "base"})}
+        self.assertEqual(unit._reached(["m1__apply"]), {"m1__apply", "m1__method"})
+        unit.previous_selection = unit.selection
+        unit.named.clear()
+        self.assertEqual(unit._reached(["m1__apply"]), {"m1__apply"})
+        unit.previous_selection = unit.selection
+        unit.store.tasks.add(unit.path)
+        self.assertEqual(unit._reached(["m1__apply"]), {"m1__apply", "m1__host"})
+
+    def test_root_changes_and_dependency_order_are_checked_before_reuse(self):
+        first = below("first", "m1__a", "m1__b", mentions={"m1__a": {"m1__b"}})
+        second = below("second", "m1__a", "m2__c", mentions={"m1__a": {"m2__c"}})
+        unit = self.unit(first, second)
+        program_join.keep(unit.store)
+        self.assertEqual(unit._reached(["m1__a"]), {"m1__a", "m2__c"})
+        unit.previous_selection = unit.selection
+        unit.adopted = {"second": second, "first": first}
+        self.assertEqual(unit._reached(["m1__a"]), {"m1__a", "m1__b"})
+        unit.previous_selection = unit.selection
+        self.assertEqual(unit._reached(["m2__c"]), {"m2__c"})
 
 
 if __name__ == "__main__":

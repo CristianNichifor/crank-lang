@@ -515,6 +515,8 @@ class ModuleStore:
         module = CheckedModule(path, self.texts[path], *self.targets[path])
         module.tasks = path in self.tasks
         unit = self.unit_type(self, path, program)
+        if self.keep_lowered and known is not None:
+            unit.previous_selection = known.kept.selection
         try: (self.keep_lowered or module).check(*(module, unit) if self.keep_lowered else (unit,), self.permissions is not None)
         except Fault as fault: return self.refused(module, unit, known, fault)
         module.warned = self._warned(path, module)

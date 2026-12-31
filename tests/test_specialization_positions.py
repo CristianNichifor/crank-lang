@@ -86,12 +86,18 @@ fn main() {
     print(apply(1, fn [copy factor](x) { return x * factor }))
 }
 """
-        self.verify(template, caller)
-        self.verify(template + "// next\n", caller, reuse=True)
-        self.verify(template, caller.replace("copy factor", "ref factor"))
-        self.verify(template, caller)
+        original = self.verify(template, caller)
+        selection = original.kept.selection
+        self.assertIsNotNone(selection)
+        for edit in (caller.replace("copy factor", "ref factor"), caller,
+                     caller.replace("x * factor", "x + factor"), caller,
+                     caller.replace("    print", "\n    print"), caller):
+            after = self.verify(template, edit)
+            self.assertIs(after.kept.selection, selection)
+            self.assertIsNot(after.kept.ir, original.kept.ir)
         self.reject(template, caller.replace("copy factor", "copy missing"), "E235")
         self.verify(template, caller)
+        self.verify(template + "// next\n", caller, reuse=True)
 
     def test_trait_removal_after_template_and_repair(self):
         template = """pub trait Read { fn read(self: ref Self) -> i32 }
@@ -109,6 +115,33 @@ fn main() {
         self.verify(template + "// next\n" + implementation, caller, reuse=True)
         self.reject(template, caller, "E223")
         self.verify(template + implementation, caller)
+
+    def test_accepted_interface_change_does_not_refresh_a_saved_selection(self):
+        helper = "pub fn ignored() -> i32 { return 1 }\n"
+        provider = GENERIC + helper
+        original = self.verify(provider, MAIN)
+        prior = original.kept.selection
+        self.assertIsNotNone(prior)
+        # The unchanged caller accepts the new provider. Its used table now
+        # refers to the current module, but selection saw the older graph.
+        edited = GENERIC + helper.replace("return 1", "return 2")
+        self.verify(edited, MAIN, reuse=True)
+        self.assertIs(original.used[self.lib], self.store.modules[self.lib])
+        changed = MAIN.replace("i32, 1", "i32, 2")
+        next_check = self.verify(edited, changed)
+        self.assertIsNot(next_check.kept.selection, prior)
+        self.assertEqual(next_check.kept.selection.roots, prior.roots)
+        self.assertIs(self.verify(edited, MAIN).kept.selection, next_check.kept.selection)
+        self.verify(provider, MAIN, reuse=True)
+        self.assertIsNot(self.verify(provider, changed).kept.selection, next_check.kept.selection)
+
+    def test_changed_imported_signature_under_stable_generic(self):
+        template = "pub fn adjusted(comptime T: Type, n: i32) -> i32 { return helper(n) }\n"
+        helper = "pub fn helper(n: i32) -> i32 { return n }\n"
+        caller = "import lib.{adjusted}\nfn main() { print(adjusted(i32, 1)) }\n"
+        self.verify(template + helper, caller)
+        self.reject(template + helper.replace("n: i32", "n: i32, offset: i32"), caller, "E108")
+        self.verify(template + helper, caller, reuse=True)
 
     def test_generic_record_positions(self):
         record = "pub type Box(comptime T: Type) { value: T }\n"
