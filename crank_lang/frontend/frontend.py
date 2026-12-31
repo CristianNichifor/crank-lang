@@ -2150,7 +2150,7 @@ class Parser:
                 if not self.accept(","): break
             attrs["bounds"] = bounds
         return attrs
-    def program(self, *, item_docs=None):
+    def program(self, *, item_docs=None, _declaration_ends=None):
         if self.internal_name is not None:
             self.diagnostics.append(Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
                                           "An own fn value's environment pointer is not source syntax.").diagnostic)
@@ -2160,6 +2160,8 @@ class Parser:
             self.variant_records = []
             try:
                 nodes.append(self.decl())
+                if _declaration_ends is not None and nodes[-1].kind in {"fn", "type"}:
+                    _declaration_ends[nodes[-1].token.start] = self.tokens[self.pos - 1].end
                 if item_docs is not None:
                     item_docs["declarations"].append((self.tokens[start], nodes[-1].kind, nodes[-1].value))
                 if self.caught:

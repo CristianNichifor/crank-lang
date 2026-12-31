@@ -102,6 +102,20 @@ Names must not depend on the order of the edit. The store keeps a module's numbe
 and emitted C names already come from module paths, so C is compared byte for byte and IR after
 renaming.
 
+When a module keeps lowered code, it also tracks the source positions of
+generic declarations it copied from other files. The parser supplies the
+end token of each top-level function and record. A comment between two
+declarations can move the second copy while leaving the first importer
+unchanged. A cached parse without end positions conservatively extends each
+span to the next declaration. Changes inside the span or to its start still
+invalidate the copy. Normal import checks for traits, declarations and
+inferred facts still apply.
+
+[Position and reuse tests](../../tests/test_specialization_positions.py)
+compare the joined program with fresh lowering and check diagnostics after
+edits to captures, borrow origins and trait implementations. The unit of
+reuse remains the whole unchanged importer.
+
 ## 4. Layer 2: keep copies inside an edited module (not built now)
 
 A copy of another module's function depends on that function's declaration and body, the arguments, and
