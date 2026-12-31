@@ -175,11 +175,15 @@ def _reuse(instructions, first_local, arity):
         if len(found) == 1 and found[0][1] != regions[site] and found[0][1][1] == regions[site][1]:
             continue
         item, local = instructions[site], first_local + len(added)
-        tee, loaded = _instructions(local_tee(local)), item[0] in _LOAD_WIDTH
+        # The opcode and slot are already known. Build the exact decoded
+        # rows without evicting whole bodies for one-instruction fragments.
+        tee = [LOCAL_TEE, local, local_tee(local)]
+        read = ([LOCAL_GET, local, local_get(local)],)
+        loaded = item[0] in _LOAD_WIDTH
         added.append(_LOADED[item[0] if loaded else _READS_BACK[item[0]]])
-        edits[site] = [item, *tee] if loaded else [*tee, item]
+        edits[site] = (item, tee) if loaded else (tee, item)
         for at, _ in found:
-            edits[at - 1], edits[at] = (), _instructions(local_get(local))
+            edits[at - 1], edits[at] = (), read
     return edits, added
 
 

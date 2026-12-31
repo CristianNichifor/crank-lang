@@ -14,7 +14,8 @@ from crank_lang.backends.direct_wasm.wasm_code import (
 
 ROOT = Path(__file__).resolve().parent.parent
 GET, SET, TEE, DROP = 0x20, 0x21, 0x22, b"\x1a"
-GUARDS = {"_OR_SHAPE": b"", "_EQ_THEN_OR": b"", "_MASKED_SET": (b"", b""), "_WIDTH_ARM": b""}
+GUARDS = {"_OR_SHAPE": b"", "_EQ_THEN_OR": b"", "_MASKED_SET": (b"", b""),
+          "_WIDTH_ARM": b"", "_WIDTH_END": b"", "_WIDTH_STARTS": (b"", b"")}
 PASSES = (flatten_or, mask_tests, drop_masked_range_checks, thread_width_chains)
 
 
