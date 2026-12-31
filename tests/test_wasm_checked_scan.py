@@ -1,7 +1,6 @@
 """Checked distances in forward scanners with an exiting slow path."""
 import shutil
 import unittest
-from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm import wasm_tidy
 from crank_lang.backends.direct_wasm.wasm_code import decode
@@ -57,10 +56,10 @@ export extern "C" fn entry(start: usize) -> u32 {
 
 
 class ScanDistance(unittest.TestCase):
-    def test_only_the_proved_trap_and_byte_mask_disappear(self):
+    def test_byte_mask_folds_with_checked_distance_intact(self):
         for body in (BODY, BODY.replace(ZERO, b""), BODY.replace(START, local_get(1) + local_tee(0) + local_set(2)),
                      BODY.replace(OVERWRITE, BLOCK + local_get(5) + br_if(0) + END + OVERWRITE)):
-            self.assertEqual(folded(body), body.replace(CHECK, b"").replace(MASK, b""))
+            self.assertEqual(folded(body), body.replace(MASK, b""))
 
     def test_other_writes_steps_and_bounds_keep_the_check(self):
         for change in (BODY.replace(START, OVERWRITE), BODY.replace(ZERO, OVERWRITE),
@@ -72,17 +71,12 @@ class ScanDistance(unittest.TestCase):
                        BODY.replace(WIDTH, WIDTH.replace(local_get(0), local_get(1)))):
             self.assertIn(CHECK, folded(change))
 
-    def test_a_rejected_byte_must_never_restart_the_scan(self):
+    def test_rejecting_branches_keep_the_distance_check(self):
         for path in (OVERWRITE + br(1), OVERWRITE + local_get(5) + br_if(1) + br(2),
                      BLOCK + OVERWRITE + local_get(5) + br_if(2) + END + br(2),
                      OVERWRITE + local_get(5) + table(1, 2), OVERWRITE + br(0),
                      OVERWRITE + br(2) + ELSE + OVERWRITE):
             self.assertIn(CHECK, folded(BODY.replace(REJECT, IF + path + END)))
-
-    def test_statement_lowering_reaches_the_rewrite(self):
-        with patch.object(wasm_tidy, "_scan_distance", return_value=None):
-            baseline = emit(SCAN).encode()
-        self.assertLess(len(emit(SCAN).encode()), len(baseline))
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_first_nine_digits_delimiters_and_empty_tail(self):

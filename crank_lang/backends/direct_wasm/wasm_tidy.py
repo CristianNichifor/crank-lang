@@ -17,7 +17,6 @@ can run is removed or moved:
 - constant distance tests in scan loops, moving the offset to loop entry and exit;
 - byte sets on one local within a 32-value window, using an i32 mask;
 - byte masks made redundant by an unsigned range guard on a loaded byte;
-- underflow checks on distances from the start of a forward byte scan;
 - unsigned left-shift overflow guards on zero-extended loads with enough spare bits;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - adjacent writes of the same value to two otherwise unwritten locals;
@@ -50,7 +49,6 @@ _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
 _I64_ADD, _I64_SUB, _I64_EQ, _I64_LT_U = 0x7c, 0x7d, 0x51, 0x54
-_I64_GE_U = 0x5a
 # i32.load, i32.load8_u and i32.load16_u to their zero-extending i64 forms.
 _WIDE_LOAD = {0x28: 0x35, 0x2d: 0x31, 0x2f: 0x33}
 # i64.load8_s/u, load16_s/u and load32_s/u followed by i32.wrap_i64.
@@ -518,85 +516,23 @@ def _rejects_byte(instructions, at, read):
         if end is None or end + 1 >= read:
             return False
         at = end + 1
-    return _reject_end(instructions, at, read, 0) is not None
-
-
-def _reject_end(instructions, at, stop, extra):
-    """The end of a rejecting arm that exits its if and extra enclosing labels.
-
-    No branch may bypass the final exit to reach the next instruction
-    or, when extra is one, restart the enclosing loop.
-    """
+    # In both forms, the rejecting arm of a void if must leave the
+    # enclosing region. No nested branch may bypass its final exit.
     if instructions[at][2] != b"\x04\x40":
-        return None
+        return False
     depth = 0
-    for pos in range(at + 1, stop):
+    for pos in range(at + 1, read):
         op, label, _ = instructions[pos]
         if op in _OPENERS:
             depth += 1
         elif op == END:
             if not depth:
                 exit_op, target, _ = instructions[pos - 1]
-                return pos if exit_op == BR and target > extra else None
+                return exit_op == BR and target > 0
             depth -= 1
-        elif op == BR_TABLE or (op == ELSE and not depth) or (op in (BR, BR_IF) and depth <= label <= depth + extra):
-            return None
-    return None
-
-
-def _scan_distance(code, at, stop, remove):
-    """Drop the unreachable underflow trap in a scanner's second test.
-
-    The counter starts at the saved offset. Its only backedge increments
-    it once, under counter < length, so even a maximum length cannot wrap
-    the counter. A rejecting arm may overwrite either local for a slower
-    parse, but every path through it must leave the loop. Keep the
-    short-circuit and the distance comparison itself unchanged.
-    """
-    if code[at][2] != b"\x04\x7f" or at + 20 >= stop:
-        return
-    # _rejects_byte has established the true arm constant and the else.
-    index, start, less, trap, fault, close, left, right, sub, width, eq, end = code[at + 3:at + 15]
-    if (index[0] != LOCAL_GET or start[0] != LOCAL_GET or index[1] == start[1]
-            or less[0] != _I64_LT_U or trap[2] != b"\x04\x40" or fault[0] != UNREACHABLE or close[0] != END
-            or left != index or right != start or sub[0] != _I64_SUB or width[0] != _I64_CONST
-            or eq[0] != _I64_EQ or end[0] != END):
-        return
-    counter, origin = index[1], start[1]
-    read, one, add, write, back = code[stop - 5:stop]
-    if (read != index or one[2] != _ONE[1] or add[0] != _I64_ADD
-            or write[:2] != [LOCAL_SET, counter] or back[:2] != [BR, 0]):
-        return
-
-    def straight(begin, end):
-        for pos in range(begin, end):
-            op, slot, _ = code[pos]
-            if (op in _STRUCTURE or op == ELSE
-                    or op in (LOCAL_SET, LOCAL_TEE) and slot in (counter, origin)):
-                return False
-        return True
-
-    # Find the loop header just before the byte read.
-    head = next((pos for pos in range(at - 1, max(5, at - 48), -1) if code[pos][0] == BR_IF), None)
-    if head is None or not straight(head + 1, at):
-        return
-    loop, current, limit, ge, branch = code[head - 4:head + 1]
-    if (loop[2] != b"\x03\x40" or current != index or limit[0] != LOCAL_GET
-            or ge[0] != _I64_GE_U or branch[:2] != [BR_IF, 1]):
-        return
-    init = head - 6  # skip the block around the loop
-    if code[init + 1][2] != b"\x02\x40":
-        return
-    if init >= 3 and code[init][0] == LOCAL_SET and code[init - 1][2] in _ZERO:
-        if code[init][1] in (counter, origin):
-            return
-        init -= 2
-    if (init < 1 or code[init][:2] != [LOCAL_SET, counter]
-            or code[init - 1][0] not in (LOCAL_GET, LOCAL_TEE) or code[init - 1][1] != origin):
-        return
-    rejected = _reject_end(code, at + 15, stop - 5, 1)
-    if rejected is not None and straight(rejected + 1, stop - 5):
-        remove.update(range(at + 3, at + 9))
+        elif op == BR_TABLE or (op == ELSE and not depth) or (op in (BR, BR_IF) and label == depth):
+            return False  # A branch to the handler's own end could reach the read.
+    return False
 
 
 def _reuse_delimiter(instructions, at, reads, low, remove, replace):
@@ -659,7 +595,6 @@ def _guarded_bytes(instructions):
                 if (start >= 0 and width >= 0 and start + width < 256
                         and _rejects_byte(instructions, at, reads[tee[1]])):
                     remove.update((at - 5, at - 4))
-                    _scan_distance(instructions, at, ends[-1], remove)
                     _reuse_delimiter(instructions, at, reads, start, remove, replace)
     return [replace.get(at, item) for at, item in enumerate(instructions) if at not in remove] if remove else instructions
 
