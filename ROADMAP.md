@@ -298,6 +298,20 @@ tree.
 | Complete Phase A | Pin the qualified tree. Compare every native workload with C on identical inputs and output. Resolve each row above 1.0× C in instructions or wall time. Report Direct versus Clang Wasm, cold builds, edits, memory and size separately. Rerun inconclusive pairs. |
 | Decide whether migration pays off | Compare the maintenance cost of two implementations with measured compiler bottlenecks. Preserve the Python compiler, dependencies, flags, corpus and expected answers at one revision. Record the bootstrap steps and rollback path. |
 
+**Preparation while Python is authoritative.** Start a gap inventory with
+the [lexer vectors](tests/test_selfhost_lexer.py) and the
+[parser comparisons](tests/test_selfhost_parser.py). The lexer splits
+`0x2a` and `0b101` and lacks the byte literal form `'a'`. Include invalid
+prefixes, escapes, CRLF and end of input. The parser's scalar table omits
+`i8`, `i16` and `u16`. Record unsupported constructs separately from wrong
+answers and resource-limit failures. Check the current sources before
+reusing work from [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
+
+The 500 ms editor goal, the HTTP driver comparison, the table scan window
+and the transitive collection proposal each have their own acceptance
+tests. They do not add gates to Phase F. The 512-bit vector proposal still
+needs an application benefit and a mask design decision.
+
 **First experiment after those gates.** Run the Crank lexer side by side
 with Python on valid and malformed source. Compare token kinds, spelling,
 byte spans, locations and errors. Inventory unsupported inputs separately.
