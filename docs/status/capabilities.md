@@ -29,6 +29,11 @@ record the relocated launcher tests. The [#407 server trial][capacity]
 measured occupied loopback slots and client replacement. Sustained service
 capacity remains unmeasured.
 
+Since that matrix, the [Windows trial](../reference/server.md#windows-trial)
+has added an explicit opt-in for native `core:server`. The default refusal
+still applies. The 512-place limit bounds the `WSAPoll` table. Windows
+capacity remains unmeasured.
+
 The [#419 macOS SQLite job][sqlite] passed all 29 native tests without
 skips. The [#420 Windows x64 probe][winsqlite] verified all 19 SQLite
 imports used by the wrapper and passed the store, error handling and

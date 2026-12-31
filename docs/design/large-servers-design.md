@@ -4,8 +4,9 @@ Status: partly built.
 
 - Built: slice S1, `core:server` on Linux with `--stop-timeout` ([reference](../reference/server.md)), and slice S2, the
   [HTTP service](../../applications/http_service/README.md) on it with `--max-per-address`. The [S3 trial](macos-server-decision.md)
-  adds native macOS readiness with `kqueue`. Section 13 describes the Linux measurements.
-- Not built: S4 to S9 and removal of `keep`, `watch` and `wait` from `core:listener`. `--processes`,
+  adds native macOS readiness with `kqueue`. The [S5 trial](#windows-readiness-decision)
+  uses `WSAPoll` on native Windows. Section 13 describes the Linux measurements.
+- Not built: S4, scalable Windows readiness, S6 to S9 and removal of `keep`, `watch` and `wait` from `core:listener`. `--processes`,
   `sync.change` and waiting channels do not exist.
 
 **Recommendation.** Add one module, `core:server`: one loop on one thread that holds up to 10,000 connections through the system's
@@ -44,7 +45,7 @@ lowest turn in brackets):
 | --- | --- | --- |
 | Linux, first | `epoll`, level-triggered | goes round the ready connections when the list is short (read: epoll_wait(2); measured: 5,000 ready, a list of 50, each reported once in 100 calls) |
 | macOS, second | `kqueue`, level-triggered | [S3 trial and loopback measurements](macos-server-decision.md#capacity-follow-up) |
-| Windows, third | `ProcessSocketNotifications`, level-triggered | needs [build 20348](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-processsocketnotifications) (read). Older systems keep `WSAPoll` and at most 512 places. A registration must be gone before its socket is closed |
+| Windows, third | `WSAPoll` | [S5 decision](#windows-readiness-decision), opt-in only, up to 512 places |
 
 Level-triggered, because edge-triggered turns one forgotten read into a client that hangs for ever. Interest changes only when a client
 stops or starts taking its answers, so an ordinary request costs no extra call.
@@ -76,8 +77,9 @@ not only a limit for each.
 - **Deadlines.** `server.deadline` sets one instant for each peer. A heap inside the table finds the first one; setting costs log N, not
   N. `wait` never sleeps past it and reports the peer as `expired`. A program sets it when a *request* starts and does not move it for
   each byte: that is what ends a client that sends one byte a second.
-- **Stop.** On SIGTERM, SIGINT or a Windows console break the runtime wakes the loop through a private pipe and closes the door; `wait`
-  says `stopping`. `end_all_by` caps all deadlines, also later ones. After `--stop-timeout` (10 s) the launcher kills the program.
+- **Stop.** Linux and macOS wake the loop on SIGTERM or SIGINT. Windows checks a stop event
+  or a console stop request between polls. Once `wait` says `stopping`, the server stops accepting.
+  `end_all_by` caps all deadlines, also later ones. After `--stop-timeout` (10 s) the launcher kills the program.
 
 ### The calls
 
@@ -327,8 +329,8 @@ the permission `listen`, its transfers `network`, both off by default.
 
 | Limit | Value | Where |
 | --- | --- | --- |
-| Connections | `--max-connections`, up to 1,000,000 on Linux and 10,000 on macOS | launcher; required |
-| Descriptors | connections + 64, or the start is refused | launcher |
+| Connections | `--max-connections`, up to 1,000,000 on Linux, 10,000 on macOS and 512 on opt-in Windows | launcher; required |
+| Descriptors | connections + 64 on Linux or + 66 on macOS | launcher |
 | One address | `--max-per-address`, no default; an IPv6 /64 counts as one | runtime, before the first byte |
 | Waiting clients | the smaller of connections and the system's limit (4,096 on this machine, read from `somaxconn`) | launcher |
 | Kernel receive buffer | 64 KiB for each client unless raised, instead of up to 6 MiB (read from `tcp_rmem`) | launcher, on the listening socket |
@@ -395,7 +397,7 @@ Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
 | S2 | The HTTP service on it: no scan over all clients, one budget for requests; `--max-per-address` | M | the first real server; then `core:listener` shrinks |
 | S3 | [macOS with `kqueue`](macos-server-decision.md) | M | experimental, with the shared native server contract |
 | S4 | `--processes N` | S | several cores for services without shared data |
-| S5 | Windows | L | |
+| S5 | [Windows](#windows-readiness-decision) | L | experimental bounded poll, scalable readiness open |
 | S6 | Keyed map, K1 to K3 of its own design | M | more than 500 items |
 | S7 | Host tasks beside pool tasks; channels that wait and move their messages; waking `wait` | L | long computations; needs a design of its own |
 | S8 | `sync.Guarded` with `sync.change` | M | needs S7 and a design of its own |
@@ -412,7 +414,7 @@ Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
 
 ## 11. Not proven
 
-These measurements cover Linux. The S3 trial has separate macOS acceptance criteria. Windows remains unimplemented. Loopback hides slow networks. How evenly processes share
+These measurements cover Linux. The S3 trial has separate macOS acceptance criteria. Windows capacity remains unmeasured. Loopback hides slow networks. How evenly processes share
 clients is not measured. `sync.change` was tried for one fixed store without a real lock, not for every `T`.
 
 ## 12. Questions for the owner
@@ -422,7 +424,7 @@ clients is not measured. `sync.change` was tried for one fixed store without a r
 3. **Processes as the first way to use several cores?** Recommended: yes. Tasks need S7, a change of the scheduler's rules.
 4. **Must a launch name the limit for one address, as it must name the range?** Recommended: yes for a range wider than loopback. Behind a
    proxy it is set to the number of connections.
-5. **Windows below build 20348 with at most 512 connections?** Recommended: yes, and refuse a larger number at launch.
+5. **Windows below build 20348 with at most 512 connections?** The [trial](#windows-readiness-decision) applies this limit on every Windows version.
 
 ## 13. What was built, and what differs
 
@@ -498,3 +500,33 @@ The Linux grant ceiling is 1,000,000. The macOS trial stays at 10,000.
 The [staged exercise](../guides/ci.md#large-linux-connection-trial)
 records actual occupancy separately from the table size. Admission skips
 address counting only when the address limit equals the table size.
+
+## Windows readiness decision
+
+The first S5 experiment uses one `WSAPoll` loop on every Windows version.
+A poll scans up to 512 peer places and the listener. It can report
+readiness directly to the existing synchronous `server.wait` API. A
+nonblocking read or write finishes before the caller can reuse its
+buffer. The scan costs work proportional to the table size even when
+only one peer is active. The launcher therefore requires
+[`--experimental-windows-server`](../reference/server.md#windows-trial)
+and refuses a larger table.
+
+The launcher shares the listener and supplies a stop event. The child
+limits each poll to 25 ms so it can check for stop between polls. A shorter
+deadline still wins. Include stop latency and idle wakeups when
+evaluating this tradeoff. An unhandled process termination cannot drain
+in-flight responses.
+
+Check the [Windows contract](../../tests/test_server.py) on a Windows
+runner before comparing hosts. Include short event lists, stale peers
+after slot reuse, deadlines coinciding with readiness, address quotas,
+half-close and stop while waiting. A passing contract alone establishes
+no capacity figure.
+
+A separate design would be needed for
+[`ProcessSocketNotifications`](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-processsocketnotifications).
+It must address host availability, deregistration before socket close
+and late notifications after slot reuse. Measure the bounded poll with
+idle and active peers first. Shared-port processes remain a separate S4
+decision.
