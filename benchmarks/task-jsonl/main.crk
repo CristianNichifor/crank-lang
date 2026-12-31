@@ -19,12 +19,28 @@ fn score(line: []u8) -> u64 {
     }
 }
 
-fn serial(data: []u8) -> u64 {
-    mut total: u64 = 0
+type Totals { sum: u64, ordered: u64, rows: u32, claims: u32 }
+
+fn account(total: mut Totals, value: u64, index: usize) {
+    total.sum += value
+    total.ordered += value * ((index as u64) + 1)
+    total.rows += 1
+}
+
+fn merge(total: mut Totals, part: Totals) {
+    total.sum += part.sum
+    total.ordered += part.ordered
+    total.rows += part.rows
+    total.claims += part.claims
+}
+
+fn serial(data: []u8) -> Totals {
+    mut total = Totals { sum: 0, ordered: 0, rows: 0, claims: 1 }
     mut start: usize = 0
     for i in 0..data.len {
         if data[i] == 10 {
-            total += score(data[start..i])
+            let index = total.rows as usize
+            account(mut total, score(data[start..i]), index)
             start = i + 1
         }
     }
@@ -46,32 +62,40 @@ fn byte_groups(ends: []usize, cuts: mut []usize) -> usize {
     return count
 }
 
-fn drain(jobs: ref work.Batch, data: []u8, ends: []usize, cuts: []usize) -> u64 {
-    mut total: u64 = 0
+fn process(total: mut Totals, span: work.Chunk, data: []u8, ends: []usize, cuts: []usize) {
+    mut first = span.start as usize
+    mut last = span.end as usize
+    if cuts.len > 0 {
+        first = cuts[first]
+        last = cuts[last]
+    }
+    total.claims += 1
+    for i in first..last {
+        account(mut total, score(data[ends[i]..ends[i + 1] - 1]), i)
+    }
+}
+
+fn drain(jobs: ref work.Batch, data: []u8, ends: []usize, cuts: []usize) -> Totals {
+    mut total = Totals { sum: 0, ordered: 0, rows: 0, claims: 0 }
     while true {
         let span = work.claim(ref jobs)
         if span.start == span.end { break }
-        mut first = span.start as usize
-        mut last = span.end as usize
-        if cuts.len > 0 {
-            first = cuts[first]
-            last = cuts[last]
-        }
-        for i in first..last {
-            total += score(data[ends[i]..ends[i + 1] - 1])
-        }
+        process(mut total, span, data, ends, cuts)
     }
     return total
 }
 
-fn run(executor: task.Executor, jobs: ref work.Batch, data: []u8, ends: []usize, cuts: []usize) -> Error!u64 {
-    mut total: u64 = 0
+fn run(executor: task.Executor, jobs: ref work.Batch, data: []u8, ends: []usize, cuts: []usize) -> Error!Totals {
+    mut total = Totals { sum: 0, ordered: 0, rows: 0, claims: 0 }
     try task_scope group = task.scope(executor, task.Policy.join_all) {
         let a = try spawn group, drain(ref jobs, data, ends, cuts)
         let b = try spawn group, drain(ref jobs, data, ends, cuts)
         let c = try spawn group, drain(ref jobs, data, ends, cuts)
         let d = try spawn group, drain(ref jobs, data, ends, cuts)
-        total = try task.join(move a) + try task.join(move b) + try task.join(move c) + try task.join(move d)
+        merge(mut total, try task.join(move a))
+        merge(mut total, try task.join(move b))
+        merge(mut total, try task.join(move c))
+        merge(mut total, try task.join(move d))
     }
     return total
 }
@@ -79,16 +103,18 @@ fn run(executor: task.Executor, jobs: ref work.Batch, data: []u8, ends: []usize,
 fn main(host: Host) -> Error!void {
     mut heap = system_allocator()
     let args = os.args(host, mut heap) catch fail Error.BadInput
-    if args.len != 2 or args[1] != 0 { fail Error.BadInput }
+    let probe = args.len == 3 and args[1] == '!' and args[2] == 0
+    if !probe and (args.len != 2 or args[1] != 0) { fail Error.BadInput }
     let input = try io.read_stream(host.stdin, mut heap)
     let data = view(input)
     if data.len == 0 or data[data.len - 1] != 10 { fail Error.BadInput }
     let clock = time.monotonic(host)
     let start = time.now(clock)
     if args[0] == 's' {
+        if probe { fail Error.BadInput }
         let sum = serial(data)
         let end = time.now(clock)
-        print(sum, 1, 0, time.as_nanos(end - start))
+        print(sum.sum, sum.ordered, sum.rows, sum.claims, 0, time.as_nanos(end - start))
         return
     }
     mut ends = try buffer.reserve(usize, mut heap, 16385)
@@ -101,7 +127,9 @@ fn main(host: Host) -> Error!void {
     mut cuts = [17]usize { repeat 0 }
     mut used: usize = 0
     match args[0] {
-        'a' {}
+        'a', 'i' {}
+        'l' { grain = work.bounded_grain(count, 4, 64) }
+        'h' { grain = work.bounded_grain(count, 4, 256) }
         'c' { grain = work.bounded_grain(count, 4, 128) }
         'b' {
             let groups = byte_groups(view(ends), mut cuts)
@@ -112,8 +140,25 @@ fn main(host: Host) -> Error!void {
         _ { fail Error.BadInput }
     }
     let jobs = try work.batch(count, grain)
+    let groups = cuts[0..used]
+    mut total = Totals { sum: 0, ordered: 0, rows: 0, claims: 0 }
+    if probe {
+        // Reserve one claim before cancellation. It must still be processed.
+        let first = work.claim(ref jobs)
+        if !work.cancel(ref jobs) or work.cancel(ref jobs) { fail Error.BadInput }
+        process(mut total, first, data, view(ends), groups)
+    }
     let ready = time.now(clock)
-    let sum = try run(task.parallel(host), ref jobs, data, view(ends), cuts[0..used])
+    if args[0] == 'i' {
+        merge(mut total, drain(ref jobs, data, view(ends), groups))
+    } else {
+        merge(mut total, try run(task.parallel(host), ref jobs, data, view(ends), groups))
+    }
     let end = time.now(clock)
-    print(sum, 1 + (count - 1) / grain, time.as_nanos(ready - start), time.as_nanos(end - ready))
+    if probe {
+        if !work.cancelled(ref jobs) or work.claimed(ref jobs) != grain { fail Error.BadInput }
+    } else {
+        if work.claimed(ref jobs) != count { fail Error.BadInput }
+    }
+    print(total.sum, total.ordered, total.rows, total.claims, time.as_nanos(ready - start), time.as_nanos(end - ready))
 }

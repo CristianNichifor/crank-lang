@@ -1,5 +1,6 @@
 """Small interpreter checks and synthetic clocks for the manual JSONL experiment."""
 import io
+from collections import Counter
 import json
 import unittest
 from contextlib import redirect_stderr
@@ -12,8 +13,13 @@ from program_runs import Interpreted
 
 class JsonlPartitionTests(unittest.TestCase):
     def test_same_objects_different_layouts(self):
-        prefix, spread = trial.records(False, 128), trial.records(True, 128)
+        prefix, spread = trial.records("prefix", 128), trial.records("spread", 128)
+        uniform = trial.records("uniform", 128)
+        self.assertEqual(sum(map(len, uniform)), sum(map(len, prefix)))
+        self.assertEqual(max(map(len, uniform)) - min(map(len, uniform)), 1)
         self.assertCountEqual(prefix, spread)
+        self.assertEqual(trial.reference(prefix)[0], trial.reference(spread)[0])
+        self.assertNotEqual(trial.reference(prefix)[1], trial.reference(spread)[1])
         self.assertEqual([i for i, line in enumerate(spread) if len(line) > 1024], [0, 64])
         self.assertEqual([i for i, line in enumerate(prefix) if len(line) > 1024], [0, 1])
         for layout in (prefix, spread):
@@ -24,7 +30,14 @@ class JsonlPartitionTests(unittest.TestCase):
             self.assertEqual(parts[0], len(layout[0]))  # indivisible long line
             self.assertLess(max(parts), max(trial.partition_sizes(layout, "cap-128")))
 
-    def test_four_paths_process_every_line_once(self):
+    def test_caps_split_equal_bytes_into_different_claim_counts(self):
+        lines = [b"x\n"] * 8193
+        for policy, grain in (("cap-64", 64), ("cap-128", 128), ("cap-256", 256)):
+            self.assertEqual(trial.partition_sizes(lines, policy), [2 * grain] * (8192 // grain) + [2])
+        self.assertEqual(trial.partition_sizes(lines, "indexed"), trial.partition_sizes(lines, "adaptive"))
+        self.assertEqual(trial.partition_sizes(lines, "adaptive")[0], 1026)
+
+    def test_all_paths_process_every_line_once_and_cancel_at_a_whole_claim(self):
         program = Interpreted(trial.SOURCE, 1_000_000)
         lines = [json.dumps({"message": "x" * size, "id": i + 1}).encode() + b"\n"
                  for i, size in enumerate([512, 3, 5, 1, 200, 1, 3, 4, 5, 6, 8, 10, 4, 12, 4, 5, 6])]
@@ -33,37 +46,108 @@ class JsonlPartitionTests(unittest.TestCase):
             with self.subTest(policy=policy):
                 status, output, error = program.run([selector], b"".join(lines))
                 self.assertEqual(status, 0, error)
-                total, claims, prep, run = map(int, output.split())
+                total, ordered, rows, claims, prep, run = map(int, output.split())
                 self.assertEqual(total, checksum)
-                self.assertEqual(claims, len(trial.partition_sizes(lines, policy)))
+                self.assertEqual((total, ordered, rows), trial.reference(lines))
+                parts = trial.partition_sizes(lines, policy)
+                self.assertEqual(claims, len(parts))
                 self.assertGreaterEqual(min(prep, run), 0)
+                if policy != "serial":
+                    status, output, error = program.run([selector + "!"], b"".join(lines))
+                    self.assertEqual(status, 0, error)
+                    prefix = b"".join(lines)[:parts[0]].splitlines(keepends=True)
+                    self.assertEqual(tuple(map(int, output.split()[:4])), (*trial.reference(prefix), 1))
 
     def test_paired_speedup_includes_cost_of_preparing_claims(self):
-        lines = [b'{"id":2}\n']
-        order = []
+        lines = [b'{"id":2}\n'] * 16
+        order, probes = [], []
 
-        def fake(binary, policy, source, deadline, checksum, claims):
+        def fake(binary, policy, source, deadline, expected, *, cancel=False):
+            if cancel:
+                probes.append(policy)
+                self.assertEqual(expected, (16, 16, 1, 1))
+                return None
             order.append(policy)
-            self.assertEqual((checksum, claims), (16, 1))
+            self.assertEqual(expected, (256, 2176, 16, 1 if policy == "serial" else 16))
             prep, run = (0, 100) if policy == "serial" else (80, 45)
+            if policy == "indexed": run = 70
+            if policy == "cap-128": run = 20
             return dict(prepare_ns=prep, run_ns=run, total_ns=prep + run, wall_ns=200)
 
         with patch.object(trial, "sample", side_effect=fake):
             data = trial.trial("mock", lines, None, 1)
-        self.assertEqual(len(order), 164)
-        self.assertEqual(order[4::4].count("bytes"), 10)
+        self.assertCountEqual(probes, set(trial.POLICIES) - {"serial"})
+        self.assertEqual(len(order), 301)
+        # Include the final warmup as predecessor of the first measurement.
+        self.assertEqual(Counter(zip(order[6:-1], order[7:], strict=True)),
+                         {(a, b): 7 for a in trial.POLICIES for b in trial.POLICIES if a != b})
+        for slot in range(7):
+            self.assertEqual(Counter(order[7 + slot::7]), {name: 6 for name in trial.POLICIES})
         row = data["policies"]["bytes"]
         self.assertEqual(row["paired_speedup"], {"wall_ns": 1.0, "total_ns": 0.8})
         self.assertEqual(row["p95_total_ns"], 125)
-        self.assertEqual(len(row["samples"]), 40)
+        self.assertEqual(row["vs_indexed"]["total_ns"], 1.2)
+        self.assertEqual(row["vs_cap_128"]["total_ns"], 0.8)
+        self.assertEqual(row["vs_adaptive"]["total_ns"], 1)
+        self.assertEqual(row["faster_than_adaptive"], 0)
+        self.assertEqual(row["participants"], 4)
+        self.assertEqual(data["policies"]["indexed"]["participants"], 1)
+        self.assertEqual(data["policies"]["cap-128"]["faster_than_adaptive"], 42)
+        self.assertEqual(row["cancelled_after_rows"], 1)
+        self.assertEqual(len(row["samples"]), 42)
         text = trial.summary({"runner": {"architecture": "test", "available_cpus": 4}, "layouts": {"prefix": data}})
         self.assertIn("0.80× | 1.00×", text)
 
+    def test_full_size_smoke_checks_cap_selectors_and_discards_measurements(self):
+        # Independent native selector contract on equal-sized rows. Tiny
+        # interpreter fixtures have identical grains for all three caps.
+        self.assertEqual(trial.ROWS, 16_384)
+        lines = [b'{"id":2}\n'] * trial.ROWS
+        claims = {"s": 1, "i": 16, "a": 16, "b": 16, "l": 256, "c": 128, "h": 64}
+        selectors = []
+
+        def native(command, **kwargs):
+            selector = command[1]
+            selectors.append(selector)
+            groups = claims[selector[0]]
+            rows = trial.ROWS
+            if selector.endswith("!"):
+                rows //= groups
+                groups = 1
+            return SimpleNamespace(stdout=f"{16 * rows} {8 * rows * (rows + 1)} {rows} {groups} 0 1".encode())
+
+        with patch.object(trial.subprocess, "run", side_effect=native):
+            data = trial.trial("mock", lines, io.BytesIO(), float("inf"), smoke=True)
+            self.assertCountEqual(selectors, list(claims) + [key + "!" for key in claims if key != "s"])
+            for cap in (64, 128, 256):
+                row = data["policies"][f"cap-{cap}"]
+                self.assertEqual(row["cancelled_after_rows"], cap)
+                self.assertEqual(len(row["claim_bytes"]), trial.ROWS // cap)
+                self.assertFalse(row["samples"])
+            with patch.dict(trial.POLICIES, {"cap-64": "c"}), self.assertRaises(ValueError):
+                trial.trial("mock", lines, io.BytesIO(), float("inf"), smoke=True)
+        text = trial.summary({"runner": {"architecture": "test"}, "smoke": True})
+        self.assertIn("16,384", text)
+        self.assertNotIn("speedup", text)
+        workflow = (trial.tasks.ROOT / ".github/workflows/task-jsonl.yml").read_text()
+        for path in ("benchmarks/task-jsonl/main.crk", "tools/bench/task_jsonl.py", "tests/test_task_jsonl.py"):
+            self.assertIn(f"- {path}", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertIn("tools.bench.task_jsonl --smoke", workflow)
+
+    def test_cancelled_sample_checks_prefix_and_allows_idle_worker_clock(self):
+        with patch.object(trial.subprocess, "run", return_value=SimpleNamespace(stdout=b"18 18 1 1 8 0")) as run:
+            trial.sample("mock", "cap-64", io.BytesIO(), float("inf"), (18, 18, 1, 1), cancel=True)
+            self.assertEqual(run.call_args.args[0], ["mock", "l!"])
+            with self.assertRaises(ValueError):
+                trial.sample("mock", "cap-64", io.BytesIO(), float("inf"), (18, 18, 2, 1), cancel=True)
+
     def test_refuses_bad_checksum_claim_count_and_timings(self):
-        for output in (b"99 1 4 8", b"42 2 4 8", b"42 1 -1 8", b"42 1 3 0"):
+        for output in (b"99 72 2 1 4 8", b"42 71 2 1 4 8", b"42 72 1 1 4 8",
+                       b"42 72 2 2 4 8", b"42 72 2 1 -1 8", b"42 72 2 1 3 0"):
             with self.subTest(output=output), patch.object(trial.subprocess, "run", return_value=SimpleNamespace(stdout=output)):
                 with self.assertRaises(ValueError):
-                    trial.sample("mock", "bytes", io.BytesIO(), float("inf"), 42, 1)
+                    trial.sample("mock", "bytes", io.BytesIO(), float("inf"), (42, 72, 2, 1))
 
     def test_manual_only_and_deadline(self):
         with patch.object(trial.tasks, "hosted", return_value=False), redirect_stderr(io.StringIO()), \
@@ -71,4 +155,4 @@ class JsonlPartitionTests(unittest.TestCase):
             trial.main(["--output", "ignored", "--summary", "ignored"])
         collect.assert_not_called()
         with self.assertRaises(TimeoutError):
-            trial.sample("mock", "bytes", io.BytesIO(), 0, 42, 1)
+            trial.sample("mock", "bytes", io.BytesIO(), 0, (42, 72, 2, 1))

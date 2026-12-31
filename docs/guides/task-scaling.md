@@ -255,6 +255,15 @@ these layouts. For clustered work, try both 128 and 256 with
 `work.bounded_batch` and compare against one participant on the target
 machine before choosing a cap.
 
+### Compare JSONL scheduling
+
+Run the [JSONL trial](../../benchmarks/task-jsonl/README.md) with
+`gh workflow run task-scaling.yml --ref dev -f jsonl=true` on its own.
+It compares the same caps against serial, single-worker indexed, adaptive
+and byte-based partitioning. The three layouts have equal total bytes.
+Use the paired total times to include index construction and partitioning
+and the wall ratios to include process startup and input.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
