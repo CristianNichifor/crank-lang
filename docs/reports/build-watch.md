@@ -131,6 +131,40 @@ by edit, with the range of control/candidate ratios for those same edits.
 Treat differences within that observed spread as unresolved. A repeat on
 another host is needed before attributing a timing change to the compiler.
 
+### Matched rerun of #501 against #500
+
+The [December 31 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52897239832)
+compared `39e4dd1ad` (#500) with `e69a3424d` (#501) and a second process
+running #501. Both hosts used Python 3.14.0 and Clang 18.1.3. Each of the
+twelve edits reused seven of eight objects on every path. These body edits
+measure saves that still need a link. The comment-only case above exercises
+a different path.
+
+Times below are medians in milliseconds, ordered base → candidate → control.
+The last two columns use save-to-running ratios for individual edits.
+The median of paired ratios can differ from the ratio of medians.
+
+| Host | Lowering | Save to publication | Save to running | Candidate/base median | Control/candidate range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x64 EPYC 7763 | Fresh | 163.59 → 163.60 → 162.99 | 164.53 → 164.55 → 163.94 | 0.997× | 0.687–1.197× |
+| x64 EPYC 7763 | Incremental | 160.44 → 160.25 → 159.69 | 161.34 → 161.18 → 160.61 | 1.007× | 0.475–1.170× |
+| ARM64 Neoverse-N2 | Fresh | 132.13 → 132.54 → 132.22 | 133.13 → 133.43 → 133.16 | 1.008× | 0.949–1.025× |
+| ARM64 Neoverse-N2 | Incremental | 130.03 → 130.20 → 131.43 | 131.05 → 131.15 → 132.33 | 1.002× | 0.382–1.101× |
+
+The earlier large median slowdown did not recur on these hosts. All four
+paired medians fell within the observed same-revision range. Individual
+incremental candidate saves still reached 501.66 ms on x64 and 336.04 ms
+on ARM64. Twelve samples cannot establish tail latency or rule out a small
+regression. The earlier x64 run used a different processor.
+
+In the separate attribution saves, each process invoked the link driver
+once per lowering. Cache publication plus installation took 2.38–3.21 ms
+across the twelve observations. Link overhead outside the driver was
+0.64–0.81 ms higher for the candidate than the base across the four
+host and lowering combinations. Repeat that stage measurement before
+changing link validation. These profiles cannot explain a particular
+timed outlier.
+
 ## C records in a linked watch
 
 On hosted Linux, `--watch --watch-compiler incremental` can keep an
