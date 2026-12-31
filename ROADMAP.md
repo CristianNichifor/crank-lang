@@ -143,7 +143,13 @@ interface with borrowed slices and bounded buffers.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.
 6. Collect [independent readability observations](docs/guides/readability.md)
-   with consent. Verified blank archives establish preparation only.
+   with consent. The [dispatch exercise](tests/fixtures/dispatch_exercise/README.md)
+   separates correct behavior from an explanation of ownership. Record
+   first attempts, hints and time to repair before judging readability.
+7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
+   under sustained churn. The #532 hosted contract checked slot reuse,
+   deadlines, shutdown and HTTP persistence. Measure latency and memory
+   within the 512-slot limit before considering a larger table.
 
 
 The owner asked on 2026-12-25 for faster progress on both the language and its

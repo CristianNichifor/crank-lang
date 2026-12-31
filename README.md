@@ -98,6 +98,9 @@ the compiler.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.
+  Direct resolution remains the default. To follow local dependencies
+  across packages, set `transitive = true` under `[resolution]` in the
+  entry manifest.
   [Transitive local roots](docs/guides/local-dependencies.md#use-transitive-local-roots)
   are opt-in per project. The entry controls permissions and pins.
 - [Native task measurements](docs/status/production-readiness.md#task-grain-and-http-progress)
@@ -106,6 +109,9 @@ the compiler.
   execution. Native `--threads N` includes the caller. For uneven work,
   [compare bounded batches](benchmarks/task-jsonl/README.md) with one worker
   and include preparation and startup costs.
+- The [experimental Windows server](docs/reference/server.md#windows-trial)
+  uses native `WSAPoll` with `--experimental-windows-server`. The launcher
+  caps the connection table at 512 slots. Capacity under load is unmeasured.
 - The [Linux HTTP trial](docs/status/production-readiness.md#task-grain-and-http-progress)
   held 100,000 loopback connections. At 1,024 paced readers it averaged
   20,478 verified replies/s across eight four-second windows.
