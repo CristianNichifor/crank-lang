@@ -2,14 +2,34 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from table_store_cases import Interpreted, Store  # noqa: E402
+from table_store_cases import Interpreted, Store, oracle  # noqa: E402
 
 
 class TableStoreInterpreterTests(Store, unittest.TestCase):
     def test_every_command_and_the_same_bytes(self): self.every_command("interpreter")
+
+    def test_failed_window_read_retries_only_the_requested_page(self):
+        from crank_lang.interpreter import os_dirs
+
+        app = Interpreted()
+        self.file.write_bytes(b"".join(self.window_fixture()))
+        read_at = os_dirs.read_at
+        page = oracle.PAGE
+
+        def interrupted(handle, capacity, position):
+            if position == page and capacity == 4 * page:
+                return bytes(256)
+            if position == page + 256:
+                raise OSError("read interrupted after overwriting part of a frame")
+            return read_at(handle, capacity, position)
+
+        with patch.object(os_dirs, "read_at", interrupted):
+            result = app.run(("--scan-window", "4", "t.db", "scan", "t", "--limit", "1"), b"", self.root)
+        self.assertEqual(result, (0, b"a\tv\n", b"table_store: leaf window fills=1 fetched=1 used=1 wasted=0 retries=1\n"))
 
     def test_failed_open_leaves_the_previous_compaction_stage_untouched(self):
         app = Interpreted()

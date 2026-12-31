@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from table_store_cases import APPLICATION, WASM, Store, crank  # noqa: E402
+from table_store_cases import APPLICATION, NODE_OPENS_FOLDERS, WASM, Store, crank  # noqa: E402
 
 
 @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
@@ -30,6 +30,21 @@ class TableStoreWasmTests(Store, unittest.TestCase):
                                cwd=self.root, check=True, timeout=60)
                 nested.replace(self.file)
                 self.assertEqual(self.right("dump", way=way), b"put\tt\tkey\tvalue\n")
+
+    def test_scan_window(self):
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                if way in WASM and not NODE_OPENS_FOLDERS:
+                    # Without the optional Node directory addon the host
+                    # refuses access. Both WASI variants still run the scan.
+                    original = b"".join(self.window_fixture())
+                    self.file.write_bytes(original)
+                    for width in ("1", "4"):
+                        self.assertEqual(self.run_store("scan", "t", way=way, options=("--scan-window", width)),
+                                         (2, b"", "the host gives the program no file access"))
+                    self.assertEqual(self.file.read_bytes(), original)
+                else:
+                    self.scan_window(way)
 
     def test_random_changes_on_direct_wasm(self):
         self.random_run(100, "direct-wasi", 4)
