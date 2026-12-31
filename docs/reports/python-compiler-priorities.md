@@ -6,6 +6,44 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #508
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52895631371)
+compared `bcc53a7e8` with `eec6b07a2` on an EPYC 7763. Each median
+covers five fresh sessions per revision with references requested first.
+Result parity passed. The latency targets are advisory.
+
+| Project | Base open, ms | Candidate open, ms |
+| --- | ---: | ---: |
+| Formatter | 2,537.14 | 2,514.47 |
+| Build tool | 1,914.98 | 1,897.32 |
+| KV | 1,087.02 | 1,085.38 |
+
+All opening medians missed 500 ms. Each revision met the 200 ms first
+navigation target in 15 of 15 sessions and the 75 ms undo diagnostics
+target in 10 of 15. The build tool missed every undo target on both
+revisions, with a median of 82.17 ms on the base and 81.32 ms on the
+candidate. Opening medians moved by less than 1% on this host. Repeat
+on ARM64 and with a same-revision control before claiming a speedup.
+
+Both instrumented formatter traces on each revision recorded 33 arena
+fixed points, 624 function runs, 882 body passes, six state comparisons
+and 220 summary updates. Tracking binding changes removed 882 table
+copies per opening while preserving the pass counts. Arena time fell
+from 209.10 to 198.36 ms in the ordinary trace and from 207.21 to
+198.85 ms with references first. In the latter trace, total lowering
+barely moved (943.5 to 942.9 ms) and module checking rose from 713.1
+to 720.9 ms. These are single observations. Profile repeated checks in
+the formatter parser and constants modules next (263.0 and 253.9 ms
+inclusive on the candidate) and trace which modules a build tool undo
+invalidates.
+
+Over five timed native saves per lowering and revision, median incremental
+save to running changed from 151.70 to 151.71 ms. The separate
+[interleaved watch controls](build-watch.md) cover both architectures.
+Neither watch measurements nor editor openings establish whether cold
+compiler overhead stays within 1%.
+
 ## Follow-up on #499
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52871180585)
