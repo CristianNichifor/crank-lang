@@ -2391,23 +2391,28 @@ sees it, and at most N connections, 1 to 8, are open at once.
 - A program without `core:listener` has the same generated code as without the module.
 
 [`core:server`](docs/reference/server.md) manages one loop in a native build.
-`--max-connections` sets the table size up to 1,000,000 on Linux or 10,000 on experimental macOS.
-The host must supply descriptors and memory for the requested load. A range beyond loopback
+The maximum `--max-connections` table size is 1,000,000 on Linux (`epoll`),
+10,000 on experimental macOS (`kqueue`) and 512 on experimental Windows (`WSAPoll`).
+On Windows the launcher requires `--experimental-windows-server` with `--listen` for this module.
+The host must supply sockets and memory for the requested load. A range beyond loopback
 requires `--max-per-address` for one address or IPv6 /64. No call opens a socket, binds, listens or connects.
 
 - `server.open(move host, mut allocator)` takes the listener and allocates its whole table from that
-  allocator; nothing is allocated later. A `Server` must be consumed by `server.close`,
-  which also closes every connection. `NoGrant` without the grant, `OutOfMemory` without room.
+  allocator. The server makes no later allocations from it. Without a grant, `open` gives `NoGrant`
+  on Linux and macOS or `NoBackend` on Windows. Insufficient allocator space gives `OutOfMemory`.
+  A `Server` must be consumed by `server.close`, which also closes every connection.
 - `accept` gives a copyable `Peer`, which cannot be made outside the module (E206). `read`, `write`,
-  `finish` and `address` take the server and the name; after `drop` the name is `PeerGone` for good, also
+  `finish` and `address` take the server and the name. After `drop` the name is `PeerGone` for good, also
   while its place has another client. `drop`, `watch` and `deadline` ignore such a name.
 - `wait` reports watched peers that are ready and peers whose deadline has passed, each at most once, whether
-  a client is at the door, and whether the service has to stop. SIGTERM and SIGINT ask it to stop between
-  `open` and `close`; they do not end the program then.
-- The permissions are `listen` and `clock`; `read`, `write` and `address` need `network`.
-- The interpreter, both Wasm backends, native builds outside Linux and macOS, and native builds with connections fixed at
-  the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components and
-  freestanding Wasm are E209 at the import.
+  a client is at the door, and whether the service has to stop. Between `open` and `close`,
+  SIGTERM and SIGINT on Linux and macOS request a stop. Windows uses a launcher stop event.
+  Where a Windows console handler is installed, Ctrl+C and Ctrl+Break also request a stop.
+  On stop, `accept` gives `Stopping` and existing peers can drain.
+- The permissions are `listen` and `clock`. `read`, `write` and `address` need `network`.
+- The interpreter, both hosted Wasm backends, other native systems, and native builds with connections
+  fixed at the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components
+  and freestanding Wasm are E209 at the import.
 - A program without `core:server` has the same generated code as without the module.
 
 Hosted launchers grant each of the following operations separately.

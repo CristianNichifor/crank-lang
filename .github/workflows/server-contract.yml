@@ -23,9 +23,9 @@ on:
         type: boolean
         default: false
       reader_windows:
-        description: Four-second windows per cohort for http_readers only
+        description: Choose one or eight windows per cohort or compare generator counts for http_readers
         type: choice
-        options: ['1', '8']
+        options: ['1', '8', 'drivers']
         default: '1'
       reader_shards:
         description: Also compare this many service processes at the same total load (http_readers with one window only)
@@ -69,6 +69,7 @@ on:
       - tests/test_server_http_occupancy.py
       - tests/test_server_http_costs.py
       - tests/test_server_http_quota.py
+      - tests/test_server_http_drivers.py
       - tests/test_server_http_readers.py
       - tests/test_server_http_shards.py
       - tests/test_server_http_pairs.py
@@ -79,6 +80,7 @@ on:
       - tools/bench/server_http_occupancy.py
       - tools/bench/server_http_costs.py
       - tools/bench/server_http_quota.py
+      - tools/bench/server_http_drivers.py
       - tools/bench/server_http_readers.py
       - tools/bench/server_http_shards.py
       - tools/bench/server_capacity.py
@@ -103,10 +105,10 @@ jobs:
         if: inputs.http_quota && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || inputs.http_occupancy || inputs.http_readers || runner.environment != 'github-hosted')
         run: exit 1
       - name: Require the reader trial for repeated reader windows
-        if: inputs.reader_windows == '8' && !inputs.http_readers
+        if: (inputs.reader_windows == '8' || inputs.reader_windows == 'drivers') && !inputs.http_readers
         run: exit 1
       - name: Require the one-window reader trial for a sharded comparison
-        if: (inputs.reader_shards == '2' || inputs.reader_shards == '4') && (!inputs.http_readers || inputs.reader_windows == '8')
+        if: (inputs.reader_shards == '2' || inputs.reader_shards == '4') && (!inputs.http_readers || (inputs.reader_windows == '8' || inputs.reader_windows == 'drivers'))
         run: exit 1
       - name: Require a sharded comparison for repeated pairs
         if: (inputs.reader_pairs == '2' || inputs.reader_pairs == '4') && inputs.reader_shards != '2' && inputs.reader_shards != '4'
@@ -193,7 +195,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards tests.test_server_http_pairs tests.test_server_http_costs tests.test_server_http_quota
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_drivers tests.test_server_http_shards tests.test_server_http_pairs tests.test_server_http_costs tests.test_server_http_quota
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -286,3 +288,35 @@ jobs:
           path: ${{ runner.temp }}/scale/
           if-no-files-found: error
           retention-days: 30
+  windows-readiness:
+    name: Experimental Windows server contract
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Use the preinstalled LLVM
+        shell: bash
+        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - name: Check Windows readiness, opt-in and ungranted behavior
+        shell: python
+        run: |
+          import sys
+          import unittest
+          sys.path.insert(0, ".")
+          tests = unittest.defaultTestLoader.loadTestsFromNames([
+              "tests.test_server.WindowsContract",
+              "tests.test_server.Backends.test_native_without_the_launcher",
+              "tests.test_server.Launcher.test_other_systems",
+              "tests.test_server_hosts.ServerHostTests",
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(tests)
+          if result.skipped or not result.wasSuccessful():
+              raise SystemExit(1)

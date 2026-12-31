@@ -135,7 +135,7 @@ def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, pr
             if not (wasi or component or profile == "freestanding"): continue
             host = "WASI" if wasi else "Wasm components" if component else "freestanding Wasm"
             raise Fault("E209", f"core:server is not available on {host}", token,
-                        "Use --target native on Linux or macOS (experimental) and start the program with crank-stream --listen.")
+                        "Use --target native on Linux or macOS (experimental) and start the program with crank-stream --listen. On Windows add --experimental-windows-server.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 

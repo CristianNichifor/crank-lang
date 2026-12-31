@@ -28,6 +28,18 @@ Use the [installation guide](../guides/local-install.md) and
 The [exclusion inventory](../design/full-language.md#ci-tree-check) covers
 files omitted before test discovery as well as recorded skips.
 
+## Experimental Windows server
+
+The [native Windows trial](../reference/server.md#windows-trial) uses
+`--experimental-windows-server` and caps the table at 512 places.
+Run `python -m unittest tests.test_server.Launcher tests.test_server.WindowsContract`
+on Windows with Clang and record the executed cases and skips. The launcher
+suite includes the default refusal.
+Qualifying capacity would require measuring occupied sockets, replacement,
+memory use and drain behavior under load on Windows. The
+[Linux and macOS loopback results](../design/macos-server-decision.md#capacity-follow-up)
+cover only those hosts.
+
 ## Post-qualification coverage through #371
 
 The following checks cover specific features on the #371 tree (`ff42617a3`).

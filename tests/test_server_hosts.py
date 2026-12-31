@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from crank_lang.frontend.frontend import Fault, Token
 from crank_lang.frontend.target_files import require_target_modules
-from tools.connected_stream import _listen
+from tools.connected_stream import _listen, run
 
 
 class ServerHostTests(unittest.TestCase):
@@ -19,8 +19,6 @@ class ServerHostTests(unittest.TestCase):
         self.addCleanup(replacement.stop)
 
     def launcher(self, host, places, *options, server=True):
-        from tools.connected_stream import run
-
         self.output = StringIO()
         self.listener = Mock()
         self.listener.fileno.return_value = 18
@@ -56,6 +54,33 @@ class ServerHostTests(unittest.TestCase):
         self.assertEqual(self.launcher("darwin", 10_000), 0)
         self.limits.setrlimit.assert_called_once_with(7, (10_066, 10_066))
         self.assertEqual(self.launch.call_args.args[4], "2,18,10000,10000,9000,127.0.0.1,127.0.0.0/8")
+
+    def test_windows_grant_requires_opt_in_and_respects_the_limited_table(self):
+        flag = "--experimental-windows-server"
+        self.assertEqual(self.launcher("win32", 512, flag, "--max-per-address", "3"), 0)
+        self.assertEqual(self.bind.call_args.args[-1], 512)
+        # start_windows replaces this listener descriptor with its share pipe
+        # and adds a stop event once the child is launched.
+        self.assertEqual(self.launch.call_args.args[4:7], (
+            "2,18,512,3,9000,127.0.0.1,127.0.0.0/8", None, "CRANK_SERVE"))
+        self.limits.getrlimit.assert_not_called()
+        self.limits.setrlimit.assert_not_called()
+
+    def test_windows_experiment_rejects_bad_requests_before_build_or_bind(self):
+        flag = "--experimental-windows-server"
+        for host, places, options, server, message in (
+                ("win32", 8, (), True, flag),
+                ("win32", 513, (flag,), True, "up to 512)"),
+                ("win32", 8, (flag,), False, "requires core:server"),
+                ("linux", 8, (flag,), True, "requires native Windows"),
+                ("darwin", 8, (flag,), True, "requires native Windows")):
+            with self.subTest(host=host, places=places, server=server):
+                with self.assertRaises(SystemExit):
+                    self.launcher(host, places, *options, server=server)
+                self.assertIn(message, self.output.getvalue())
+                self.build.assert_not_called()
+                self.bind.assert_not_called()
+                self.launch.assert_not_called()
 
     def test_limits_are_checked_before_changing_descriptors_or_binding(self):
         for host, places, options, server, message in (
@@ -113,7 +138,7 @@ class ServerHostTests(unittest.TestCase):
                     _listen.allow_descriptors(16)
         self.limits.getrlimit.assert_not_called()
 
-    def test_target_diagnostic_points_to_both_native_hosts(self):
+    def test_target_diagnostic_names_native_hosts_and_windows_opt_in(self):
         token = Token("str", "core:server", 7, 20, 1, 8, "main.crk")
         checker = SimpleNamespace(target_restricted_imports={"core:server": token})
         require_target_modules(checker, "native")
@@ -126,3 +151,4 @@ class ServerHostTests(unittest.TestCase):
             self.assertIs(diagnostic.token, token)
             self.assertIn("Linux or macOS (experimental)", diagnostic.hint)
             self.assertIn("crank-stream --listen", diagnostic.hint)
+            self.assertIn("--experimental-windows-server", diagnostic.hint)

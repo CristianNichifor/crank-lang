@@ -23,7 +23,8 @@ from tools.connected_stream import _listen
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/server"
 LINUX = sys.platform == "linux"
-# A host enters the contract when its native runtime and launcher support core:server.
+WINDOWS = sys.platform == "win32"
+# The standard launcher accepts these hosts without the Windows experiment.
 SERVER_HOSTS = {"linux", "darwin"}
 SERVER_SUPPORTED = sys.platform in SERVER_HOSTS
 # The fixtures wait up to 60 seconds; observable wakeups must arrive sooner.
@@ -80,7 +81,8 @@ def tearDownModule():
 
 
 @contextmanager
-def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, text=None, before=None, environment=None, each=None):
+def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, text=None, before=None,
+           environment=None, each=None, directory=None):
     """The built program behind a listener on a port of the system. Gives (child, port).
     before gets the port while the listener has no program yet: its clients wait at the door."""
     family, address, _ = _listen.local_endpoint(f"[{local}]:0" if ":" in local else f"{local}:0")
@@ -89,7 +91,7 @@ def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, tex
         if text is None:
             text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(list(ranges), address), each or places)
         if before is not None: before(port)
-        child = _listen.start(BUILDS[name], [str(word) for word in arguments], cwd, listener, text.format(fd=listener.fileno(), port=port),
+        child = _listen.start(BUILDS[name], [str(word) for word in arguments], directory or cwd, listener, text.format(fd=listener.fileno(), port=port),
                               _listen.SERVER_VARIABLE, stdout=subprocess.PIPE, **(environment or {}))
         with child:
             listener.close()
@@ -97,6 +99,8 @@ def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, tex
             finally:
                 if child.poll() is None: child.kill()
                 child.stdout.close()
+                if WINDOWS:
+                    _listen.close_server_event(child)
 
 
 def ask(peer, line):
@@ -132,7 +136,11 @@ def until(holds):
 
 def stopped(case, child, timeout=LONG):
     """Ask the program to stop and check that it exits cleanly."""
-    child.send_signal(signal.SIGTERM)
+    if WINDOWS:
+        case.assertIsNone(child.poll())
+        case.assertEqual(_listen.ended(child, timeout), 0)
+    else:
+        child.send_signal(signal.SIGTERM)
     out, _ = child.communicate(timeout=timeout)
     case.assertEqual((child.returncode, out), (0, b""))
 
@@ -166,7 +174,7 @@ class Launcher(unittest.TestCase):
         return done.stderr
 
     def test_counts(self):
-        maximum = 1_000_000 if LINUX else 10_000
+        maximum = 1_000_000 if LINUX else 512 if WINDOWS else 10_000
         for count in ("0", str(maximum + 1), "-1"):
             with self.subTest(count=count):
                 self.assertIn(f"up to {maximum})", self.refused("--max-connections", count))
@@ -369,19 +377,23 @@ class Grant(unittest.TestCase):
         self.assertEqual(wanted & {"socket", "socketpair", "bind", "listen", "connect", "sendto", "sendmsg", "getaddrinfo"}, set())
 
 
-@unittest.skipUnless(SERVER_SUPPORTED and shutil.which("clang"), "needs a native core:server host and Clang")
-class ServerContract(unittest.TestCase):
-    """Public wait, stop, disconnect and peer-name behavior shared by native server hosts."""
+class _Readiness:
+    """Shared readiness, deadline, disconnect and peer-name checks."""
 
-    def probed(self, question, clients, places):
+    def probed(self, question, clients, places, *, replacement=False):
         """What the probe says to this question, and what each client got."""
         peers = []
 
         def queued(port):
-            for _ in range(clients):
+            for i in range(clients):
                 peer = connect(port)
                 peers.append(peer)
-                peer.sendall(b"here")
+                if replacement and i == clients - 1:
+                    # EOF keeps the replacement readable for a stale watch.
+                    # Unread data can make Winsock reset before delivering its reply.
+                    peer.shutdown(socket.SHUT_WR)
+                else:
+                    peer.sendall(b"here")
 
         try:
             with served("probe", question, places=places, before=queued) as (child, _):
@@ -394,14 +406,14 @@ class ServerContract(unittest.TestCase):
 
     def test_an_old_event_of_the_same_list_does_nothing(self):
         gone = "the name is not that of an open connection"
-        lines, got = self.probed("stale", 3, 4)
+        lines, got = self.probed("stale", 3, 4, replacement=True)
         self.assertEqual(lines, ["same place: true open: 1", f"old read: {gone}", f"old write: {gone}", f"old finish: {gone}", f"old address: {gone}",
                                  f"nobody: {gone}", "events: 0", "third write: 2"])
         self.assertEqual(got[2], b"in")
         self.assertTrue(all(one in (b"", None) for one in got[:2]), got)
 
     def test_read_write_and_expiry_merge_before_reuse(self):
-        lines, got = self.probed("combined", 2, 1)
+        lines, got = self.probed("combined", 2, 1, replacement=True)
         self.assertEqual(lines, ["replacement: 2"])
         self.assertEqual(got[1], b"ok")
 
@@ -455,6 +467,45 @@ class ServerContract(unittest.TestCase):
             other.close()
             stopped(self, child, timeout=WAKE_TIMEOUT)
 
+    def test_deadlines_agree_with_a_plain_list(self):
+        self.assertEqual(self.probed("deadlines", 64, 64)[0], ["reported: true open: 40", "all ended"])
+
+    def test_a_list_of_one_and_an_empty_list(self):
+        self.assertEqual(self.probed("short", 3, 8)[0], ["empty list: the system cannot wait for the connections", "all three reported"])
+
+    def test_wait_wakes_for_connections_data_and_stop(self):
+        with served("lines", 60000, 64, 0, places=2) as (child, port), connect(port) as first:
+            first.settimeout(WAKE_TIMEOUT)
+            self.assertEqual(ask(first, b"first"), b"first")
+            with connect(port) as later:
+                later.settimeout(WAKE_TIMEOUT)
+                self.assertEqual(ask(later, b"later"), b"later")
+                self.assertEqual(ask(first, b"again"), b"again")
+                stopped(self, child, timeout=WAKE_TIMEOUT)
+                self.assertEqual(read_all(first), b"")
+                self.assertEqual(read_all(later), b"")
+
+    def test_disconnect_releases_the_only_place(self):
+        for disconnect in ("eof", "reset"):
+            with self.subTest(disconnect=disconnect), served("lines", places=1) as (child, port), connect(port) as first:
+                first.settimeout(WAKE_TIMEOUT)
+                self.assertEqual(ask(first, b"first"), b"first")
+                with connect(port) as later:
+                    later.settimeout(WAKE_TIMEOUT)
+                    later.sendall(b"later\n")
+                    if disconnect == "eof":
+                        first.shutdown(socket.SHUT_WR)
+                        self.assertEqual(read_all(first), b"")
+                    else:
+                        reset(first)
+                    self.assertEqual(answer(later), b"later")
+                stopped(self, child, timeout=WAKE_TIMEOUT)
+
+
+@unittest.skipUnless(SERVER_SUPPORTED and shutil.which("clang"), "needs a native core:server host and Clang")
+class ServerContract(_Readiness, unittest.TestCase):
+    """The shared checks plus POSIX limits and signals."""
+
     def test_largest_table_with_three_live_peers(self):
         """Check the maximum allocation and grant. Only the scale trial fills every slot."""
         places = 1_000_000 if LINUX else 10_000
@@ -472,12 +523,6 @@ class ServerContract(unittest.TestCase):
                 self.assertEqual(ask(second, b"still here"), b"still here")
                 stopped(self, child, timeout=WAKE_TIMEOUT)
                 self.assertEqual(read_all(third), b"")
-
-    def test_deadlines_agree_with_a_plain_list(self):
-        self.assertEqual(self.probed("deadlines", 64, 64)[0], ["reported: true open: 40", "all ended"])
-
-    def test_a_list_of_one_and_an_empty_list(self):
-        self.assertEqual(self.probed("short", 3, 8)[0], ["empty list: the system cannot wait for the connections", "all three reported"])
 
     def test_silent_clients_on_every_place_end_at_their_deadline(self):
         with served("lines", 2000, places=100) as (child, port):
@@ -528,33 +573,92 @@ class ServerContract(unittest.TestCase):
             half.close()
             self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
 
-    def test_wait_wakes_for_connections_data_and_stop(self):
-        with served("lines", 60000, 64, 0, places=2) as (child, port), connect(port) as first:
+
+@unittest.skipUnless(WINDOWS and shutil.which("clang"), "needs Windows and Clang")
+class WindowsContract(_Readiness, unittest.TestCase):
+    """The experimental Winsock server with a real launcher socket and stop event."""
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory(prefix="crank-server-")
+        cls.addClassCleanup(scratch.cleanup)
+        for name, source in (("probe", FIXTURES / "probe.crk"), ("lines", FIXTURES / "lines.crk"),
+                             ("http", ROOT / "applications/http_service/main.crk")):
+            typed, _ = _listen.lowered(source)
+            BUILDS[name] = _listen.built(typed, Path(scratch.name) / name)
+            cls.addClassCleanup(BUILDS.pop, name)
+
+    def test_largest_grant_and_bounded_allocation(self):
+        with served("probe", places=512) as (child, _):
+            self.assertEqual((said(child), child.returncode), ([HIDDEN, "open: 512"], 0))
+        with served("probe", "small", places=512) as (child, _):
+            self.assertEqual((said(child), child.returncode), ([HIDDEN, "open: allocation failed"], 0))
+
+    def test_quota_releases_on_disconnect(self):
+        with served("lines", 60000, 1, 0, places=2, each=1) as (child, port):
+            with connect(port) as first:
+                first.settimeout(WAKE_TIMEOUT)
+                self.assertEqual(ask(first, b"who"), b"127.0.0.1")
+                with connect(port) as excess:
+                    excess.settimeout(WAKE_TIMEOUT)
+                    self.assertIn(read_all(excess), (b"", None))
+                self.assertEqual(ask(first, b"still here"), b"still here")
+                first.shutdown(socket.SHUT_WR)
+                self.assertEqual(first.recv(1), b"")
+            with connect(port) as replacement:
+                replacement.settimeout(WAKE_TIMEOUT)
+                self.assertEqual(ask(replacement, b"new"), b"new")
+            stopped(self, child, WAKE_TIMEOUT)
+
+    def test_idle_deadline_releases_a_full_table(self):
+        # A queued connection has to wait for the silent peer's deadline.
+        with served("lines", 1000, 1, 0, places=1) as (child, port), connect(port) as first:
             first.settimeout(WAKE_TIMEOUT)
             self.assertEqual(ask(first, b"first"), b"first")
-            with connect(port) as later:
-                later.settimeout(WAKE_TIMEOUT)
-                self.assertEqual(ask(later, b"later"), b"later")
-                self.assertEqual(ask(first, b"again"), b"again")
-                stopped(self, child, timeout=WAKE_TIMEOUT)
-                self.assertEqual(read_all(first), b"")
-                self.assertEqual(read_all(later), b"")
+            with connect(port) as queued:
+                queued.settimeout(WAKE_TIMEOUT)
+                queued.sendall(b"queued\n")
+                self.assertEqual(first.recv(1), b"")
+                self.assertEqual(answer(queued), b"queued")
+            stopped(self, child, WAKE_TIMEOUT)
 
-    def test_disconnect_releases_the_only_place(self):
-        for disconnect in ("eof", "reset"):
-            with self.subTest(disconnect=disconnect), served("lines", places=1) as (child, port), connect(port) as first:
-                first.settimeout(WAKE_TIMEOUT)
-                self.assertEqual(ask(first, b"first"), b"first")
-                with connect(port) as later:
-                    later.settimeout(WAKE_TIMEOUT)
-                    later.sendall(b"later\n")
-                    if disconnect == "eof":
-                        first.shutdown(socket.SHUT_WR)
-                        self.assertEqual(read_all(first), b"")
-                    else:
-                        reset(first)
-                    self.assertEqual(answer(later), b"later")
-                stopped(self, child, timeout=WAKE_TIMEOUT)
+    def test_launch_timeout_wakes_wait_and_releases_event(self):
+        family, address, _ = _listen.local_endpoint("127.0.0.1:0")
+        ranges = _listen.peer_ranges(["127.0.0.0/8"], address)
+        start = _listen.start
+        children = []
+
+        def observe(*args, **kwargs):
+            child = start(*args, **kwargs)
+            children.append(child)
+            return child
+
+        with tempfile.TemporaryDirectory() as cwd, _listen.bound_listener(family, address, 0, 2) as listener:
+            text = _listen.grant_text(listener.fileno(), 2, address, listener.getsockname()[1], ranges, 2)
+            with mock.patch.object(_listen, "start", observe), self.assertRaises(subprocess.TimeoutExpired):
+                _listen.launch(BUILDS["lines"], [], cwd, listener, text, 0.5,
+                               _listen.SERVER_VARIABLE, WAKE_TIMEOUT)
+        child, = children
+        self.assertEqual(child.returncode, 0)
+        self.assertIsNone(child._crank_server_event)
+
+    def test_http_pipeline_and_restart(self):
+        from applications.http_service.oracle import Service
+        from tests.test_http_service import GET, MAGIC, put
+        from tests.test_kv import record
+
+        model = Service()
+        get = GET % b"/items/a"
+        with tempfile.TemporaryDirectory() as folder:
+            for request in (put("a", b"[1]") + get, get):
+                with served("http", "--clients", 1, directory=folder) as (child, port):
+                    with connect(port) as peer:
+                        peer.settimeout(WAKE_TIMEOUT)
+                        peer.sendall(request)
+                        peer.shutdown(socket.SHUT_WR)
+                        self.assertEqual(read_all(peer), model.talk(request)[0])
+                    self.assertEqual((said(child), child.returncode), ([], 0))
+                self.assertEqual((Path(folder) / "items/items.kv").read_bytes(), MAGIC + record(b"a", b"[1]"))
 
 
 @unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux loopback aliases and /proc")

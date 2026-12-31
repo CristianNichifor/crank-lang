@@ -6,7 +6,8 @@ deadlines. The server allocates its connection table once at startup.
 
 Native Linux uses `epoll`. The [native macOS trial](../design/macos-server-decision.md)
 uses `kqueue` with the same API and launcher flags. The [loopback trials](../design/macos-server-decision.md#capacity-follow-up)
-reached 10,000 occupied slots on each tested host. The [HTTP service](../../applications/http_service/README.md)
+reached 10,000 occupied slots on Linux and macOS. The [Windows trial](#windows-trial)
+allows up to 512 places with explicit opt-in. The [HTTP service](../../applications/http_service/README.md)
 uses the Linux server. For up to eight clients, [core:listener](listener.md)
 is simpler.
 
@@ -44,6 +45,21 @@ Save the example below as `echo.crk` and start it on loopback.
 ./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 16 \
     --clock echo.crk
 ```
+
+## Windows trial
+
+Save the same example as `echo.crk`. From PowerShell in the checkout, run
+
+```powershell
+python .\crank-stream --experimental-windows-server --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 16 --clock echo.crk
+```
+
+The native Windows launcher passes the listening socket and a stop event
+to the child. The child uses `WSAPoll` to scan watched sockets on one
+thread. The 512-place cap applies on all Windows versions. There is no
+`ProcessSocketNotifications` backend or shared-port worker pool. The
+range, quota and clock requirements below still apply. The experiment
+leaves `core:listener` unchanged.
 
 ## An echo server
 
@@ -167,8 +183,8 @@ move it for each byte: that ends a client that sends one byte a second.
 ## Back pressure
 
 Watch a client that does not take its answers for writing only. Its bytes then stay in the kernel, and its sending stops. While every place
-is taken `wait` does not look at the door: clients wait in the queue of the system, and the loop sleeps. The same
-holds when the process has no descriptor left; then the loop looks again ten times a second and at each `drop`, whatever else the program calls.
+is taken `wait` does not look at the door: clients wait in the queue of the system, and the loop sleeps. On Linux and macOS the same
+holds when the process has no descriptor left. Then the loop looks again ten times a second and at each `drop`, whatever else the program calls.
 When the system cannot watch the door at all, `open` gives `WaitFailed`.
 
 ## Names
@@ -182,22 +198,35 @@ An index of `place` does belong to the next client after a `drop`. So take new c
 the example does, or a program that drops *other* peers in the middle of a list must look whether an event is still
 about the client in its own table.
 
-The runtime checks this, not the library: the sockets are in the table, but only `runtime/c/c_server_runtime.h` reads one. Each call hands it the
+Only the native runtime reads socket handles from the table. Each call hands it the
 table and the whole name. It compares the name with the place, and the table with the address where it was made. A mistake in
 `core/server.crk` therefore gives `PeerGone` or `Lost`, not the socket of another client.
 
 ## Memory
 
-`open` allocates 52 bytes for each place and 4.2 KiB, and nothing is allocated later. `--memory-limit`
-counts it. On Linux the kernel takes about 2.9 KB more for an idle connection. What the program keeps for a client is its own business: the example
+On 64-bit hosts the standard table, deadlines and slot index cost
+4,160 bytes plus 52 bytes per place on Linux and macOS or 60 bytes per
+place on Windows. Windows stores a full pointer-sized socket handle.
+`open` allocates this storage once and `--memory-limit` counts it.
+The figures exclude stack scratch space and OS socket memory. On Linux the kernel takes about 2.9 KB more for an idle connection. What the program keeps for a client is its own business: the example
 keeps no block for an idle one. With 5,000 clients, limit what all of them hold together, not only each.
 
 ## Stopping
 
-SIGTERM and SIGINT end a `wait`, and it says `stopping` from then on. The door is closed: clients that nobody accepted yet are
-refused, and `accept` gives `Stopping`. The program finishes what it has, best with `end_all_by`, and ends. A second
-signal changes nothing, at any time. A signal to the launcher is passed on; after `--stop-timeout` (10 seconds unless given) it kills the program. Before
-`open` and after `close` a signal ends the program at once, as usual.
+On Linux and macOS, SIGTERM and SIGINT interrupt `wait` between `open` and
+`close`. A second signal changes nothing. Outside that interval signals
+have their usual effect. The launcher forwards a stop signal to the child.
+
+On Windows the launcher sets the child's stop event. The server checks
+for stop before accepting and polls in slices of at most 25 ms while
+waiting. Scheduling can delay the response. Where the server can install
+a console handler, Ctrl+C and Ctrl+Break also request a stop. Direct
+process termination skips draining.
+
+After a stop request, `wait` reports `stopping` on every turn, and `accept`
+gives `Stopping`. Finish existing responses and use `end_all_by` to bound
+the time clients can take. When the launcher requests a stop it allows
+`--stop-timeout` seconds for the program to exit before forcing termination.
 
 ## The grant
 
@@ -205,9 +234,10 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 
 | Flag | Meaning |
 | --- | --- |
-| `--max-connections N` | Request 1 to 1,000,000 table places on Linux or 1 to 10,000 on experimental macOS. The launcher needs a descriptor limit of at least N + 64 on Linux or N + 66 on macOS and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
+| `--max-connections N` | Request 1 to 1,000,000 table places on Linux, 1 to 10,000 on experimental macOS or 1 to 512 on experimental Windows. The launcher needs a descriptor limit of at least N + 64 on Linux or N + 66 on macOS and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
+| `--experimental-windows-server` | Opt into native Windows `core:server` with `--listen`. |
 | `--max-per-address N` | connections of one address at once, where an IPv6 /64 counts as one address. Required when a range goes beyond loopback. Behind a proxy all clients have its address: give the number of connections |
-| `--stop-timeout SECONDS` | from the signal to the kill; 10 without it |
+| `--stop-timeout SECONDS` | time allowed to drain after a launcher stop request, 10 by default |
 | `--timeout SECONDS` | the program is asked to stop after this long, with the same time to do it; the status is 1 |
 
 - The launcher requests a listen backlog of at least 128 and otherwise the
@@ -228,7 +258,8 @@ A program uses `core:listener` or `core:server`, not both; the launcher refuses 
 | native on Linux, started by `crank-stream --listen` | the server |
 | native on macOS, started by `crank-stream --listen` | experimental server (S3) |
 | native on Linux or macOS without a launcher grant | `NoGrant` |
-| native on Windows | `NoBackend`; `crank-stream --listen` refuses the program there |
+| native on Windows, started by `crank-stream --experimental-windows-server --listen` | experimental server |
+| native on Windows without the experimental grant | `NoBackend`. The launcher refuses `--listen` for this module without the opt-in flag. |
 | interpreter, Clang Wasm, Direct Wasm | `NoBackend`; `crank-stream --listen` refuses these backends |
 | WASI, components, freestanding Wasm | E209 at the import |
 | native with connections fixed at the build or with task I/O under `--parallel-io` | `NoBackend` |
@@ -245,4 +276,12 @@ after EOF or reset. It also checks that stale peer names cannot affect a replace
 and that a one-entry event list makes progress. Run the contract on
 Linux and macOS with Clang. Every case must execute on each host to
 establish parity. Descriptor and memory measurements that use `/proc`
-or `prlimit` stay in the Linux tests. Windows support is a separate decision.
+or `prlimit` stay in the Linux tests.
+
+On Windows with Clang, run
+`python -m unittest tests.test_server.Launcher tests.test_server.WindowsContract`.
+The launcher cases check default refusal. The Windows contract shares
+readiness, deadline and slot reuse cases with the other hosts. It also
+checks opening a 512-place table, per-address quota release, timeout
+shutdown and HTTP item persistence across a restart. Opening the table
+alone does not establish how many clients a host can serve.
