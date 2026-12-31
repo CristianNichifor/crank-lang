@@ -841,11 +841,8 @@ class MemoryEmitter(FunctionEmitter):
                               and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
         # A scan and split can reuse the same stable caller snapshot,
         # even if the scanning loop is inside the intrinsic.
-        self.search_slices = ()
         if self.shared_params and "bytes_find" not in backend.ir.functions:
-            self.search_slices = searched_slices(fn, index, self.shared_params)
-            if self.search_slices:
-                loop_slices = loop_slices | self.search_slices
+            loop_slices.update(searched_slices(fn, index, self.shared_params))
         quiet = not fn.attrs.get("using") and all(
             p.attrs.get("readonly") or not (p.attrs["mutable"] or is_aggregate(p.attrs["type"])) for p in self.params)
         self.quiet_refs = {p.attrs["binding"] for p in self.params
@@ -2074,8 +2071,9 @@ class MemoryEmitter(FunctionEmitter):
             index_audit.cache(self, binding, address, code)
         return code
 
-    def search_descriptor(self, source):
-        if source.kind != "name" or source.attrs.get("binding") not in self.search_slices:
+    def view_fields(self, source):
+        """Reuse only existing slice locals, never a borrowed buffer descriptor."""
+        if source.kind != "name" or source.attrs.get("binding") not in self.stable_views:
             return None
         fields = self.cached_slice(source)
         if self.backend.audit_ir:
@@ -2084,7 +2082,7 @@ class MemoryEmitter(FunctionEmitter):
         return fields
 
     def find_byte(self, args):
-        return super().find_byte(args, fields=self.search_descriptor(args[0]))
+        return super().find_byte(args, fields=self.view_fields(args[0]))
 
     def cached_descriptor(self, node, ty):
         if ty.name == "buffer" and node.kind == "name":
@@ -2143,6 +2141,55 @@ class MemoryEmitter(FunctionEmitter):
     def element(self, address, ty, index64):
         return (self.data(address, ty) + indexed_offset(index64, self.layout(ty.elem).size)
                 + OP["i32.add"])
+
+    def subslice(self, n, into=None):
+        """Check the range once and materialize its descriptor at a fresh address.
+
+        Only the result and initialization paths can supply a destination.
+        Assignment still snapshots both fields before modifying an old place.
+        Keep the captured base even when a bound expression rebinds its source.
+        """
+        ty = n.attrs["resolved"]
+        source, start, stop = n.children
+        source_type = Ty("slice", source.attrs["resolved"].elem)
+        fields = self.view_fields(source)
+        if fields is None:
+            code, base = self.capture(self.borrow(source), source_type)
+            length = self.length(local_get(base), source_type)
+        else:
+            code, length = b"", local_get(fields[1])
+        prefix = start.kind == "literal" and start.value == 0
+        if not prefix:
+            part, first = self.capture(self.index_value(start), Ty("i64"))
+            code += part
+        end = length if n.attrs.get("base_first") else self.index_value(stop)
+        part, last = self.capture(end, Ty("i64"))
+        code += part
+        # A zero start is at most every unsigned end. A cached length read
+        # from the same Wasm local cannot be above itself.
+        check_end = fields is None or end != length
+        if not prefix or check_end:
+            failed = self.range_trap(n)
+            if not prefix:
+                code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
+            if check_end:
+                code += trap_if(local_get(last) + length + OP["i64.gt_u"], failed)
+        if prefix:
+            data = local_get(fields[0]) if fields is not None else self.data(local_get(base), source_type)
+            count = local_get(last)
+        else:
+            data = (self.cached_element(fields, source_type, local_get(first)) if fields is not None
+                    else self.element(local_get(base), source_type, local_get(first)))
+            count = local_get(last) + local_get(first) + OP["i64.sub"]
+        result = self.slot(ty) if into is None else into
+        layout = self.layout(ty)
+        if into is not None and layout.offset("len") == 8:
+            # Write the wasm32 pointer and its padding as one word.
+            code += result + data + OP["i64.extend_i32_u"] + memory_op("i64.store")
+        else:
+            code += result + data + memory_op("i32.store")
+        code += result + count + store(Ty("usize"), layout.offset("len"))
+        return code + result if into is None else code
 
     def borrow(self, n, target=None):
         source = n.attrs["resolved"]
@@ -2383,6 +2430,7 @@ class MemoryEmitter(FunctionEmitter):
         if k == "array" and self.can_fill_array(n, ty): return self.fill_array(destination, n, ty)
         layout = self.layout(ty)
         written = []
+        code = b""
         if k == "variant":
             record = self.backend.ir.records[ty.name]
             if niche_tag(record):
@@ -2390,7 +2438,15 @@ class MemoryEmitter(FunctionEmitter):
             operands = n.children
             targets = [record.children[n.attrs["tag"] - 1].attrs["type"]] if operands else []
             offsets = [layout.offset("payload", "v_" + str(n.attrs["tag"]))] if operands else []
-            written.append((layout.offset("tag"), self.layout(Ty("u32")).size))
+            tag = n.attrs["tag"]
+            if offsets == [8] and layout.offset("tag") == 0:
+                # The low word holds the tag. Clear its alignment gap with
+                # the same little-endian store, leaving the payload untouched.
+                code = destination + const(tag, "i64") + memory_op("i64.store")
+                written.append((0, 8))
+            else:
+                code = self.store_tag(destination, ty, tag)
+                written.append((layout.offset("tag"), self.layout(Ty("u32")).size))
         elif k == "record":
             operands = list(n.attrs["fields"].values())
             fields = {f.value: f.attrs["type"] for f in self.backend.ir.records[ty.name].children}
@@ -2403,7 +2459,6 @@ class MemoryEmitter(FunctionEmitter):
         if any(operand.attrs["resolved"] != target or self.owns(target)
                for operand, target in zip(operands, targets)):
             return None
-        code = self.store_tag(destination, ty, n.attrs["tag"]) if k == "variant" else b""
         for operand, target, offset in zip(operands, targets, offsets):
             code += self.write_into(add_offset(destination, offset), operand, target)
             written.append((offset, self.layout(target).size))
@@ -2411,7 +2466,7 @@ class MemoryEmitter(FunctionEmitter):
 
     def initialize_binding(self, address, init, ty):
         """A fresh binding is unreachable while its initializer runs."""
-        if ty.name == "slice":
+        if ty.name == "slice" and init.kind != "slice":
             # A direct call returning this exact descriptor can write it here.
             # Adapting an array or buffer must still borrow the original place.
             built = self.call_into(address, init, ty)
@@ -2439,6 +2494,8 @@ class MemoryEmitter(FunctionEmitter):
         aggregate is copied from its storage without a snapshot: nothing runs
         between reading the source and writing the destination."""
         if is_aggregate(ty) and n.attrs["resolved"] == ty and not self.owns(ty):
+            if n.kind == "slice" and ty.name == "slice":
+                return self.subslice(n, destination)
             built = self.build_into(destination, n, ty)
             if built is None:
                 built = self.call_into(destination, n, ty)
@@ -2512,7 +2569,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code + self.zero(local_get(original), ty.elem, stores=True)
             if not self.owns(ty.elem):
                 return clear + self.write_into(value, node, ty.elem)
-        if ty.name != "slice" and node.attrs["resolved"] == ty and not self.owns(ty):
+        if (ty.name != "slice" or node.kind == "slice") and node.attrs["resolved"] == ty and not self.owns(ty):
             # The caller's fresh result slot is not reachable from this frame.
             return self.write_into(destination, node, ty)
         if node.kind == "call" and node.attrs["resolved"] == ty and not node.attrs.get("indirect"):
@@ -2857,28 +2914,7 @@ class MemoryEmitter(FunctionEmitter):
         if k == "index" or k == "enum_borrow":
             return self.read(self.place(n), ty)
         if k == "slice":
-            source, start, _ = n.children
-            source_type = Ty("slice", n.children[0].attrs["resolved"].elem)
-            fields = self.search_descriptor(source)
-            if fields is None:
-                code, base = self.capture(self.borrow(source), source_type)
-                length = self.length(local_get(base), source_type)
-            else:
-                code, length = b"", local_get(fields[1])
-            part, first = self.capture(self.index_value(start), Ty("i64")); code += part
-            end = length if n.attrs.get("base_first") else self.index_value(n.children[2])
-            part, last = self.capture(end, Ty("i64")); code += part
-            failed = self.range_trap(n)
-            # Unsigned: a negative start is past every end that fits the length.
-            code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
-            code += trap_if(local_get(last) + length + OP["i64.gt_u"], failed)
-            result = self.slot(ty)
-            data = (self.cached_element(fields, source_type, local_get(first)) if fields is not None
-                    else self.element(local_get(base), source_type, local_get(first)))
-            code += result + data + memory_op("i32.store")
-            code += (result + local_get(last) + local_get(first) + OP["i64.sub"]
-                     + store(Ty("usize"), self.layout(ty).offset("len")))
-            return code + result
+            return self.subslice(n)
         if k in {"enum_is", "enum_take"}:
             source = n.children[0]
             source_type = source.attrs["resolved"]
