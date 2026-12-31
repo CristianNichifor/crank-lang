@@ -159,8 +159,10 @@ interface with borrowed slices and bounded buffers.
 7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
    with the [hosted churn workflow](.github/workflows/server-windows-churn.yml). The #538 loopback
    run completed 16 full 512-slot rounds, with 16,384 replies and a
-   5.59 MiB peak child working set. Measure parallel arrivals and longer
-   runs before considering a larger table.
+   5.59 MiB peak child working set. Across four 24-round runs in #540,
+   the server returned all 98,304 replies. Parallel arrivals shortened
+   the runs from minutes to seconds. Compare private committed memory
+   over equal durations before considering a larger table.
 
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
@@ -207,7 +209,7 @@ and measure address churn before reconsidering the index.
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/README.md). In #538 the SIMD variant won 3/12 large comparisons on x64 and 0/12 on ARM64. Trace the full parsing loop before revisiting dispatch. |
-| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Measure graph checks after edits at larger scales. Keep direct mode for Git and registry changes. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Use the [workspace scaling trial](docs/design/collection-graph-proposal.md#hosted-workspace-scaling-trial) to compare fresh and warm edits at three sizes. Keep direct mode for Git and registry changes. |
 | 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
@@ -344,8 +346,9 @@ added two module fixtures. All seven lexer comparisons and three supported
 parser comparisons matched Python. All four prototype files reached
 `import`. The current inventory requires matching trees for six fixtures,
 including quoted and selected imports, scalar record declarations and
-nested control flow. Each prototype must reach the first declaration
-after all imports. The next gap is parsing `error` and `pub error`
+nested control flow. In the [#541 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53052543869),
+the lexer matched Python on all ten inputs and the parser matched the six
+fixtures. All four prototypes reached the declaration after their imports. The next gap is parsing `error` and `pub error`
 declarations with included error sets. Keep module resolution and type
 checking in Python while comparing syntax and diagnostic spans.
 Check the current sources before reusing work from
