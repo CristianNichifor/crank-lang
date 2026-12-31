@@ -369,8 +369,8 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
 }
 
 // Parser.decl collects the rest of the line, even for an empty or malformed
-// module name. Preserve the inclusive token range without copying its text.
-fn module_decl(tokens: []Token, state: mut State) -> ParserError!usize {
+// module or import. Preserve the inclusive token range without copying its text.
+fn line_decl(tokens: []Token, state: mut State, kind: u8) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     mut last = keyword
     mut next = current(tokens, mut state)
@@ -379,7 +379,7 @@ fn module_decl(tokens: []Token, state: mut State) -> ParserError!usize {
         next = current(tokens, mut state)
     }
     let first = owned_list.len(usize, state.edges)
-    return try append_node(mut state, 12, keyword, last, 0, 0, first, 0)
+    return try append_node(mut state, kind, keyword, last, 0, 0, first, 0)
 }
 
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
@@ -390,19 +390,20 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
         let tag = spelling(source, tokens[start])
-        if tag == 432457080727957357 { // module
-            let header = try module_decl(tokens, mut state)
+        if tag == 432457080727957357 or tag == 432473599072300393 { // module or import
+            mut kind: u8 = 12
+            if tag == 432473599072300393 { kind = 13 }
+            let header = try line_decl(tokens, mut state, kind)
             try owned_list.push(usize, mut roots, header)
             count += 1
             continue
         }
         if tokens[start].kind != 5 or tag != 144115188075884134 {
-            mut unsupported: bool = false
-            if is_text(source, tokens, start, 432473599072303205) or is_text(source, tokens, start, 432467001835026533) or
-            is_text(source, tokens, start, 288230377853581684) or is_text(source, tokens, start, 288230377988124261) or
-            is_text(source, tokens, start, 288230378105431412) or
-            is_text(source, tokens, start, 432473599072300393) or is_text(source, tokens, start, 537186632704356195) or
-            is_keypolicy(source, tokens, start) { unsupported = true }
+            let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
+            tag == 288230377853581684 or tag == 288230377988124261 or // type, enum
+            tag == 288230378105431412 or tag == 537186632704356195 or // test, context
+            tag == 216172782120236400 or tag == 360288461685682789 or // pub, error
+            is_keypolicy(source, tokens, start)
             if unsupported { mark_error(mut state, 9, start) }
             else { mark_error(mut state, 2, start) }
             break

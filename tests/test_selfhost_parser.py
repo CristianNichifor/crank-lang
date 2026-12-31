@@ -60,6 +60,16 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_import_lines_match_frontend_without_resolving_modules(self):
+        for source in (
+            'module demo\r\nimport shapes . { area, Point } // tail\r\nfn f() {}',
+            'import "core:host" as core_host\nimport "base:mem"',
+            'import\nimport // empty again\nimport a..{broken',
+            'fn f() {} import a fn g() {}\nimport "missing:path"',
+        ):
+            with self.subTest(source=source):
+                self.assert_matches_frontend(source)
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
@@ -82,6 +92,8 @@ class SelfhostParserTests(unittest.TestCase):
                        'fn broken()->u16 { return 0b102 }',
                        'module a\r\n  .b',
                        'module a.@bad',
+                       'import a.{\r\n   item}',
+                       'import a.@bad',
                        'module x\nfn f(',
                        'fn broken()->i8 { return 0X7F }',
                        'fn broken()->u16 { return 0B10 }',
@@ -108,7 +120,8 @@ class SelfhostParserTests(unittest.TestCase):
 
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
-            ('module selfhost.parser\nimport "core:io"', 'import'),
+            ('module selfhost.parser\nimport "core:io"\npub error Parse { Bad }', 'pub'),
+            ('import a.{f}\nerror Parse { Bad }', 'error'),
             ('type Pair {left:i32}', 'type'),
             ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
