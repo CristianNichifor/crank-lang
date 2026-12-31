@@ -48,6 +48,7 @@ class NativeWatchStageTests(unittest.TestCase):
         self.assertEqual(stages["install"], {"calls": 2, "inclusive_ns": 5})
         self.assertEqual(stages["cached_object_valid"], {"calls": 1, "inclusive_ns": 8})
         self.assertEqual(stages["publish_cache"], {"calls": 0, "inclusive_ns": 0})
+        self.assertEqual(stages["link_and_identity"], {"calls": 0, "inclusive_ns": 0})
 
     def test_profile_parity_is_checked_outside_the_timed_schedule(self):
         def sample(number, edit=None):
@@ -116,6 +117,31 @@ class NativeWatchStageTests(unittest.TestCase):
             self.assertIs(bench.backend.compiler_process.run, invoke)
             self.assertIs(bench.backend._link_reusing, link)
             self.assertIs(bench.shutil.which, lookup)
+
+    def test_driver_and_identity_window_counts_overlap_once(self):
+        def sample(number):
+            bench.backend._link_reusing()
+            native_build.link_tool_identity(["driver"], trace="trace")
+            bench.build_facts.compiler_sha256()
+            return "answer", {}
+        arm = SimpleNamespace(watch=SimpleNamespace(install=None), sample=sample)
+
+        def invoke():
+            native_build.link_driver_trace(["driver"])
+
+        with (patch.object(bench.backend, "_link_reusing", lambda: bench.backend.compiler_process.run()),
+              patch.object(bench.backend.compiler_process, "run", invoke),
+              patch.object(native_build, "link_driver_trace", return_value="trace"),
+              patch.object(native_build, "link_tool_identity", return_value={}),
+              patch.object(bench.build_facts, "compiler_sha256", return_value="digest"),
+              patch.object(bench, "perf_counter_ns", side_effect=[1, 2, 4, 5, 9, 10, 11, 13, 14, 17])):
+            _, stats = bench.profile_save(arm, 1)
+        stages = stats["stages"]
+        self.assertEqual(stages["link_driver"]["inclusive_ns"], 7)
+        self.assertEqual(stages["link_driver_trace"]["inclusive_ns"], 1)
+        self.assertEqual(stages["link_tool_identity"]["inclusive_ns"], 2)
+        self.assertEqual(stages["link_and_identity"], {"calls": 1, "inclusive_ns": 11})
+        self.assertEqual(stages["compiler_sha256"], {"calls": 1, "inclusive_ns": 3})
 
     def test_shared_and_foreign_saves_verify_both_clients_and_provider_receipts(self):
         from tempfile import TemporaryDirectory

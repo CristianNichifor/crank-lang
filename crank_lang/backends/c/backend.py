@@ -6598,7 +6598,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     artifacts = []
     cfile = output/"module.c"
     from crank_lang.backends.c.native_build import (COFF, ELF, MACHO, Hardening, SharedObjectCache, build_objects,
-                                                    host_target, lto_link_options)
+                                                    host_target, lto_link_options, run_links)
     if hardening is None: hardening = Hardening()
     native = host_target()
     native_common = common.copy()
@@ -6731,20 +6731,18 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
                                  published=published, link_cwd=link_cwd, generated=generated,
                                  driver=emitter.native_tool.get("driver"), linking=emitter.native_linking,
                                  digests=getattr(emitter, "native_digests", None))
-        if len(links) > 1:
-            from concurrent.futures import ThreadPoolExecutor, wait
-            with ThreadPoolExecutor(max_workers=len(links)) as pool:
-                try:
-                    pending = [pool.submit(compiler_process.worker(link), command) for command in links]
-                    wait(pending)
-                except KeyboardInterrupt:
-                    compiler_process.stop_all()
-                    raise
-            for future in pending:
-                future.result()
-        else:
-            for command in links:
-                link(command)
+        # On an ordinary Linux driver -### reads the same inputs as the
+        # actual link and prints its jobs without creating any outputs. Run
+        # that exact query alongside the link. A wrapper, config, custom
+        # linker or LTO job keeps its existing serial order.
+        probe = None
+        if (sys.platform == "linux" and generated and links and (foreign_inputs or libraries)
+                and native_common[0] == compiler):
+            from crank_lang.backends.c.native_build import link_driver_trace, staged_elf_linker
+            if staged_elf_linker(links[0], Path(compiler).resolve(), emitter.native_tool.get("driver"),
+                                 emitter.native_linking) is not None:
+                probe = link_driver_trace
+        linker_trace = run_links(links, link, probe)
     if native == COFF:
         # Both -g and -gline-tables-only produce a PDB beside each image.
         # Publish it with the image before the staging folder is removed.
@@ -6763,7 +6761,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                    "tool": {name: value for name, value in tool.items() if name != "linking"}, "link_options": link_options,
                    "target": "native", "optimize": optimize, "native_artifact": native_artifact,
-                   "linker": link_tool_identity(links[0], cwd=link_cwd),
+                   "linker": link_tool_identity(links[0], cwd=link_cwd, trace=linker_trace),
                    "commands": links, "generated_objects": [digest_file(p) for p in objects]}
         if foreign_bitcode:
             # Recorded only for bitcode builds: receipts without it keep their key.

@@ -169,13 +169,15 @@ class Arm:
         return snapshot, stats
 
 
-def _timed(function, record):
+def _timed(function, record, intervals=None):
     def measured(*args, **kwargs):
         start = perf_counter_ns()
         try:
             return function(*args, **kwargs)
         finally:
-            record["inclusive_ns"] += perf_counter_ns() - start
+            end = perf_counter_ns()
+            if intervals is not None: intervals.append((start, end))
+            record["inclusive_ns"] += end - start
             record["calls"] += 1
     return measured
 
@@ -185,19 +187,22 @@ def profile_save(arm, number, *args, **kwargs):
 
     The benchmark runs one compiler job and links a single image.
     Tool identity runs concurrently with the dependency scan, and the
-    objects scope includes both, so inclusive times must not be added.
+    objects scope includes both. A foreign link can overlap its tool
+    identity query, and compiler_sha256 is part of receipt generation.
+    Do not add these inclusive times.
     """
-    # The same harness runs against the prior compiler. Report the two
-    # nested phases only where dependency_identity exposes them.
-    nested = [(native_build, name) for name in ("_dependency_scan", "_header_digests")
+    # The same harness runs against the prior compiler. Include separate
+    # dependency and linker probes only where the compiler exposes them.
+    nested = [(native_build, name) for name in ("_dependency_scan", "_header_digests", "link_driver_trace")
               if hasattr(native_build, name)]
     # The linker can reuse an existing image. Count the actual driver
     # invocations separately from receipt validation and staged copies.
     stages = {"link_driver": {"calls": 0, "inclusive_ns": 0}}
     link = backend._link_reusing
+    link_intervals = []
 
     def observe_link(*args, **kwargs):
-        run = _timed(backend.compiler_process.run, stages["link_driver"])
+        run = _timed(backend.compiler_process.run, stages["link_driver"], link_intervals)
         with patch.object(backend.compiler_process, "run", run):
             return link(*args, **kwargs)
 
@@ -218,11 +223,19 @@ def profile_save(arm, number, *args, **kwargs):
             (native_build, "publish_cache"),
             (arm.watch, "install"),
             (backend, "_with_build_facts"),
+            (build_facts, "compiler_sha256"),
         ):
             stages[name] = record = {"calls": 0, "inclusive_ns": 0}
             function = observe_link if name == "_link_reusing" else getattr(module, name)
-            stack.enter_context(patch.object(module, name, _timed(function, record)))
+            spans = link_intervals if name in {"link_tool_identity", "link_driver_trace"} else None
+            stack.enter_context(patch.object(module, name, _timed(function, record, spans)))
         snapshot, stats = arm.sample(number, *args, **kwargs)
+    # This window includes the gap on a serial build and counts concurrent
+    # driver and receipt work once. A reused image launches neither.
+    window = 0
+    if link_intervals:
+        window = max(end for _, end in link_intervals) - min(start for start, _ in link_intervals)
+    stages["link_and_identity"] = {"calls": int(bool(link_intervals)), "inclusive_ns": window}
     return snapshot, {**stats, "stages": stages}
 
 
