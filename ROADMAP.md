@@ -110,7 +110,8 @@ interface with borrowed slices and bounded buffers.
    and KV. The [#522 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
    measured 1,624, 1,272 and 719 ms on x64 and 1,812, 1,381 and 821 ms
    on ARM64. All 36 candidate sessions met the first navigation and undo
-   targets. None met the opening target. Profile checking and lowering
+   targets. None met the opening target. The [#534 x64 replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
+   also missed it in all 18 sessions. Profile checking and lowering
    separately and preserve fresh diagnostics and repeated close behavior.
 2. Profile generated `quick_sort` checks and the remaining module request
    work before caching more instances. In the [#528 KV replay](docs/design/private-edit-design.md#callback-checks-and-edit-latency-after-528),

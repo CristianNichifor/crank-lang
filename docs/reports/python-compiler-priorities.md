@@ -742,3 +742,21 @@ source lines.
   separately from wall timing. Compare retained bytes after repeated edits
   and close with process peak RSS. An unavailable hardware counter stays
   unreported. Preserve the existing compiler and guest regression limits.
+
+## Editor opening on #534
+
+The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53035378624)
+rotated six orders per project. These are medians in milliseconds. The
+control ran the candidate again in a separate session.
+
+| Project | Base | Candidate | Control |
+| --- | ---: | ---: | ---: |
+| Formatter | 1375.3 | 1371.4 | 1371.2 |
+| Build tool | 1128.3 | 1127.9 | 1123.8 |
+| KV | 668.5 | 665.1 | 666.0 |
+
+All 18 candidate sessions met the 200 ms navigation and 75 ms undo goals.
+None opened within 500 ms. The smaller number of declaration lookups
+produced no clear opening gain beyond control variation. Profile repeated
+enum scans in the checker and compare with lowering time on both hosts.
+This run supplied no ARM64 editor measurements.

@@ -91,10 +91,9 @@ the compiler.
   can reuse an unchanged linked image.
 - [Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
   now work in nested explicit type arguments and `buffer.reserve`.
-- The [#522 editor replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
-  met 200 ms for first navigation and 75 ms for undo in all 36 candidate
-  sessions on x64 and ARM64. Median opening across the three projects
-  ranged from 719 to 1,812 ms, above the 500 ms goal.
+- The [#534 x64 editor replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
+  met 200 ms for first navigation and 75 ms for undo in all 18 candidate
+  sessions. Opening medians ranged from 665 to 1,371 ms, above the 500 ms goal.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.
