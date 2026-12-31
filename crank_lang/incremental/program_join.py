@@ -490,7 +490,9 @@ def join(store):
     ir.program = Node("program", entry.lowered.program.token,
                       children=[*records.values(), *ir.foreign_functions.values(), *functions.values()],
                       attrs={"c_library": ir.c_library})
-    ir.source_folder, ir.source_collections = entry.lowered.source_folder, entry.lowered.source_collections
+    # An unimported dependency can acquire a manifest without changing any
+    # source or import target. Use this request's validated table for reports.
+    ir.source_folder, ir.source_collections = entry.lowered.source_folder, store.source_collections()
     ir.permissions = store.permissions
     COUNTS["joined"] += 1
     return ir

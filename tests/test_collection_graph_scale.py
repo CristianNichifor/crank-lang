@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend import modules, permissions
-from crank_lang.tooling import collection_graph as graph
+from crank_lang.frontend import collection_graph as graph
 
 
 class CollectionGraphScaleTests(unittest.TestCase):

@@ -13,7 +13,8 @@ implemented apart from the items listed under [Slices](#slices). The unit of che
   | `core:` | Standard library: text, bytes, collections, io, fs, process; later `core:crank/*`. | `base:` |
   | `vendor:` | Audited, content-pinned C/Wasm FFI wrappers. | `base:`, `core:` |
 
-  Further roots are named by the project or `--collection name=dir`.
+  Projects name local roots in their manifests. Direct resolution also accepts
+  `--collection name=dir`.
   [Local](../guides/local-dependencies.md) and [Git](../guides/git-dependencies.md)
   additions pin files in `crank.lock`. Import resolution is offline.
 - **Module.** One `.crk` file. A folder is only a namespace segment in an import
@@ -92,7 +93,8 @@ conofto = "packages"
 shared = "../shared"
 ```
 
-- CLI flags override the config file; paths in the file are relative to it.
+- By default CLI flags override the config file. Paths in a config file
+  are relative to the directory that holds it.
 - `project:` is implicit and cannot be rebound: it is the directory that holds
   the nearest `crank.toml` at or above the entry file, or the entry file's
   directory when there is none. `import "project:foo/bar"` binds `bar` from
@@ -100,12 +102,23 @@ shared = "../shared"
 - `base`, `core`, `vendor` and `project` cannot be rebound.
 - Two names may not resolve to the same directory, so a file has one identity.
 - A root must exist when the build starts; the table is fixed for the build.
-- A table that breaks one of these rules is E296, reported at the first
-  import that names a root outside `base:` and `core:`. The `[collections]`
-  table is read only then. Every build looks for `crank.toml`, because its
-  `[permissions]` table may limit a program without named roots (SPEC.md,
-  "Permissions per library"; E410 and E414). `[package]` is the third table
-  (below). Any other table is E414.
+- An invalid root table at an import is E296. Every build looks for
+  `crank.toml` because its `[permissions]` table can limit a program
+  without named roots. See [Permissions per library](../../SPEC.md#permissions-per-library).
+
+### Transitive local roots
+
+Set `transitive = true` under `[resolution]` in the entry manifest to use
+the combined collection tables of all reachable local roots. The entry
+must have a `[permissions]` table if the walk adds any indirect name.
+Every importer can use every name. A name must have the same meaning
+on every path, and `--collection` overrides are unavailable. The default
+and `transitive = false` use direct roots only.
+
+The entry's format 1 lock pins the combined table. Crank ignores dependency
+locks and grants, including any nested `allow-c` and `allow-unsafe`.
+See [using transitive roots](../guides/local-dependencies.md#use-transitive-local-roots)
+for an example and migration steps.
 
 ## Pinned roots: `crank.lock` and `allow-unsafe`
 

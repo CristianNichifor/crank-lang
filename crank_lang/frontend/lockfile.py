@@ -430,8 +430,14 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
     path = Path(path)
     entry = path / "main.crk" if path.is_dir() else path
     try:
+        from crank_lang.frontend.permissions import parse_permissions, read_config, transitive_resolution
         project, lock, config = lock_place(entry)
-        roots = named_collections(entry, flags=flags, pending_cache=pending_cache if check else None)
+        loaded = read_config(config) if config is not None else None
+        document = loaded[1] if loaded is not None else None
+        roots = named_collections(entry, flags=flags, pending_cache=pending_cache if check else None,
+                                  entry_document=document)
+        if document is not None and transitive_resolution(document):
+            parse_permissions(entry, config, roots=roots, loaded=loaded)
         if pending:
             first = next(iter(pending))
             messages = [f"crank lock: {CollectionDirectoryError(first, roots[first])}"]
@@ -439,7 +445,7 @@ def lock_command(path, *, check=False, out=print, as_json=False, flags=None):
             for item in caches:
                 messages.append(f"Restore the pinned cache with {restore_command(**item)}")
             return report(2, "error", messages, caches=caches)
-        package = read_package(config, roots) if config is not None else None
+        package = read_package(config, roots, loaded=loaded) if config is not None else None
         old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
         old_compiler = old = None
         if old_text is not None:

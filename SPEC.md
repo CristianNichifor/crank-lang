@@ -3280,7 +3280,9 @@ descriptors only (E002). `pub(package)` limits importers to the declaring file's
 constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
-A command-line collection overrides the manifest entry of the same name.
+By default, or with `transitive = false` under `[resolution]`, Crank uses
+the entry manifest's collection table. A command-line collection overrides
+the manifest entry of the same name in this mode.
 Each effective root must name a local directory. Empty paths, embedded NUL
 and URLs are rejected. Crank never downloads a collection or resolves a
 missing root from notes in `crank.lock`. Lock entries use root-relative
@@ -3302,6 +3304,27 @@ Each new walk probes the roots again, including former leaves. It reports
 conflicting paths and missing roots without fetching packages or writing locks. It does not
 change which collections a build can import. The
 [graph reference](docs/guides/local-dependencies.md) describes tie breaking.
+
+With `transitive = true` under `[resolution]` in the entry manifest, Crank
+follows the same local walk and requires one consistent table for the
+whole program. When present, `[resolution]` requires exactly one key,
+the boolean `transitive`. A malformed setting is E414.
+Paths are relative to the declaring manifest. All importers can use every
+resolved name, including names reached only through another collection.
+Repeated mappings of the same name to the same directory agree. Missing
+roots, conflicting paths for one name and two explicit names for one
+directory invalidate the union, even on unused branches. First discovery
+orders diagnostics and grants no precedence. Manifest cycles terminate
+at visited directories. Import cycles still fail with E201. Collection
+overrides are rejected in this mode.
+
+Each workspace member resolves independently. If the walk adds any name
+absent from the entry's own table, the entry must supply `[permissions]`
+or compilation fails with E414.
+Only its grants, `allow-unsafe` and `allow-c` apply. Crank ignores nested
+locks and pins the resolved names in the entry's format 1 lock, exactly
+as for a manually flattened table. Changing an edge alone requires no
+new pin if the effective table and pinned inputs stay the same.
 
 [Workspace commands](docs/reference/workspace.md) accept repeated
 `--member` options naming distinct paths from `[workspace].members`.
@@ -3695,7 +3718,7 @@ codec = []
 | `extern` | any call into C, any native allocator, and every object or library given to the build |
 | `unsafe` | any `unsafe` block |
 
-- A library is a name of `[collections]`. The import decides what it owns:
+- A library is a name in the resolved collection table. The import decides what it owns:
   `"codec:bits"` belongs to `codec`, also through a symbolic link, and a module
   found beside its importer belongs to the library of the importer. `project` owns
   the entry file and what it imports that way or with `project:`. `base:` and
@@ -3719,7 +3742,7 @@ codec = []
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
   table other than `[collections]`, `[package]`, `[workspace]`, `[build]`, `[target]`,
-  `[budgets]` and `[permissions]`, because a misspelled
+  `[budgets]`, `[resolution]` and `[permissions]`, because a misspelled
   `[permission]` would limit nothing.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.

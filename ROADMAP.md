@@ -176,7 +176,7 @@ and measure address churn before reconsidering the index.
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare first-match masks with word scans on application inputs. Verify tails, failed stores, short inputs and code size. |
-| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | The #518 offline fixtures cover warm invalidation, relocation, lock bytes and backend execution. Wire the same resolver through project commands and editor refresh only after reviewing the opt-in setting. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. Trial migration in a multi-package workspace and measure graph checks after edits. Keep direct mode for Git and registry changes. |
 | 2 | Compare [table scan windows](applications/table_store/README.md) | #512 added an opt-in four-page window. Measure wasted reads and latency across file systems before changing the one-page default. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
@@ -308,7 +308,7 @@ answers and resource-limit failures. Check the current sources before
 reusing work from [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 
 The 500 ms editor goal, the HTTP driver comparison, the table scan window
-and the transitive collection proposal each have their own acceptance
+and transitive collection migration each have their own acceptance
 tests. They do not add gates to Phase F. The 512-bit vector proposal still
 needs an application benefit and a mask design decision.
 

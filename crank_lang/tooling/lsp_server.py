@@ -808,7 +808,7 @@ class OverlayLoader(ModuleLoader):
         digests = tuple((path, self.byte_digests.get(path) or bytes_digest(text.encode("utf-8")))
                         for path, text in self.sources.items())
         edges = tuple((source, spelling, target) for source, spelling, target, _ in self.imports)
-        return self.target, edges, digests, self.collection_table(), self.permissions, self.lock_sha256
+        return self.target, edges, digests, self.collection_table(), self.permissions, self.lock_sha256, self.transitive
 
     def read_source(self, path):
         if self.stop is not None and self.stop(): raise Superseded
@@ -826,13 +826,14 @@ class OverlayLoader(ModuleLoader):
 
 class Analysis:
     def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(),
-                 refused=None, collections=(), resolution=None, pin_inputs=None, open_inputs=None):
+                 refused=None, collections=(), resolution=None, pin_inputs=None, open_inputs=None, transitive=False):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
         self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
         self.collections = collections  # resolved collection roots observed by discovery
+        self.transitive = transitive
         self.resolution = resolution    # target and import choices for workspace scan reuse
         self.open_inputs = open_inputs
         self.pin_inputs = pin_inputs    # inputs for checking pins against current bytes
@@ -918,6 +919,7 @@ class Server:
     def __init__(self, output, *, stores=MAX_STORES):
         self.output = output
         self.documents = {}          # resolved path -> buffer text
+        self.transitive_entries = {}  # open entries that consult dependency manifests
         self.parse_cache = EditorParseCache()
         self.published = {}          # entry path -> diagnostics by target path
         self.analyses = Analyses()   # entry path -> Analysis
@@ -954,6 +956,7 @@ class Server:
         analysis = self._analyse(path, self.documents, remember=remember, check_ownership=check_ownership, opening=opening)
         if remember:
             self.analyses[path] = analysis
+            self._remember_graph(path, analysis.transitive, analysis.collections)
             if analysis.loaded:
                 self.last_good[path] = analysis
         return analysis
@@ -1116,7 +1119,8 @@ class Server:
             program = None
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
-                        collections=collections, resolution=resolution, pin_inputs=pin_inputs, open_inputs=open_inputs)
+                        collections=collections, resolution=resolution, pin_inputs=pin_inputs, open_inputs=open_inputs,
+                        transitive=loader.transitive)
 
     @staticmethod
     def _index_declarations(program, index):
@@ -1302,6 +1306,9 @@ class Server:
         if checked is not None:
             self.count_garbage()
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
+            store = later.store
+            table = store.source_collections() if store.transitive else ()
+            self._remember_graph(path, store.transitive, table)
             if importer is not None and later.store.index is None:
                 from weakref import ref
                 later.store.opening_importer = ref(importer)
@@ -2519,6 +2526,41 @@ class Server:
                                          first_factory=first_factory)
         self._publish_targets(targets)
 
+    @staticmethod
+    def _graph_inputs(table):
+        """Nested manifests supply names only. Policy and pins belong to the entry."""
+        if not table: return None  # discovery failed before producing a union
+        project = Path(dict(table)["project"])
+        def digest(name):
+            file = project / name
+            try: return bytes_digest(file.read_bytes()) if file.is_file() else None
+            except OSError: return None
+        return table, digest("crank.toml"), digest("crank.lock")
+
+    def _remember_graph(self, path, transitive, table):
+        previous = self.transitive_entries.pop(path, None)
+        current = None
+        if transitive and path in self.documents:
+            current = self.transitive_entries[path] = self._graph_inputs(table)
+        if previous != current or (transitive and current is None):
+            # Broken buffers can use old locations only under the same graph.
+            self.last_good.pop(path, None)
+
+    def _refresh_graphs(self):
+        """A client may never report a new manifest in an external leaf."""
+        checked = {}
+        for path, before in self.transitive_entries.items():
+            folder = os.path.dirname(path)
+            if folder not in checked:
+                try:
+                    roots = named_collections(path)
+                    checked[folder] = self._graph_inputs(tuple((name, str(root)) for name, root in roots.items()))
+                except (OSError, ValueError):
+                    checked[folder] = None
+            if before is None or before != checked[folder]:
+                self._refresh_entries(set(), rediscover=True)
+                return
+
     def handle(self, message):
         method = message.get("method")
         params = message.get("params") or {}
@@ -2545,6 +2587,8 @@ class Server:
                     "textDocument/documentSymbol": self.document_symbols,
                     "textDocument/formatting": self.formatting}
         if method in requests:
+            if self.transitive_entries and method not in _WITHOUT_A_CHECK:
+                self._refresh_graphs()
             while True:
                 try: result = requests[method](params)
                 except NeedsWhole as asked:
@@ -2587,6 +2631,7 @@ class Server:
                 return None
             elif method == "textDocument/didClose":
                 self.documents.pop(path, None)
+                self.transitive_entries.pop(path, None)
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
                 self.stores.held.pop(path, None)

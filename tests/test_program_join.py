@@ -314,6 +314,7 @@ class JoinWorkTests(unittest.TestCase):
     def test_join_reads_each_record_table_once_and_keeps_first_owner_and_order(self):
         self.enterContext(patch.dict(program_join.COUNTS))
         store = SimpleNamespace(entry="main", modules_checked=True, modules={}, numbers={"dep": 1, "main": 0},
+                                source_collections=lambda: (),
                                 names=lambda: ("", "dep"), permissions=None, keep_lowered=program_join.Keeping())
         store.keep_lowered.provenance = False
         for path, names in (("dep", ("@data_T", "First", "int.A")), ("main", ("First", "int.B", "Last", "@data_T"))):

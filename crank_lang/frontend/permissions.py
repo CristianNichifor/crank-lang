@@ -14,7 +14,7 @@ from crank_lang.frontend.frontend import Fault, Token
 
 SECTION = "permissions"
 # Every table that the compiler reads from crank.toml.
-TABLES = ("collections", "package", "workspace", "build", "target", "budgets", SECTION)
+TABLES = ("collections", "package", "workspace", "build", "target", "budgets", "resolution", SECTION)
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,15 @@ def read_config(config, raw=None):
                           _place(config, lines, int(found[1]) if found else len(lines))) from None
 
 
+def transitive_resolution(document):
+    """Only an explicit boolean in the entry manifest can enable graph resolution."""
+    if "resolution" not in document: return False
+    table = document["resolution"]
+    if not isinstance(table, dict) or set(table) != {"transitive"} or type(table["transitive"]) is not bool:
+        raise ValueError("[resolution] requires only transitive = true or false")
+    return table["transitive"]
+
+
 def build_tables(document):
     """Validate all defaults, including those for unselected targets."""
     from crank_lang.backends.shared.resource_profile import PROFILES, parse_memory_limit
@@ -97,7 +106,8 @@ def build_tables(document):
             {key: settings("target." + key, table) for key, table in targets.items()})
 
 
-def parse_permissions(entry, config, raw=None, token=None, *, roots=None):
+def parse_permissions(entry, config, raw=None, token=None, *, roots=None, on_transitive=None,
+                      resolve_transitive=None, loaded=None):
     """The table of config, the crank.toml that governs entry, or None without one; raw replaces the bytes on disk.
     E414 for a bad table and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
     from crank_lang.frontend.modules import COLLECTION_ROOTS, ConfigError, named_collections
@@ -106,7 +116,7 @@ def parse_permissions(entry, config, raw=None, token=None, *, roots=None):
     def bad(message, hint="Write one line per library, for example codec = [\"files\"].", at=None):
         raise Fault("E414", f"{config}: {message}", _place(config, lines, at) or token, hint)
 
-    try: lines, document = read_config(config, raw)
+    try: lines, document = loaded or read_config(config, raw)
     except ConfigError as error: raise error.fault(token) from None
     for name in document:
         if name not in TABLES:
@@ -140,6 +150,17 @@ def parse_permissions(entry, config, raw=None, token=None, *, roots=None):
         # Checked on every build, so a misspelled key is E800 also in a program that imports no named root.
         from crank_lang.frontend.lockfile import read_package
         read_package(config, loaded=(lines, document))
+    try: transitive = transitive_resolution(document)
+    except ValueError as error: bad(str(error), "Use transitive = true or false.", "resolution")
+    if transitive:
+        if on_transitive is not None: on_transitive()
+        # Even a program without named imports must reject an invalid graph.
+        if roots is None:
+            try:
+                roots = (resolve_transitive(document) if resolve_transitive is not None
+                         else named_collections(entry, entry_document=document))
+            except ConfigError as error: raise error.fault(_place(config, lines, "resolution") or token) from None
+            except ValueError as error: bad(str(error), "Check the entry and dependency collection tables.", "resolution")
     if SECTION not in document: return None
     table = document[SECTION]
     if not isinstance(table, dict): bad("[permissions] must map library names to lists", at=SECTION)

@@ -1,21 +1,19 @@
 # Transitive collections from local manifests
 
-Status: partly built.
+Status: built.
 
-- Built: offline [union validation](../../crank_lang/tooling/collection_graph.py)
-  and [parity fixtures](../../tests/test_collection_graph_parity.py).
-- Not built: opting a project into transitive import resolution and locking.
+- Built: [opt-in local resolution](../../crank_lang/frontend/collection_graph.py),
+  [warm session checks](../../tests/test_transitive_collection_cache.py) and
+  [editor refresh](../../tests/test_lsp_transitive_collections.py).
 
-Today [`crank lock --graph`](../guides/local-dependencies.md#trace-local-collection-dependencies)
-can show that `app` names `parser` and `parser` names `tokens`. To build
-that program, `app` must also map `tokens`. Let the entry project opt in to
-using the checked graph as one flat collection table. Keep direct resolution
-as the default, with no additional directory walks.
+An entry can [opt in to transitive local roots](../guides/local-dependencies.md#use-transitive-local-roots)
+with `transitive = true` in `[resolution]`. The compiler uses the validated
+union as one collection table. Direct resolution remains the default.
 
 ## Resolution contract
 
 1. Start at the entry's nearest manifest. Reuse the
-   [offline walk](../../crank_lang/tooling/collection_graph.py). Resolve each
+   [offline walk](../../crank_lang/frontend/collection_graph.py). Resolve each
    path relative to its declaring manifest. Read only the manifest directly
    in each dependency directory. A directory without one is a leaf.
 2. Visit directories once, breadth first, sorting names within each table.
@@ -55,52 +53,30 @@ project. Restore missing sources explicitly.
 Reuse [format 1](../../crank_lang/frontend/lockfile.py) with the flattened
 names, existing project exclusions, path hints, origins, source and C input
 pins. Ignore nested locks. A manually flattened project with identical
-roots should produce identical lock bytes. An edge change that leaves
+roots produces identical lock bytes. An edge change that leaves
 the table unchanged needs no new pin. Revalidate the graph before cache
 reuse, including previously absent manifests. Preserve imported-file
 verification at build time and full comparison in `lock --check`.
 
-## Decisions before implementation
+## Workspace and migration
 
-- Approve a persistent entry setting (suggested `[resolution]` with
-  `transitive = true`) and global visibility of indirect names? Older
-  compilers reject the new table. Requiring direct declarations for
-  imports by the entry would need a separate visibility check.
-- Require a permissions table for indirect roots and allow unrestricted
-  local path discovery, or also require approved directory boundaries
-  before following nested paths?
-- Is pinning the resulting table sufficient? If provenance of every edge
-  must be reproducible, specify a versioned lock extension before rollout.
-
-## Staging and migration
-
-1. The offline `validated_union` helper checks a completed walk against the
-   named root rules. The graph report still shows aliases that are valid
-   within separate manifests. The helper rejects them when combining the
-   tables and identifies both declaring manifests.
-2. Wire one result through lock generation and comparison, compiler,
-   incremental sessions and editor. Enable the setting only once these
-   agree. Until package editing understands the mode, reject edits before
-   writing. Resolve each [workspace member](../reference/workspace.md)
-   separately and keep workspace lock checks read-only.
-3. Migrate one project at a time. Run `crank lock --graph`, reconcile
-   conflicts, record permissions, opt in and remove redundant direct
-   mappings. Review `crank lock --check` before regenerating any pins with
-   `crank lock`. Commit manifest and lock together. Restore explicit
-   mappings before removing the setting to return to direct resolution.
+Resolve each [workspace member](../reference/workspace.md) independently.
+Run `crank lock --graph`, reconcile conflicts and review permissions before
+removing redundant direct mappings. A trace can show aliases from separate
+manifests. Combining them in one table must still pass `validated_union`.
+The [migration guide](../guides/local-dependencies.md#use-transitive-local-roots)
+covers lock review and returning to direct resolution.
 
 ## Acceptance fixtures
 
-The [test harness](../../tests/test_collection_graph_parity.py) supplies
-indirect bindings through the existing collection override hook for the
-duration of each comparison. The control project maps every root explicitly.
+The [test harness](../../tests/test_collection_graph_parity.py) enables
+transitive resolution in the entry manifest. The control project maps every root explicitly.
 The two inputs must produce identical lock bytes, import observations,
 lowered IR and editor diagnostics. The harness also checks that the entry
 alone grants permissions and that C pins remain mandatory with `--unlocked`.
 
 The [warm-session fixture](../../tests/support/collection-graph-session.py)
-walks the graph before every lookup and compares two cache entries with
-a fresh, explicitly mapped program. Adding a root changes the pins even
+compares two cache entries with a fresh, explicitly mapped program. Adding a root changes the pins even
 if no source imports it. Adding a redundant edge leaves the table unchanged
 and permits reuse. Moving a root changes the ownership paths in the
 permissions table, so the first lookup rechecks and the next one reuses
@@ -108,11 +84,6 @@ the answer. Failed imports, stale pins and denied output must leave the
 previous generation and lock intact. With Clang and Node available,
 the fixture executes the relocated program on native, Clang Wasm and
 Direct Wasm and checks the same output as the interpreter.
-
-This fixture supplies the bindings itself. Production sessions still
-read only the entry table. Before enabling the proposed setting, connect
-the graph walk to all compiler and editor lookups, including changes to
-previously absent manifests, and rerun these comparisons through that path.
 
 | Fixture | Required result |
 | --- | --- |
