@@ -354,35 +354,48 @@ def _checked_collection_table(table, *, pending_cache=None):
     return roots
 
 
-def named_collections(entry, seen=None, *, flags=None, pending_cache=None):
-    """Named roots of the build that compiles entry: {name: resolved directory}, in name order.
+def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
+                      entry_document=None, on_transitive=None):
+    """The sorted roots for one request, including the implicit project root.
 
-    The table is the [collections] section of the nearest crank.toml at or
-    above the entry file, overridden by --collection flags, plus the implicit
-    project root: that crank.toml's directory, or the entry file's directory
-    when there is none. It is read only
-    when an import names a collection that is not built in, so a program
-    without named roots does no extra file system work. Raises ValueError
-    for a table that breaks a rule of docs/reference/collections.md, Named roots.
-    seen is the caller's table of nearest_config.
+    The default reads only the entry manifest, with command-line overrides.
+    A transitive entry opts into a fresh offline walk without overrides.
+    entry_document supplies the entry table for a preview or a prior read.
     """
-    # Inspection can supply its own flags without changing later requests.
     overrides = _cli_collections if flags is None else _collection_flags(flags)
-    table = {}
     project = Path(entry).absolute().parent
     config = nearest_config(entry, seen)
-    if config is not None:
-        from crank_lang.frontend.permissions import read_config
-        section = read_config(config)[1].get("collections", {})
-        if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
-            raise ValueError(f"{config}: [collections] must map names to directory strings")
+    roots = None
+    table = {}
+    if config is not None or entry_document is not None:
+        from crank_lang.frontend.permissions import read_config, transitive_resolution
+        if config is None: config = project / CONFIG_FILE
         project = config.parent
-        table = {name: project / _collection_directory(name, value)
-                 for name, value in section.items() if name not in overrides}
-    table.update(overrides)
-    # Lock inspection and exact restores can collect missing pinned caches.
-    roots = _checked_collection_table(table, pending_cache=pending_cache)
-    # The project root may also be a named root: it is not a second name the user chose.
+        document = entry_document if entry_document is not None else read_config(config)[1]
+        try: transitive = transitive_resolution(document)
+        except ValueError as error:
+            raise ConfigError(f"{config}: {error}", "Use transitive = true or false.") from None
+        section = document.get("collections", {})
+        if transitive:
+            from crank_lang.frontend.collection_graph import validated_union, walk
+            if on_transitive is not None: on_transitive()
+            if overrides:
+                raise ValueError("--collection overrides are unavailable with transitive resolution")
+            graph = walk(config, project.resolve(), document)
+            roots = validated_union(graph)
+            indirect = next((name for name in roots if name not in section), None)
+            if indirect is not None and not isinstance(document.get("permissions"), dict):
+                raise ConfigError(f"{config}: indirect collection {indirect} requires an entry [permissions] table",
+                                  "Declare [permissions] in the entry manifest and list each library's allowed effects.")
+        else:
+            if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
+                raise ValueError(f"{config}: [collections] must map names to directory strings")
+            table = {name: project / _collection_directory(name, value)
+                     for name, value in section.items() if name not in overrides}
+    if roots is None:
+        table.update(overrides)
+        roots = _checked_collection_table(table, pending_cache=pending_cache)
+    # One explicit name may refer to the entry project itself.
     roots[PROJECT_COLLECTION] = project.resolve()
     return dict(sorted(roots.items()))
 
@@ -430,7 +443,7 @@ def nearest_config(entry, seen=None):
     return found
 
 
-def load_permissions(entry, token=None, seen=None):
+def load_permissions(entry, token=None, seen=None, *, on_transitive=None, resolve_transitive=None):
     """The [permissions] table of the nearest crank.toml at or above entry, or None.
 
     Every build asks, so a program without a crank.toml pays a few file tests and no import.
@@ -439,7 +452,8 @@ def load_permissions(entry, token=None, seen=None):
         config = nearest_config(entry, seen)
         if config is None: return None
         from crank_lang.frontend.permissions import parse_permissions
-        return parse_permissions(entry, config, token=token)
+        return parse_permissions(entry, config, token=token, on_transitive=on_transitive,
+                                 resolve_transitive=resolve_transitive)
     except ConfigError as error: raise error.fault(token) from None
 
 
@@ -481,7 +495,12 @@ def source_libraries(checker):
     """Which library owns each source file of a checked program."""
     from crank_lang.semantics.host_uses import Libraries
     entry, imports = checker.module_imports
-    return Libraries(module_owners(entry, imports, named_collections(entry))[0], _BUNDLED_FOLDERS)
+    permissions = getattr(checker, "permissions", None)
+    if permissions is None:
+        roots = named_collections(entry)
+    else:
+        roots = {name: Path(root) for name, root in permissions.roots}
+    return Libraries(module_owners(entry, imports, roots)[0], _BUNDLED_FOLDERS)
 
 
 def same_package(importer, target):
@@ -685,6 +704,7 @@ class ModuleLoader:
         self.inline_sources = {}
         self._entry = None
         self._named_collections = None
+        self.transitive = False
         self.lock_sha256 = None
         self.c_inputs = ()  # c_inputs.Library of each root that links C, in link order
         self.byte_digests = {}  # original bytes for named roots and translated newlines
@@ -732,10 +752,14 @@ class ModuleLoader:
             from crank_lang.frontend.lockfile import bytes_digest
             self.byte_digests[str(path)] = bytes_digest(raw)
         with io.TextIOWrapper(io.BytesIO(raw), encoding=encoding) as stream: return stream.read()
-    def named_collections(self):
+    def _mark_transitive(self):
+        self.transitive = True
+    def named_collections(self, entry_document=None):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
-            self._named_collections = named_collections(self._entry, self._config_folders)
+            self._named_collections = named_collections(self._entry, self._config_folders,
+                                                        entry_document=entry_document,
+                                                        on_transitive=self._mark_transitive)
         return self._named_collections
     def release_closures(self):
         """Break the closure cycles of a visit that failed; a finished visit broke its own."""
@@ -744,9 +768,9 @@ class ModuleLoader:
     def load_permissions(self, token):
         """The [permissions] table that limits this program, or None; text compiled without a file has none."""
         if self._entry is None or self._entry in self.inline_sources: return None
-        return load_permissions(self._entry, token, self._config_folders)
+        return load_permissions(self._entry, token, self._config_folders, resolve_transitive=self.named_collections)
     def collection_table(self):
-        """The (name, directory) pairs this build consulted: () when no import named a root."""
+        """The roots this build consulted, including unused roots of an opted-in graph."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
     def module_number(self, path):
         """The number in the names of a module's declarations; the entry is 0."""
@@ -1691,7 +1715,8 @@ class ModuleLoader:
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
         if self.permissions is not None:
-            for at, reason, hint in module_owners(self._entry, self.imports, named_collections(self._entry, self._config_folders))[1]:
+            roots = {name: Path(root) for name, root in self.permissions.roots}
+            for at, reason, hint in module_owners(self._entry, self.imports, roots)[1]:
                 raise Fault("E414", f"No library owns this module for certain: {reason}", at, hint)
         if self._named_collections and self._entry not in self.inline_sources:
             # Only a program that imported from a named root pays for the lock and [package].
