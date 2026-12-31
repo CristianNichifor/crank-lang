@@ -151,7 +151,7 @@ interface with borrowed slices and bounded buffers.
    separates correct behavior from an explanation of ownership. Record
    first attempts, hints and time to repair before judging readability.
 7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
-   under sustained churn. The #532 hosted contract checked slot reuse,
+   with the [hosted churn workflow](.github/workflows/server-windows-churn.yml). The #532 hosted contract checked slot reuse,
    deadlines, shutdown and HTTP persistence. Measure latency and memory
    within the 512-slot limit before considering a larger table.
 
@@ -199,7 +199,7 @@ and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare 128-bit and word scans in log-summary on both hosts. Verify tails, failed stores, short inputs and code size. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare 128-bit and word scans in [log-summary](benchmarks/simd-scan/README.md) on both hosts. Verify tails, failed stores, short inputs and code size. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. Trial migration in a multi-package workspace and measure graph checks after edits. Keep direct mode for Git and registry changes. |
 | 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
