@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.simd_count import emit_count
 from crank_lang.frontend.modules import compile_path
 from crank_lang.interpreter.runtime import Interpreter
 from crank_lang.ir.ir import lower
@@ -68,6 +69,44 @@ class DirectCountTests(unittest.TestCase):
         self.assertEqual(packed.count(" & 1)"), 2)
         eq, count = [symbols[helper(ir, n).value] for n in ("equal", "count")]
         self.assertIn(f"{count}({eq}({snapshot}, {mutation[1]}))", fallback)
+
+    def test_mutable_operands_of_other_mask_producers_are_not_vector_values(self):
+        for params, args in (("v: mut usize, n: usize", "mut v, 3"),
+                             ("n: usize, v: mut usize", "3, mut v")):
+            with self.subTest(params=params):
+                ir = program(f'''import "base:simd"
+import "core:simd_mask"
+
+type M = simd_mask.Mask(simd.Vector(u8, 32))
+
+fn value({params}) -> M {{
+    v += n
+    return M {{ bits: 7 }}
+}}
+
+export extern "C" fn verify() -> usize {{
+    mut v: usize = 0
+    return simd_mask.count(value({args}))
+}}
+''')
+                self.assertEqual(Interpreter(ir).run("verify"), 3)
+                code, symbols = emit(ir)
+                self.assertNotIn(DIRECT, code)
+                self.assertIn(f" = {symbols['value']}(", code)
+
+    def test_missing_types_and_mismatched_callees_decline_fusion(self):
+        ir = program()
+        backend = CBackend(ir, profile="freestanding", experimental_simd_int=True)
+        outer = ir.functions["verify"].children[-1].children[0]
+        inner = outer.children[1]
+        for node in (outer, inner, *inner.children[1:]):
+            resolved = node.attrs.pop("resolved")
+            self.assertIsNone(emit_count(backend, outer))
+            node.attrs["resolved"] = resolved
+        for node in (outer, inner):
+            callee = node.attrs.pop("callee")
+            self.assertIsNone(emit_count(backend, outer))
+            node.attrs["callee"] = callee
 
     def test_modified_bundled_helpers_decline_fusion(self):
         for name in ("equal", "flag", "make", "count", "bitmask", "active_bits"):

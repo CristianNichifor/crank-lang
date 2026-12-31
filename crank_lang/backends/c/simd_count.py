@@ -9,15 +9,18 @@ U32 = Ty("u32")
 SIZE = Ty("usize")
 
 
-def _function(fn, operation, parameters, result):
+def _bundled(fn, operation):
     if (not fn or not fn.attrs.get("core_module") or core_module_path(fn.token) != "simd_mask"
-            or fn.attrs.get("using") or fn.attrs["return"] != result):
+            or fn.attrs.get("using")):
         return False
     if operation == "flag":
-        if not re.fullmatch(r"m[0-9]+__flag", fn.value):
-            return False
-    elif (not fn.attrs.get("specialization_identity")
-          or not re.fullmatch(rf"m[0-9]+__{operation}__ct_[0-9]+", fn.value)):
+        return re.fullmatch(r"m[0-9]+__flag", fn.value) is not None
+    return (bool(fn.attrs.get("specialization_identity"))
+            and re.fullmatch(rf"m[0-9]+__{operation}__ct_[0-9]+", fn.value) is not None)
+
+
+def _function(fn, operation, parameters, result):
+    if not _bundled(fn, operation) or fn.attrs["return"] != result:
         return False
     params = fn.attrs["params"]
     return ([(p.value, p.attrs["type"]) for p in params] == parameters
@@ -103,23 +106,40 @@ def _counts(fn, ir, mask, width):
             and _returns(active, ("binary", ">>", ("literal", 0xffffffff), shift), calls))
 
 
-def emit_count(backend, count, arg):
+def _direct_helper(backend, node, operation, arity):
+    if (node.kind != "call" or "indirect" in node.attrs or len(node.children) != arity + 1
+            or node.children[0].kind != "name"):
+        return None
+    name = node.children[0].value
+    if node.attrs.get("callee") != name or name in backend.external_functions:
+        return None
+    fn = backend.ir.functions.get(name)
+    if not _bundled(fn, operation) or node.attrs.get("resolved") != fn.attrs["return"]:
+        return None
+    return fn
+
+
+def emit_count(backend, call):
     """Only direct count(equal(a, b)) is eligible. Keep the two by-value snapshots."""
-    if arg.kind != "call" or "indirect" in arg.attrs or len(arg.children) != 3:
+    count = _direct_helper(backend, call, "count", 1)
+    if count is None:
         return None
-    name, operands = backend.ir.call_parts(arg)
-    equal = backend.ir.functions.get(name)
-    if (not equal or name in backend.external_functions or count in backend.external_functions
-            or arg.attrs.get("callee") != name):
+    arg = call.children[1]
+    equal = _direct_helper(backend, arg, "equal", 2)
+    if equal is None:
         return None
-    vector = backend.ty(operands[0])
+    # A mutable call argument can lack a resolved value type. Only inspect
+    # operands once both bundled callees have been identified.
+    operands = arg.children[1:]
+    vector = operands[0].attrs.get("resolved")
+    if vector is None or operands[1].attrs.get("resolved") != vector:
+        return None
     record = backend.ir.records.get(vector.name)
     shape = record.attrs.get("simd_shape") if record else None
     if (not shape or not valid_vector_shape(shape) or shape.size not in (16, 32)
             or shape.elem.name not in {"u8", "i8"}
-            or backend.ty(operands[1]) != vector or equal.attrs["return"] != backend.ty(arg)
             or not byte_equality(equal, backend.ir, vector, shape)
-            or not _counts(backend.ir.functions[count], backend.ir, backend.ty(arg), shape.size)):
+            or not _counts(count, backend.ir, equal.attrs["return"], shape.size)):
         return None
 
     values = backend.eager(operands)
@@ -139,7 +159,7 @@ def emit_count(backend, count, arg):
         blocks.append(f"(({x} == {y}) & 1)")
     backend.line(f"{result} = __builtin_reduce_add({' + '.join(blocks)});")
     backend.line("#else")
-    mask = f"{backend.function_symbols[name]}({', '.join(values)})"
-    backend.line(f"{result} = {backend.function_symbols[count]}({mask});")
+    mask = f"{backend.function_symbols[equal.value]}({', '.join(values)})"
+    backend.line(f"{result} = {backend.function_symbols[count.value]}({mask});")
     backend.line("#endif")
     return result

@@ -3570,7 +3570,7 @@ class CBackend(NativeBoundsFacts):
         if (self._native_simd and self._native_simd_int and not foreign and "__count__ct_" in name
                 and len(args) == 1 and not self.audit_ir and not self.debug_lines and not self.no_trap):
             from crank_lang.backends.c.simd_count import emit_count
-            if (value := emit_count(self, name, args[0])) is not None:
+            if (value := emit_count(self, n)) is not None:
                 return value
         parameters = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
         actuals = [arg.children[0] if p.mutable else arg for p, arg in zip(parameters, args)]
