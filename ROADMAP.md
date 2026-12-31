@@ -158,12 +158,12 @@ four grouped 128-bit blocks won all 15 long cases on x64. Words won all
 15 long cases on ARM64. Measure the x64 crossover on mixed early stops
 before selecting a specialized path.
 
-The [#504 JSONL trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52885040912)
-compared seven policies over 42 rounds per layout. With long records
-clustered at the start, four participants and a cap of 128 gave 1.03×
-serial speed on x64 and 1.78× on ARM64 including indexing and partitioning.
-Including process startup and input changed these to 0.89× and 1.38×.
-Keep the current scheduling default and measure caps 64 and 128 on the target workload.
+In the [#513 JSONL trial](benchmarks/task-jsonl/README.md#what-the-paired-line-index-trial-found),
+checked line-feed search beat the byte loop in 1,508 of 1,512 paired
+processing times. With search and clustered records, a cap of 128 beat
+adaptive scheduling by 1.14× on x64 and 1.47× on ARM64. For short-lived
+commands, include startup and input costs. The capped process reached
+only 0.86× serial speed on that x64 input. Keep adaptive as the default.
 
 All 16 runs of the [#506 HTTP quota trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52892575955)
 passed. At 8,192 connections the address index took longer to fill and
