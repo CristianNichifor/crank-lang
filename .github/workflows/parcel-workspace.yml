@@ -1,0 +1,52 @@
+name: parcel workspace scaling
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/parcel-workspace.yml
+      - applications/parcel_workspace/**
+      - crank_lang/frontend/collection_graph.py
+      - crank_lang/frontend/modules.py
+      - crank_lang/frontend/permissions.py
+      - crank_lang/frontend/lockfile.py
+      - crank_lang/incremental/semantic_session.py
+      - crank_lang/incremental/semantic_dependencies.py
+      - tools/bench/edit_support.py
+      - tools/bench/parcel_workspace.py
+      - tests/test_parcel_scaling.py
+permissions: { contents: read }
+concurrency:
+  group: parcel-workspace-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    name: Transitive workspace edits against fresh IR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Compare three graph sizes on the same host
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/parcel"
+          mkdir -p "$out"
+          { git rev-parse HEAD; python --version; uname -a; lscpu; free -b; } > "$out/host.txt"
+          for size in small medium large; do
+            python -I -S crank_lang/incremental/compiler_bootstrap.py tools/bench/parcel_workspace.py \
+              --scale "$size" --json "$out/$size.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: parcel-workspace-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parcel/
+          if-no-files-found: error
+          retention-days: 30

@@ -122,7 +122,8 @@ def canonical_ir_sha256(ir):
     from crank_lang.semantics.affine import Affine
     from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
     from crank_lang.ir.ir import ProgramIR
-    allowed = (ProgramIR, Node, Token, Ty, Affine, StaticTable)
+    from crank_lang.frontend.permissions import Permissions
+    allowed = (ProgramIR, Node, Token, Ty, Affine, StaticTable, Permissions)
     graph_types = allowed + (dict, list, tuple, set, frozenset)
     digest = hashlib.sha256()
     seen, active = {}, set()
