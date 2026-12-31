@@ -1,12 +1,33 @@
 name: Windows server churn
 on:
   workflow_dispatch:
+    inputs:
+      rounds:
+        description: Full table refills per process
+        type: choice
+        options: ['16', '24']
+        default: '16'
+      arrivals:
+        description: Simultaneous clients per batch during refill
+        type: choice
+        options: ['1', '8', '32']
+        default: '1'
+      repeats:
+        description: Independent hosted runners in sequence
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
 permissions: { contents: read }
 concurrency:
   group: server-windows-churn
   cancel-in-progress: false
 jobs:
   churn:
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        trial: ${{ fromJSON(inputs.repeats == '3' && '[1,2,3]' || inputs.repeats == '2' && '[1,2]' || '[1]') }}
     runs-on: windows-latest
     timeout-minutes: 12
     env:
@@ -23,12 +44,15 @@ jobs:
         run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
       - name: Check trial gates
         run: python -m unittest -v tests.test_server_windows_churn
-      - name: Refill the same 512 slots sixteen times
-        run: python -m tools.bench.server_windows_churn --output windows-churn.json
+      - name: Refill the same 512 slots
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          ARRIVALS: ${{ inputs.arrivals }}
+        run: python -m tools.bench.server_windows_churn --output windows-churn.json --rounds $env:ROUNDS --arrivals $env:ARRIVALS
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
-          name: windows-churn-${{ github.run_id }}-${{ github.run_attempt }}
+          name: windows-churn-${{ github.run_id }}-${{ github.run_attempt }}-trial-${{ matrix.trial }}
           path: windows-churn.json
           if-no-files-found: error
           retention-days: 30
