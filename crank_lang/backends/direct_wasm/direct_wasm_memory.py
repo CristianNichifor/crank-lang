@@ -31,7 +31,7 @@ from crank_lang.backends.shared.wasm_binary import (OP, BLOCK_VOID, VALTYPE, ule
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from crank_lang.backends.direct_wasm.direct_wasm import FunctionEmitter, IO_INTRINSICS
-from crank_lang.backends.direct_wasm import wasm_error_data
+from crank_lang.backends.direct_wasm import wasm_byte_count, wasm_error_data
 from crank_lang.frontend.error_data import carries_data, result_carries_data
 from crank_lang.backends.shared.backend_layouts import niche_tag
 from crank_lang.semantics.place_addresses import address_taken_bindings, stable_view_bindings
@@ -596,15 +596,16 @@ def cacheable_mutable_scalar(fn, binding):
     return True
 
 
-def cacheable_buffer_parameter(fn, binding, index):
-    """The caller lends the descriptor exclusively for this call.
+def cacheable_buffer_parameter(fn, binding, index, *, read_iteration=False):
+    """The caller lends a descriptor whose fields cannot change.
 
-    Accept only indexed element accesses and length reads. Restrict the
+    Accept indexed element accesses, length reads and optionally
+    iteration by value through a shared slice. Restrict the
     body to leaf computations without raw address casts, loans, moves or
     calls except built-in wrapping arithmetic and constant error exits.
     """
     for use in index.uses:
-        if use.kind != "call": return False
+        if use.kind != "call" or "indirect" in use.attrs: return False
         callee = use.attrs.get("callee")
         if callee in {"int.wrapping_add", "int.wrapping_mul", "int.wrapping_sub"}: continue
         # A payload-free variant lowers to a constant error code. Although
@@ -613,7 +614,7 @@ def cacheable_buffer_parameter(fn, binding, index):
             error = use.children[1]
             if error.kind == "variant" and not error.children: continue
         return False
-    return descriptor_untouched(fn, binding)
+    return descriptor_untouched(fn, binding, read_iteration=read_iteration)
 
 
 def searched_slices(fn, index, shared):
@@ -1322,6 +1323,55 @@ class MemoryEmitter(FunctionEmitter):
         record = self.backend.ir.records.get(ty.name)
         return bool(record and record.kind == "type" and not self.owns(ty)
                     and any(field.value == node.value and field.attrs["type"] == target for field in record.children))
+
+    def lends_buffer_prefix(self, fn, actuals, target):
+        """Pass the data/length prefix of a private buffer to a slice reader.
+
+        The reader can only access the elements and length. Every other
+        argument is a literal or a distinct local buffer lent directly, so
+        neither evaluating it nor running the leaf can replace this descriptor.
+        """
+        source = actuals[0]
+        # An explicit view of the same place is the same borrow. Only
+        # unwrap the built-in, then apply every storage and reader check.
+        if (source.kind == "call" and source.attrs["resolved"] == target
+                and source.attrs.get("callee") == "view" and "indirect" not in source.attrs
+                and len(source.children) == 2 and source.children[0].value == "view"):
+            source = source.children[1]
+        ty = source.attrs["resolved"]
+        if (ty.name != "buffer" or ty.size is not None or ty.elem.name not in INTEGER_TYPES
+                or target != Ty("slice", ty.elem) or source.kind != "name" or self.backend.line_table
+                or not fn.children or fn.attrs.get("using")):
+            return None
+        params = fn.attrs["params"]
+        if params[0].attrs["mutable"] or params[0].attrs.get("readonly"):
+            return None
+
+        def private(node):
+            binding = node.attrs.get("binding")
+            return (node.kind == "name" and binding in self.bindings and binding not in self.fact_blockers
+                    and not any(p.attrs["binding"] == binding for p in self.params))
+
+        if not private(source):
+            return None
+        for param, other in zip(params[1:], actuals[1:]):
+            expected = param.attrs["type"]
+            if param.attrs.get("readonly") or expected != other.attrs["resolved"]:
+                return None
+            if param.attrs["mutable"]:
+                if (expected.name != "buffer" or expected.elem.name not in INTEGER_TYPES or not private(other)
+                        or self.bindings[other.attrs["binding"]] == self.bindings[source.attrs["binding"]]):
+                    return None
+            elif other.kind != "literal" or expected.name not in INTEGER_TYPES:
+                return None
+        buffer, view = self.layout(ty), self.layout(target)
+        if view.size > buffer.offset("capacity") or any(view.offset(k) != buffer.offset(k) for k in ("data", "len")):
+            return None
+        readers = self.__dict__.setdefault("buffer_readers", {})
+        if fn.value not in readers:
+            readers[fn.value] = cacheable_buffer_parameter(
+                fn, params[0].attrs["binding"], FunctionIndex(fn), read_iteration=True)
+        return source if readers[fn.value] else None
 
     def compared_operand(self, n, settled):
         """The address equality reads for operand `n`.
@@ -3794,6 +3844,9 @@ class MemoryEmitter(FunctionEmitter):
                 elif (step.kind == StepKind.EVALUATE and actuals[i].kind == "variant"
                       and self.unused_variant(fn, i, actuals[i])):
                     parts[i] = const(0, "i32")
+                elif (step.kind == StepKind.BORROW and i == 0
+                      and (prefix := self.lends_buffer_prefix(fn, actuals, step.target_type))):
+                    parts[i] = self.place(prefix)
                 elif (step.kind == StepKind.BORROW and len(args) == 1 and not fn.attrs.get("using")
                       and self.stable_slice_member(actuals[i], step.target_type)):
                     parts[i] = self.place(actuals[i])
@@ -4520,7 +4573,9 @@ class MemoryEmitter(FunctionEmitter):
             code += local_get(data) + local_tee(cursor) + local_get(length) + OP["i32.wrap_i64"]
             if stride != 1:
                 code += const(stride, "i32") + OP["i32.mul"]
-            code += OP["i32.add"] + local_set(end) + OP["loop"] + BLOCK_VOID
+            code += OP["i32.add"] + local_set(end)
+            code += wasm_byte_count.count_prefix(self, n, cursor, end, length)
+            code += OP["loop"] + BLOCK_VOID
             address = local_get(cursor)
             step = (local_get(cursor) + const(stride, "i32") + OP["i32.add"] + local_tee(cursor)
                     + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0))

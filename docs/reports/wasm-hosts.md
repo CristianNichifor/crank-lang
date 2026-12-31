@@ -103,3 +103,42 @@ excluded equal time. The [instrumented comparison](https://github.com/CristianNi
 found 77,412 bytes copied in log-summary, down from 25,624,868. Group-by
 made 981,621 fewer calls. The change in work is larger than the elapsed
 time savings. Recheck on another host before generalizing the ratios.
+
+## Subslice results and parser fields on #502
+
+The [instrumented run](https://github.com/CristianNichifor/crank-lang/actions/runs/52878862235)
+compared `e69a3424d` with `2e22f348e` on identical large inputs. Both
+revisions' Direct module hashes matched the [paired timing run](https://github.com/CristianNichifor/crank-lang/actions/runs/52878862189)
+on both hosts. Ratios are median candidate / base Direct guest times
+over ten alternating pairs with within-host 95% bootstrap intervals.
+
+| Large input | Instructions removed | Module bytes, base → candidate | Xeon 6975P-C | Neoverse-N2 |
+| --- | ---: | ---: | ---: | ---: |
+| split-once | 594,432 | 3,017 → 2,977 | 0.970 (0.886–1.122) | 1.020 (0.979–1.106) |
+| log-summary | 23,585,171 | 37,034 → 36,769 | 1.001 (0.921–1.050) | 0.955 (0.938–0.969) |
+| sort | 0 | 3,505 → 3,505 | 1.025 (0.922–1.072) | 1.003 (0.993–1.013) |
+
+Split-once executed 27,306 fewer stores, one per successful split. Log-summary
+executed 3,994,248 fewer loads and 3,196,716 fewer stores. Only ARM64
+log-summary improved in all ten pairs with an interval excluding equal
+time. Sort's module was byte-identical across revisions.
+
+In sort, `piece_count` accounted for 109,123,334 of 699,961,813 executed
+instructions. It counts line feeds to size the output before `parse`
+reads the digits. Keep both passes for parity with the C workload. The
+next experiment counts eight bytes at a time for a wrapping equality
+count over a stable byte slice. The mask must count every matching byte
+exactly once, including adjacent matches. A search that stops at the
+first hit can tolerate extra later bits. A count cannot. Check short
+inputs, module size and paired times separately before drawing a
+performance conclusion.
+
+The word loop adds code before the existing scalar tail. To reduce
+descriptor traffic at the same time, a direct slice reader can borrow
+the matching data and length fields of a private buffer. The reader
+must use only indexing, length reads or iteration by value, with no
+calls except wrapping arithmetic and constant error exits. Other
+arguments must be integer literals or distinct local buffer destinations.
+The [transfer and count test](../../tests/test_wasm_buffer_prefix.py)
+compares the combined module with scalar iteration and copied descriptors.
+The application's own static and dynamic budgets still apply.
