@@ -1,0 +1,135 @@
+"""Canonical source-backed trees shared by parser checks and corpus inventory."""
+from crank_lang.frontend.frontend import Parser, lex
+
+
+KIND_NAMES = {
+    1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
+    6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
+    11: 'binary',
+}
+TYPE_CODES = {
+    'i8': 12, 'i16': 13, 'u16': 14,
+    'void': 11, 'i32': 1, 'i64': 2, 'u8': 3, 'u32': 4, 'u64': 5,
+    'usize': 6, 'f32': 7, 'f64': 8, 'bool': 9, 'str': 10,
+}
+
+
+def _token_key(token):
+    return (token.kind, token.text, token.start, token.end, token.line, token.col)
+
+
+def _python_tree(source):
+    parser = Parser(source)
+    root = parser.program()
+    if parser.diagnostics:
+        return None, parser.diagnostics[0]
+
+    return canonical_tree(root), None
+
+
+def canonical_tree(root):
+    def convert(node):
+        kind, value = node.kind, None
+        token = _token_key(node.token)
+        type_code = 0
+        children = []
+        if kind == 'fn':
+            value = (node.value, len(node.attrs['params']))
+            type_code = TYPE_CODES[str(node.attrs['return'])]
+            children = [convert(param) for param in node.attrs['params']]
+            children.extend(convert(child) for child in node.children)
+        elif kind == 'param':
+            value = node.value
+            type_code = TYPE_CODES[str(node.attrs['type'])]
+        elif kind == 'bind':
+            value = node.value
+            if node.attrs.get('type') is not None:
+                type_code = TYPE_CODES[str(node.attrs['type'])]
+            children = [convert(child) for child in node.children]
+        elif kind == 'return':
+            children = [convert(child) for child in node.children]
+        elif kind == 'literal':
+            value = node.token.text
+            if node.token.kind == 'id' and value in {'true', 'false'}:
+                type_code = TYPE_CODES['bool']
+        elif kind == 'name':
+            value = node.value
+        elif kind in {'prefix', 'binary'}:
+            value = node.value
+            children = [convert(child) for child in node.children]
+        elif kind == 'call':
+            children = [convert(child) for child in node.children]
+        elif kind == 'program':
+            children = [convert(child) for child in node.children]
+        else:
+            raise AssertionError('Unexpected Python parser node in supported slice: ' + kind)
+        return (kind, token, value, type_code, tuple(children))
+
+    return convert(root)
+
+
+def _flat_tree(source, stdout, *, tokens=None):
+    lines = stdout.decode('ascii').splitlines()
+    header = lines[0].split()
+    if header[0] == 'ERR':
+        return None, tuple(header[1:])
+    if header[0] != 'OK' or len(header) != 4:
+        raise AssertionError('Unexpected parser worker output: ' + repr(stdout[:300]))
+    root, node_count, edge_count = map(int, header[1:])
+    nodes, edges = [], []
+    for line in lines[1:]:
+        parts = line.split()
+        if parts[0] == 'N':
+            if len(parts) != 8:
+                raise AssertionError('Malformed N record: ' + line)
+            _, kind, token_index, aux_index, value_code, type_code, first, count = parts
+            nodes.append(tuple(map(int, (kind, token_index, aux_index, value_code,
+                                         type_code, first, count))))
+        elif parts[0] == 'E' and len(parts) == 2:
+            edges.append(int(parts[1]))
+        else:
+            raise AssertionError('Malformed parser worker record: ' + line)
+    if (len(nodes), len(edges)) != (node_count, edge_count):
+        raise AssertionError('Parser worker node/edge counts disagree with header')
+    if tokens is None:
+        tokens, _ = lex(source)
+    if not 0 <= root < len(nodes):
+        raise AssertionError('Parser worker root index is out of range')
+    for kind, token_index, aux_index, value_code, type_code, first, count in nodes:
+        if not (0 <= token_index < len(tokens) and 0 <= aux_index < len(tokens)):
+            raise AssertionError('Parser worker token index is out of range')
+        if not (0 <= first <= len(edges) and 0 <= count <= len(edges) - first):
+            raise AssertionError('Parser worker child edge range is out of range')
+    if any(not 0 <= child < len(nodes) for child in edges):
+        raise AssertionError('Parser worker edge references an unknown node')
+
+    seen = set()
+
+    def convert(index):
+        if index in seen:
+            raise AssertionError("Repeated parser node")
+        seen.add(index)
+        kind_code, token_index, aux_index, value_code, type_code, first, count = nodes[index]
+        kind = KIND_NAMES[kind_code]
+        token = _token_key(tokens[token_index])
+        value, children = None, []
+        if kind == 'fn':
+            value = (tokens[aux_index].text, value_code)
+        elif kind in {'param', 'bind', 'name'}:
+            value = tokens[token_index].text
+        elif kind == 'literal':
+            value = tokens[token_index].text
+            if kind_code == 7:
+                expected = 1 if value == 'true' else 0
+                if value_code != expected:
+                    raise AssertionError('Boolean literal value code disagrees with source spelling')
+        elif kind in {'prefix', 'binary'}:
+            value = tokens[token_index].text
+        for child in edges[first:first + count]:
+            children.append(convert(child))
+        return (kind, token, value, type_code, tuple(children))
+
+    tree = convert(root)
+    if len(seen) != len(nodes) or len(edges) != len(nodes) - 1:
+        raise AssertionError("Unreachable parser nodes or edges")
+    return tree, None
