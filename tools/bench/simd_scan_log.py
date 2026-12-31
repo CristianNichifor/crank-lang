@@ -45,14 +45,16 @@ def vector_entry(source, kernel):
 
 
 def prepare(root):
-    entry = (APP / "entry.crk").read_text()
-    candidate = vector_entry(entry, scan.SOURCE.read_text())
+    entry = (APP / "entry.crk").read_bytes()
+    newline = "\r\n" if b"\r\n" in entry else "\n"
+    candidate = vector_entry(entry.decode().replace("\r\n", "\n"), scan.SOURCE.read_text())
+    candidate = candidate.replace("\n", newline).encode()
     main = (APP / "main.crk").read_bytes()
     sources = {}
     for arm, text in (("word", entry), ("simd128", candidate)):
         folder = root / arm / "applications/log_summary"
         folder.mkdir(parents=True)
-        (folder / "entry.crk").write_text(text, encoding="utf-8", newline="")
+        (folder / "entry.crk").write_bytes(text)
         sources[arm] = folder / "main.crk"
         sources[arm].write_bytes(main)
     return sources

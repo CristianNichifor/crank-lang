@@ -24,7 +24,7 @@ class LogTrialTests(unittest.TestCase):
             self.assertIn("visible_end(16, line, from) catch fail Error.BadService", candidate)
             self.assertIn("if at == from or at - from > NAME_LIMIT", candidate)
             self.assertIn("try simd_slice.load(u8, N, data, at)", candidate)
-            self.assertEqual(candidate.split("pub fn parse_line(")[1], entry.decode().split("pub fn parse_line(")[1])
+            self.assertEqual(candidate.split("pub fn parse_line(")[1], (trial.APP / "entry.crk").read_text().split("pub fn parse_line(")[1])
             with self.assertRaises(ValueError):
                 trial.vector_entry(candidate, trial.scan.SOURCE.read_text())
             with self.assertRaises(ValueError):
