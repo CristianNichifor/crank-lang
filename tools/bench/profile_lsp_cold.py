@@ -17,7 +17,9 @@ compiler phases, and sums to that subphase. "call_graphs" records how many
 function bodies supplied edges during specialization and liveness. A body
 can supply an empty set. "arena_work" counts the function and loop passes
 inside completed fixed points, by module. These are counts, separate from
-the timed phases.
+the timed phases. "body_checks" records the exclusive time and invocation count
+of outer function blocks by source location and consuming module. A shared
+location can include different specializations and does not prove redundancy.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -179,7 +181,11 @@ def _check_subphases():
 
 
 # Calls inside one subphase that the compiler marks with no phase: subphase, part, module, name.
-_DETAILS = (("check", "generic data", "crank_lang.frontend.generic_data", "GenericData.run"),
+_DETAILS = (("load", "declaration reach", "crank_lang.incremental.module_unit", "ModuleUnit._reached"),
+            ("load", "import copies", "crank_lang.incremental.module_unit", "ModuleUnit._take_imports"),
+            ("check", "function blocks", "crank_lang.frontend.frontend", "Checker.block"),
+            ("lower", "function blocks", "crank_lang.frontend.frontend", "Checker.block"),
+            ("check", "generic data", "crank_lang.frontend.generic_data", "GenericData.run"),
             ("check", "traits", "crank_lang.frontend.traits", "index"),
             ("lower", "mutual recursion", "crank_lang.semantics.self_recursion", "mutual_recursion"),
             ("lower", "module observer", "crank_lang.incremental.module_unit", "CheckedModule._observe"))
@@ -404,8 +410,10 @@ def trace_opens(workload):
     def charge(found, begin):
         row, key = found
         elapsed = perf_counter_ns() - begin
-        row[key] = row.get(key, 0) + elapsed - below.pop()
+        own = elapsed - below.pop()
+        row[key] = row.get(key, 0) + own
         below[-1] += elapsed
+        return own
 
     class Marked:
         """One compiler phase mark, timed around the mark the compiler asked for."""
@@ -441,6 +449,13 @@ def trace_opens(workload):
             found = part(name, parent)
             if found is None:
                 return original(*args, **kwargs)
+            body = None
+            if attribute == "block":
+                # Nested blocks belong to the enclosing function. A new
+                # function checked recursively gets its own exclusive time.
+                body = getattr(args[0], "current", None)
+                if body is None or body.children is not (args[1] if len(args) > 1 else kwargs.get("body")):
+                    return original(*args, **kwargs)
             if attribute == "mutual_recursion":
                 count_graph("recursion", args[0], kwargs.get("settled_calls"))
             elif attribute == "_observe":
@@ -451,7 +466,17 @@ def trace_opens(workload):
             try:
                 return original(*args, **kwargs)
             finally:
-                charge(found, begin)
+                own = charge(found, begin)
+                if body is not None:
+                    token = body.token
+                    source = _module_name(Path(token.file), workload) if token.file else "<generated>"
+                    location = f"{source}:{token.line}:{token.col}"
+                    consumer = _module_name(Path(modules[-1]), workload)
+                    phase = found[1][0]
+                    stage = active.setdefault("body_checks", {}).setdefault(phase, {})
+                    row = stage.setdefault(location, {}).setdefault(consumer, {"calls": 0, "ms": 0.0})
+                    row["calls"] += 1
+                    row["ms"] += own / 1e6
 
         return patch.object(owner, attribute, measured)
 

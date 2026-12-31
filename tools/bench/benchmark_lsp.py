@@ -370,7 +370,7 @@ def semantic_edit(name, initialize, entry, imported, navigation, original_answer
     return result
 
 
-def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False, semantic=False):
+def project_inputs(workload, edited_name, anchor):
     from crank_lang.tooling.lsp_server import LineIndex, uri_from_path
 
     entry, edited = workload / "main.crk", workload / edited_name
@@ -383,6 +383,13 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
                   "context": {"includeDeclaration": True}}
     initialize = {"processId": None, "rootUri": uri_from_path(workload),
                   "capabilities": {"textDocument": {"publishDiagnostics": {"relatedInformation": True}}}}
+    return initialize, entry_document, open_document(edited_uri, original), navigation
+
+
+def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_cold=False, semantic=False):
+    initialize, entry_document, imported, navigation = project_inputs(workload, edited_name, anchor)
+    entry_uri = entry_document["textDocument"]["uri"]
+    edited_uri, original = imported["textDocument"]["uri"], imported["textDocument"]["text"]
     moved = "// Move the declaration in the editor.\n\n" + original
     edits = {"valid": moved, "invalid": moved + "\nfn unfinished(\n", "repair": original}
 
@@ -408,7 +415,6 @@ def replay_project(workload, edited_name, anchor, samples, timeout, *, profile_c
 
     timings = {kind: [] for kind in edits}
     navigation_timings = {kind: [] for kind in edits}
-    imported = open_document(edited_uri, original)
     client = Client(timeout=timeout)
     try:
         opened = start_project(client, initialize, entry_document, imported)
