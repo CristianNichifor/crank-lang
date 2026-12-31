@@ -213,6 +213,36 @@ Repeat beyond smoke runs and check scalar controls before attributing
 any difference to mask packing.
 
 
+## Mixed early stops
+
+The paired workflow also passes `--mixed` to the driver. This reuses the
+two libraries above and writes the `mixed` section in `matched/pairs.json`.
+Each native call scans a packed batch and writes a prefix length for each
+field. Cumulative end offsets bound individual fields. Starts within a
+batch vary with field length. The first field starts at offset 0 or 1
+modulo 64 for smoke, and 0, 1, 15, 31 or 63 for manual comparisons.
+
+- `log-service` uses the seeded [log-summary input](../../tools/bench/benchmark_programs.py),
+  including malformed lines. Each field starts after the second space and
+  retains the duration and message when present. Short service names can
+  terminate a scan well before the end of the line.
+- `synthetic-tail` mixes visible prefixes of length 0 through 128 with
+  varying suffixes and unterminated fields. It exercises grouped loads
+  even when the log fields are too short.
+
+Before timing, every implementation checks 3,598 fields covering all byte
+values and stops around lane boundaries. Each dataset uses 1,024 fields
+for smoke and 16,384 for manual comparisons. The [driver](../../tools/bench/simd_scan_mixed.py)
+checks every returned length against Python after every call, verifies
+input and boundary integrity, and records raw batch times and hashes.
+Median ns/field includes loop overhead and output writes. The paired
+speedup compares compilers. Within each build, `word_over_variant` is the
+median per-pass ratio of word time to variant time. Values above one
+favor the variant. Check `eligible_for_grouped_load` before interpreting
+a grouped result, since fields shorter than 64 bytes use the 128-bit
+fallback. Keep word dispatch until repeated end-to-end application runs
+confirm a gain.
+
 ## Verify native instructions
 
 The workflow selects LLVM 22 on both hosts before building the scan kernels.

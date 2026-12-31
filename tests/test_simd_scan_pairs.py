@@ -123,7 +123,7 @@ class MatchedRecordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, patch.object(scan.tasks, "runner", return_value=host), \
                 patch.object(scan.tasks, "hosted", return_value=True), patch.object(pairs.subprocess, "check_output", tool), \
                 patch.object(pairs.subprocess, "run", side_effect=compiler) as invoke, \
-                patch.object(pairs.ctypes, "CDLL", side_effect=[mock_records(Mock()), mock_records(Mock())]), \
+                patch.object(pairs.ctypes, "CDLL", side_effect=lambda _: mock_records(Mock())), \
                 patch.object(pairs, "capture") as capture, patch.object(scan, "BUFFERS", ((131, True),)):
             root = Path(work)
             # A base without the scan suite still receives the candidate source.
@@ -140,6 +140,16 @@ class MatchedRecordTests(unittest.TestCase):
                 build = report["builds"][side]
                 self.assertEqual(build["module_bytes"], len(side))
                 self.assertEqual(call.args[1:], (root / side, build["module_sha256"], scan.RECORD_EXPORTS))
+
+            with patch.object(pairs.simd_scan_mixed, "measure", return_value={"cases": []}) as mixed:
+                pairs.main(["--base", str(base), "--base-sha", "old", "--output", work,
+                            "--summary", str(root / "md"), "--smoke", "--mixed"])
+            self.assertIn("Mixed early stops", (root / "md").read_text())
+            self.assertIn("mixed", json.loads((root / "pairs.json").read_text()))
+            names = pairs.simd_scan_mixed.MIXED_EXPORTS
+            self.assertEqual(mixed.call_args.args[1:], (True, pairs.paired_orders(names, 4)))
+            for call in capture.call_args_list[-2:]:
+                self.assertEqual(call.args[-1], scan.RECORD_EXPORTS + names)
 
     def test_workflow_and_host_gate(self):
         workflow = (scan.tasks.ROOT / ".github/workflows/simd-scan.yml").read_text()

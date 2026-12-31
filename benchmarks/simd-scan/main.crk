@@ -311,3 +311,65 @@ test "unaligned scans cross adjacent blocks and exclude both guards" {
     check_full(data[1..65], 3, 162)
     check_full(data[1..132], 4, 358)
 }
+
+// Scan a batch of independent fields in one native call. Cumulative ends
+// bound each scan even when no delimiter precedes the next field.
+fn mixed(comptime width: usize, data: []u8, ends: []u32, out: mut []u32) -> usize {
+    if ends.len != out.len { return int.max_value(usize) }
+    mut start: usize = 0
+    for i in 0..ends.len {
+        let end = ends[i] as usize
+        if end < start or end > data.len { return int.max_value(usize) }
+        let field = data[start..end]
+        mut at: usize = 0
+        if width == 8 {
+            at = long_word(field)
+        } else if width == 16 {
+            at = long_128(field)
+        } else if width == 32 {
+            at = long_256(field)
+        } else {
+            at = long_4x128(field)
+        }
+        if at > field.len { return int.max_value(usize) }
+        out[i] = at as u32
+        start = end
+    }
+    if start != data.len { return int.max_value(usize) }
+    return ends.len
+}
+
+export extern "C" fn mixed_word(data: []u8, ends: []u32, out: mut []u32) -> usize {
+    return mixed(8, data, ends, mut out)
+}
+
+export extern "C" fn mixed_128(data: []u8, ends: []u32, out: mut []u32) -> usize {
+    return mixed(16, data, ends, mut out)
+}
+
+export extern "C" fn mixed_256(data: []u8, ends: []u32, out: mut []u32) -> usize {
+    return mixed(32, data, ends, mut out)
+}
+
+export extern "C" fn mixed_4x128(data: []u8, ends: []u32, out: mut []u32) -> usize {
+    return mixed(64, data, ends, mut out)
+}
+
+test "mixed scan respects empty fields, early stops and unterminated tails" {
+    let ends = [4]u32 { 0, 3, 7, 9 }
+    mut out = [4]u32 { repeat 99 }
+    assert_equal(mixed_word("apiA bc d", ends, mut out), 4)
+    assert_equal(out[0], 0)
+    assert_equal(out[1], 3)
+    assert_equal(out[2], 1)
+    assert_equal(out[3], 0)
+    assert_equal(mixed_128("apiA bc d", ends, mut out), 4)
+    assert_equal(mixed_256("apiA bc d", ends, mut out), 4)
+    assert_equal(mixed_4x128("apiA bc d", ends, mut out), 4)
+    assert_equal(out[2], 1)
+    assert_equal(mixed_word("api", ends, mut out), int.max_value(usize))
+    assert_equal(mixed_word("apiA bc d!", ends, mut out), int.max_value(usize))
+    assert_equal(mixed_word("api", ends[0..2], mut out), int.max_value(usize))
+    let backwards = [4]u32 { 0, 3, 2, 3 }
+    assert_equal(mixed_word("api", backwards, mut out), int.max_value(usize))
+}

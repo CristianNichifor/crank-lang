@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from tools.bench import simd_scan as scan
+from tools.bench import simd_scan as scan, simd_scan_mixed
 from tools.bench.simd_scan_capture import capture
 
 
@@ -84,7 +84,7 @@ def build(root, revision, folder, kernel_sha256):
     return {"revision": actual, "module_sha256": digest(module), "module_bytes": module.stat().st_size}
 
 
-def collect(base, base_sha, output, smoke):
+def collect(base, base_sha, output, smoke, *, mixed=False):
     runner = scan.tasks.runner()
     source = subprocess.check_output(["git", "show", "HEAD:" + scan.SOURCE.relative_to(scan.tasks.ROOT).as_posix()],
                                      cwd=scan.tasks.ROOT, timeout=15)
@@ -96,8 +96,13 @@ def collect(base, base_sha, output, smoke):
         modules = {side: root / side / "module.so" for side in SIDES}
         libraries = {side: ctypes.CDLL(str(module)) for side, module in modules.items()}
         report = measure(libraries, smoke)
+        exports = scan.RECORD_EXPORTS
+        if mixed:
+            orders = paired_orders(simd_scan_mixed.MIXED_EXPORTS, 4 if smoke else 12)
+            report["mixed"] = simd_scan_mixed.measure(libraries, smoke, orders)
+            exports += simd_scan_mixed.MIXED_EXPORTS
         for side, module in modules.items():
-            capture(module, output / side, builds[side]["module_sha256"], scan.RECORD_EXPORTS)
+            capture(module, output / side, builds[side]["module_sha256"], exports)
     report.update(runner=runner, kernel_sha256=kernel_sha256, flags=FLAGS, builds=builds,
                   clang=subprocess.check_output(["clang", "--version"], text=True, timeout=15).splitlines()[0])
     return report
@@ -130,6 +135,8 @@ def summary(report):
                 ratios = row["materialized_over_count"]
                 lines.append(f"| `{name}` | {case['bytes']:,} | {case['address_mod_64']} | "
                              f"{ratios['base']:.3f}× | {ratios['candidate']:.3f}× |")
+    if "mixed" in report:
+        lines.extend(simd_scan_mixed.summary(report["mixed"]))
     return "\n".join(lines) + "\n"
 
 
@@ -140,10 +147,11 @@ def main(argv=None):
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--summary", required=True, type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--mixed", action="store_true", help="also measure mixed early-stop scans")
     args = parser.parse_args(argv)
     if not scan.tasks.hosted():
         parser.error("requires a GitHub-hosted Linux runner")
-    report = collect(args.base.resolve(), args.base_sha, args.output, args.smoke)
+    report = collect(args.base.resolve(), args.base_sha, args.output, args.smoke, mixed=args.mixed)
     (args.output / "pairs.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:
         file.write(summary(report))
