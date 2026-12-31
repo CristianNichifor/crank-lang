@@ -107,10 +107,11 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. The [#508 x64 replay](docs/reports/python-compiler-priorities.md#follow-up-on-508)
-   measured 2,514, 1,897 and 1,085 ms respectively. All 15 first navigation
-   samples met 200 ms. The build tool missed 75 ms on every undo.
-   Compare both architectures and track retained memory after close.
+   and KV. The [#514 x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52909274906)
+   measured 1,951, 1,459 and 840 ms respectively. All 15 sessions met
+   200 ms for first navigation and 75 ms for undo. Sharing a parse on
+   edits leaves the cold opening work in place. Compare both architectures
+   and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The [#494 edit run](docs/reports/python-compiler-priorities.md#follow-up-on-494)
    measured 140.4 ms on x64 against a 150 ms sustained goal. The prior
    204.5 ms result was on another CPU.
@@ -174,7 +175,7 @@ and measure address churn before reconsidering the index.
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare first-match masks with word scans on application inputs. Verify tails, failed stores, short inputs and code size. |
-| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Review the opt-in setting. Require matching imports, lock bytes, editor diagnostics and entry permissions against a flattened project. |
+| 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Offline parity fixtures compare imports, lock bytes, editor diagnostics and entry permissions with a flattened project. Review the opt-in setting and test session invalidation and backend execution before enabling it. |
 | 2 | Compare [table scan windows](applications/table_store/README.md) | #512 added an opt-in four-page window. Measure wasted reads and latency across file systems before changing the one-page default. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
