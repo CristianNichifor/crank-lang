@@ -199,6 +199,15 @@ counts of available declarations, selected names and concrete instances.
 A selection hit says nothing about whether a checked instance could be
 reused or how much time an edit saved.
 
+The private edit benchmark with `--projects kv --emit-c --profile-bodies`
+records `sort_by_trace` for the store edit and undo. The replay measures
+template snapshots, cloning, instantiation and generated source checks
+for `core:sort_by`. An instantiation reports whether it reused the body
+walk. Each generated callback still gets fresh capture and ownership
+checks. Clone and instantiation times can overlap the body checks, so
+compare each operation separately. Use the unprofiled paired requests
+to judge the effect on edit latency.
+
 Whole-module checking compares imported facts via `facts_of` and rechecks
 the changed caller. That comparison includes allocation roots, allocator
 construction and unknown foreign calls. Even a function with only scalar

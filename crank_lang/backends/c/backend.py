@@ -1310,14 +1310,11 @@ class CBackend(NativeBoundsFacts):
         # (a key-buffer slice) tips it, and the caller then loses the key
         # length it knows, so the hash and compare stay generic loops.
         # Inlined, the reference needs no result struct either.
-        cache = self.__dict__.setdefault("_borrowed_lookup", {})
-        if fn.value not in cache:
-            result = fn.attrs["return"]
-            if result.name == "error": result = result.elem
-            cache[fn.value] = (result is not None and result.name in {"ref", "slice"}
-                               and self.function_shape(fn)[0] <= self.LOOKUP_NODES
-                               and not self.reaches_itself(fn))
-        return cache[fn.value]
+        result = fn.attrs["return"]
+        if result.name == "error": result = result.elem
+        return (result is not None and result.name in {"ref", "slice"}
+                and self.function_shape(fn)[0] <= self.LOOKUP_NODES
+                and not self.reaches_itself(fn))
     # IR nodes of the largest predicate that is always inlined.
     PREDICATE_NODES = 48
     def small_predicate(self, fn):
@@ -1440,16 +1437,8 @@ class CBackend(NativeBoundsFacts):
         # GCC rejects always_inline on any call cycle, mutual recursion included.
         return self.cycle_member(fn.value)
     def function_shape(self, fn):
-        """The IR node count of a function and the names its call nodes name.
-
-        Linkage asks for both more than once per function (single-call size,
-        lookup size, growth path). One walk answers all of them. The entry
-        holds its function node, so another node of the same name is walked again."""
-        cache = self.__dict__.setdefault("_function_shape", {})
-        entry = cache.get(fn.value)
-        if entry is None or entry[0] is not fn:
-            entry = cache[fn.value] = self.linkage_facts(fn)[:3]
-        return entry[1:]
+        """Project the node count and calls from the identity-checked linkage record."""
+        return self.linkage_facts(fn)[1:3]
     def linkage_facts(self, fn):
         """What one walk of fn tells every linkage question, as a tuple:
 
@@ -1531,7 +1520,6 @@ class CBackend(NativeBoundsFacts):
         if "_single_call" not in self.__dict__:
             functions, cleanups = self.ir.functions, self._linkage_cleanups()
             calls, referenced_values, destroying = {}, set(), set()
-            shapes = self.__dict__.setdefault("_function_shape", {})
             for caller in functions.values():
                 # Destroying a value runs its Cleanup body, so what that body calls is reachable.
                 # One function may destroy at many places, so a Cleanup body never counts as called once.
@@ -1541,8 +1529,6 @@ class CBackend(NativeBoundsFacts):
                 calls.setdefault(caller.value, []).extend(bodies)
                 calls[caller.value].extend(facts[3])
                 referenced_values.update(facts[4])
-                # The shared walk already saw what function_shape() would compute.
-                shapes[caller.value] = facts[:3]
             roots = ({fn.value for fn in self.ir.tests} | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
             reachable, pending = set(roots), list(roots)
             while pending:
@@ -1573,7 +1559,7 @@ class CBackend(NativeBoundsFacts):
         # extra call costs little.
         cache = self.__dict__.setdefault("_grows_storage", {})
         if fn.value not in cache:
-            called, functions = self.function_shape(fn)[1], self.ir.functions
+            called, functions = self.linkage_facts(fn)[2], self.ir.functions
             # interface_facts.calls_growth() with every walk it would make already done.
             cache[fn.value] = "buffer.grow" in called or (
                 ("buffer.push" in called or "buffer.append" in called)
@@ -1588,17 +1574,12 @@ class CBackend(NativeBoundsFacts):
         caller's registers: 3% of json's cycles (ThinLTO, aligned jumps). A
         leaf may call loop-free functions that call nothing (byte tests)."""
         if fn.attrs["return"].name != "error": return False
-        cache = self.__dict__.setdefault("_recursion_leaf", {})
-        if fn.value in cache: return cache[fn.value]
         callers = self.function_callers().get(fn.value)
-        found = bool(callers) and all(self.cycle_member(name) for name in callers)
-        if found:
-            _, count, called = self.linkage_facts(fn)[:3]
-            functions = self.ir.functions
-            found = count <= self.RECURSION_LEAF_NODES and not any(
-                name in functions and not self.loop_free_leaf(name) for name in called)
-        cache[fn.value] = found
-        return found
+        if not callers or not all(self.cycle_member(name) for name in callers): return False
+        count, called = self.function_shape(fn)
+        functions = self.ir.functions
+        return count <= self.RECURSION_LEAF_NODES and not any(
+            name in functions and not self.loop_free_leaf(name) for name in called)
     def loop_free_leaf(self, name):
         """Whether the program function `name` has no loop and calls no program function."""
         cache = self.__dict__.setdefault("_loop_free_leaf", {})

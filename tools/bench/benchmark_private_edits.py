@@ -56,7 +56,7 @@ sys.path.insert(0, str(ROOT))
 # These do not import the compiler: a worker takes it from the tree that it measures.
 from tools.bench import benchmark_edit_reuse, benchmark_scalability, edit_stress  # noqa: E402
 from tools.bench.edit_support import _emitted_bundle_sha256  # noqa: E402
-from tools.profiling import map_body_trace  # noqa: E402
+from tools.profiling import map_body_trace, sort_by_trace  # noqa: E402
 
 FORMAT = "crank.private-edits.v1"
 COLD, NO_CHANGE = "cold", "no change"
@@ -172,7 +172,7 @@ def ordinary(entry):
 
 
 @contextmanager
-def _profile_bodies(project_root, compiler_root, map_checks=None):
+def _profile_bodies(project_root, compiler_root, map_checks=None, sort_checks=None):
     """Measure exclusive process CPU time in top-level body blocks."""
     from unittest.mock import patch
 
@@ -226,7 +226,8 @@ def _profile_bodies(project_root, compiler_root, map_checks=None):
             exclusive = elapsed - nested_ns.pop()
             if nested_ns:
                 nested_ns[-1] += elapsed
-            stages = modules.setdefault(defining_module(fn.token.file), {})
+            module = defining_module(fn.token.file)
+            stages = modules.setdefault(module, {})
             row = stages.setdefault(stage, dict(
                 checks=0, cpu_ns=0, closure_checks=0, closure_cpu_ns=0))
             row["checks"] += 1
@@ -238,8 +239,10 @@ def _profile_bodies(project_root, compiler_root, map_checks=None):
             if closure:
                 row["closure_checks"] += 1
                 row["closure_cpu_ns"] += exclusive
+                if sort_checks is not None and stage == "source" and module == "<compiler>/core/sort_by.crk":
+                    sort_checks.append(dict(operation="body", function=fn.value, cpu_ns=exclusive))
 
-    with patch.object(Checker, "block", block):
+    with patch.object(Checker, "block", block), sort_by_trace.observe(sort_checks, compiler_root):
         yield modules
 
 
@@ -446,22 +449,24 @@ def measure(config):
         request(profiled)
         for edit in edits:
             rows = body_checks[edit["name"]] = []
-            trace_map = emitting and config.get("project") == "kv" and edit["file"] == "store.crk"
+            trace_store = emitting and config.get("project") == "kv" and edit["file"] == "store.crk"
             for direction, state in (("new", edit["name"]), ("old", "original")):
                 write(edit, direction)
                 gc.collect()
                 was_enabled = gc.isenabled()
                 if not collects: gc.disable()
                 try:
-                    checks = [] if trace_map else None
-                    with _profile_bodies(entry.parent, compiler_root, checks) as modules:
+                    checks = [] if trace_store else None
+                    callbacks = [] if trace_store else None
+                    with _profile_bodies(entry.parent, compiler_root, checks, callbacks) as modules:
                         found, result = request(profiled)
                 finally:
                     if was_enabled: gc.enable()
                 verify(profiled, state, found, result, label="body profile")
-                if trace_map and result is not None and not found.diagnostics:
+                if trace_store and result is not None and not found.diagnostics:
                     module = profiled.modules[entry.parent / edit["file"]]
                     measured.setdefault("map_body_trace", {})[direction] = map_body_trace.snapshot(module, checks)
+                    measured.setdefault("sort_by_trace", {})[direction] = callbacks
                 rows.append({"direction": direction, "file": edit["file"], "modules": dict(sorted(modules.items()))})
 
     return {**measured, "answers_compared": sum(map(len, answers.values())), "failures": list(dict.fromkeys(failures))}
@@ -632,7 +637,7 @@ def describe(report):
     verdict = [f"FAILED {failure}" for failure in report["failures"]] or [
         f"Answers: all {sum(result['answers_compared'] for result in results)} match the {verified}."]
     return "\n".join([*lines, *memory, "", *notes, *verdict, *describe_passes(report), *describe_bodies(report),
-                      *map_body_trace.describe(report)])
+                      *map_body_trace.describe(report), *sort_by_trace.describe(report)])
 
 
 def main(argv=None):

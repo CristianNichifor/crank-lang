@@ -339,6 +339,31 @@ class CloneTests(unittest.TestCase):
         self.assertNotIn("mark", program.children[0].attrs)
 
     @unittest.skipUnless(frontend._PRIVATE_REFERENCES, "needs CPython reference counts")
+    def test_unshared_copy_checks_each_token_and_container_once(self):
+        root = self.node("root")
+        root.children = [self.node(str(i)) for i in range(20)]
+        nodes = [root, *root.children]
+        probes, counts = [], []
+
+        class Counting(dict):
+            def get(self, key, default=None):
+                probes.append(key)
+                return super().get(key, default)
+
+        def private(value):
+            counts.append(id(value))
+            # The fixture has no aliases of the nodes' internal containers.
+            return frontend._PRIVATE_REFERENCES
+
+        with patch.object(frontend, "_references", private):
+            copied = frontend._copy_owned(root, Counting())
+        self.assertEqual(graph(copied), graph(root))
+        for node in nodes:
+            self.assertEqual(probes.count(id(node.token)), 1)
+            self.assertEqual(counts.count(id(node.children)), 1)
+            self.assertEqual(counts.count(id(node.attrs)), 1)
+
+    @unittest.skipUnless(frontend._PRIVATE_REFERENCES, "needs CPython reference counts")
     def test_a_plain_copy_registers_only_nodes_and_tokens(self):
         root = self.node("root")
         root.children = [self.node(str(i)) for i in range(20)]

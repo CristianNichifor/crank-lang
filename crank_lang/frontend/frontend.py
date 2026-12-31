@@ -258,15 +258,16 @@ def _copy_owned(value, memo):
             return _copy_value(value, memo)
         result = memo[key] = _NEW(Node)
         result.kind = kind
-        copied = memo.get(id(token), _MISSING)
-        result.token = _copy_owned(token, memo) if copied is _MISSING else copied
+        # The recursive copy already checks this token in the memo.
+        result.token = _copy_owned(token, memo)
         kind = type(held)
         result.value = (held if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
                         else _copy_owned(held, memo))
-        copied = _MISSING if _references(children) <= _PRIVATE_REFERENCES else memo.get(id(children), _MISSING)
+        shared = _references(children) > _PRIVATE_REFERENCES
+        copied = memo.get(id(children), _MISSING) if shared else _MISSING
         if copied is _MISSING:
             copied = []
-            if _references(children) > _PRIVATE_REFERENCES: memo[id(children)] = copied
+            if shared: memo[id(children)] = copied
             result.children = copied
             for item in children:
                 kind = type(item)
@@ -274,10 +275,11 @@ def _copy_owned(value, memo):
                               else _copy_owned(item, memo))
         else:
             result.children = copied
-        copied = _MISSING if _references(attrs) <= _PRIVATE_REFERENCES else memo.get(id(attrs), _MISSING)
+        shared = _references(attrs) > _PRIVATE_REFERENCES
+        copied = memo.get(id(attrs), _MISSING) if shared else _MISSING
         if copied is _MISSING:
             copied = {}
-            if _references(attrs) > _PRIVATE_REFERENCES: memo[id(attrs)] = copied
+            if shared: memo[id(attrs)] = copied
             result.attrs = copied
             for name, item in attrs.items():
                 if type(name) is not str: name = _copy_owned(name, memo)
