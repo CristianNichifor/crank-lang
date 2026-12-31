@@ -522,7 +522,14 @@ def reads_private_record(fn, args, private, ir):
                    or a.attrs.get("binding") in (None, actual.attrs["binding"])
                    for p, a in zip(params[:-1], args[:-1]))):
         return False
+    return record_reader_body(fn, ir)
+
+
+def record_reader_body(fn, ir, *, only_return=None):
+    """No mutation, address escape or calls except the built-in byte search."""
     for node in nodes(fn.children):
+        if node.kind == "return" and only_return is not None and node is not only_return:
+            return False
         if node.kind == "call":
             name, _ = ir.call_parts(node)
             if name != "bytes_find" or name in ir.functions:
@@ -2441,8 +2448,8 @@ class MemoryEmitter(FunctionEmitter):
             done += part
         return code
 
-    def record_snapshot(self, destination, ty, fields, targets):
-        """Construct an unowned, unadapted record in a fresh frame slot.
+    def record_snapshot(self, destination, ty, fields, targets, *, leave_address=True):
+        """Evaluate every field before writing the unowned, unadapted record.
 
         Only coalesce all-zero scalars into whole words when the word
         stores alone cost no more than the field stores. Clearing a gap
@@ -2459,11 +2466,50 @@ class MemoryEmitter(FunctionEmitter):
             value = self.expr(operand)
             compact = compact and value in ZERO_CONSTANTS and not is_aggregate(target)
             code += add_offset(destination, offset) + value
+        result = destination if leave_address else b""
         if compact:
-            return self.zero(destination, ty, stores=True) + destination
+            return self.zero(destination, ty, stores=True) + result
         if padded:
             code += self.zero(destination, ty)
-        return code + b"".join(self.store_value(target) for target in reversed(targets)) + destination
+        return code + b"".join(self.store_value(target) for target in reversed(targets)) + result
+
+    def replacement_fields(self, fn):
+        """A small integer leaf result that can overlap the last parameter.
+
+        Both ends of the call use the same test. The callee stacks every
+        field before any store, including fields that still read the old
+        record. No cleanup or later computation can observe a partial write.
+        """
+        params = fn.attrs["params"]
+        ty = fn.attrs["return"]
+        if (self.backend.line_table or not params or not fn.children or fn.attrs.get("using")
+                or params[-1].attrs["type"] != ty or params[-1].attrs["mutable"]
+                or params[-1].attrs.get("readonly")):
+            return None
+        last = fn.children[-1]
+        if (last.kind != "return" or len(last.children) != 1
+                or any(stmt.kind != "bind" for stmt in fn.children[:-1])):
+            return None
+        value = last.children[0]
+        if (value.kind != "record" or value.attrs["resolved"] != ty
+                or not 1 <= len(value.attrs["fields"]) <= 4
+                or any(field.attrs["type"].name not in INTEGER_TYPES
+                       for field in self.backend.ir.records[ty.name].children)):
+            return None
+        fields = self.scalar_record_fields(value)
+        if fields and record_reader_body(fn, self.backend.ir, only_return=last):
+            return [target for _, _, target in fields]
+        return None
+
+    def replace_private_record(self, lhs, rhs, ty):
+        """Use the old record as the result slot of an eligible direct call."""
+        name, args = self.backend.ir.call_parts(rhs)
+        fn = self.backend.ir.functions.get(name)
+        if (fn is None or not args or args[-1].attrs.get("binding") != lhs.attrs["binding"]
+                or not reads_private_record(fn, args, self.private_records, self.backend.ir)
+                or self.replacement_fields(fn) is None):
+            return None
+        return self.call_into(self.place(lhs), rhs, ty)
 
     def build_into(self, destination, n, ty):
         """Code writing literal `n` at `destination` field by field, or None.
@@ -2581,6 +2627,10 @@ class MemoryEmitter(FunctionEmitter):
 
     def return_aggregate(self, node, ty):
         destination = local_get(0)
+        if node.kind == "record":
+            targets = self.replacement_fields(self.fn)
+            if targets is not None:
+                return self.record_snapshot(destination, ty, node.attrs["fields"], targets, leave_address=False)
         if ty.name == "slice" and node.kind == "call" and node.attrs["resolved"] == ty:
             name, args = self.backend.ir.call_parts(node)
             if name == "view" and args[0].attrs["resolved"].name in {"array", "buffer"}:
@@ -4428,6 +4478,11 @@ class MemoryEmitter(FunctionEmitter):
             if lhs.kind == "name" and isinstance(self.name_storage(lhs.value), int):
                 return super().statement(n)
             ty = lhs.attrs["resolved"]
+            if (n.value == "=" and lhs.kind == "name" and lhs.attrs.get("binding") in self.private_records
+                    and rhs.kind == "call" and rhs.attrs["resolved"] == ty):
+                direct = self.replace_private_record(lhs, rhs, ty)
+                if direct is not None:
+                    return direct
             if n.value == "=" and self.niche_literal(rhs, ty):
                 return self.place(lhs) + self.niche_word(rhs) + store(Ty("u32"))
             # The resolved address, the snapshot and the evaluated value wait
