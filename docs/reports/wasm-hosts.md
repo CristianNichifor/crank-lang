@@ -207,8 +207,10 @@ module hashes matched the first replay. The x64 host model changed.
 
 All four log-summary medians favored the parent. The repeat showed
 a 2.5% slowdown on ARM64, with nine of ten pairs slower. Its x64
-interval included equal time. These results favor restoring the
-parent's checked scan and verifying the resulting module hash.
+interval included equal time. The [#525 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53007117344)
+confirmed that restoring the checked scan returned the log-summary
+module to its original digest (`999133304` prefix) and preserved the
+smaller split-once module (`ccb38d843` prefix).
 Split-once's ARM64 median reversed direction and both repeat intervals
 included equal time. Retain the smaller cursor replacement for its
 reduced memory traffic without claiming a timing gain.

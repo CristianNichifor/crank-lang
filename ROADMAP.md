@@ -122,8 +122,8 @@ interface with borrowed slices and bounded buffers.
    The [#523 trials](docs/reports/wasm-hosts.md#cursor-replacement-and-checked-scans-on-523)
    removed two loads and two stores per cursor update. Timing gains were
    inconclusive. The shorter log-summary loop ran more slowly at the median
-   in all four comparisons. Verify the original loop on both architectures
-   and keep the [#511 sort gains](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511).
+   in all four comparisons. #525 restored the original loop. Preserve
+   the [#511 sort gains](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511).
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md) with other
    record distributions and longer-lived processes. For HTTP, separate
    driver capacity from service saturation in the [active-reader trial](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
