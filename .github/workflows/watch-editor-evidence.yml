@@ -27,6 +27,7 @@ on:
       - tools/bench/profile_lsp_reference_memory.py
       - tests/test_lsp_reference_memory.py
       - tests/test_build_watch_benchmark.py
+      - tests/test_native_watch_stages.py
 permissions: { contents: read }
 concurrency:
   group: watch-editor-evidence-${{ github.event.pull_request.number || github.ref }}
@@ -64,7 +65,7 @@ jobs:
       - name: Compare fresh and incremental watch
         shell: bash
         run: |
-          python tools/bench/benchmark_build_watch.py --samples 5 --lines 150 --modules 3 \
+          python tools/bench/benchmark_build_watch.py --profile-linked --samples 5 --lines 150 --modules 3 \
             --verify-recovery --json "$RUNNER_TEMP/measurements/watch.json" | tee "$RUNNER_TEMP/measurements/watch.txt"
           echo '### Native watch' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' "$RUNNER_TEMP/measurements/watch.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -110,12 +111,12 @@ jobs:
           cp tools/bench/{benchmark_lsp,benchmark_build_watch,profile_lsp_navigation,profile_lsp_cold}.py "$RUNNER_TEMP/base/tools/bench/"
           cd "$RUNNER_TEMP/base"
           out="$RUNNER_TEMP/measurements"
-          python tools/bench/benchmark_build_watch.py --samples 5 --lines 150 --modules 3 \
+          python tools/bench/benchmark_build_watch.py --profile-linked --samples 5 --lines 150 --modules 3 \
             --json "$out/watch-base.json" | tee "$out/watch-base.txt"
           python - <<'PYTHON' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
-          from tools.bench.benchmark_build_watch import compare_saves
+          from tools.bench.benchmark_build_watch import compare_linked, compare_saves
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"watch{suffix}.json").read_text()) for suffix in ("-base", "")]
           print("### Save to running process on the same host, excluding polling and settling")
@@ -123,6 +124,11 @@ jobs:
           print("| --- | ---: | ---: |")
           for arm, before, after in compare_saves(base, candidate):
               print(f"| {arm} | {before:.2f} | {after:.2f} |")
+          print("\n### Separate native saves, link driver invocations")
+          print("| Save | Compiler | Base | Candidate |")
+          print("| --- | --- | ---: | ---: |")
+          for case, arm, before, after in compare_linked(base, candidate):
+              print(f"| {case} | {arm} | {before} | {after} |")
           PYTHON
           python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$out/editor-base.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"

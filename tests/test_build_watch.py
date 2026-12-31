@@ -147,6 +147,50 @@ class RoundTests(unittest.TestCase):
         self.assertEqual([found.status for found in rounds], [0, 0])
         self.assertEqual(installed, [["42"], ["46"]])  # never the program of the state between
 
+    @unittest.skipUnless(sys.platform == "linux", "ELF link dependencies from the Linux driver")
+    def test_comment_save_keeps_a_link_and_a_changed_body_relinks(self):
+        watch = Script(self.entry, self.out, [], "--scalar", "--build-facts", incremental=True)
+        links, traced = [], []
+        run = backend.compiler_process.run
+        select = native_build.staged_elf_linker
+
+        def observe_trace(*args):
+            traced.append(select(*args))
+            return traced[-1]
+
+        def observe(command, **options):
+            if "-o" in command and Path(command[command.index("-o") + 1]).name == PROGRAM:
+                links.append(command)
+            return run(command, **options)
+
+        def save(number, text):
+            self.save("main.crk", text)
+            watch.round(number, {str(self.entry)} if number > 1 else set())
+            current = watch.rounds[-1]
+            self.assertEqual((current.status, current.incremental), (0, True), current.errors)
+            self.assertIn(digest_file(self.entry), json.loads((self.out / "build.json").read_text())["inputs"].values())
+            return printed(self.out)
+
+        with (mock.patch.object(backend.compiler_process, "run", observe),
+              mock.patch.object(native_build, "staged_elf_linker", observe_trace),
+              mock.patch.object(native_build, "LINK_MARGIN", 0)):
+            self.assertEqual(save(1, MAIN), ["42"])
+            self.assertEqual(len(traced), 1)
+            # Some linkers reject --dependency-file and need a second call
+            # without it. They cannot leave a receipt for the next save.
+            attempts = len(links)
+            self.assertIn(attempts, (1, 2))
+            if attempts == 2:
+                self.assertTrue(any(word.startswith("--dependency-file=") for word in links[0]))
+                self.assertFalse(any(word.startswith("--dependency-file=") for word in links[1]))
+            reusable = traced[0] is not None and attempts == 1
+            self.assertEqual((self.out / ".native-cache" / "link-program.json").is_file(), reusable)
+            self.assertEqual(save(2, MAIN + "// editorial change\n"), ["42"])
+            self.assertEqual(len(links), attempts if reusable else 2 * attempts)
+            self.assertEqual(save(3, MAIN.replace("41", "40")), ["41"])
+            self.assertEqual(len(links), 2 * attempts if reusable else 3 * attempts)
+        self.compare("--scalar", "--build-facts")
+
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_selected_runtime_header_rebuilds_without_a_source_edit(self):
         runtime = self.folder / "runtime"

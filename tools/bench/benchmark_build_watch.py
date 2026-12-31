@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import json
 import os
+import shutil
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -52,10 +53,13 @@ def check_parity(fresh, incremental, expected_stdout):
 
 
 class Arm:
-    def __init__(self, entry, output, *, incremental, facts=False, check_items=False):
+    def __init__(self, entry, output, *, incremental, facts=False, check_items=False,
+                 options=(), client=None, artifacts=ARTIFACTS):
         self.output = output
         self.executable = output / host_target().program_name
-        words = ["build", "--watch", "--scalar", "-o", str(output), str(entry)]
+        self.client = client or [self.executable]
+        self.artifacts = artifacts
+        words = ["build", "--watch", "--scalar", "-o", str(output), str(entry), *options]
         if facts:
             words.append("--build-facts")
         if check_items:
@@ -69,7 +73,7 @@ class Arm:
         if self.watch.used_incremental != self.incremental:
             raise ValueError(f"watch round {number} used the wrong compiler path")
         self.published = perf_counter_ns()
-        self.process = subprocess.run([self.executable], capture_output=True, timeout=30)
+        self.process = subprocess.run(self.client, capture_output=True, timeout=30)
         self.ran = perf_counter_ns()
         self.diagnostics = errors
 
@@ -124,7 +128,7 @@ class Arm:
     def _check_preserved(self, before):
         if published_digests(self.output) != before:
             raise ValueError("failed save changed the published artifacts or native object receipt")
-        process = subprocess.run([self.executable], capture_output=True, timeout=30)
+        process = subprocess.run(self.client, capture_output=True, timeout=30)
         if (process.returncode, process.stdout, process.stderr) != (0, self.process.stdout, b""):
             raise ValueError("failed save lost the runnable program")
 
@@ -153,7 +157,7 @@ class Arm:
         emitted, bundle = emissions[0]
         if not start <= emitted <= self.published <= self.ran:
             raise ValueError(f"watch round {number} reported milestones out of order")
-        paths = {name: (self.output / name).read_bytes() for name in ARTIFACTS}
+        paths = {name: (self.output / name).read_bytes() for name in self.artifacts}
         snapshot = Snapshot(bundle, paths, (self.process.returncode, self.process.stdout, self.process.stderr),
                             self.diagnostics)
         receipt = json.loads((self.output / ".native-cache" / "build.json").read_text())
@@ -179,7 +183,7 @@ def _timed(function, record):
 def profile_save(arm, number, *args, **kwargs):
     """Instrument one separate save. Never include these times in the paired medians.
 
-    The benchmark runs one compiler job and links a single executable.
+    The benchmark runs one compiler job and links a single image.
     Tool identity runs concurrently with the dependency scan, and the
     objects scope includes both, so inclusive times must not be added.
     """
@@ -187,22 +191,37 @@ def profile_save(arm, number, *args, **kwargs):
     # nested phases only where dependency_identity exposes them.
     nested = [(native_build, name) for name in ("_dependency_scan", "_header_digests")
               if hasattr(native_build, name)]
-    stages = {}
+    # The linker can reuse an existing image. Count the actual driver
+    # invocations separately from receipt validation and staged copies.
+    stages = {"link_driver": {"calls": 0, "inclusive_ns": 0}}
+    link = backend._link_reusing
+
+    def observe_link(*args, **kwargs):
+        run = _timed(backend.compiler_process.run, stages["link_driver"])
+        with patch.object(backend.compiler_process, "run", run):
+            return link(*args, **kwargs)
+
     with ExitStack() as stack:
         for module, name in (
+            (shutil, "which"),
             (native_build, "build_objects"),
             (native_build, "dependency_identity"),
             *nested,
             (native_build, "tool_identity"),
             (native_build, "cached_object_valid"),
             (native_build, "_compile_object"),
+            (native_build, "foreign_object_inputs"),
+            (native_build, "stage_foreign_objects"),
+            (native_build, "verify_foreign_inputs"),
+            (native_build, "link_tool_identity"),
             (backend, "_link_reusing"),
             (native_build, "publish_cache"),
             (arm.watch, "install"),
             (backend, "_with_build_facts"),
         ):
             stages[name] = record = {"calls": 0, "inclusive_ns": 0}
-            stack.enter_context(patch.object(module, name, _timed(getattr(module, name), record)))
+            function = observe_link if name == "_link_reusing" else getattr(module, name)
+            stack.enter_context(patch.object(module, name, _timed(function, record)))
         snapshot, stats = arm.sample(number, *args, **kwargs)
     return snapshot, {**stats, "stages": stages}
 
@@ -216,17 +235,114 @@ def published_digests(output):
     return {str(path.relative_to(output)): digest_file(path) for path in files}
 
 
-def checked_facts(output, source, runtime):
+def checked_facts(output, source, runtime, *, artifacts=ARTIFACTS, image=None, c_exports=False):
     """Bind the receipt to the generated project, observed runtime reads and real outputs."""
-    names = (*ARTIFACTS, "module.ir.json", host_target().program_name, "build.json")
+    names = (*artifacts, "module.ir.json", image or host_target().program_name, "build.json")
     _, facts = build_facts._read_reproduction(output / name for name in names)
     inputs = {path.name: digest_file(path) for path in source.glob("*.crk")}
     inputs.update(("runtime:" + Path(path).name, digest_file(path)) for path in runtime)
+    # Concurrent C exports pin the slot header in the receipt even when
+    # the program uses no arena and the watch reader never opens it.
+    if c_exports:
+        slots = "c_arena_slots_runtime.h"
+        inputs["runtime:" + slots] = digest_file(backend.runtime_files.ROOT / slots)
     if "runtime:c_runtime.h" not in inputs or inputs != facts["inputs"]:
         changed = sorted(name for name in inputs.keys() | facts["inputs"].keys()
                          if inputs.get(name) != facts["inputs"].get(name))
         raise ValueError(f"build facts do not describe the current sources and runtime: {changed}")
     return facts
+
+
+def profile_linked(folder):
+    """Profile separate shared and foreign-object saves outside the timed edit pairs."""
+    evidence = {}
+    for kind in ("shared", "foreign"):
+        source = folder / kind
+        source.mkdir()
+        entry = source / "main.crk"
+        obj = source / "work.o"
+        shared = kind == "shared"
+        if shared:
+            body = 'export extern "C" fn scalar_adjust(value: i32) -> i32 { return value + 1 }\n'
+            artifacts = (*ARTIFACTS, "module.hpp", "module_ctypes.py")
+            options = ("--native-artifact", "shared")
+            image = "module.so"
+            schedule = (("initial", 41), ("comment", 41), ("body", 42))
+        else:
+            body = ('extern "C" fn c_work(n: i32) -> i32;\n'
+                    'fn main() { unsafe { print(c_work(40)) } }\n')
+            artifacts = (*ARTIFACTS, "module.imports.h")
+            options = ("--foreign-object", str(obj))
+            image = host_target().program_name
+            schedule = (("initial", 41), ("object", 42), ("body", 43))
+
+        def arm(name):
+            out = source / name
+            # A fresh process prevents the dynamic loader from returning an
+            # old image after publication. The Python binding must work too.
+            client = [sys.executable, "-I", "-B", "-c",
+                      "import sys; sys.path.insert(0, sys.argv[1]); import module_ctypes as library; "
+                      "print(library.scalar_adjust(40))", str(out)] if shared else None
+            return Arm(entry, out, incremental=name == "incremental", facts=True, options=options,
+                       client=client, artifacts=artifacts)
+
+        arms = {name: arm(name) for name in ARMS}
+        for number, (edit, expected) in enumerate(schedule, 1):
+            # External compilation belongs to the provider, outside watch.
+            if not shared and edit in ("initial", "object"):
+                delta = expected - 40
+                subprocess.run(["clang", "-fPIC", "-x", "c", "-c", "-", "-o", obj],
+                               input=f"int c_work(int n) {{ return n + {delta}; }}\n",
+                               text=True, check=True, timeout=30)
+            if edit == "comment":
+                body += "// editorial change\n"
+            if edit == "body":
+                body = body.replace("+ 1", "+ 2") if shared else body.replace("c_work(40)", "c_work(41)")
+            if edit != "object":
+                entry.write_text(body, encoding="utf-8")
+            saved = () if edit == "initial" else (obj if edit == "object" else entry,)
+            order = ARMS if number % 2 else tuple(reversed(ARMS))
+            results = {name: profile_save(arms[name], number, saved=saved) for name in order}
+            check_parity(*(results[name][0] for name in ARMS), f"{expected}\n".encode())
+            facts = {}
+            for name, current in arms.items():
+                facts[name] = checked_facts(current.output, source, current.watch.files.runtime,
+                                            artifacts=artifacts, image=image, c_exports=shared)
+                if not shared:
+                    native = json.loads((current.output / "module.native.json").read_text())
+                    provider, = native["foreign_objects"]
+                    if provider["sha256"] != digest_file(obj):
+                        raise ValueError(f"{name} foreign receipt does not match the edited object")
+            if facts["fresh"]["inputs"] != facts["incremental"]["inputs"]:
+                raise ValueError(f"{kind} {edit} source or runtime inputs differ")
+            evidence[f"{kind}_{edit}"] = {
+                "expected": expected, "order": order, "inputs": facts["fresh"]["inputs"],
+                "outputs": {name: facts[name]["outputs"] for name in ARMS},
+                "stages": {name: results[name][1]["stages"] for name in ARMS},
+                "objects_reused": {name: results[name][1]["objects_reused"] for name in ARMS},
+                **({} if shared else {"foreign_object": digest_file(obj)}),
+            }
+    return evidence
+
+
+def compare_linked(base, candidate):
+    """Report driver calls for the same source, provider and replay order."""
+    cases = ("shared_initial", "shared_comment", "shared_body", "foreign_initial", "foreign_object", "foreign_body")
+    before, after = base["profiled_linked"], candidate["profiled_linked"]
+    if set(before) != set(cases) or set(after) != set(cases):
+        raise ValueError("incomplete linked watch comparison")
+    rows = []
+    for case in cases:
+        def identity(record):
+            inputs = {name: digest for name, digest in record["inputs"].items() if name.endswith(".crk")}
+            provider = record["foreign_object"] if case.startswith("foreign_") else None
+            return inputs, provider, record["expected"], record["order"]
+        if identity(before[case]) != identity(after[case]):
+            raise ValueError(f"{case} linked watch workloads differ")
+        for arm in ARMS:
+            calls = [report[case]["stages"][arm]["link_driver"]["calls"] for report in (before, after)]
+            rows.append((case, arm, *calls))
+    return rows
 
 
 def verify_recovery(folder, work):
@@ -314,7 +430,7 @@ def edit_source(original, amount):
     return original.replace(before, f"    return total + {amount}\n")
 
 
-def benchmark(folder, *, samples, lines, modules, recovery=False):
+def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False):
     work = generate_workload(folder, lines=lines, modules=modules)
     leaf = work.source.with_name("worker0.crk")
     original = leaf.read_text(encoding="utf-8")
@@ -341,6 +457,8 @@ def benchmark(folder, *, samples, lines, modules, recovery=False):
         if recovery:
             leaf.write_text(original, encoding="utf-8")
             report["recovery"] = verify_recovery(folder, work)
+        if linked:
+            report["profiled_linked"] = profile_linked(folder)
     return report
 
 
@@ -371,6 +489,8 @@ def main():
     parser.add_argument("--lines", type=positive, default=500)
     parser.add_argument("--modules", type=positive, default=5)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--profile-linked", action="store_true",
+                        help="also attribute shared library and foreign object saves outside timing")
     parser.add_argument("--verify-recovery", action="store_true",
                         help="also check native receipts and recovery after interface, documentation and linker failures outside timing")
     args = parser.parse_args()
@@ -378,7 +498,7 @@ def main():
         parser.error("incremental native watch requires Linux")
     with tempfile.TemporaryDirectory(prefix="crank-watch-benchmark-") as directory:
         report = benchmark(Path(directory), samples=args.samples, lines=args.lines, modules=args.modules,
-                           recovery=args.verify_recovery)
+                           recovery=args.verify_recovery, linked=args.profile_linked)
     if args.json is not None:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -386,6 +506,11 @@ def main():
           f"{report['parity_comparisons']} matching build pairs")
     if args.verify_recovery:
         print("Untimed checks passed for build receipts, stale caller E108, broken item link E821, link failure, repair and reversal")
+    if args.profile_linked:
+        print("Separate verified saves, actual linker driver calls (fresh / incremental)")
+        for case, record in report["profiled_linked"].items():
+            calls = [record["stages"][name]["link_driver"]["calls"] for name in ARMS]
+            print(f"{case:>22} {calls[0]} / {calls[1]}")
     for arm in ARMS:
         rows = [sample[arm] for sample in report["samples"]]
         for field in ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms"):

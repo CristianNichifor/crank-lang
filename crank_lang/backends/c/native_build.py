@@ -277,6 +277,42 @@ def is_script(program):
     with open(program, "rb") as stream: return stream.read(4) != b"\x7fELF"
 
 
+def staged_elf_linker(command, compiler, driver, linking):
+    """The traced linker only for ordinary Clang links with relocatable input paths.
+
+    The trace describes Clang compiling stdin. A wrapper, config file or
+    linker script can choose different inputs based on the temporary
+    directory or the kind of image being linked. In doubt, run the real link.
+    """
+    if not driver or not linking or "Configuration file:" in driver: return None
+    if "clang version" not in driver.partition("\n")[0]: return None
+    if any(name.startswith(("CCC_", "CLANG_")) or name in {"LD_PRELOAD", "LD_AUDIT"}
+           for name in os.environ): return None
+    if not linking.lstrip().startswith('"') or "\n" in linking: return None
+    try:
+        jobs = [shlex.split(line) for line in driver.splitlines() if line.lstrip().startswith('"')]
+        if len(jobs) != 1 or jobs[0][1:2] != ["-cc1"] or "-emit-obj" not in jobs[0]: return None
+        if jobs[0][-5:] != ["-o", "unit.o", "-x", "c", "-"]: return None
+        if Path(jobs[0][0]).resolve(strict=True) != compiler or is_script(compiler): return None
+        words = shlex.split(linking)
+        if words.count("unit.o") != 1 or words[words.index("-o") + 1] != "a.out": return None
+        selected = Path(words[0])
+        if not selected.is_absolute() or selected.name not in {"ld", "ld.bfd", "ld.lld", "ld.gold"}: return None
+        # Reject script selection both in the probe and in the actual driver
+        # arguments, including -Wl,-T,... and -Xlinker --script=... .
+        if any(word.startswith(("-B", "-fuse-ld", "--ld-path", "--config", "-Xlinker"))
+               for word in command): return None
+        for word in (*words, *command):
+            args = word[4:].split(",") if word.startswith("-Wl,") else [word]
+            if any(arg.startswith(("@", "-T", "-dT", "-script", "--script", "-default-script",
+                                   "--default-script", "-version-script", "--version-script")) for arg in args):
+                return None
+        linker = selected.resolve(strict=True)
+        return None if is_script(linker) else linker
+    except (OSError, ValueError, IndexError, RuntimeError):
+        return None
+
+
 # What the linker reads and Clang does not turn into an option.
 LINK_ENV = ("LD_LIBRARY_PATH", "LD_RUN_PATH", "LDEMULATION", "GNUTARGET", "LIBRARY_PATH")
 # Where ld looks after the folders that Clang names.
@@ -335,12 +371,14 @@ class LinkInputs:
     @classmethod
     def unchanged(cls, inputs):
         return ((inputs["folder"] is None or inputs["folder"] == os.getcwd())
+                and isinstance(inputs["files"], dict) and bool(inputs["files"])
                 and all(cls.state(path) == state for path, state in inputs["files"].items()))
 
 
-def cached_object_valid(object_path, receipt_path, key, name=None, known=None, folder=None):
+def cached_object_valid(object_path, receipt_path, key, name=None, known=None, folder=None, *, receipts=None):
     """Whether an object is the one that its receipt describes.
 
+    Save a validated receipt for the link and build record when requested.
     known has the digests of the headers that this build has read, which are not read again. An absolute
     path is always looked up. A relative one starts at the folder of the object, so it is looked up only when
     folder, where the scan of this build resolved its relative names, is that same folder: a staged build
@@ -352,10 +390,12 @@ def cached_object_valid(object_path, receipt_path, key, name=None, known=None, f
         return known and (here or os.path.isabs(path)) and known.get(path) or digest_file(object_path.parent / path)
     try:
         receipt = json.loads(receipt_path.read_text())
-        return (receipt["format"] == FORMAT and receipt["key"] == key
-                and receipt["object"] == digest_file(object_path)
-                and (TOOLS[0] is None or name not in OWN_INCLUDES or "includes" in receipt)
-                and all(included(path) == digest for path, digest in receipt.get("includes", ())))
+        valid = (receipt["format"] == FORMAT and receipt["key"] == key
+                 and receipt["object"] == digest_file(object_path)
+                 and (TOOLS[0] is None or name not in OWN_INCLUDES or "includes" in receipt)
+                 and all(included(path) == digest for path, digest in receipt.get("includes", ())))
+        if valid and receipts is not None: receipts[object_path] = receipt
+        return valid
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -811,6 +851,14 @@ def seed_thinlto_cache(canonical_root, staging_root):
             shutil.copy2(entry, target)
 
 
+@dataclass(frozen=True)
+class NativeObjectSummary:
+    """Facts for linking and session reporting, held only for this build."""
+    command: tuple[str, ...]
+    digests: dict[str, str]
+    reused: int
+
+
 def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None, stack_watch=None,
                   shared=None):
     """Compile each source module once, reusing valid content-addressed objects.
@@ -917,12 +965,14 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     pool, stop, compiling_started = None, threading.Event(), False
 
     known = dict(dependencies)
+    validated, object_digests = {}, {}
 
     def publish(entry):
         key, canonical_object, copied = entry["key"], entry["canonical"], False
         object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
         if entry["reused"]:
             object_path = canonical_object
+            receipt = validated[object_path]
             if active(): active().add_counter("native_objects_reused")
         else:
             temporary, object_digest, *outcome = entry["future"].result()
@@ -932,14 +982,14 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             if entry["name"] in OWN_INCLUDES and note.exists():
                 included = {"includes": [(path, known.get(path) or digest_file(cache / path)) for path in json.loads(note.read_text())]}
                 note.unlink()
-            write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
-                                                   "object": object_digest, **included}) + "\n")
+            receipt = {"format": FORMAT, "key": key, "object": object_digest, **included}
+            write_atomic(receipt_path, json.dumps(receipt) + "\n")
             if shared_key is not None: shared.add(shared_key, object_path, object_digest)
             if active(): active().add_counter("native_objects_shared" if copied else "native_objects_compiled")
         if TOOLS[0] is not None and entry["name"] in OWN_INCLUDES:
-            receipt = json.loads(((canonical_cache if entry["reused"] else cache) / receipt_path.name).read_text())
             if "includes" in receipt: TOOLS[0].read([path for path, _ in receipt["includes"]])
             else: TOOLS[0].complete = False
+        object_digests[str(object_path)] = receipt["object"]
         objects.append(object_path)
         reports.append({"module": entry["name"], "key": key, "reused": entry["reused"] or copied,
                         "object": str(canonical_object), **({"shared": True} if copied else {})})
@@ -954,7 +1004,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 canonical_object = canonical_cache / (key + ".o")
                 # The scan ran in cache. A unit with its own includes lists the common header by its bare name.
                 reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name, known,
-                                             folder=cache)
+                                             folder=cache, receipts=validated)
                 entry = {"name": name, "key": key, "reused": reused,
                          "canonical": canonical_object, "future": None}
                 entries.append(entry)
@@ -1024,6 +1074,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                  # Only for a build that asked: whether it could use the shared folder.
                  **({} if shared is None else {"shared_cache": shared.reason or "used"})}, indent=2) + "\n")
     if sharing: shared.trim()
+    emitter.native_objects = NativeObjectSummary(tuple(command), object_digests,
+                                                 sum(unit["reused"] for unit in reports))
     return objects
 
 
