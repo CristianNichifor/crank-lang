@@ -7,8 +7,9 @@ task-scaling artifact. The eight-minute collection budget includes the build.
 Each invocation has a 15-second deadline.
 
 On changes to this harness, [native correctness](../../.github/workflows/task-jsonl.yml)
-checks all seven selectors and six cancellation probes once per full-size
-layout on x64 and ARM64. This is 39 invocations per host. The three caps
+checks seven selectors and six cancellation probes for each index builder
+on each full-size layout on x64 and ARM64. An extra invocation compares
+every offset. This is 81 invocations per host. The three caps
 must produce 256, 128 and 64 claims respectively. The PR job retains
 verification data without collecting timing comparisons.
 
@@ -30,10 +31,28 @@ either form a prefix or appear every 64 rows.
   one sixteenth of the input size, rounded up. The last group may be short.
   Four participants claim one group at a time from at most 16 groups.
 
+## Comparing line indexes
+
+The byte loop checks each byte for LF. The candidate uses
+[`bytes.index_of_from`](../../core/bytes.crk) to find each LF from the
+previous end offset. Both append to the same kind of preallocated buffer.
+An untimed check compares all 16,385 offsets element by element, including
+the initial zero and the final input length. The driver also verifies
+the record and byte counts.
+
+Each round runs a complete seven-policy block for each builder in the same
+policy order. Search goes first in odd measured rounds and the byte loop in
+even rounds. Both blocks repeat identical serial code to show timing noise.
+In the artifact, `policies` holds the byte loop and `search_policies` holds
+checked search. The `vs_scan` ratios divide byte-loop time by search time
+within the same round and policy. Read preparation, total and wall time
+separately. Preparation includes partitioning and batch setup, so its ratio
+does not measure the search primitive alone.
+
 ## Correctness and timing
 
 Each policy looks up each object's final field and weights its numeric
-ID by line length. Every invocation checks that sum, a second sum weighted
+ID by line length. Every policy run checks that sum, a second sum weighted
 by one-based input position, the row count and the observed claim count.
 Completion order can vary. A separate untimed invocation for each indexed
 policy admits one claim, cancels remaining work, processes the admitted
@@ -41,11 +60,13 @@ prefix and tries draining the closed batch. The driver checks the exact
 prefix length and both sums. This tests deterministic cancellation before
 the remaining workers start. It does not measure cancellation latency.
 
-For each layout, one warmup round precedes 42 measured rounds. Each policy
-occupies each slot six times and follows each other policy seven times,
-including transitions between rounds and from the final warmup invocation.
-The artifact records the measured order. The three layouts together
-use 921 processes including 18 cancellation probes. Total time includes
+For each layout, one warmup round precedes 42 measured rounds. Within
+each builder's sequence, each policy occupies each slot six times and
+follows every other policy seven times. Across the two interleaved blocks
+each ordered pair occurs 14 times including the final warmup transition.
+The artifact records both the measured order and which builder went first.
+The three layouts together use 1,845 processes including 36 cancellation
+probes and three index comparisons. Total time includes
 index construction, partitioning and execution after reading stdin. Wall
 time also includes startup, input and exit. Component medians may not sum
 to the median total. Claim bytes are predicted from input lengths. A worker
@@ -56,6 +77,37 @@ round, then takes the median. Above one favors the row. The artifact
 records total and wall ratios against serial, indexed, adaptive and cap
 128. Wins count rounds with a strictly lower total than adaptive. Compare
 like layouts on the same host and inspect p95 before choosing a cap.
+
+## What the seven-policy trial found
+
+The [#504 trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52885040912)
+on `6e744e9a8` measured the byte loop alone on two four-CPU runners, an
+AMD EPYC 7763 and an ARM64 host (part 0xd49). Each layout contained
+1,732,608 bytes. The table shows cap 128, including preparation. Times
+are milliseconds and each ratio is the median of 42 paired comparisons.
+
+| Host and layout | Median total | P95 total | vs adaptive | Wins vs adaptive | vs serial | Wall vs serial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 uniform | 2.245 | 2.268 | 1.001× | 21 | 1.087× | 0.858× |
+| x64 prefix | 2.213 | 2.252 | 1.101× | 41 | 1.027× | 0.892× |
+| x64 spread | 2.208 | 2.262 | 1.003× | 26 | 1.025× | 1.022× |
+| ARM64 uniform | 1.317 | 1.385 | 1.005× | 26 | 1.759× | 1.373× |
+| ARM64 prefix | 1.319 | 1.361 | 1.294× | 42 | 1.779× | 1.380× |
+| ARM64 spread | 1.336 | 1.374 | 0.990× | 16 | 1.783× | 1.375× |
+
+For clustered records, try caps of 64 or 128. Cap 64 gave 0.999× and
+0.997× the paired speed of cap 128 on x64 and ARM64. Cap 256 still put
+all 256 long records in one claim. Byte grouping reduced the largest
+claim from 527,616 bytes with cap 128 to 111,294 bytes, yet beat cap
+128 in only two x64 rounds and three ARM64 rounds. The other layouts
+showed small differences between adaptive and cap 128. Keep the existing
+scheduler default.
+
+Check serial performance for short-lived tools. Cap 128 beat serial in
+whole-process time in only 20 of 42 x64 prefix rounds and 30 of 42 ARM64
+prefix rounds. Preparation consumed a median 48.7% and 43.8% of the
+respective prefix totals. These observations motivate the paired index
+trial above. Repeat on independent hosts before choosing a default.
 
 ## First hosted comparison
 

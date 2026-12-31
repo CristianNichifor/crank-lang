@@ -42,8 +42,10 @@ class JsonlPartitionTests(unittest.TestCase):
         lines = [json.dumps({"message": "x" * size, "id": i + 1}).encode() + b"\n"
                  for i, size in enumerate([512, 3, 5, 1, 200, 1, 3, 4, 5, 6, 8, 10, 4, 12, 4, 5, 6])]
         checksum = sum((i + 1) * (len(line) - 1) for i, line in enumerate(lines))
-        for policy, selector in trial.POLICIES.items():
-            with self.subTest(policy=policy):
+        cases = list(trial.POLICIES.items())
+        cases.extend((name, code.upper()) for name, code in trial.POLICIES.items() if name != "serial")
+        for policy, selector in cases:
+            with self.subTest(policy=policy, selector=selector):
                 status, output, error = program.run([selector], b"".join(lines))
                 self.assertEqual(status, 0, error)
                 total, ordered, rows, claims, prep, run = map(int, output.split())
@@ -58,31 +60,57 @@ class JsonlPartitionTests(unittest.TestCase):
                     prefix = b"".join(lines)[:parts[0]].splitlines(keepends=True)
                     self.assertEqual(tuple(map(int, output.split()[:4])), (*trial.reference(prefix), 1))
 
+    def test_verify_every_offset_and_reject_unterminated_input(self):
+        program = Interpreted(trial.SOURCE, 1_000_000)
+        for data in (b"\n", b"\n\n{}", b"\n\n{}\n", b"abc\r\n" + b"x" * 511 + b"\n", b""):
+            with self.subTest(data=data[:8]):
+                status, output, error = program.run(["v"], data)
+                if data.endswith(b"\n"):
+                    self.assertEqual(status, 0, error)
+                    self.assertEqual(tuple(map(int, output.split())), (data.count(b"\n"), len(data)))
+                else:
+                    self.assertNotEqual(status, 0)
+        lines = [b'{"id":2}\n'] * 16
+        for wrong in (b"15 144", b"16 143"):
+            with patch.object(trial, "invoke", return_value=(wrong, 1)), self.assertRaises(ValueError):
+                trial.trial("mock", lines, None, 1, smoke=True)
+
     def test_paired_speedup_includes_cost_of_preparing_claims(self):
         lines = [b'{"id":2}\n'] * 16
-        order, probes = [], []
+        passes, probes = [], []
 
-        def fake(binary, policy, source, deadline, expected, *, cancel=False):
+        def fake(binary, policy, source, deadline, expected, *, cancel=False, search=False):
             if cancel:
-                probes.append(policy)
+                probes.append((policy, search))
                 self.assertEqual(expected, (16, 16, 1, 1))
                 return None
-            order.append(policy)
+            passes.append((policy, search))
             self.assertEqual(expected, (256, 2176, 16, 1 if policy == "serial" else 16))
             prep, run = (0, 100) if policy == "serial" else (80, 45)
             if policy == "indexed": run = 70
             if policy == "cap-128": run = 20
+            if search: prep //= 2
             return dict(prepare_ns=prep, run_ns=run, total_ns=prep + run, wall_ns=200)
 
-        with patch.object(trial, "sample", side_effect=fake):
+        with patch.object(trial, "sample", side_effect=fake), patch.object(trial, "invoke", return_value=(b"16 144", 0)):
             data = trial.trial("mock", lines, None, 1)
-        self.assertCountEqual(probes, set(trial.POLICIES) - {"serial"})
-        self.assertEqual(len(order), 301)
-        # Include the final warmup as predecessor of the first measurement.
-        self.assertEqual(Counter(zip(order[6:-1], order[7:], strict=True)),
-                         {(a, b): 7 for a in trial.POLICIES for b in trial.POLICIES if a != b})
-        for slot in range(7):
-            self.assertEqual(Counter(order[7 + slot::7]), {name: 6 for name in trial.POLICIES})
+        self.assertCountEqual(probes, [(p, arm) for p in set(trial.POLICIES) - {"serial"} for arm in (True, False)])
+        self.assertEqual(data["verified_offsets"], 17)
+        self.assertEqual(len(passes), 602)
+        self.assertEqual([arm for _, arm in passes[14::14]], [True, False] * 21)
+        # The old order is preserved within each arm and the combined
+        # measurement stream still balances policy transitions.
+        for arm in (True, False, None):
+            order = [p for p, search in passes if arm is None or arm == search]
+            warmup, n = (14, 2) if arm is None else (7, 1)
+            self.assertEqual(Counter(zip(order[warmup - 1:-1], order[warmup:], strict=True)),
+                             {(a, b): 7 * n for a in trial.POLICIES for b in trial.POLICIES if a != b})
+            for slot in range(7):
+                self.assertEqual(Counter(order[warmup + slot::7]), {name: 6 * n for name in trial.POLICIES})
+        candidate = data["search_policies"]["bytes"]
+        self.assertEqual(candidate["vs_scan"], {"total_ns": 125 / 85, "wall_ns": 1.0, "prepare_ns": 2.0})
+        self.assertEqual(candidate["faster_than_scan"], 42)
+        self.assertEqual(data["search_policies"]["serial"]["vs_scan"], {"total_ns": 1, "wall_ns": 1})
         row = data["policies"]["bytes"]
         self.assertEqual(row["paired_speedup"], {"wall_ns": 1.0, "total_ns": 0.8})
         self.assertEqual(row["p95_total_ns"], 125)
@@ -109,21 +137,27 @@ class JsonlPartitionTests(unittest.TestCase):
         def native(command, **kwargs):
             selector = command[1]
             selectors.append(selector)
-            groups = claims[selector[0]]
+            if selector == "v":
+                return SimpleNamespace(stdout=f"{trial.ROWS} {9 * trial.ROWS}".encode())
+            groups = claims[selector[0].lower()]
             rows = trial.ROWS
             if selector.endswith("!"):
                 rows //= groups
                 groups = 1
-            return SimpleNamespace(stdout=f"{16 * rows} {8 * rows * (rows + 1)} {rows} {groups} 0 1".encode())
+            prep = int(selector != "s")
+            return SimpleNamespace(stdout=f"{16 * rows} {8 * rows * (rows + 1)} {rows} {groups} {prep} 1".encode())
 
         with patch.object(trial.subprocess, "run", side_effect=native):
             data = trial.trial("mock", lines, io.BytesIO(), float("inf"), smoke=True)
-            self.assertCountEqual(selectors, list(claims) + [key + "!" for key in claims if key != "s"])
+            indexed = [key for key in claims if key != "s"]
+            variants = indexed + [key.upper() for key in indexed]
+            self.assertCountEqual(selectors, ["v", "s", "s"] + variants + [key + "!" for key in variants])
             for cap in (64, 128, 256):
                 row = data["policies"][f"cap-{cap}"]
                 self.assertEqual(row["cancelled_after_rows"], cap)
                 self.assertEqual(len(row["claim_bytes"]), trial.ROWS // cap)
                 self.assertFalse(row["samples"])
+                self.assertEqual(data["search_policies"][f"cap-{cap}"], row)
             with patch.dict(trial.POLICIES, {"cap-64": "c"}), self.assertRaises(ValueError):
                 trial.trial("mock", lines, io.BytesIO(), float("inf"), smoke=True)
         text = trial.summary({"runner": {"architecture": "test"}, "smoke": True})

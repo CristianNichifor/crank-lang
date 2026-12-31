@@ -1,4 +1,5 @@
 // Manual four-participant comparison. Every input record ends at LF.
+import "core:bytes"
 import "core:io"
 import "core:json"
 import "core:option"
@@ -45,6 +46,42 @@ fn serial(data: []u8) -> Totals {
         }
     }
     return total
+}
+
+// Both builders start with a zero sentinel. Each following offset points
+// just beyond the next LF. No input lengths or record sizes are assumed.
+fn line_ends(data: []u8, ends: mut Buffer(usize), search: bool) -> Error!void {
+    try buffer.push(mut ends, 0)
+    if search {
+        mut start: usize = 0
+        while start < data.len {
+            match bytes.index_of_from(data, 10, start) {
+                option.Option.Some(at) {
+                    start = at + 1
+                    try buffer.push(mut ends, start)
+                }
+                option.Option.None { fail Error.BadInput }
+            }
+        }
+    } else {
+        for i in 0..data.len {
+            if data[i] == 10 { try buffer.push(mut ends, i + 1) }
+        }
+    }
+}
+
+// Compare every offset outside the timed runs, including the end sentinel.
+fn verify_indexes(data: []u8) -> Error!void {
+    mut heap = system_allocator()
+    mut scan = try buffer.reserve(usize, mut heap, 16385)
+    mut search = try buffer.reserve(usize, mut heap, 16385)
+    try line_ends(data, mut scan, false)
+    try line_ends(data, mut search, true)
+    if scan.len != search.len or scan[scan.len - 1] != data.len { fail Error.BadInput }
+    for i in 0..scan.len {
+        if scan[i] != search[i] { fail Error.BadInput }
+    }
+    print(scan.len - 1, data.len)
 }
 
 // A group contains consecutive complete records. An oversized line stands alone
@@ -108,25 +145,30 @@ fn main(host: Host) -> Error!void {
     let input = try io.read_stream(host.stdin, mut heap)
     let data = view(input)
     if data.len == 0 or data[data.len - 1] != 10 { fail Error.BadInput }
+    mut policy = args[0]
+    if policy == 'v' and !probe {
+        try verify_indexes(data)
+        return
+    }
+    // Uppercase selects checked search. Serial always scans directly.
+    let search = policy >= 'A' and policy <= 'Z'
+    if search { policy = policy - 'A' + 'a' }
     let clock = time.monotonic(host)
     let start = time.now(clock)
-    if args[0] == 's' {
-        if probe { fail Error.BadInput }
+    if policy == 's' {
+        if probe or search { fail Error.BadInput }
         let sum = serial(data)
         let end = time.now(clock)
         print(sum.sum, sum.ordered, sum.rows, sum.claims, 0, time.as_nanos(end - start))
         return
     }
     mut ends = try buffer.reserve(usize, mut heap, 16385)
-    try buffer.push(mut ends, 0)
-    for i in 0..data.len {
-        if data[i] == 10 { try buffer.push(mut ends, i + 1) }
-    }
+    try line_ends(data, mut ends, search)
     mut count = (ends.len - 1) as u32
     mut grain = work.adaptive_grain(count, 4)
     mut cuts = [17]usize { repeat 0 }
     mut used: usize = 0
-    match args[0] {
+    match policy {
         'a', 'i' {}
         'l' { grain = work.bounded_grain(count, 4, 64) }
         'h' { grain = work.bounded_grain(count, 4, 256) }
@@ -149,7 +191,7 @@ fn main(host: Host) -> Error!void {
         process(mut total, first, data, view(ends), groups)
     }
     let ready = time.now(clock)
-    if args[0] == 'i' {
+    if policy == 'i' {
         merge(mut total, drain(ref jobs, data, view(ends), groups))
     } else {
         merge(mut total, try run(task.parallel(host), ref jobs, data, view(ends), groups))
