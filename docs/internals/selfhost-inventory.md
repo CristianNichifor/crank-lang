@@ -19,15 +19,22 @@ python3 -m tools.checks.selfhost_inventory \
   --baseline
 ```
 
-The hosted baseline requires matching tokens and trees for three scalar
-programs with no module header, a simple header and a dotted header with
-leading trivia. It also checks the four prototype sources. Their tokens
-must match, Python must parse them without diagnostics and the bounded
-parser must report E900 on the first `import` after the module. A later
-import with the same spelling fails the check. When support advances,
+The hosted baseline requires matching tokens and trees for six fixtures.
+Three exercise scalar functions with no module header, a simple header and
+a dotted header with leading trivia. The others cover project selections,
+bundled imports and aliases, private and public scalar records, and nested
+`if`, `else if` and `while` statements. Imports are parsed without resolving
+files or names.
+
+The four prototypes must have matching tokens and parse in Python without
+diagnostics. The bounded parser must report E900 at the first declaration
+after the module and **all** leading imports. Python supplies the declaration
+starts, including a leading `pub`, so adding another import requires no
+hardcoded line number or token spelling. Stopping at an import or skipping
+the first following declaration fails the check. When support advances,
 update the expected first gap and add a supported fixture for that syntax.
-The workflow logs the first unsupported tokens and saves the complete
-report even when the baseline fails.
+The workflow logs each first unsupported token, its span and the import
+count, then saves the complete report even when the baseline fails.
 
 For an exploratory run, replace `--baseline` with individual files or
 directories such as `core` to scan all nested
@@ -44,7 +51,8 @@ Record the compiler revision separately. Counts are per file and per stage.
   This measures syntax only.
 - `unsupported` records the first E900 token (up to 48 characters), its span
   and any Python error. `declaration_index` is the zero-based top-level
-  declaration at that token, or null when no declaration starts there.
+  source declaration at that token, or null when no declaration starts
+  there. `header_imports` counts consecutive imports after a leading module.
   `unsupported_tokens` counts first gaps across files.
   E003 and E004 count separately as depth and storage/list limits. Input over
   1 MiB or containing non-ASCII bytes is counted and skipped before dispatch.

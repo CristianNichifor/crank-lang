@@ -1,0 +1,7 @@
+module inventory.imports
+
+import shapes.{width, height}
+import "core:bytes"
+import "core:host" as core_host
+
+fn area() -> i32 { return width() * height() }

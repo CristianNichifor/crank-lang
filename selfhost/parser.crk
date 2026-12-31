@@ -309,6 +309,21 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     return left
 }
 
+// A block collects statement indices while nested expressions and statements
+// append their own child ranges. Only the enclosing node publishes this list.
+fn parse_block(source: []u8, tokens: []Token, state: mut State, depth: usize,
+    items: mut owned_list.List(usize)) -> ParserError!void {
+    expect(source, tokens, mut state, 72057594037928059)
+    while !state.failed {
+        let next = current(tokens, mut state)
+        if tokens[next].kind == 8 or is_text(source, tokens, next, 72057594037928061) { break }
+        let child = try statement(source, tokens, mut state, depth)
+        if !state.failed { try owned_list.push(usize, mut items, child) }
+    }
+    expect(source, tokens, mut state, 72057594037928061)
+    return
+}
+
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
@@ -348,9 +363,44 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
     }
-    // Assignment and every other statement family are outside this first parser.
-    if is_text(source, tokens, start, 216172782121416045) or is_text(source, tokens, start, 144115188075882089) or
-    is_text(source, tokens, start, 360288405800183927) or is_text(source, tokens, start, 216172782121283430) or
+    let branch = is_text(source, tokens, start, 144115188075882089) // if
+    if branch or is_text(source, tokens, start, 360288405800183927) { // while
+        take(tokens, mut state)
+        let condition = try expr(source, tokens, mut state, 0, depth + 1)
+        if state.failed { return 0 }
+        let after = current(tokens, mut state)
+        if is_text(source, tokens, after, 72057594037927982) or is_text(source, tokens, after, 72057594037928027) {
+            mark_error(mut state, 9, after)
+            return 0
+        }
+        mut heap = system_allocator()
+        mut items = try owned_list.with_capacity(usize, mut heap, 0)
+        try parse_block(source, tokens, mut state, depth + 1, mut items)
+        if state.failed { return 0 }
+        let body_count = owned_list.len(usize, items)
+        mut kind: u8 = 18
+        if branch {
+            kind = 17
+            if is_text(source, tokens, current(tokens, mut state), 288230377853774949) { // else
+                take(tokens, mut state)
+                if is_text(source, tokens, current(tokens, mut state), 144115188075882089) {
+                    let nested = try statement(source, tokens, mut state, depth + 1)
+                    if state.failed { return 0 }
+                    try owned_list.push(usize, mut items, nested)
+                } else {
+                    try parse_block(source, tokens, mut state, depth + 1, mut items)
+                    if state.failed { return 0 }
+                }
+            }
+        }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+        let first = owned_list.len(usize, state.edges)
+        try append_edge(mut state, condition, start)
+        for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, start) }
+        return try append_node(mut state, kind, start, start, body_count, 0, first, 1 + owned_list.len(usize, items))
+    }
+    // Assignment and the remaining statement families are outside this parser.
+    if is_text(source, tokens, start, 216172782121416045) or is_text(source, tokens, start, 216172782121283430) or
     is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
     is_text(source, tokens, start, 288230377904171383) or is_text(source, tokens, start, 432457054623592053) {
         mark_error(mut state, 9, start)
@@ -369,8 +419,8 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
 }
 
 // Parser.decl collects the rest of the line, even for an empty or malformed
-// module name. Preserve the inclusive token range without copying its text.
-fn module_decl(tokens: []Token, state: mut State) -> ParserError!usize {
+// module or import. Preserve the inclusive token range without copying its text.
+fn line_decl(tokens: []Token, state: mut State, kind: u8) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     mut last = keyword
     mut next = current(tokens, mut state)
@@ -379,7 +429,89 @@ fn module_decl(tokens: []Token, state: mut State) -> ParserError!usize {
         next = current(tokens, mut state)
     }
     let first = owned_list.len(usize, state.edges)
-    return try append_node(mut state, 12, keyword, last, 0, 0, first, 0)
+    return try append_node(mut state, kind, keyword, last, 0, 0, first, 0)
+}
+
+// The lossless stream always ends in EOF. Peek past one significant token.
+fn record_next(tokens: []Token, index: usize) -> usize {
+    mut at = index + 1
+    while trivia(tokens[at].kind) { at += 1 }
+    return at
+}
+
+fn record_identifier(source: []u8, tokens: []Token, state: mut State) -> usize {
+    let name = identifier(tokens, mut state)
+    let tag = spelling(source, tokens[name])
+    if tag == 360288461685682789 or tag == 288230377970557286 { // error, fail
+        mark_error(mut state, 2, name)
+    }
+    return name
+}
+
+fn record_field(source: []u8, tokens: []Token, state: mut State) -> ParserError!void {
+    mut flags: usize = 0
+    let start = current(tokens, mut state)
+    // A field named private or align has a colon immediately after its name.
+    if is_text(source, tokens, start, 532960092860543600) and tokens[record_next(tokens, start)].kind == 5 {
+        take(tokens, mut state)
+        flags = 1
+    }
+    let field_start = current(tokens, mut state)
+    if is_text(source, tokens, field_start, 360288444371004513) and
+    is_text(source, tokens, record_next(tokens, field_start), 72057594037927976) {
+        mark_error(mut state, 9, field_start)
+        return
+    }
+    let name = record_identifier(source, tokens, mut state)
+    expect(source, tokens, mut state, 72057594037927994)
+    if is_text(source, tokens, current(tokens, mut state), 216172782121416045) { // mut
+        take(tokens, mut state)
+        flags += 2
+    }
+    let at = current(tokens, mut state)
+    if is_unsupported_type_start(source, tokens, at) { mark_error(mut state, 9, at); return }
+    let annotation = record_identifier(source, tokens, mut state)
+    let code = type_code(source, tokens, annotation, false, mut state)
+    if state.failed { return }
+    let next = current(tokens, mut state)
+    let suffix = spelling(source, tokens[next])
+    if suffix == 72057594037927976 or suffix == 72057594037927982 or suffix == 72057594037927969 { // ( . !
+        mark_error(mut state, 9, next)
+        return
+    }
+    let first = owned_list.len(usize, state.edges)
+    let field = try append_node(mut state, 15, name, name, flags, code, first, 0)
+    try append_edge(mut state, field, name)
+    if suffix == 72057594037927980 { take(tokens, mut state) }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+}
+
+fn record_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
+    mut visibility: usize = 0
+    if is_text(source, tokens, current(tokens, mut state), 216172782120236400) { // pub
+        take(tokens, mut state)
+        visibility = 1
+    }
+    let keyword = take(tokens, mut state)
+    let name = record_identifier(source, tokens, mut state)
+    let next = current(tokens, mut state)
+    let tag = spelling(source, tokens[next])
+    if tag == 72057594037927997 or tag == 72057594037927976 or tag == 360288405900585079 { // = ( where
+        mark_error(mut state, 9, next)
+        return 0
+    }
+    expect(source, tokens, mut state, 72057594037928059)
+    // Scalar fields have no children. Their edges can be appended in order.
+    let first = owned_list.len(usize, state.edges)
+    while !state.failed {
+        let at = current(tokens, mut state)
+        if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
+        try record_field(source, tokens, mut state)
+    }
+    expect(source, tokens, mut state, 72057594037928061)
+    if state.failed { return 0 }
+    let count = owned_list.len(usize, state.edges) - first
+    return try append_node(mut state, 14, keyword, name, visibility, 0, first, count)
 }
 
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
@@ -390,19 +522,28 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
         let tag = spelling(source, tokens[start])
-        if tag == 432457080727957357 { // module
-            let header = try module_decl(tokens, mut state)
+        if tag == 432457080727957357 or tag == 432473599072300393 { // module or import
+            mut kind: u8 = 12
+            if tag == 432473599072300393 { kind = 13 }
+            let header = try line_decl(tokens, mut state, kind)
             try owned_list.push(usize, mut roots, header)
             count += 1
             continue
         }
+        if tag == 288230377853581684 or (tag == 216172782120236400 and
+            is_text(source, tokens, record_next(tokens, start), 288230377853581684)) { // type or pub type
+            let declaration = try record_decl(source, tokens, mut state)
+            if state.failed { break }
+            try owned_list.push(usize, mut roots, declaration)
+            count += 1
+            continue
+        }
         if tokens[start].kind != 5 or tag != 144115188075884134 {
-            mut unsupported: bool = false
-            if is_text(source, tokens, start, 432473599072303205) or is_text(source, tokens, start, 432467001835026533) or
-            is_text(source, tokens, start, 288230377853581684) or is_text(source, tokens, start, 288230377988124261) or
-            is_text(source, tokens, start, 288230378105431412) or
-            is_text(source, tokens, start, 432473599072300393) or is_text(source, tokens, start, 537186632704356195) or
-            is_keypolicy(source, tokens, start) { unsupported = true }
+            let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
+            tag == 288230377988124261 or // enum
+            tag == 288230378105431412 or tag == 537186632704356195 or // test, context
+            tag == 216172782120236400 or tag == 360288461685682789 or // pub, error
+            is_keypolicy(source, tokens, start)
             if unsupported { mark_error(mut state, 9, start) }
             else { mark_error(mut state, 2, start) }
             break
@@ -448,13 +589,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         }
         let body_start = current(tokens, mut state)
         if is_text(source, tokens, body_start, 360288414423675765) { mark_error(mut state, 9, body_start) }
-        expect(source, tokens, mut state, 72057594037928059)
-        while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037928061) and
-        tokens[current(tokens, mut state)].kind != 8 {
-            let statement_node = try statement(source, tokens, mut state, 0)
-            if !state.failed { try owned_list.push(usize, mut body_nodes, statement_node) }
-        }
-        expect(source, tokens, mut state, 72057594037928061)
+        try parse_block(source, tokens, mut state, 0, mut body_nodes)
         let body_count = owned_list.len(usize, body_nodes)
         let params_first = owned_list.len(usize, state.edges)
         for param in owned_list.as_slice(usize, param_nodes) { try append_edge(mut state, param, keyword) }

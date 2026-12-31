@@ -1,0 +1,12 @@
+module inventory.flow
+
+fn choose(n: i32) -> i32 {
+    if n < 0 {
+        return -1
+    } else if n == 0 {
+        return 0
+    } else {
+        while n > 1 { return 2 }
+        return 1
+    }
+}

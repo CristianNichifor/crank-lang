@@ -1,0 +1,7 @@
+module inventory.records
+
+type Sample { id: u32, enabled: bool }
+
+pub type Position { x: i32, y: i32 }
+
+fn origin() -> i32 { return 0 }

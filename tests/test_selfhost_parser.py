@@ -60,6 +60,24 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_import_lines_match_frontend_without_resolving_modules(self):
+        for source in (
+            'module demo\r\nimport shapes . { area, Point } // tail\r\nfn f() {}',
+            'import "core:host" as core_host\nimport "base:mem"',
+            'import\nimport // empty again\nimport a..{broken',
+            'fn f() {} import a fn g() {}\nimport "missing:path"',
+        ):
+            with self.subTest(source=source):
+                self.assert_matches_frontend(source)
+
+    def test_mixed_declarations_keep_nested_edges_in_source_order(self):
+        self.assert_matches_frontend(
+            'module sample\nimport shapes.{height}\nimport "core:bytes" as b\n'
+            'pub type Span { private start: u16, count: mut u32 }\n'
+            'fn limit(n:i32)->i32 { if n < 0 { return 0 } else { '
+            'while n > 1 { let x = height(n) return x } } return n }\n'
+            'type Flags { ready: bool }')
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
@@ -82,6 +100,8 @@ class SelfhostParserTests(unittest.TestCase):
                        'fn broken()->u16 { return 0b102 }',
                        'module a\r\n  .b',
                        'module a.@bad',
+                       'import a.{\r\n   item}',
+                       'import a.@bad',
                        'module x\nfn f(',
                        'fn broken()->i8 { return 0X7F }',
                        'fn broken()->u16 { return 0B10 }',
@@ -108,9 +128,10 @@ class SelfhostParserTests(unittest.TestCase):
 
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
-            ('module selfhost.parser\nimport "core:io"', 'import'),
-            ('type Pair {left:i32}', 'type'),
-            ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
+            ('module selfhost.parser\nimport "core:io"\npub error Parse { Bad }', 'pub'),
+            ('import a.{f}\nerror Parse { Bad }', 'error'),
+            ('type Pair {left:Other}', 'Other'),
+            ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
             ('fn needs()->void using IO { return }', 'using'),
