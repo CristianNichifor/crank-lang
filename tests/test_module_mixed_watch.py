@@ -32,7 +32,9 @@ class MixedWatchTests(unittest.TestCase):
             pass
 
         for source, accepted in (
-            (MIXED, True), (IMPORT, True), (EXPORT + "// Ptr\n", True), (MIXED + "// Ptr\n", False),
+            (MIXED, True), (IMPORT, True), (EXPORT + "// Ptr\n", True), (MIXED + "// Ptr\n", True),
+            (EXPORT + "fn raw(p: Ptr(i32)) {}\n", True),
+            (MIXED + "fn raw(p: Ptr(i32)) {}\n", False),
             (IMPORT + 'extern "C" type Point { x: i32 }\n', False),
             (EXPORT + 'extern "C" fn notify(data: []u8);\n', False),
             (EXPORT + 'extern "C" allocator heap;\n', False),

@@ -37,7 +37,7 @@ class DependencyImports(unittest.TestCase):
         self.enterContext(patch.dict(program_join.COUNTS))
 
     def test_dependency_enables_pointer_fence_in_already_read_entry(self):
-        self.entry.write_text(ENTRY + "// Ptr\n")
+        self.entry.write_text(ENTRY + 'fn raw(p: Ptr(i32)) {}\n')
         with patch.object(self.store, "module", side_effect=AssertionError):
             with self.assertRaisesRegex(WholeProgram, "^C interface$"):
                 self.store.check_modules()

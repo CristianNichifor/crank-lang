@@ -73,9 +73,20 @@ class ScalarImportDiscoveryTests(unittest.TestCase):
             source=self.store.read_file(self.entry)[2], spellings=[("worker", None)],
             lowered=SimpleNamespace(foreign_functions={"abs": object()}))
         for source in ('import "base:ptr"', 'import "base:c"', "type Wrapper { raw: Ptr(u8) }",
-                       "fn work(c: task.Cancel) {}"):
+                       "fn work(c: task.Executor) {}", "fn work(c: time.Clock) {}",
+                       'fn work() { print("//") } type Wrapper { raw: Ptr(u8) }',
+                       "fn work() { try task_scope jobs = task.sequential() {} }"):
             with self.subTest(source=source):
                 worker.write_text(source + "\n")
+                self.refused()
+
+    def test_only_cancellation_polling_can_stay_with_c_imports(self):
+        self.entry.write_text(IMPORTS + 'fn poll(c: task.Cancel) -> task.Error!void { try task.check(c) }\n'
+                              'fn label() { print("Ptr") } // CFn\n')
+        self.discover()
+        for changed in ("task.cancel", "task.parallel", "task.scope", "time.now"):
+            with self.subTest(changed=changed):
+                self.entry.write_text(IMPORTS + f"fn poll(c: task.Cancel) {{ {changed}(c) }}\n")
                 self.refused()
 
     def test_new_import_rechecks_pointer_boundary_of_unchanged_dependency(self):
