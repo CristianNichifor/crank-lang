@@ -101,9 +101,38 @@ The existing word scan won on both hosts. Keep that implementation for
 short prefixes. The four-block control measures grouped loads and mask
 assembly. It cannot predict how native 512-bit code would perform.
 
-The [#496 measurements](../../ROADMAP.md#december-30-review-and-follow-up)
-cover both short and sustained visible-ASCII scans after checked transfer
-changes. They retain the word baseline.
+## Visible prefixes before and after mask packing
+
+The [long scan on #496](https://github.com/CristianNichifor/crank-lang/actions/runs/52784331440)
+favored the word implementation in all 15 size and alignment cases on
+each host. The [short scan](https://github.com/CristianNichifor/crank-lang/actions/runs/52784585498)
+also favored words. Each long entry is the median of 15 case medians.
+Short entries are median times per scan. Each case used 12 passes.
+
+| Linux host and measure | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | ---: | ---: | ---: | ---: |
+| x64 long, GiB/s | 14.406 | 2.252 | 1.818 | 2.167 |
+| ARM64 long, GiB/s | 8.823 | 1.494 | 1.317 | 0.906 |
+| x64 short, ns | 8.33 | 29.41 | 37.95 | 42.84 |
+| ARM64 short, ns | 9.45 | 34.91 | 44.03 | 71.80 |
+
+After adding packed byte masks, the [long scan on #509](https://github.com/CristianNichifor/crank-lang/actions/runs/52899529755)
+favored the grouped control in all 15 x64 cases and the word scan in
+all 15 ARM64 cases. The [short scan](https://github.com/CristianNichifor/crank-lang/actions/runs/52899664500)
+favored 128-bit blocks on x64 and words on ARM64.
+
+| Linux host and measure | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | ---: | ---: | ---: | ---: |
+| x64 long, GiB/s | 10.899 | 17.456 | 22.665 | 35.604 |
+| ARM64 long, GiB/s | 12.374 | 7.886 | 7.892 | 7.896 |
+| x64 short, ns | 11.87 | 11.06 | 11.64 | 11.85 |
+| ARM64 short, ns | 9.10 | 12.60 | 14.16 | 14.82 |
+
+Compare implementations within each run. These trials used different
+runners from #496. On #509 both x64 hosts reported EPYC 9V74, while the
+ARM64 long and short hosts reported CPU parts 0xd84 and 0xd49 respectively.
+Keep the word default. Test the grouped path on x64 with mixed early
+stops and application input before considering a size threshold.
 
 ## Newline counts and split checksums
 
@@ -217,3 +246,47 @@ library grew from 75,016 to 76,024 bytes. These comparisons cover the
 original record exports before adding the direct count experiment.
 The grouped export still uses four 128-bit blocks. This trial leaves the
 visible-prefix implementation and the 512-bit decision unchanged.
+
+## Direct byte counts on #507
+
+The [12-pass hosted trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52895566594)
+built the same kernels with #506 (`2f3dd9a3e`) and #507 (`bcc53a7e8`) using
+Clang 22.1.8. Both builds passed 903 preflight cases on each host. Each
+number below is the median of 15 case medians over three sizes and five
+offsets. The two ratios answer different questions.
+
+- **Compiler change** divides #506 time by #507 time for the same
+  `newline_count_*` export.
+- **Source forms** divides `newline_*` time by `newline_count_*` time at
+  the same width on #507. The former extracts a mask and counts its bits.
+  The latter passes the equality result directly to `simd_mask.count`.
+
+Both ratios pair samples by pass before taking medians. Throughput is in
+GiB/s for the direct-count export on each revision.
+
+| Host | Width | #506 | #507 | Compiler change | Source forms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64, AMD EPYC 9V74 | 128 | 10.222 | 10.135 | 0.998× | 1.000× |
+| x64, AMD EPYC 9V74 | 256 | 16.289 | 39.883 | 2.441× | 2.449× |
+| ARM64, CPU part 0xd49 | 128 | 8.527 | 11.552 | 1.353× | 1.357× |
+| ARM64, CPU part 0xd49 | 256 | 10.946 | 23.684 | 2.157× | 2.154× |
+
+Direct 256-bit counts improved in all 15 cases per host. The scalar
+newline control measured 1.000× on both. For the 256-bit materialized
+mask, the compiler change measured 1.000× on x64 and 1.002× on ARM64.
+The comma checksum still needs lane positions. Its 256-bit ratios were
+1.000× and 0.999× respectively. The shared libraries shrank from 67,496
+to 66,568 bytes on x64 and from 81,712 to 80,688 bytes on ARM64.
+
+The linked x64 loop for `newline_count_256` combined the two 16-byte
+comparisons with `paddb` and reduced them with `psadbw`. The 128-bit
+loop still used `pmovmskb` and showed no clear improvement. On ARM64 the
+256-bit loop used one `addv` in place of two mask reductions followed by
+a bit count and another reduction.
+
+For the grouped control, compare the original mask-producing kernels
+within #507. Four 128-bit blocks took 1.120× the 256-bit time on x64
+and 1.217× on ARM64 for newline counts, and 1.619× and 1.699× for comma
+checksums. These ratios use the same paired medians. The trial has no
+grouped direct-count kernel. It cannot establish a benefit from a
+[512-bit type](../../docs/design/wider-simd.md#batch-3-decide-on-512-bits).

@@ -617,6 +617,28 @@ snapshots. Compare both run orders and the [table storage cost](../reference/ser
 before considering a change of default. The paired fill trial does not
 test maximum throughput, address churn or shared-port operation.
 
+##### Address index results on Linux
+
+All 16 runs of [the #506 trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52892575955)
+at `2f3dd9a3e` passed on an AMD EPYC 7763. Each row gives the median
+of four within-pair differences, indexed minus scan. A negative time
+means the index finished sooner. RSS is the observed difference after
+verification, which can differ from the index allocation.
+
+| Places | Fill | Through verification | Faster through verification | RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,024 | −6.49 ms | −9.18 ms | 3 of 4 | +8 KiB |
+| 8,192 | +21.35 ms | +19.11 ms | 2 of 4 | +214 KiB |
+
+At 8,192 places the coarse service CPU counter during fill fell by
+20–80 ms in every pair. Through verification, the driver consumed
+99.0–99.3% of one core. The elapsed differences ranged from −41.55 to
++63.93 ms and tracked driver CPU differences to within 0.5 ms.
+Only one pair at 1,024 and none at 8,192 had complete service CPU
+readings through verification. Keep the scan as the default. Repeat
+with a service readiness check before sampling, more driver headroom,
+different address counts and repeated connection replacement.
+
 #### More active readers at fixed HTTP occupancy
 
 Dispatch `http_readers` on hosted Linux with the other trials off. The
@@ -775,6 +797,31 @@ latency and service CPU rise together, investigate service queueing.
 Outstanding requests also include replies waiting for the driver to
 read them. These figures cannot isolate time in an internal server queue.
 Check response counts and run order before drawing conclusions.
+
+##### Reader results at 100,000 connections
+
+[The #507 sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52895767876)
+at `bcc53a7e8` used one service on an AMD EPYC 9V74. All 100,000 sockets
+passed the GET checks before and after each four-second window. Shutdown
+closed 99,999 idle sockets and the restarted service returned all 13 items.
+The trial used a table-wide address limit. It did not exercise the index.
+
+| Active readers | In-window replies/s | Missed sends | Send-to-reply p95 | Scheduled-to-reply p95 | Outstanding p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 1,279.75 | 0 | 0.119 ms | 1.089 ms | 1 |
+| 256 | 5,119.75 | 0 | 0.254 ms | 1.275 ms | 5 |
+| 1,024 | 19,742.50 | 2,872 | 21.019 ms | 46.285 ms | 378 |
+
+With 1,024 readers, 79,048 of 81,920 scheduled requests received
+verified replies, including 78 after the window. Of the 2,872 missed
+sends, 2,758 fell during outstanding exchanges and 114 at the end of
+the window. The driver used 97.8% of one core and the service used
+40.1% over the interval recorded in `tasks`. In 549 of 791 replies at
+or above the paced p99, the delay before sending exceeded the exchange
+time. Repeat with spare driver capacity before attributing the slowdown
+to the service. This single window per cohort and the
+[earlier eight-window trial](../status/production-readiness.md#task-grain-and-http-progress)
+were separate measurements on different revisions.
 
 ## macOS and Windows
 
