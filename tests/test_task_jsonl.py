@@ -190,3 +190,99 @@ class JsonlPartitionTests(unittest.TestCase):
         collect.assert_not_called()
         with self.assertRaises(TimeoutError):
             trial.sample("mock", "bytes", io.BytesIO(), 0, (42, 72, 2, 1))
+
+
+class SustainedJsonlTests(unittest.TestCase):
+    def test_batch_is_rebuilt_and_cancellation_does_not_leak_into_the_next_batch(self):
+        program = Interpreted(trial.SOURCE, 1_000_000)
+        lines = [b'{"id":2}\n', b'{"id":4}\n']
+        for selector in ("s8", "a8", "C8", "A?", "c?"):
+            with self.subTest(selector=selector):
+                status, output, error = program.run([selector], b"".join(lines))
+                self.assertEqual(status, 0, error)
+                chunks = [tuple(map(int, row.split()[:4])) for row in output.splitlines()]
+                full = (*trial.reference(lines), 1 if selector == "s8" else 2)
+                if selector.endswith("?"):
+                    self.assertEqual(chunks, [(*trial.reference(lines[:1]), 1), full])
+                else:
+                    self.assertEqual(chunks, [full] * 8)
+        for selector in ("s?", "v8", "C9", "a!8"):
+            self.assertNotEqual(program.run([selector], b"".join(lines))[0], 0)
+
+    def test_rounds_balance_every_mode_and_policy(self):
+        orders = list(trial.sustained_orders())
+        self.assertEqual(len(orders), 24)
+        self.assertEqual(len({(tuple(r["policies"]), tuple(r["modes"])) for r in orders}), 24)
+        for key, names in (("policies", trial.CONTROLS), ("modes", trial.MODES)):
+            for position in range(len(names)):
+                self.assertEqual(Counter(order[key][position] for order in orders),
+                                 {name: 24 // len(names) for name in names})
+            adjacent = Counter((a, b) for order in orders for a, b in zip(order[key], order[key][1:]))
+            self.assertEqual(adjacent, {(a, b): 24 // len(names) for a in names for b in names if a != b})
+
+    def test_paired_controls_include_prep_and_amortize_process_time(self):
+        lines = [b'{"id":2}\n'] * 16
+
+        def invoke(binary, selector, source, deadline):
+            if selector == "v":
+                return b"16 144", 1
+            serial = selector[0] == "s"
+            prep = 0 if serial else (40 if selector[0].isupper() else 80)
+            run = 100 if serial else 45
+            rows = []
+            wall = 400
+            if selector.endswith("?"):
+                rows.append("16 16 1 1 4 0")
+                wall += 4
+            for i in range(8 if selector.endswith("8") else 1):
+                extra = 100 if i == 0 else 0
+                rows.append(f"256 2176 16 {1 if serial else 16} {prep} {run + extra}")
+                wall += prep + run + extra
+            return "\n".join(rows).encode(), wall
+
+        with patch.object(trial, "invoke", side_effect=invoke) as child:
+            data = trial.sustained_trial(None, lines, None, 1)
+        self.assertEqual(child.call_count, 305)
+        self.assertEqual(data["cancelled_after_rows"], {"adaptive": 1, "cap-128": 1})
+        row = data["modes"]["repeat_search"]["cap-128"]
+        self.assertEqual(len(row["samples"]), 24)
+        self.assertEqual(len(row["samples"][0]["batches"]), 8)
+        self.assertEqual(row["median_ns"]["first_total_ns"], 185)
+        self.assertEqual(row["median_ns"]["total_ns"], 85)
+        self.assertEqual(row["median_ns"]["outside_ns"], 400)
+        self.assertEqual(row["median_ns"]["wall_per_batch_ns"], (8 * 85 + 500) / 8)
+        self.assertEqual(row["p95_total_ns"], 85)
+        self.assertEqual(row["mad_total_ns"], 0)
+        self.assertEqual(row["vs_scan"]["total_ns"], 125 / 85)
+        self.assertEqual(row["vs_scan"]["total_wins"], 24)
+        self.assertEqual(row["vs_serial"]["total_ns"], 100 / 85)
+        self.assertEqual(row["vs_single"]["wall_per_batch_ns"], 585 / 147.5)
+        report = {"runner": {"architecture": "test", "available_cpus": 4}, "repeats": 24,
+                  "sizes": {"16": {"uniform": data}}}
+        self.assertIn("1.471×", trial.summary(report))
+
+    def test_rejects_missing_extra_reordered_and_impossibly_timed_batches(self):
+        valid = b"42 72 2 1 4 8\n"
+        invalid = b"42 71 2 1 4 8\n"
+        for output, wall in ((valid * 7, 100), (valid * 9, 200), (valid * 7 + invalid, 100), (valid * 8, 95)):
+            with patch.object(trial, "invoke", return_value=(output, wall)), self.assertRaises(ValueError):
+                trial.process_sample(None, None, 1, "adaptive", "repeat_search", (42, 72, 2, 1))
+
+    def test_sizes_and_modes_reach_the_hosted_driver(self):
+        effects = json.dumps({"tasks": [{"function": "run", "runs": "pool"}] * 4})
+        for smoke in (True, False):
+            with patch.object(trial.tasks, "runner", return_value={}), \
+                    patch.object(trial.tasks, "invoke", return_value=effects), \
+                    patch.object(trial, "records", return_value=[b"mock\n"]) as records, \
+                    patch.object(trial, "trial") as original, patch.object(trial, "sustained_trial") as repeated:
+                report = trial.collect(smoke=smoke, sustained=not smoke)
+            self.assertEqual(set(report["sizes"]), {"1024", "16384", "65536"})
+            self.assertCountEqual([c.args for c in records.call_args_list],
+                                  [(layout, rows) for layout in trial.LAYOUTS for rows in trial.SIZES])
+            self.assertEqual(repeated.call_count, 9)
+            self.assertEqual(original.call_count, 3 if smoke else 0)
+            self.assertEqual(report["repeats"], 0 if smoke else 24)
+        with patch.object(trial.tasks, "hosted", return_value=True), redirect_stderr(io.StringIO()), \
+                patch.object(trial, "collect") as collect, self.assertRaises(SystemExit):
+            trial.main(["--output", "ignored", "--summary", "ignored", "--smoke", "--sustained"])
+        collect.assert_not_called()
