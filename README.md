@@ -68,7 +68,9 @@ lists the pages by topic: language, storage, text and data, I/O and network, tas
 [SIMD vectors](SPEC.md#explicit-simd) have fixed 128-bit and 256-bit shapes.
 [Load and store complete blocks](docs/reference/simd-slice.md) at any
 element offset and use [lane masks](docs/reference/simd-mask.md) to find
-the first matching lane. Both widths use 16-byte alignment.
+the first matching lane. Both widths use 16-byte alignment. Native Clang
+builds can count equal bytes directly with `simd_mask.count(simd_mask.equal(a, b))`.
+See the [matched scan results](ROADMAP.md#simd-and-runtime-measurements-through-507).
 
 ## State
 
@@ -82,20 +84,27 @@ change. The Python compiler remains authoritative.
 - On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
   can rebuild executables and shared libraries with linked C inputs and
   preserve explicit library names. Use `--watch --watch-compiler incremental`.
-- The [#494 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52771642300)
+  [Eligible saves](docs/reports/build-watch.md#native-stage-profiles-for-shared-and-foreign-saves)
+  can reuse an unchanged linked image.
+- [Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
+  now work in nested explicit type arguments and `buffer.reserve`.
+- The [#501 x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52876199714)
   met the 200 ms first navigation and 75 ms undo targets in all 15
-  sessions. Opening took 963–2,154 ms at the median across three projects,
-  above the 500 ms goal.
+  references-first sessions. Median opening across the three projects
+  ranged from 933 to 2,114 ms, above the 500 ms goal.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.
 - [Native task measurements](docs/status/production-readiness.md#task-grain-and-http-progress)
   showed 2.70× speedup on x64 and 3.51× on ARM64 for four participants
   versus one on a compute-heavy workload. Tiny jobs still favored sequential
-  execution. Native `--threads N` includes the caller.
+  execution. Native `--threads N` includes the caller. For uneven work,
+  [compare bounded batches](benchmarks/task-jsonl/README.md) with one worker
+  and include preparation and startup costs.
 - The [Linux HTTP trial](docs/status/production-readiness.md#task-grain-and-http-progress)
   held 100,000 loopback connections. At 1,024 paced readers it averaged
   20,478 verified replies/s across eight four-second windows.
+  The [per-address admission index](docs/reference/server.md) remains experimental.
 - The [roadmap](ROADMAP.md) and [Python compiler measurements](docs/reports/python-compiler-priorities.md)
   explain where compilation and editor time go and which experiments come next.
 
