@@ -896,7 +896,8 @@ class CBackend(NativeBoundsFacts):
         self.listens = True
         # The server takes the checks of the grant and of a peer from the listener's file.
         self.serves = serves
-        server = self.runtime_text("c_server_runtime.h") + "#ifndef UNI_SERVE_START\n" + SERVE_ABSENT + "#endif\n" if serves else ""
+        server = (self.runtime_text("c_server_runtime.h") + self.runtime_text("c_server_windows.h")
+                  + "#ifndef UNI_SERVE_START\n" + SERVE_ABSENT + "#endif\n") if serves else ""
         return ("#ifdef __wasm__\n" + absent + grants + "\n#else\n#ifdef _WIN32\n"
                 + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n" + self.runtime_text("c_listener_runtime.h")
                 + "#define UNI_LISTEN_START 1\n" + server + "#endif\n")
@@ -5199,10 +5200,11 @@ class CBackend(NativeBoundsFacts):
             startup = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
             if search.has(LISTEN_CALL):
                 # Before anything else: the grant leaves the environment (c_listener_runtime.h).
-                hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp);\n#endif\n" if search.os_host() else ""
+                hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp, \"crank_listen=\");\n#endif\n" if search.os_host() else ""
                 startup = "\n#ifdef UNI_LISTEN_START\n" + hide + "    uni_listen_start();\n#endif\n" + startup
             if search.has(SERVE_CALL):
-                startup = "\n#ifdef UNI_SERVE_START\n    uni_serve_start();\n#endif\n" + startup
+                hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp, \"crank_serve=\");\n#endif\n" if search.os_host() else ""
+                startup = "\n#ifdef UNI_SERVE_START\n" + hide + "    uni_serve_start();\n#endif\n" + startup
             if self.profile == "hosted":
                 # Register once in main, even when the workload allocates nothing.
                 startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"

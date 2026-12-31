@@ -51,30 +51,17 @@ UNI_RUNTIME_STORAGE volatile sig_atomic_t uni_serve_bell UNI_RUNTIME_INIT(= -1);
 UNI_RUNTIME_STORAGE struct sigaction uni_serve_before[2];
 
 static void uni_serve_grant(const char *text) {
-    unsigned long version, number, places, each, port;
-    unsigned char local[16];
+    unsigned long version, number, places, each;
     if (!uni_listen_number(&text, 2, &version) || version != 2 || *text++ != ',') return;
     if (!uni_listen_number(&text, 4294967295UL, &number) || *text++ != ',') return;
     uni_listen_socket socket = uni_listen_inherited(number);
     if (socket == UNI_LISTEN_NONE) return;
     /* Whatever follows, no child process gets this socket. */
     int usable = uni_listen_private(socket) == 0;
-    unsigned ranges = 0, width = 0;
     if (usable) usable = uni_listen_number(&text, uni_serve_most, &places) && places >= 1 && *text++ == ',';
     if (usable) usable = uni_listen_number(&text, places, &each) && each >= 1 && *text++ == ',';
-    if (usable) usable = uni_listen_number(&text, 65535, &port) && *text++ == ',';
-    if (usable) usable = (width = uni_listen_parse(&text, ',', local)) != 0;
-    while (usable && *text == ',') {
-        unsigned long bits;
-        ++text;
-        usable = ranges < uni_listen_ranges_most && uni_listen_parse(&text, '/', uni_listen_net[ranges]) == width;
-        if (usable) usable = *text++ == '/' && uni_listen_number(&text, width * 8, &bits);
-        if (usable) uni_listen_bits[ranges++] = (unsigned char)bits;
-    }
-    if (!usable || *text || !ranges || !uni_listen_checked(socket, width, local, (unsigned)port)) return;
+    if (!usable || !uni_listen_endpoint(socket, text)) return;
     uni_listen_door = socket;
-    uni_listen_width = width;
-    uni_listen_ranges = ranges;
     uni_serve_places = (unsigned)places;
     uni_serve_each = (unsigned)each;
     uni_serve_stage = 1;

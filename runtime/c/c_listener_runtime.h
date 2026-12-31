@@ -121,8 +121,9 @@ static int uni_listen_number(const char **text, unsigned long limit, unsigned lo
     unsigned long total = 0;
     if (*at < '0' || *at > '9' || (*at == '0' && at[1] >= '0' && at[1] <= '9')) return 0;
     for (; *at >= '0' && *at <= '9'; ++at) {
-        total = total * 10 + (unsigned long)(*at - '0');
-        if (total > limit) return 0;
+        unsigned long digit = (unsigned long)(*at - '0');
+        if (total > limit / 10 || (total == limit / 10 && digit > limit % 10)) return 0;
+        total = total * 10 + digit;
     }
     *text = at;
     *value = total;
@@ -208,18 +209,12 @@ static uni_listen_socket uni_listen_inherited(unsigned long number) {
 #endif
 }
 
-static void uni_listen_grant(const char *text) {
-    unsigned long version, number, places, port;
+/* Both launchers use the same endpoint and peer rules. */
+static int uni_listen_endpoint(uni_listen_socket socket, const char *text) {
+    unsigned long port;
     unsigned char local[16];
-    if (!uni_listen_number(&text, 1, &version) || version != 1 || *text++ != ',') return;
-    if (!uni_listen_number(&text, 4294967295UL, &number) || *text++ != ',') return;
-    uni_listen_socket socket = uni_listen_inherited(number);
-    if (socket == UNI_LISTEN_NONE) return;
-    /* Whatever follows, no child process gets this socket. */
-    int usable = uni_listen_private(socket) == 0;
     unsigned ranges = 0, width = 0;
-    if (usable) usable = uni_listen_number(&text, uni_listen_most, &places) && places >= 1 && *text++ == ',';
-    if (usable) usable = uni_listen_number(&text, 65535, &port) && *text++ == ',';
+    int usable = uni_listen_number(&text, 65535, &port) && *text++ == ',';
     if (usable) usable = (width = uni_listen_parse(&text, ',', local)) != 0;
     while (usable && *text == ',') {
         unsigned long bits;
@@ -230,20 +225,32 @@ static void uni_listen_grant(const char *text) {
     }
     if (!usable || *text || !ranges || !uni_listen_checked(socket, width, local, (unsigned)port)) {
         uni_listen_ranges = 0;
-        return;
+        return 0;
     }
-    uni_listen_door = socket;
-    uni_listen_places = (unsigned)places;
     uni_listen_width = width;
     uni_listen_ranges = ranges;
+    return 1;
+}
+
+static void uni_listen_grant(const char *text) {
+    unsigned long version, number, places;
+    if (!uni_listen_number(&text, 1, &version) || version != 1 || *text++ != ',') return;
+    if (!uni_listen_number(&text, 4294967295UL, &number) || *text++ != ',') return;
+    uni_listen_socket socket = uni_listen_inherited(number);
+    if (socket == UNI_LISTEN_NONE) return;
+    /* Whatever follows, no child process gets this socket. */
+    int usable = uni_listen_private(socket) == 0;
+    if (usable) usable = uni_listen_number(&text, uni_listen_most, &places) && places >= 1 && *text++ == ',';
+    if (!usable || !uni_listen_endpoint(socket, text)) return;
+    uni_listen_door = socket;
+    uni_listen_places = (unsigned)places;
     uni_listen_state = 1;
 }
 
 #if defined(_WIN32) && defined(_MSC_VER)
 /* The environment that wmain received is a copy that the calls below do not change. */
-static __attribute__((unused)) void uni_listen_hide(unsigned short **entries) {
+static __attribute__((unused)) void uni_listen_hide(unsigned short **entries, const char *name) {
     /* Windows compares names without case. */
-    static const char name[] = "crank_listen=";
     unsigned short **keep = entries;
     for (unsigned short **entry = entries; entry && *entry; ++entry) {
         unsigned i = 0;

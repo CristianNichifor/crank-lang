@@ -20,6 +20,7 @@ PLACES = 8
 # Keep the requested table size in step with uni_serve_most in c_server_runtime.h.
 LINUX_SERVER_PLACES = 1_000_000
 MACOS_SERVER_PLACES = 10_000
+WINDOWS_SERVER_PLACES = 512
 # What a server may hold beside its connections: the standard streams, the door, files of the program.
 SPARE_DESCRIPTORS = 64
 # Bytes that the system takes from one client before the program reads them. Left alone, Linux goes up to 6 MiB.
@@ -108,13 +109,19 @@ def bound_listener(family, address, port, server_places=0):
 
 def server_places():
     """Only Linux has the larger table. Unsupported hosts still report NoBackend."""
+    if sys.platform == 'win32': return WINDOWS_SERVER_PLACES
     return LINUX_SERVER_PLACES if sys.platform == 'linux' else MACOS_SERVER_PLACES
 
 
-def allow_descriptors(places):
+def allow_descriptors(places, experimental_windows_server=False):
     """Raise the soft limit of this process, which its child inherits, to what so many connections need."""
+    if sys.platform == 'win32' and experimental_windows_server:
+        if not 1 <= places <= WINDOWS_SERVER_PLACES:
+            raise ValueError(f'Windows supports up to {WINDOWS_SERVER_PLACES} connections')
+        return
     if sys.platform not in ('linux', 'darwin'):
-        raise ValueError('core:server runs on Linux and macOS only. Elsewhere server.open gives NoBackend')
+        raise ValueError('core:server runs on Linux and macOS only by default. Windows requires '
+                         '--experimental-windows-server. Elsewhere server.open gives NoBackend')
     import resource
     # The macOS stop handler wakes kqueue through a dedicated pipe.
     needed = places + SPARE_DESCRIPTORS + (2 if sys.platform == 'darwin' else 0)
@@ -189,7 +196,7 @@ def built(typed, folder):
 def start(program, arguments, cwd, listener, text, variable=VARIABLE, **options):
     """Start the program with the listener and nothing else of this process. The caller closes its own copy."""
     if os.name == 'nt':
-        return start_windows(program, arguments, cwd, listener, text, options)
+        return start_windows(program, arguments, cwd, listener, text, options, variable)
     return subprocess.Popen([program, *arguments], cwd=cwd, stdin=subprocess.DEVNULL, env={**os.environ, variable: text},
                             pass_fds=(listener.fileno(),), **options)
 
@@ -218,7 +225,7 @@ def launch(program, arguments, cwd, listener, text, timeout, variable=VARIABLE, 
     """Run the program to its end; its exit status.
 
     With stop_timeout, a signal to this process or the end of timeout asks the program to stop
-    with SIGTERM, and it gets so many seconds for it. Without, it is ended at once. No signal
+    with SIGTERM or a Windows event, and it gets so many seconds for it. Without, it is ended at once. No signal
     interrupts any of this, so the program is never left behind."""
     if stops is None: stops = Stops()
     stops.hold()
@@ -236,8 +243,11 @@ def launch(program, arguments, cwd, listener, text, timeout, variable=VARIABLE, 
                     try: status = child.wait(timeout=LOOK)
                     except subprocess.TimeoutExpired: pass
         finally:
-            if child.poll() is None:
-                child.kill()
+            try:
+                if child.poll() is None:
+                    child.kill()
+            finally:
+                close_server_event(child)
     if late: raise subprocess.TimeoutExpired(program, timeout)
     if stops.first is not None and stop_timeout is None: raise SystemExit(128 + stops.first)
     return status if status >= 0 else 128 - status
@@ -246,7 +256,15 @@ def launch(program, arguments, cwd, listener, text, timeout, variable=VARIABLE, 
 def ended(child, stop_timeout):
     """End the program and give its status. A stop_timeout is the time that it gets to do so itself."""
     if stop_timeout is not None:
-        child.terminate()
+        event = getattr(child, '_crank_server_event', None) if os.name == 'nt' else None
+        if event is None:
+            child.terminate()
+        else:
+            import ctypes
+            signal_event = ctypes.WinDLL('kernel32', use_last_error=True).SetEvent
+            signal_event.argtypes = (ctypes.c_void_p,)
+            signal_event.restype = ctypes.c_int
+            if not signal_event(event): raise ctypes.WinError(ctypes.get_last_error())
         try: return child.wait(timeout=stop_timeout)
         except subprocess.TimeoutExpired: pass
     child.kill()
@@ -256,43 +274,67 @@ def ended(child, stop_timeout):
     return status
 
 
-def start_windows(program, arguments, cwd, listener, text, options):
-    """A Winsock socket is no descriptor: its record goes through a private pipe, as for --grant-shared."""
+def close_server_event(child):
+    """Release our copy of the Windows stop event after the child has finished."""
+    if os.name == 'nt' and getattr(child, '_crank_server_event', None) is not None:
+        import _winapi
+        _winapi.CloseHandle(child._crank_server_event)
+        child._crank_server_event = None
+
+
+def start_windows(program, arguments, cwd, listener, text, options, variable=VARIABLE):
+    """Share the Winsock record through a private pipe. Servers also inherit a manual-reset stop event."""
     import _winapi
     import msvcrt
 
-    handle, sink = _winapi.CreatePipe(None, 32768)
+    child = event = None
     try:
-        sink_fd = msvcrt.open_osfhandle(sink, os.O_WRONLY | os.O_BINARY)
-    except OSError:
-        _winapi.CloseHandle(handle)
-        _winapi.CloseHandle(sink)
-        raise
-    with os.fdopen(sink_fd, 'wb', buffering=0) as writer:
-        info = subprocess.STARTUPINFO()
-        info.lpAttributeList = {'handle_list': [handle]}
-        os.set_handle_inheritable(handle, True)
-        try:
-            # The second word is the handle of the pipe in place of a descriptor.
+        with ExitStack() as sharing:
+            handle, sink = _winapi.CreatePipe(None, 32768)
+            sharing.callback(_winapi.CloseHandle, handle)
+            try:
+                sink_fd = msvcrt.open_osfhandle(sink, os.O_WRONLY | os.O_BINARY)
+            except OSError:
+                _winapi.CloseHandle(sink)
+                raise
+            writer = sharing.enter_context(os.fdopen(sink_fd, 'wb', buffering=0))
             words = text.split(',')
             if len(words) > 1: words[1] = str(handle)
-            child = subprocess.Popen([program, *arguments], cwd=cwd, stdin=subprocess.DEVNULL,
-                                     env={**os.environ, VARIABLE: ','.join(words)}, startupinfo=info, close_fds=True, **options)
-        finally:
-            os.set_handle_inheritable(handle, False)
-            _winapi.CloseHandle(handle)
-        try:
-            record = listener.share(child.pid)
-            while record:
-                record = record[writer.write(record):]
-        except OSError:
-            # The program ended or took nothing: it has no listener then, and says so itself.
-            pass
-        except BaseException:
+            handles = [handle]
+            if variable == SERVER_VARIABLE:
+                import ctypes
+                create_event = ctypes.WinDLL('kernel32', use_last_error=True).CreateEventW
+                create_event.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p)
+                create_event.restype = ctypes.c_void_p
+                event = create_event(None, True, False, None)
+                if not event: raise ctypes.WinError(ctypes.get_last_error())
+                handles.append(event)
+                if words[0] == '2':
+                    words[0] = '3'
+                    words.insert(2, str(event))
+            info = subprocess.STARTUPINFO()
+            info.lpAttributeList = {'handle_list': handles}
+            with ExitStack() as passing:
+                for item in handles:
+                    os.set_handle_inheritable(item, True)
+                    passing.callback(os.set_handle_inheritable, item, False)
+                child = subprocess.Popen([program, *arguments], cwd=cwd, stdin=subprocess.DEVNULL,
+                                         env={**os.environ, variable: ','.join(words)}, startupinfo=info, close_fds=True, **options)
+            try:
+                record = listener.share(child.pid)
+                while record:
+                    record = record[writer.write(record):]
+            except OSError:
+                # The program ended or took nothing: it has no listener then, and says so itself.
+                pass
+        if event is not None: child._crank_server_event = event
+        return child
+    except BaseException:
+        if event is not None: _winapi.CloseHandle(event)
+        if child is not None:
             child.kill()
             child.wait()
-            raise
-    return child
+        raise
 
 
 def own_arguments(argv):
@@ -311,7 +353,7 @@ def parser():
     made = argparse.ArgumentParser(prog='crank-stream', allow_abbrev=False, usage='%(prog)s --listen LOCAL --accept-from RANGE '
                                    '--max-connections N [options] source [-- ARGS ...]',
                                    description='Bind and listen for a native Crank program that uses core:listener or core:server. '
-                                   'Use core:server on Linux or, experimentally, on macOS. '
+                                   'Use core:server on Linux or, experimentally, on macOS or Windows. '
                                    'What follows -- are the arguments of os.args.')
     made.add_argument('source', type=Path)
     made.add_argument('--listen', required=True, metavar='LOCAL',
@@ -322,6 +364,8 @@ def parser():
                       help=f'requested connection limit, 1 to {PLACES} with core:listener, '
                       f'1 to {LINUX_SERVER_PLACES} with core:server on Linux or {MACOS_SERVER_PLACES} on macOS '
                       '(required, subject to host limits)')
+    made.add_argument('--experimental-windows-server', action='store_true',
+                      help=f'enable native Windows core:server with up to {WINDOWS_SERVER_PLACES} connections')
     made.add_argument('--max-per-address', type=int, metavar='N', help='core:server: connections of one address at once, where an IPv6 /64 counts as one '
                       '(required when a range goes beyond loopback; behind a proxy it is the number of connections)')
     folder = made.add_mutually_exclusive_group()
@@ -350,6 +394,8 @@ def main(argv):
     args.arguments = arguments
     if args.backend != 'native':
         made.error(NATIVE_ONLY)
+    if args.experimental_windows_server and sys.platform != 'win32':
+        made.error('--experimental-windows-server requires native Windows')
     maximum = server_places()
     too_many = f'--listen requires --max-connections N with 1 <= N <= {PLACES} (with core:server up to {maximum})'
     if args.max_connections is None or not 1 <= args.max_connections <= maximum:
@@ -372,6 +418,8 @@ def main(argv):
     stops = Stops()
     signal.signal(signal.SIGTERM, stops)
     signal.signal(signal.SIGINT, stops)
+    if args.experimental_windows_server and hasattr(signal, 'SIGBREAK'):
+        signal.signal(signal.SIGBREAK, stops)
     server = False
 
     def check(found):
@@ -380,7 +428,9 @@ def main(argv):
         if server:
             if args.max_per_address is None and not all(network.is_loopback for network in ranges):
                 made.error('--listen requires --max-per-address N for a range beyond loopback: without it one client may take every place')
-            allow_descriptors(args.max_connections)
+            allow_descriptors(args.max_connections, args.experimental_windows_server)
+        elif args.experimental_windows_server:
+            made.error('--experimental-windows-server requires core:server')
         elif args.max_connections > PLACES:
             made.error(too_many)
         elif args.max_per_address is not None:
