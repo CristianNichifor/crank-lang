@@ -587,6 +587,36 @@ in-flight PUT completed during shutdown and 13 items recovered on restart.
 A resource shortage records `unavailable` and fails the run. A failed
 verification also fails the run. Earlier completed stages remain in the report.
 
+#### Compare per-address HTTP admission
+
+Run the [quota trial](../../tools/bench/server_http_quota.py) alone on
+GitHub-hosted Linux.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f http_quota=true
+```
+
+The trial emits the HTTP service once and builds the same C with Clang
+at `-O2` twice. Only the indexed build defines `UNI_SERVE_INDEXED_QUOTA`.
+Each size (1,024 and 8,192 places) has four pairs. The scan starts each
+odd pair and the index starts each even pair. Each run uses a fresh
+loopback listener and store. Connections rotate through 32 IPv4 loopback
+addresses with a limit of exactly 32 or 256 clients per address. The
+ordinary occupancy trials use a table-wide limit and skip counting.
+
+In the `http-quota-linux` artifact require a passed report, 16 passed
+runs, every socket verified, one in-flight PUT drained, the other
+connections closed and 13 items recovered after restart. Each comparison
+reports differences (indexed minus scan) and their medians by first arm.
+`fill_ms` spans opening the connections. A completed connect can still
+be in the accept queue. `verified_ms` includes the live resource check,
+fill, seeding the store and a complete GET on every socket.
+`verified_server_cpu_ms` covers the service main thread over that same
+interval when available. `rss_bytes` compares the post-verification
+snapshots. Compare both run orders and the [table storage cost](../reference/server.md)
+before considering a change of default. The paired fill trial does not
+test maximum throughput, address churn or shared-port operation.
+
 #### More active readers at fixed HTTP occupancy
 
 Dispatch `http_readers` on hosted Linux with the other trials off. The
@@ -704,6 +734,47 @@ gives each window equal weight. `worst_p99` and `lowest_fairness` identify
 the windows to inspect, keeping the earliest tie. The summary adds CPU
 times across windows. `max_observed_rss_bytes` is the maximum across the
 before and after snapshots and can miss peaks between them.
+
+##### Separate connection setup, driver delays and service work
+
+Use the single-process sweep first. Compare 64, 256 and 1,024 readers
+at the same occupancy. Then use alternating pairs to check whether a
+difference at 1,024 readers holds in both orders.
+
+1. Inspect stage `admission` alongside `tranches`. It sums bind, connect,
+   elapsed and CPU times for the connection batches. The server CPU figure
+   covers the target process during each batch. Seeding and occupancy
+   probes run separately. The accept loop can still finish work after
+   connect returns.
+2. Check `tasks` on each window. The driver and each server have separate
+   Linux main-thread CPU time, runnable wait and scheduling counts from
+   `/proc/PID/schedstat`. These readings bracket the event loop, including
+   its 100 ms lead-in and final drain. They exclude the descriptor walks
+   in `resources`, occupancy probes and report processing. Missing or
+   decreasing counters stay unmeasured. Two lifetime zeros for runnable
+   wait leave `runqueue_ms` unknown. High runnable wait on either side
+   points to host scheduling pressure.
+3. Compare `send_schedule` with `outstanding`. The latter measures how
+   many GETs were between send start and verified reply at each instant.
+   Its mean and p95 weight time, including idle periods. It also reports
+   the maximum and idle fraction. Exchanges stop counting at the window
+   edge even when verification finishes later. The driver retains start
+   offsets for this calculation and discards them before publishing.
+4. Read `median_window_costs` per cohort or `comparison.metrics` for
+   pairs. Compare `median_window_p95_us` and
+   `median_window_replies_per_second` across cohorts. Each shard keeps
+   separate skipped tick and late reply counts.
+   CPU microseconds per verified reply include late replies.
+   Compare summed server CPU with `busiest_server_cpu_ms` to spot a
+   disproportionately busy shard. Server totals require all shards.
+   Aggregate metrics require measurements across every window or pair.
+
+If sends fall behind while outstanding depth stays low, inspect driver
+CPU and runnable wait first. If sends stay on time while depth, p95
+latency and service CPU rise together, investigate service queueing.
+Outstanding requests also include replies waiting for the driver to
+read them. These figures cannot isolate time in an internal server queue.
+Check response counts and run order before drawing conclusions.
 
 ## macOS and Windows
 

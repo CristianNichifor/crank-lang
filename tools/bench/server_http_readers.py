@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from tools.bench import server_capacity as capacity
+from tools.bench import server_http_costs as costs
 from tools.bench import server_http_occupancy as occupancy
 from tools.bench import server_scale as scale
 from tools.bench import server_scale_limits as limits
@@ -29,6 +30,7 @@ async def reader(loop, index, peer, origin, phase, probes):
     # Send lateness reuses the clock reading taken for latency. It is kept
     # apart from latency, which still runs from the actual send to the reply.
     behind = []
+    starts = []
     late_ticks = unsent = 0
     unsent_late = None
     timeout = peer.gettimeout()
@@ -46,6 +48,7 @@ async def reader(loop, index, peer, origin, phase, probes):
                 unsent_late = start - due
                 break
             late = start - due if start > due else 0
+            starts.append(start - origin)
             behind.append(late)
             if late >= TICK_NS:
                 late_ticks += late // TICK_NS
@@ -68,10 +71,11 @@ async def reader(loop, index, peer, origin, phase, probes):
             "late_send_ticks": late_ticks, "unsent_final_ticks": unsent,
             "unsent_final_late_us": None if unsent_late is None else round(unsent_late / 1000, 3),
             # Raw values for the window's pooled figures. summarize removes them.
-            RAW_LATE: behind}, samples
+            RAW_LATE: behind, RAW_START: starts}, samples
 
 
 RAW_LATE = "send_late_ns"
+RAW_START = "send_start_ns"
 
 
 def send_schedule(rows, raw, skipped):
@@ -134,6 +138,7 @@ async def traffic(peers, count):
 def summarize(window, results):
     # Taken out before any check can fail, so a report never holds the raw values.
     raw = [row.pop(RAW_LATE, None) for row, _ in results]
+    starts = [row.pop(RAW_START, None) for row, _ in results]
     rows = window["clients"] = [row for row, _ in results]
     if [row["peer"] for row in rows] != slots(window["readers"]):
         raise AssertionError("incorrect HTTP reader set")
@@ -148,6 +153,8 @@ def summarize(window, results):
                   fairness={"minimum": min(totals), "median": middle, "maximum": max(totals),
                             "weakest_peer": rows[totals.index(min(totals))]["peer"],
                             "minimum_to_median": min(totals) / middle if middle else None})
+    if all(group is not None for group in starts):
+        window["outstanding"] = costs.outstanding(starts, results, http.WINDOW_SECONDS * http.SECOND)
     schedule = send_schedule(rows, raw, window["skipped_ticks"])
     if schedule is not None:
         # Evidence only. It never fails a window or changes its counts.
@@ -182,7 +189,8 @@ def measure_window(child, peers, window, save):
     save()
     window["server_before"] = scale.snapshot(child.pid)
     window["driver_before"] = scale.snapshot(os.getpid())
-    results = asyncio.run(traffic(peers, window["readers"]))
+    with costs.tasks(window, [child.pid]):
+        results = asyncio.run(traffic(peers, window["readers"]))
     window["server_after"] = scale.snapshot(child.pid)
     window["driver_after"] = scale.snapshot(os.getpid())
     summarize(window, results)
@@ -207,6 +215,14 @@ def cohort_summary(count, windows, expected):
                "lowest_fairness": {"window": weakest["number"], **weakest["fairness"]}}
     for field in ("verified_replies", "in_window_replies", "late_replies", "skipped_ticks"):
         summary[field] = sum(row[field] for row in windows)
+    if all("p95" in row["latency_us"] and "replies_per_second" in row for row in windows):
+        summary["median_window_p95_us"] = median(row["latency_us"]["p95"] for row in windows)
+        summary["median_window_replies_per_second"] = median(row["replies_per_second"] for row in windows)
+    measured = [costs.metrics(row) for row in windows]
+    medians = {key: median(row[key] for row in measured)
+               for key in measured[0] if all(key in row for row in measured)}
+    if medians:
+        summary["median_window_costs"] = medians
     # Absent from reports written before send lateness was measured.
     if all(row.get("send_schedule") and row["send_schedule"]["late_us"] for row in windows):
         timing = [row["send_schedule"] for row in windows]
@@ -251,6 +267,7 @@ def run_cohorts(stage, save, measure_one):
 
 def measure(child, port, peers, sources, stage, save):
     occupancy.populate(child, port, peers, sources, stage, save)
+    costs.admission(stage)
     run_cohorts(stage, save, lambda window: measure_window(child, peers, window, save))
     stage.update(status="passed", occupied=len(peers))
     save()

@@ -18,6 +18,10 @@ on:
         description: Pace 64, 256 and 1024 HTTP readers at 100k occupancy on hosted Linux (leave other inputs off)
         type: boolean
         default: false
+      http_quota:
+        description: Compare indexed and scanned HTTP address counts on hosted Linux (leave other inputs off)
+        type: boolean
+        default: false
       reader_windows:
         description: Four-second windows per cohort for http_readers only
         type: choice
@@ -63,6 +67,8 @@ on:
       - tests/test_server_capacity.py
       - tests/test_server_service.py
       - tests/test_server_http_occupancy.py
+      - tests/test_server_http_costs.py
+      - tests/test_server_http_quota.py
       - tests/test_server_http_readers.py
       - tests/test_server_http_shards.py
       - tests/test_server_http_pairs.py
@@ -71,6 +77,8 @@ on:
       - applications/kv/log/**
       - tools/bench/server_service.py
       - tools/bench/server_http_occupancy.py
+      - tools/bench/server_http_costs.py
+      - tools/bench/server_http_quota.py
       - tools/bench/server_http_readers.py
       - tools/bench/server_http_shards.py
       - tools/bench/server_capacity.py
@@ -87,10 +95,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.scale || inputs.long_turnover || inputs.http_occupancy || inputs.http_readers) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
+        os: ${{ fromJSON((inputs.scale || inputs.long_turnover || inputs.http_occupancy || inputs.http_readers || inputs.http_quota) && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ (inputs.long_turnover || inputs.http_occupancy || inputs.http_readers) && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
+    timeout-minutes: ${{ (inputs.long_turnover || inputs.http_occupancy || inputs.http_readers || inputs.http_quota) && 25 || inputs.scale && 65 || inputs.capacity && 30 || 15 }}
     steps:
+      - name: Require a separate hosted Linux run for the HTTP quota trial
+        if: inputs.http_quota && (inputs.capacity || inputs.scale || inputs.sustained || inputs.long_turnover || inputs.http_occupancy || inputs.http_readers || runner.environment != 'github-hosted')
+        run: exit 1
       - name: Require the reader trial for repeated reader windows
         if: inputs.reader_windows == '8' && !inputs.http_readers
         run: exit 1
@@ -182,7 +193,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards tests.test_server_http_pairs
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_shards tests.test_server_http_pairs tests.test_server_http_costs tests.test_server_http_quota
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -193,6 +204,23 @@ jobs:
         with:
           name: service-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/service/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Compare scanned and indexed HTTP address counts
+        id: http_quota
+        if: github.event_name == 'workflow_dispatch' && inputs.http_quota && runner.os == 'Linux'
+        timeout-minutes: 7
+        env:
+          CRANK_HTTP_QUOTA: ${{ inputs.http_quota }}
+          CRANK_SERVICE_RUNNER: ${{ runner.environment }}
+        run: python -m tools.bench.server_http_quota --output "$RUNNER_TEMP/http-quota/report.json"
+      - name: Keep the HTTP quota pairs
+        if: always() && steps.http_quota.outcome != 'skipped' && steps.http_quota.outcome != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: http-quota-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/http-quota/
           if-no-files-found: error
           retention-days: 30
 
