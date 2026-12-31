@@ -4,145 +4,28 @@ import subprocess
 import sys
 import unittest
 
-from crank_lang.frontend.frontend import Parser, lex
+from crank_lang.frontend.frontend import lex
+from tools.checks.selfhost_trees import _flat_tree, _python_tree
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'selfhost' / 'parser-driver.crk'
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.crk'
-KIND_NAMES = {
-    1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
-    6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
-    11: 'binary',
-}
-TYPE_CODES = {
-    'void': 11, 'i32': 1, 'i64': 2, 'u8': 3, 'u32': 4, 'u64': 5,
-    'usize': 6, 'f32': 7, 'f64': 8, 'bool': 9, 'str': 10,
-}
-
-
-def _token_key(token):
-    return (token.kind, token.text, token.start, token.end, token.line, token.col)
-
-
-def _python_tree(source):
-    parser = Parser(source)
-    root = parser.program()
-    if parser.diagnostics:
-        return None, parser.diagnostics[0]
-    tokens = parser.lossless
-
-    def convert(node):
-        kind, value = node.kind, None
-        token = _token_key(node.token)
-        type_code = 0
-        children = []
-        if kind == 'fn':
-            value = (node.value, len(node.attrs['params']))
-            type_code = TYPE_CODES[str(node.attrs['return'])]
-            children = [convert(param) for param in node.attrs['params']]
-            children.extend(convert(child) for child in node.children)
-        elif kind == 'param':
-            value = node.value
-            type_code = TYPE_CODES[str(node.attrs['type'])]
-        elif kind == 'bind':
-            value = node.value
-            if node.attrs.get('type') is not None:
-                type_code = TYPE_CODES[str(node.attrs['type'])]
-            children = [convert(child) for child in node.children]
-        elif kind == 'return':
-            children = [convert(child) for child in node.children]
-        elif kind == 'literal':
-            value = node.token.text
-            if node.token.kind == 'id' and value in {'true', 'false'}:
-                type_code = TYPE_CODES['bool']
-        elif kind == 'name':
-            value = node.value
-        elif kind in {'prefix', 'binary'}:
-            value = node.value
-            children = [convert(child) for child in node.children]
-        elif kind == 'call':
-            children = [convert(child) for child in node.children]
-        elif kind == 'program':
-            children = [convert(child) for child in node.children]
-        else:
-            raise AssertionError('Unexpected Python parser node in supported slice: ' + kind)
-        return (kind, token, value, type_code, tuple(children))
-
-    return convert(root), None
-
-
-def _flat_tree(source, stdout):
-    lines = stdout.decode('ascii').splitlines()
-    header = lines[0].split()
-    if header[0] == 'ERR':
-        return None, tuple(header[1:])
-    if header[0] != 'OK' or len(header) != 4:
-        raise AssertionError('Unexpected parser worker output: ' + repr(stdout[:300]))
-    root, node_count, edge_count = map(int, header[1:])
-    nodes, edges = [], []
-    for line in lines[1:]:
-        parts = line.split()
-        if parts[0] == 'N':
-            if len(parts) != 8:
-                raise AssertionError('Malformed N record: ' + line)
-            _, kind, token_index, aux_index, value_code, type_code, first, count = parts
-            nodes.append(tuple(map(int, (kind, token_index, aux_index, value_code,
-                                         type_code, first, count))))
-        elif parts[0] == 'E' and len(parts) == 2:
-            edges.append(int(parts[1]))
-        else:
-            raise AssertionError('Malformed parser worker record: ' + line)
-    if (len(nodes), len(edges)) != (node_count, edge_count):
-        raise AssertionError('Parser worker node/edge counts disagree with header')
-    tokens, _ = lex(source)
-    if not 0 <= root < len(nodes):
-        raise AssertionError('Parser worker root index is out of range')
-    for kind, token_index, aux_index, value_code, type_code, first, count in nodes:
-        if not (0 <= token_index < len(tokens) and 0 <= aux_index < len(tokens)):
-            raise AssertionError('Parser worker token index is out of range')
-        if not (0 <= first <= len(edges) and 0 <= count <= len(edges) - first):
-            raise AssertionError('Parser worker child edge range is out of range')
-    if any(not 0 <= child < len(nodes) for child in edges):
-        raise AssertionError('Parser worker edge references an unknown node')
-
-    def convert(index):
-        kind_code, token_index, aux_index, value_code, type_code, first, count = nodes[index]
-        kind = KIND_NAMES[kind_code]
-        token = _token_key(tokens[token_index])
-        value, children = None, []
-        if kind == 'fn':
-            value = (tokens[aux_index].text, value_code)
-        elif kind in {'param', 'bind', 'name'}:
-            value = tokens[token_index].text
-        elif kind == 'literal':
-            value = tokens[token_index].text
-            if kind_code == 7:
-                expected = 1 if value == 'true' else 0
-                if value_code != expected:
-                    raise AssertionError('Boolean literal value code disagrees with source spelling')
-        elif kind in {'prefix', 'binary'}:
-            value = tokens[token_index].text
-        for child in edges[first:first + count]:
-            children.append(convert(child))
-        return (kind, token, value, type_code, tuple(children))
-
-    return convert(root), None
 
 
 class SelfhostParserTests(unittest.TestCase):
-    def parse_worker(self, source, timeout=20, backend='interpreter'):
+    def parse_worker(self, source, timeout=20, backend='interpreter', *, steps=None):
         source_bytes = source if isinstance(source, bytes) else source.encode('ascii')
         return subprocess.run(
             [sys.executable, str(ROOT / 'crank'), 'run', str(DRIVER),
-             '--backend', backend],
+             '--backend', backend, *(['--steps', str(steps)] if steps else [])],
             input=source_bytes, capture_output=True, cwd=ROOT, timeout=timeout,
         )
 
-    def assert_matches_frontend(self, source):
+    def assert_matches_frontend(self, source, *, steps=None):
         expected, diagnostic = _python_tree(source)
         self.assertIsNone(diagnostic)
-        run = self.parse_worker(source)
+        run = self.parse_worker(source, steps=steps)
         self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
         actual, error = _flat_tree(source, run.stdout)
         self.assertIsNone(error)
@@ -166,12 +49,30 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_narrow_scalars_and_number_spellings_match_frontend(self):
+        self.assert_matches_frontend(
+            "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
+            "fn word(m:i16)->i16 { let min:i16 = -0x8000 return min }\r\n"
+            "fn high(k:u16)->u16 { let mask:u16 = 0xFfFF return mask + 0b110 }")
+        self.assert_matches_frontend(
+            r"fn bytes()->u8 { return pick('A', '\x7F', '\n', '\0', '\\', '\'') }")
+        self.assert_matches_frontend(
+            "fn large()->u64 { return 0x" + "F" * 24 + " }")
+
     def test_first_syntax_error_matches_frontend_token_span(self):
         for source in ('fn broken(x:i32 -> i32 { return x }',
                        'fn broken()->i32 { return (1 + ) }',
                        'fn broken()->i32 { return x } trailing',
                        'fn broken()->f64 { return 1e+ }',
-                       'fn broken(x:i32 -> i32 { return 1e+ }'):
+                       'fn broken(x:i32 -> i32 { return 1e+ }',
+                       'fn broken(x:i8 -> i8 { return 0b2 }',
+                       'fn broken()->u16 {\r\n return 0x }',
+                       'fn broken()->i16 { return -0x7_F }',
+                       'fn broken()->u16 { return 0b102 }',
+                       'fn broken()->i8 { return 0X7F }',
+                       'fn broken()->u16 { return 0B10 }',
+                       r"fn broken()->u8 { return '\q' }",
+                       "fn broken()->i8 { return 'xy' }"):
             with self.subTest(source=source):
                 _, diagnostic = _python_tree(source)
                 self.assertIsNotNone(diagnostic)
@@ -216,7 +117,25 @@ class SelfhostParserTests(unittest.TestCase):
                 self.assertEqual((int(error[2]), int(error[3])),
                                  (source.rindex(unsupported), source.rindex(unsupported) + len(unsupported)))
 
-    def test_recursion_depth_and_flat_node_edge_budgets_are_enforced(self):
+    def test_parameter_and_argument_limits_point_to_first_excess_item(self):
+        parameters = ','.join(['x:i8'] * 256)
+        arguments = ','.join(['1'] * 256)
+        for prefix, extra, suffix in (
+            ('fn f(' + parameters, 'overflow:i16', ') {}'),
+            ('fn f()->u16 { return g(' + arguments, '0xFF', ') }'),
+        ):
+            with self.subTest(extra=extra):
+                self.assert_matches_frontend(prefix + suffix, steps=2000000)
+                source = prefix + ',' + extra + suffix
+                run = self.parse_worker(source, steps=2000000)
+                self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], 'E004')
+                start = len(prefix) + 1
+                self.assertEqual(tuple(map(int, error[2:])),
+                                 (start, start + len(extra.split(':')[0]), 1, start + 1))
+
+    def test_recursion_depth_budget_is_enforced(self):
         self.assert_matches_frontend('fn nested()->i32 { return ' + ('(' * 20) + '1' + (')' * 20) + ' }')
         deep = 'fn deep()->i32 { return ' + '(' * 66 + '1' + ')' * 66 + ' }'
         run = self.parse_worker(deep)
@@ -227,6 +146,7 @@ class SelfhostParserTests(unittest.TestCase):
         self.assertEqual((int(error[2]), int(error[3])),
                          (deep.index('(') + 40, deep.index('(') + 41))
 
+    def test_flat_node_edge_budgets_are_enforced(self):
         expression = '+'.join(['1'] * 32770)
         large = 'fn large()->i32 { return ' + expression + ' }'
         self.assertLess(len(large), 1024 * 1024)

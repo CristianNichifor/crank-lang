@@ -1,6 +1,6 @@
 module selfhost.parser
 
-import lexer.{Token, lex, LexerError}
+import lexer.{Token, lex, LexerError, hex_digit}
 import "core:owned_list"
 import "base:mem"
 
@@ -57,16 +57,20 @@ fn take(tokens: []Token, state: mut State) -> usize {
     return index
 }
 
-fn is_text(source: []u8, tokens: []Token, index: usize, expected: u64) -> bool {
-    let token = tokens[index]
-    if token.end - token.start > 7 { return false }
+// The high byte holds the length. A longer spelling cannot match a packed keyword.
+fn spelling(source: []u8, token: Token) -> u64 {
+    if token.end - token.start > 7 { return 0 }
     mut packed: u64 = (token.end - token.start) as u64 * 72057594037927936
     mut offset: usize = 0
     while offset < token.end - token.start and offset < 7 {
         packed = packed | ((source[token.start + offset] as u64) << ((offset * 8) as u64))
         offset += 1
     }
-    return packed == expected
+    return packed
+}
+
+fn is_text(source: []u8, tokens: []Token, index: usize, expected: u64) -> bool {
+    return spelling(source, tokens[index]) == expected
 }
 
 fn is_keypolicy(source: []u8, tokens: []Token, index: usize) -> bool {
@@ -130,17 +134,21 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
         mark_error(mut state, 2, index)
         return 0
     }
-    if is_text(source, tokens, index, 216172782117073769) { return 1 }
-    if is_text(source, tokens, index, 216172782117205609) { return 2 }
-    if is_text(source, tokens, index, 144115188075870325) { return 3 }
-    if is_text(source, tokens, index, 216172782117073781) { return 4 }
-    if is_text(source, tokens, index, 216172782117205621) { return 5 }
-    if is_text(source, tokens, index, 360288406035067765) { return 6 }
-    if is_text(source, tokens, index, 216172782117073766) { return 7 }
-    if is_text(source, tokens, index, 216172782117205606) { return 8 }
-    if is_text(source, tokens, index, 288230377970954082) { return 9 }
-    if is_text(source, tokens, index, 216172782121284723) { return 10 }
-    if is_return and is_text(source, tokens, index, 288230377836343158) { return 11 }
+    let name = spelling(source, token)
+    if name == 216172782117073769 { return 1 } // i32
+    if name == 216172782117205609 { return 2 } // i64
+    if name == 144115188075870325 { return 3 } // u8
+    if name == 216172782117073781 { return 4 } // u32
+    if name == 216172782117205621 { return 5 } // u64
+    if name == 360288406035067765 { return 6 } // usize
+    if name == 216172782117073766 { return 7 } // f32
+    if name == 216172782117205606 { return 8 } // f64
+    if name == 288230377970954082 { return 9 } // bool
+    if name == 216172782121284723 { return 10 } // str
+    if is_return and name == 288230377836343158 { return 11 } // void
+    if name == 144115188075870313 { return 12 } // i8
+    if name == 216172782117335401 { return 13 } // i16
+    if name == 216172782117335413 { return 14 } // u16
     mark_error(mut state, 9, index)
     return 0
 }
@@ -164,6 +172,23 @@ fn append_edge(state: mut State, child: usize, token_index: usize) -> ParserErro
     return
 }
 
+// The lexer keeps the whole prefixed spelling, even when its digits are bad.
+// Check it at the expression site so earlier syntax errors keep precedence.
+// The AST needs only the spelling, so do not accumulate a fixed-width value.
+fn valid_number(text: []u8) -> bool {
+    if text.len < 2 or text[0] != '0' { return true }
+    let prefix = text[1]
+    if prefix == 'X' or prefix == 'B' { return false }
+    if prefix != 'x' and prefix != 'b' { return true }
+    if text.len == 2 { return false }
+    for digit in text[2..] {
+        if prefix == 'x' {
+            if !hex_digit(digit) { return false }
+        } else if digit != '0' and digit != '1' { return false }
+    }
+    return true
+}
+
 fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: usize) -> ParserError!usize {
     mut heap = system_allocator()
     if state.failed { return 0 }
@@ -173,6 +198,10 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     mut left: usize = 0
     mut left_kind: u8 = 0
     if token.kind == 3 {
+        if !valid_number(source[token.start..token.end]) {
+            mark_error(mut state, 1, token_index)
+            return 0
+        }
         take(tokens, mut state)
         left_kind = 6
         let edge_pos = owned_list.len(usize, state.edges)

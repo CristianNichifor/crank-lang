@@ -368,6 +368,7 @@ How the compiler works, for contributors.
 - [Fresh resolver observations](internals/resolver-freshness.md)
 - [Self-hosted lexer slice](internals/selfhost-lexer.md)
 - [Bounded self-hosted parser](internals/selfhost-parser.md)
+- [Frontend corpus inventory](internals/selfhost-inventory.md)
 - [Semantic dependency identities and persistent session](internals/semantic-cache-foundation.md)
 - [Syntax identity and immutable function snapshot foundations](internals/semantic-identities.md)
 - [Direct Wasm scalar leaves in structural equality](internals/structural-equality-lowering.md)
