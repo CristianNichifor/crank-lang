@@ -571,15 +571,20 @@ the same bytes.
 | Branch hints | 23,467 | 8,322 | 28,020 | 9,458 |
 | All operations | 97,534 | 9,034 | 106,504 | 9,869 |
 
-1. **Reuse branch locations first.** Branch hints account for 92.1% of
-   repeated rows in plain builds and 95.8% with trap reports. During
-   [function removal](../../crank_lang/backends/shared/wasm_binary.py),
-   try recording each call immediately followed by an `if`, using the new
-   callee index and the offset of the `if` after call renumbering. Filter
-   those sites once the failure-status functions are known. Keep the
-   current walk for bodies without a valid record. Compare hint bytes,
-   line offsets and module hashes when a call index crosses 127, when
-   nothing is removed and after repeated encoding.
+1. **Measure branch location reuse.** In #510, hints accounted for
+   92.1% of repeated rows in plain builds and 95.8% with trap reports.
+   [Function removal](../../crank_lang/backends/shared/wasm_binary.py)
+   now records each call immediately followed by an `if`, using the new
+   callee index and the offset of the `if` after renumbering. Encoding
+   filters those sites by the current failure-status set and walks bodies
+   without a matching record. [Tests](../../tests/test_wasm_branch_hints.py)
+   compare repeated encodings with a fresh walk and check hint bytes and
+   source lines as both an index and an offset shrink from 128 to 127.
+   In the [synthetic profile](../../tests/test_wasm_rewrite_profile.py),
+   three fresh rows move from hints to verification. Compare **total**
+   rows in both `compiler_work` modes and check module hashes against
+   a control. Measure compiler instructions and retained memory with
+   profiling off before claiming a speedup.
 2. **Separate inlining costs.** Inlining decoded the most rows, but
    only 28 repeated in each mode. Count original bodies and newly expanded
    fragments separately before considering a larger cache.
