@@ -54,6 +54,22 @@ class BuildWatchBenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "c_runtime.h"):
                 bench.checked_facts(output, root, [])
 
+            # A concurrent export pins the slot implementation even if it
+            # never allocates and no arena runtime was read in this round.
+            slots = root / "c_arena_slots_runtime.h"
+            slots.write_bytes(b"slots")
+            with patch.object(bench.backend.runtime_files, "ROOT", root):
+                with self.assertRaisesRegex(ValueError, slots.name):
+                    bench.checked_facts(output, root, [runtime], c_exports=True)
+                inputs["runtime:" + slots.name] = bench.digest_file(slots)
+                (output / "build.json").write_text(json.dumps(facts))
+                self.assertEqual(bench.checked_facts(output, root, [runtime], c_exports=True), facts)
+                with self.assertRaisesRegex(ValueError, slots.name):
+                    bench.checked_facts(output, root, [runtime])
+                slots.write_bytes(b"edited")
+                with self.assertRaisesRegex(ValueError, slots.name):
+                    bench.checked_facts(output, root, [runtime], c_exports=True)
+
     def test_rejection_checks_diagnostics_publication_and_prior_program(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
