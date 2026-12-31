@@ -114,7 +114,14 @@ def exercise(root, compiled):
             except Fault as fault:
                 d = fault.diagnostic
                 assert d.code == code, d
-                failures.append((d.message, d.hint, d.token.file, d.token.line, d.token.col))
+                hint = d.hint
+                if code == "E291":
+                    # The known names must agree. Only direct mode allows overrides.
+                    hint, separator, advice = hint.partition("; ")
+                    assert separator and advice == (
+                        "declare a root in [collections] in crank.toml" if indirect else
+                        "name a root with --collection name=dir or crank.toml"), d
+                failures.append((d.message, hint, d.token.file, d.token.line, d.token.col))
             else:
                 raise AssertionError(f"expected {code}")
         assert failures[0] == failures[1], failures
