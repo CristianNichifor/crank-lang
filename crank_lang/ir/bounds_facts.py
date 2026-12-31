@@ -467,9 +467,10 @@ def may_write_wide(node, binding):
     return _writes(node, binding, may_write_wide_use)
 
 
-def descriptor_untouched(fn, binding, functions=None):
+def descriptor_untouched(fn, binding, functions=None, *, read_iteration=False):
     """Whether every use of the slice `binding` in `fn` is an element access or `.len`.
 
+    With read_iteration, also allow for loops reading elements by value.
     Then its descriptor never changes during the call, even for a mutable
     parameter, whose elements alone may be written. With `functions`, the
     slice may also be an argument of a call of one of them: the callee has a
@@ -484,8 +485,10 @@ def descriptor_untouched(fn, binding, functions=None):
             call = outer if lent else parent
             passed = (functions is not None and call is not None and call.kind == "call" and call.attrs.get("callee") in functions
                       and any(child is (parent if lent else item) for child in call.children[1:]))
+            iteration = (read_iteration and parent is not None and parent.kind == "for"
+                         and not parent.attrs["mutable"] and not parent.attrs.get("borrow_alias"))
             if not passed and not (parent is not None and parent.children and parent.children[0] is item
-                                   and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
+                                   and (iteration or parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
                 return False
         for child in expression_children(item):
             push((child, item, parent))
