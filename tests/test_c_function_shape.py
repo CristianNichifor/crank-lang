@@ -65,7 +65,7 @@ class FunctionShapeTest(unittest.TestCase):
         backend = CBackend(self.ir, profile="hosted")
         once, twice = backend.ir.functions["once"], backend.ir.functions["twice"]
         backend.function_shape(once)
-        backend.__dict__["_function_shape"]["once"] = (twice, 0, frozenset())
+        backend.__dict__["_linkage_facts"]["once"] = backend.linkage_facts(twice)
         self.assertEqual(backend.function_shape(once), self.expected(once))
 
     def test_emission_is_repeatable(self):

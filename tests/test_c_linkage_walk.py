@@ -209,6 +209,45 @@ class LinkageWalk(unittest.TestCase):
                 self.assertEqual(shared.debug_functions, plain.debug_functions)
                 self.assertEqual("#line " in source, debug)
 
+    def test_caller_cycle_edit_changes_unchanged_leaf_signature_and_undo_restores_bytes(self):
+        from crank_lang.incremental import module_c, program_join
+        from crank_lang.incremental.module_store import ModuleStore
+
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder).resolve() / "main.crk"
+            store = module_c.keep(ModuleStore(entry))
+
+            def emit(source):
+                entry.write_text(source, encoding="utf-8")
+                program_join.check_program(store)
+                result = module_c.emit(store)
+                self.assertIsNone(module_c.difference(result, module_c.clean(store)))
+                key, = [key for key in store.keep_lowered.c.fragments if key[0] == "digit"]
+                return result, key
+
+            first, original = emit(PROGRAM)
+            # Same length keeps every other source offset fixed. Only the
+            # caller changes, so digit loses its recursion-leaf inline mark.
+            edited, changed = emit(PROGRAM.replace("try depth(bytes, at + 1)", "try digit(bytes, at + 1)"))
+            self.assertEqual(original[2], changed[2])
+            self.assertNotEqual(original[1], changed[1])
+            # main reads depth. All other bodies survive the edit.
+            self.assertCountEqual([name for _, name in store.keep_lowered.c.emitted], ["digit", "depth", "main"])
+            self.assertEqual(edited.body_hits, len(store.keep_lowered.c.fragments) - 3)
+            restored, key = emit(PROGRAM)
+            self.assertEqual(key, original)
+            self.assertIsNone(module_c.difference(first, restored))
+
+    def test_signature_only_questions_run_once_per_eligible_function(self):
+        backend = self.backend()
+        with (mock.patch.object(backend, "borrowed_lookup", wraps=backend.borrowed_lookup) as lookup,
+              mock.patch.object(backend, "recursion_leaf", wraps=backend.recursion_leaf) as leaf):
+            backend.generate()
+        for question, example in ((lookup, "tail"), (leaf, "digit")):
+            names = [call.args[0].value for call in question.call_args_list]
+            self.assertIn(example, names)
+            self.assertEqual(len(names), len(set(names)))
+
     def test_emission_walks_each_function_once_for_linkage(self):
         backend, roots = self.backend(), []
         def counted(node):
