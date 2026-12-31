@@ -70,7 +70,7 @@ lists the pages by topic: language, storage, text and data, I/O and network, tas
 element offset and use [lane masks](docs/reference/simd-mask.md) to find
 the first matching lane. Both widths use 16-byte alignment. Native Clang
 builds can count equal bytes directly with `simd_mask.count(simd_mask.equal(a, b))`.
-See the [matched scan results](ROADMAP.md#simd-and-runtime-measurements-through-507).
+See the [matched scan results](ROADMAP.md#simd-and-runtime-measurements).
 
 ## State
 

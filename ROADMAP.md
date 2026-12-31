@@ -107,12 +107,10 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. On a Xeon Platinum 8573C, [#501](https://github.com/CristianNichifor/crank-lang/actions/runs/52876199714)
-   measured 2,114, 1,628 and 933 ms across five references-first sessions
-   per project. All 15 first navigation and undo samples met
-   their respective 200 ms and 75 ms targets. Compare
-   [both architectures](docs/reports/build-watch.md#editor-comparison-on-the-same-runner)
-   and track retained memory after close.
+   and KV. The [#508 x64 replay](docs/reports/python-compiler-priorities.md#follow-up-on-508)
+   measured 2,514, 1,897 and 1,085 ms respectively. All 15 first navigation
+   samples met 200 ms. The build tool missed 75 ms on every undo.
+   Compare both architectures and track retained memory after close.
 2. Repeat sustained KV edits across hosts. The [#494 edit run](docs/reports/python-compiler-priorities.md#follow-up-on-494)
    measured 140.4 ms on x64 against a 150 ms sustained goal. The prior
    204.5 ms result was on another CPU.
@@ -138,7 +136,7 @@ The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
 New syntax needs a design and the owner's approval.
 
-### SIMD and runtime measurements through #507
+### SIMD and runtime measurements
 
 [Portable SIMD](SPEC.md#explicit-simd) supports 128 and 256 bits. The
 [record scans](benchmarks/simd-scan/README.md) added in #497 compare
@@ -152,10 +150,10 @@ compiled with #506 and #507. The 256-bit count sped up 2.44× on x64
 and 2.16× on ARM64 across 15 size and alignment cases per host. The
 128-bit count was unchanged on x64 and 1.35× faster on ARM64.
 
-Keep the word scan for visible ASCII prefixes. It won all 30 [long cases
-on #496](https://github.com/CristianNichifor/crank-lang/actions/runs/52784331440)
-and both [short trials](https://github.com/CristianNichifor/crank-lang/actions/runs/52784585498).
-Repeat those comparisons with the new mask packing before changing it.
+Keep the word scan for visible ASCII prefixes. In the [#509 trials](benchmarks/simd-scan/README.md#visible-prefixes-before-and-after-mask-packing)
+four grouped 128-bit blocks won all 15 long cases on x64. Words won all
+15 long cases on ARM64. Measure the x64 crossover on mixed early stops
+before selecting a specialized path.
 
 The [#504 JSONL trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52885040912)
 compared seven policies over 42 rounds per layout. With long records
@@ -263,7 +261,7 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 | Phase | State | Scope |
 | --- | --- | --- |
-| A2. SIMD | 128 and 256 bits built | [Portable vectors](docs/design/wider-simd.md), checked slice transfers and [native mask and count measurements](#simd-and-runtime-measurements-through-507). The 512-bit decision remains open. |
+| A2. SIMD | 128 and 256 bits built | [Portable vectors](docs/design/wider-simd.md), checked slice transfers and [native mask and count measurements](#simd-and-runtime-measurements). The 512-bit decision remains open. |
 | B. Language core depth | Built; the open parts are listed in each [design](docs/design/) | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | Built for #290 | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | Built for #290 | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |

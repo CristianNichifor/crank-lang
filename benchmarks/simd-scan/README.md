@@ -101,9 +101,38 @@ The existing word scan won on both hosts. Keep that implementation for
 short prefixes. The four-block control measures grouped loads and mask
 assembly. It cannot predict how native 512-bit code would perform.
 
-The [#496 measurements](../../ROADMAP.md#december-30-review-and-follow-up)
-cover both short and sustained visible-ASCII scans after checked transfer
-changes. They retain the word baseline.
+## Visible prefixes before and after mask packing
+
+The [long scan on #496](https://github.com/CristianNichifor/crank-lang/actions/runs/52784331440)
+favored the word implementation in all 15 size and alignment cases on
+each host. The [short scan](https://github.com/CristianNichifor/crank-lang/actions/runs/52784585498)
+also favored words. Each long entry is the median of 15 case medians.
+Short entries are median times per scan. Each case used 12 passes.
+
+| Linux host and measure | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | ---: | ---: | ---: | ---: |
+| x64 long, GiB/s | 14.406 | 2.252 | 1.818 | 2.167 |
+| ARM64 long, GiB/s | 8.823 | 1.494 | 1.317 | 0.906 |
+| x64 short, ns | 8.33 | 29.41 | 37.95 | 42.84 |
+| ARM64 short, ns | 9.45 | 34.91 | 44.03 | 71.80 |
+
+After adding packed byte masks, the [long scan on #509](https://github.com/CristianNichifor/crank-lang/actions/runs/52899529755)
+favored the grouped control in all 15 x64 cases and the word scan in
+all 15 ARM64 cases. The [short scan](https://github.com/CristianNichifor/crank-lang/actions/runs/52899664500)
+favored 128-bit blocks on x64 and words on ARM64.
+
+| Linux host and measure | Word | 128 bits | 256 bits | Four 128-bit blocks |
+| --- | ---: | ---: | ---: | ---: |
+| x64 long, GiB/s | 10.899 | 17.456 | 22.665 | 35.604 |
+| ARM64 long, GiB/s | 12.374 | 7.886 | 7.892 | 7.896 |
+| x64 short, ns | 11.87 | 11.06 | 11.64 | 11.85 |
+| ARM64 short, ns | 9.10 | 12.60 | 14.16 | 14.82 |
+
+Compare implementations within each run. These trials used different
+runners from #496. On #509 both x64 hosts reported EPYC 9V74, while the
+ARM64 long and short hosts reported CPU parts 0xd84 and 0xd49 respectively.
+Keep the word default. Test the grouped path on x64 with mixed early
+stops and application input before considering a size threshold.
 
 ## Newline counts and split checksums
 
