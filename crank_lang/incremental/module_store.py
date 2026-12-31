@@ -158,6 +158,7 @@ class ModuleStore:
         self.numbers, self.files = {self.entry: 0}, [self.entry]
         self.modules, self.named, self.permissions = {}, None, None
         self.transitive = False
+        self._consulted_roots = False
         self._request_loader = None
         self.modules_checked = False  # whether the current request finished without a fault
         self._linked_tokens = {}  # path -> last text digest and task marker admitted for C imports
