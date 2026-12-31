@@ -23,14 +23,29 @@ On each revision, 15 of 15 sessions met the 200 ms first navigation and
 75 ms undo targets. None met 500 ms for opening. Opening medians rose
 1.2–2.1%. These latency targets are advisory.
 
+The [two-host follow-up](https://github.com/CristianNichifor/crank-lang/actions/runs/52914579965)
+compared the same base with `fc09b6a0b` using five new sessions per
+project and revision on each host. Both hosts passed parity. On each
+host and revision, 0 of 15 openings, 15 of 15 first navigations and
+15 of 15 undo diagnostics met their targets.
+
+| Host and project | Open | Edit diagnostics | First navigation | Undo diagnostics |
+| --- | ---: | ---: | ---: | ---: |
+| EPYC 9V74, formatter | 1,813.666 → 1,898.632 | 21.645 → 23.104 | 51.602 → 54.492 | 20.315 → 21.228 |
+| EPYC 9V74, build tool | 1,405.141 → 1,459.582 | 64.999 → 65.703 | 74.592 → 76.878 | 58.643 → 60.553 |
+| EPYC 9V74, KV | 807.643 → 817.242 | 33.538 → 34.711 | 48.892 → 49.126 | 31.312 → 29.769 |
+| Neoverse-N2, formatter | 1,850.128 → 1,903.462 | 23.902 → 23.922 | 57.455 → 57.555 | 22.737 → 22.852 |
+| Neoverse-N2, build tool | 1,422.634 → 1,461.454 | 68.454 → 69.573 | 76.495 → 76.833 | 62.061 → 61.171 |
+| Neoverse-N2, KV | 840.314 → 832.456 | 37.185 → 36.617 | 52.867 → 51.879 | 32.936 → 32.315 |
+
 The edited entry now hands one private syntax copy to its importer
 during the same refresh. Both still check the file. The build tool's
-slowest candidate undo took 60.232 ms, but its median changed by only
-+0.214 ms. The base already met the target on this CPU. The slower
-EPYC 7763 in #508 missed it, so the change in coverage across runs
-cannot establish a speedup. Repeat on that host and ARM64 with a
-same-revision control. Measure parsing, copying and checking separately
-before extending reuse.
+median undo rose by 1.910 ms on x64 and fell by 0.890 ms on ARM64.
+Its slowest candidate undo took 60.990 and 62.812 ms respectively.
+Neither host reproduced the EPYC 7763 misses in #508, even on the base.
+There is no consistent speedup. Opening medians rose in five of six
+comparisons. Repeat with a same-revision control and measure parsing,
+copying and checking separately before extending reuse.
 
 ## Follow-up on #508
 
