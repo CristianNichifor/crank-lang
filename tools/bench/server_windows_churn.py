@@ -20,6 +20,8 @@ SLOTS = 512
 WINDOWS = 16
 ROUNDS = (16, 24)
 ARRIVALS = (1, 8, 32)
+ROUND_SECONDS = (0, 15)
+MAX_LAG_MS = 250
 TIMEOUT = 10
 LOCAL = "127.0.0.1"
 
@@ -29,10 +31,10 @@ def memory(child):
     import ctypes
 
     class Counters(ctypes.Structure):
-        # PROCESS_MEMORY_COUNTERS: two DWORDs followed by eight SIZE_Ts.
+        # PROCESS_MEMORY_COUNTERS_EX appends PrivateUsage after PeakPagefileUsage.
         _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32),
                     ("peak", ctypes.c_size_t), ("current", ctypes.c_size_t),
-                    ("quota_and_pagefile", ctypes.c_size_t * 6)]
+                    ("quota_and_pagefile", ctypes.c_size_t * 6), ("private_usage", ctypes.c_size_t)]
 
     info = ctypes.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
     info.argtypes = (ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32)
@@ -43,7 +45,10 @@ def memory(child):
         raise ctypes.WinError(ctypes.get_last_error())
     if not 0 < counters.current <= counters.peak:
         raise RuntimeError("invalid server working set")
-    return {"working_set_bytes": counters.current, "peak_working_set_bytes": counters.peak}
+    if counters.private_usage == 0:
+        raise RuntimeError("missing server private committed memory")
+    return {"working_set_bytes": counters.current, "peak_working_set_bytes": counters.peak,
+            "private_committed_bytes": counters.private_usage}
 
 
 def latency(samples):
@@ -115,13 +120,38 @@ def window(child, port, number, arrivals=1):
             "full": full, "drained": memory(child), "elapsed_ms": (time.perf_counter_ns() - start) / 1e6}
 
 
+def quarter_medians(rows, phase, metric):
+    samples = [row[phase][metric] for row in rows]
+    span = max(1, len(samples) // 4)
+    first = statistics.median(samples[:span])
+    last = statistics.median(samples[-span:])
+    return {"first": first, "last": last, "change": last - first}
+
+
+def sample_boundary(child, row, start, period):
+    # Anchor every sample to the same clock, including the final round.
+    target = row["window"] * period
+    remaining = start + target - time.monotonic()
+    if remaining > 0:
+        time.sleep(remaining)
+    elapsed = time.monotonic() - start
+    row.update(boundary=memory(child), boundary_elapsed_ms=elapsed * 1000,
+               boundary_lag_ms=(elapsed - target) * 1000,
+               work_overrun_ms=max(0, -remaining * 1000))
+
+
 def exercise(child, port, report):
     try:
         rounds = report["requested_windows"]
+        period = report["round_seconds"]
+        start = time.monotonic()
         for number in range(1, rounds + 1):
             row = window(child, port, number, report["arrivals"])
+            if period:
+                sample_boundary(child, row, start, period)
             report["windows"].append(row)
             print(json.dumps(row), flush=True)
+        report["trial_elapsed_ms"] = (time.monotonic() - start) * 1000
         if child.poll() is not None or not getattr(child, "_crank_server_event", None):
             raise RuntimeError("server exited early or has no stop event")
         then = time.perf_counter_ns()
@@ -141,24 +171,29 @@ def exercise(child, port, report):
     replies = sum(row["replies"] for row in rows)
     if connections != rounds * SLOTS or replies != connections * 2:
         raise RuntimeError("incomplete churn trial")
-    drained = [row["drained"]["working_set_bytes"] for row in rows]
-    span = max(1, len(rows) // 4)
-    early = statistics.median(drained[:span])
-    late = statistics.median(drained[-span:])
-    report.update(drained_quarter_medians_bytes={"first": early, "last": late, "change": late - early},
+    if period:
+        report["boundary_quarter_medians_bytes"] = quarter_medians(rows, "boundary", "working_set_bytes")
+        report["boundary_private_quarter_medians_bytes"] = quarter_medians(rows, "boundary", "private_committed_bytes")
+        if any(row["work_overrun_ms"] or abs(row["boundary_lag_ms"]) > MAX_LAG_MS for row in rows):
+            raise RuntimeError("churn trial missed its requested schedule")
+    report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
+                  drained_private_quarter_medians_bytes=quarter_medians(rows, "drained", "private_committed_bytes"),
                   connections=connections, replies=replies, reused_slots=connections - SLOTS,
-                  peak_working_set_bytes=max(row["drained"]["peak_working_set_bytes"] for row in rows),
+                  peak_working_set_bytes=rows[-1].get("boundary", rows[-1]["drained"])["peak_working_set_bytes"],
                   passed=True)
 
 
-def run(output, rounds=WINDOWS, arrivals=1):
+def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0):
     if sys.platform != "win32":
         raise RuntimeError("requires native Windows")
     if rounds not in ROUNDS or arrivals not in ARRIVALS or SLOTS % arrivals:
         raise ValueError("unsupported round or arrival count")
+    if round_seconds not in ROUND_SECONDS:
+        raise ValueError("unsupported round duration")
     _listen.allow_descriptors(SLOTS, experimental_windows_server=True)
     report = {"revision": os.getenv("GITHUB_SHA"), "host": platform.platform(), "slots": SLOTS,
-              "requested_windows": rounds, "arrivals": arrivals, "windows": [], "passed": False}
+              "requested_windows": rounds, "arrivals": arrivals, "round_seconds": round_seconds,
+              "windows": [], "passed": False}
     try:
         with tempfile.TemporaryDirectory() as folder:
             typed, _ = _listen.lowered(ROOT / "tests/fixtures/server/echo.crk")
@@ -180,5 +215,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, choices=ROUNDS, default=WINDOWS)
     parser.add_argument("--arrivals", type=int, choices=ARRIVALS, default=1)
+    parser.add_argument("--round-seconds", type=int, choices=ROUND_SECONDS, default=0)
     args = parser.parse_args()
-    run(args.output, args.rounds, args.arrivals)
+    run(args.output, args.rounds, args.arrivals, args.round_seconds)

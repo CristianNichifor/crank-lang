@@ -83,11 +83,28 @@ setup, first echo after connect, the combined interval for each client,
 and echo at full occupancy. These include client scheduling and exclude
 the barrier wait. The first round can include server startup delay.
 
-Full and drained samples give the server process working set and its
-running peak in bytes. These exclude the Python driver and kernel socket
-buffers. Compare the median drained working set for the first and last
-quarters of each repeat in `drained_quarter_medians_bytes`. The change is
-last minus first. Inspect the individual rounds before inferring a trend.
+Full and drained samples give the server process working set, its running
+peak and private committed bytes (`PrivateUsage`). They exclude the Python
+driver and kernel socket buffers. A process can commit memory without all
+of it being resident. Private commit includes memory the allocator keeps
+for reuse, so growth alone cannot establish a leak.
+
+For equal durations set `round_seconds` to 15 for both 1 and 32 arrivals.
+The default of 0 keeps the original unpaced run. With pacing, after
+checking EOF and sampling drained memory the driver waits until the next
+15-second boundary from the start of the trial. It samples memory again
+at that boundary, including the last one. This gives 24 rounds in six
+minutes. The two modes have different idle times. Only `trial_elapsed_ms`
+includes these waits in the trial duration. Latencies and each round's
+`elapsed_ms` exclude them. A round that runs over budget or a boundary
+sample more than 250 ms off schedule fails the comparison.
+
+Compare the first and last quarter medians for the working set and private
+commit in `boundary_quarter_medians_bytes` and
+`boundary_private_quarter_medians_bytes`. The corresponding `drained_`
+fields measure memory immediately after closing connections in both modes.
+Changes are last minus first. Inspect the individual rounds before inferring
+a trend.
 
 [Windows Server 2025 run 53048000560](https://github.com/CristianNichifor/crank-lang/actions/runs/53048000560)
 at `44f0614b` passed all 16 rounds and shut down cleanly in 32.2 ms.
