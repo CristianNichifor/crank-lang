@@ -11,15 +11,26 @@ the executables separately from the repository root.
 
 The inventory reads source files, pipes their unchanged bytes to each
 executable and prints JSON to stdout. It never builds or runs a corpus
-program. Start with a supported fixture and the actual prototype sources.
+program. Reproduce the hosted baseline from the repository root.
 
 ```sh
 python3 -m tools.checks.selfhost_inventory \
   --lexer out/selfhost-lexer/program --parser out/selfhost-parser/program \
-  tests/fixtures/selfhost-parser-input.crk selfhost
+  --baseline
 ```
 
-Pass individual files or directories such as `core` to scan all nested
+The hosted baseline requires matching tokens and trees for three scalar
+programs with no module header, a simple header and a dotted header with
+leading trivia. It also checks the four prototype sources. Their tokens
+must match, Python must parse them without diagnostics and the bounded
+parser must report E900 on the first `import` after the module. A later
+import with the same spelling fails the check. When support advances,
+update the expected first gap and add a supported fixture for that syntax.
+The workflow logs the first unsupported tokens and saves the complete
+report even when the baseline fails.
+
+For an exploratory run, replace `--baseline` with individual files or
+directories such as `core` to scan all nested
 `.crk` files. Use the same relative paths for comparisons. The corpus SHA-256
 covers sorted pairs of path and raw file SHA-256, including exclusions.
 Record the compiler revision separately. Counts are per file and per stage.
@@ -32,12 +43,15 @@ Record the compiler revision separately. Counts are per file and per stage.
   and span, including the worker token index against the Python token stream.
   This measures syntax only.
 - `unsupported` records the first E900 token (up to 48 characters), its span
-  and any Python error. Group these tokens to prioritize missing constructs.
+  and any Python error. `declaration_index` is the zero-based top-level
+  declaration at that token, or null when no declaration starts there.
+  `unsupported_tokens` counts first gaps across files.
   E003 and E004 count separately as depth and storage/list limits. Input over
   1 MiB or containing non-ASCII bytes is counted and skipped before dispatch.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
-  per-call timeout) or a comparison failure. Exclusions and limits alone
-  leave the exit status at zero. Check the counts before claiming coverage.
+  per-call timeout), a comparison failure or a nonempty `baseline_errors`
+  list. In exploratory runs, exclusions and limits alone leave the exit
+  status at zero. Check the counts before claiming coverage.
   Invalid paths and empty corpora produce a usage error.
 
 Run `python3 -m unittest tests.test_selfhost_inventory` for focused checks

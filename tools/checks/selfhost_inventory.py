@@ -15,6 +15,11 @@ KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
 LIMITS = dict(source_bytes=1 << 20, expression_depth=24, nodes=65536, edges=65536,
               parameters=256, arguments=256)
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
+FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
+            "tests/fixtures/selfhost-parser-module.crk",
+            "tests/fixtures/selfhost-parser-dotted.crk")
+PROTOTYPES = ("selfhost/driver.crk", "selfhost/lexer.crk",
+              "selfhost/parser-driver.crk", "selfhost/parser.crk")
 
 
 def span(token):
@@ -56,7 +61,12 @@ def parser_result(parser, output):
     worker = dict(code=code, span=position)
     if status is None:
         status = "diagnostic_match" if reference == worker else "mismatch"
-    return dict(status=status, worker=worker, python=reference, token=tokens[index].text[:48])
+    result = dict(status=status, worker=worker, python=reference, token=tokens[index].text[:48])
+    if status == "unsupported":
+        # A later import can have the same spelling as the actual first gap.
+        result["declaration_index"] = next((i for i, node in enumerate(root.children)
+                                            if node.token == tokens[index]), None)
+    return result
 
 
 def compare(executable, data, check):
@@ -103,22 +113,49 @@ def inventory(paths, lexer, parser):
     identity = [[row["path"], row["sha256"]] for row in rows]
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
     counts = {stage: Counter(row[stage]["status"] for row in rows) for stage in ("lexer", "parser")}
+    unsupported = Counter(row["parser"]["token"] for row in rows if row["parser"]["status"] == "unsupported")
     return dict(format="crank.selfhost.inventory.v1", corpus_sha256=digest,
-                limits=LIMITS, counts=counts, files=rows)
+                limits=LIMITS, counts=counts, unsupported_tokens=unsupported, files=rows)
+
+
+def baseline_errors(report):
+    """Keep the supported fixtures and the first gap in each prototype explicit."""
+    rows = {row["path"]: row for row in report["files"]}
+    for path in (*FIXTURES, *PROTOTYPES):
+        if path not in rows:
+            yield f"{path}: missing from inventory"
+            continue
+        row = rows[path]
+        if row["lexer"]["status"] != "match":
+            yield f"{path}: expected lexer match, got {row['lexer']['status']}"
+        result = row["parser"]
+        if path in FIXTURES:
+            if result["status"] != "match":
+                yield f"{path}: expected parser match, got {result['status']}"
+        elif (result["status"] != "unsupported" or result["token"] != "import"
+              or result["declaration_index"] != 1 or result["python"] is not None):
+            yield f"{path}: expected first import after module, got {result}"
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--lexer", required=True, type=Path, help="prebuilt selfhost/driver.crk executable")
     cli.add_argument("--parser", required=True, type=Path, help="prebuilt selfhost/parser-driver.crk executable")
-    cli.add_argument("paths", type=Path, nargs="+", help="source files or recursive .crk directories")
+    cli.add_argument("--baseline", action="store_true", help="check the hosted corpus from repository root")
+    cli.add_argument("paths", type=Path, nargs="*", help="source files or recursive .crk directories")
     args = cli.parse_args(argv)
+    if args.baseline == bool(args.paths):
+        cli.error("specify either --baseline or one or more paths")
+    paths = [*map(Path, FIXTURES), Path("selfhost")] if args.baseline else args.paths
     try:
-        report = inventory(args.paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True))
+        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True))
     except (OSError, ValueError) as error:
         cli.error(str(error))
+    if args.baseline:
+        report["baseline_errors"] = list(baseline_errors(report))
     print(json.dumps(report, sort_keys=True, indent=2))
-    return int(any(FAILURES.intersection(counts) for counts in report["counts"].values()))
+    failed = any(FAILURES.intersection(counts) for counts in report["counts"].values())
+    return int(failed or bool(report.get("baseline_errors")))
 
 
 if __name__ == "__main__":

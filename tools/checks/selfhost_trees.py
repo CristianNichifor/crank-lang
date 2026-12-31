@@ -6,7 +6,7 @@ from crank_lang.integer_types import fixed_width
 KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
-    11: 'binary',
+    11: 'binary', 12: 'module',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -55,7 +55,7 @@ def canonical_tree(root):
             value = node.token.text
             if node.token.kind == 'id' and value in {'true', 'false'}:
                 type_code = TYPE_CODES['bool']
-        elif kind == 'name':
+        elif kind in {'name', 'module'}:
             value = node.value
         elif kind in {'prefix', 'binary'}:
             value = node.value
@@ -118,6 +118,13 @@ def _flat_tree(source, stdout, *, tokens=None):
         value, children = None, []
         if kind == 'fn':
             value = (tokens[aux_index].text, value_code)
+        elif kind == 'module':
+            trivia = {'space', 'nl', 'comment'}
+            if (aux_index < token_index or tokens[aux_index].kind in trivia | {'eof'}
+                    or tokens[aux_index].line != tokens[token_index].line):
+                raise AssertionError('Invalid module token range')
+            value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
+                            if t.kind not in trivia)
         elif kind in {'param', 'bind', 'name'}:
             value = tokens[token_index].text
         elif kind == 'literal':

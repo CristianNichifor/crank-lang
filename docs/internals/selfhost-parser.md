@@ -1,13 +1,21 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` parses a limited scalar program subset using
-`selfhost/lexer.crk`. It accepts `fn` declarations with typed scalar
+`selfhost/lexer.crk`. It accepts `module` lines and `fn` declarations with typed scalar
 parameters/returns, immutable `let` declarations, `return`, number and boolean
 literals, names, named calls, parentheses, unary `-`/`!`, and arithmetic,
 comparison, `and`, and `or` operators. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
 fixed-width integers, `usize`, `f32`, `f64`, `bool`, `str` and `void` returns.
+
+Like Python's `Parser.decl`, a `module` declaration takes every significant
+token after the keyword on the same line. Its value joins their spellings,
+so `module a . b // comment` gives `a.b`. Even an empty name, `module a..`
+or repeated declarations produce nodes at this stage. A stray `.` on the
+next line starts a new declaration and produces E002 at the dot. An invalid
+character such as `@` still gives E001. Imports remain unsupported (E900).
+This parser performs no module resolution.
 
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
@@ -48,7 +56,7 @@ report their code and source span separately. Partial arenas remain owned by
 the result and are released when the caller leaves scope.
 
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
-number=6, boolean=7, name=8, call=9, unary=10, and binary=11. Type codes are
+number=6, boolean=7, name=8, call=9, unary=10, binary=11 and module=12. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters followed by body
@@ -56,7 +64,10 @@ statements. Its `value_code` is the parameter count. Calls contain callee then a
 contain left then right, and each other expression edge follows source AST
 child order. `token_index` points to the source token for the node; for
 functions it points to `fn`, while `aux_token_index` points to the function
-name. Other nodes set both indices to their primary token.
+name. For a module, the indices point to the keyword and the last significant
+token of the line, both pointing to the keyword for an empty name. A module
+has no children and uses zero for both codes. Other nodes set both indices
+to their primary token.
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
