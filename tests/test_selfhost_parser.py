@@ -49,6 +49,17 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_module_lines_match_frontend_even_for_malformed_names(self):
+        for source in (
+            'module one',
+            '/// doc\r\n  module a . b . c // tail\r\nfn f() {}',
+            'module\nmodule // empty again\nmodule a..\nmodule .foo.',
+            'fn f() {} module a fn g() {}\nmodule "two words"',
+            'module 0xbadX',
+        ):
+            with self.subTest(source=source):
+                self.assert_matches_frontend(source)
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
@@ -69,6 +80,9 @@ class SelfhostParserTests(unittest.TestCase):
                        'fn broken()->u16 {\r\n return 0x }',
                        'fn broken()->i16 { return -0x7_F }',
                        'fn broken()->u16 { return 0b102 }',
+                       'module a\r\n  .b',
+                       'module a.@bad',
+                       'module x\nfn f(',
                        'fn broken()->i8 { return 0X7F }',
                        'fn broken()->u16 { return 0B10 }',
                        r"fn broken()->u8 { return '\q' }",
@@ -94,6 +108,7 @@ class SelfhostParserTests(unittest.TestCase):
 
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
+            ('module selfhost.parser\nimport "core:io"', 'import'),
             ('type Pair {left:i32}', 'type'),
             ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),

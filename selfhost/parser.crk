@@ -368,6 +368,20 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
     return 0
 }
 
+// Parser.decl collects the rest of the line, even for an empty or malformed
+// module name. Preserve the inclusive token range without copying its text.
+fn module_decl(tokens: []Token, state: mut State) -> ParserError!usize {
+    let keyword = take(tokens, mut state)
+    mut last = keyword
+    mut next = current(tokens, mut state)
+    while tokens[next].kind != 8 and tokens[next].line == tokens[keyword].line {
+        last = take(tokens, mut state)
+        next = current(tokens, mut state)
+    }
+    let first = owned_list.len(usize, state.edges)
+    return try append_node(mut state, 12, keyword, last, 0, 0, first, 0)
+}
+
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut heap = system_allocator()
     let first_token = current(tokens, mut state)
@@ -375,11 +389,18 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     mut count: usize = 0
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
-        if tokens[start].kind != 5 or !is_text(source, tokens, start, 144115188075884134) {
+        let tag = spelling(source, tokens[start])
+        if tag == 432457080727957357 { // module
+            let header = try module_decl(tokens, mut state)
+            try owned_list.push(usize, mut roots, header)
+            count += 1
+            continue
+        }
+        if tokens[start].kind != 5 or tag != 144115188075884134 {
             mut unsupported: bool = false
             if is_text(source, tokens, start, 432473599072303205) or is_text(source, tokens, start, 432467001835026533) or
             is_text(source, tokens, start, 288230377853581684) or is_text(source, tokens, start, 288230377988124261) or
-            is_text(source, tokens, start, 288230378105431412) or is_text(source, tokens, start, 432457080727957357) or
+            is_text(source, tokens, start, 288230378105431412) or
             is_text(source, tokens, start, 432473599072300393) or is_text(source, tokens, start, 537186632704356195) or
             is_keypolicy(source, tokens, start) { unsupported = true }
             if unsupported { mark_error(mut state, 9, start) }
