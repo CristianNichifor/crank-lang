@@ -307,7 +307,7 @@ jobs:
         if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
         shell: bash
         run: |
-          python tools/bench/editor_pairs.py --base "$RUNNER_TEMP/base" --samples 3 \
+          python tools/bench/editor_pairs.py --base "$RUNNER_TEMP/base" --samples 6 \
             --output "$RUNNER_TEMP/measurements/editor-pairs.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare retained editor memory with and without importer reuse
         if: ${{ !inputs.watch_pairs }}
