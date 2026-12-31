@@ -116,16 +116,19 @@ interface with borrowed slices and bounded buffers.
    204.5 ms result was on another CPU.
    Resolve the 1% cold overhead question with paired controls. Separate
    C generation from tool and link costs in the [compiler measurements](docs/reports/python-compiler-priorities.md).
-3. Reduce Direct Wasm parsing and result traffic. After lowering subslices
-   into fresh destinations and reusing parser fields, the [#502 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52878862189)
-   measured 4.5% lower median paired guest time for large log-summary on
-   ARM64. The x64 interval included equal time. Profile sort and split-once
-   separately and preserve small-input cost and size limits.
+3. Profile remaining Direct Wasm costs in split-once and log-summary.
+   The [#511 paired run](docs/reports/wasm-hosts.md#counting-byte-matches-and-borrowing-buffer-descriptors-on-511)
+   reduced large sort guest time by 16.9% on x64 and 21.4% on ARM64
+   against #510. The module shrank by 69 bytes. Small sort and large
+   log-summary results were inconclusive. Keep checking both input sizes
+   and code size when changing descriptor or byte operations.
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md) with other
    record distributions and longer-lived processes. For HTTP, separate
    driver capacity from service saturation in the [active-reader trial](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy).
    Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
-5. Extend C interoperability when a real project exercises a fallback.
+5. The [Zstandard watch case](tests/test_watch_linked_io.py) now stays
+   incremental through supported cancellation polling (#509). Extend
+   C interoperability when another real project exercises a fallback.
    Require fresh diagnostics, IR, client and publication comparisons.
    Preserve deadline behavior under interruption, partial reads and EOF.
 6. Collect [independent readability observations](docs/guides/readability.md)
@@ -172,7 +175,7 @@ and measure address churn before reconsidering the index.
 | --- | --- | --- |
 | 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare first-match masks with word scans on application inputs. Verify tails, failed stores, short inputs and code size. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Review the opt-in setting. Require matching imports, lock bytes, editor diagnostics and entry permissions against a flattened project. |
-| 2 | Coalesce adjacent reads in the [table pager](applications/table_store/store/pager.crk) | Measure wasted reads, preserve memory limits and validate only requested pages. |
+| 2 | Compare [table scan windows](applications/table_store/README.md) | #512 added an opt-in four-page window. Measure wasted reads and latency across file systems before changing the one-page default. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
 The [checker ID trial](docs/design/distinct-types-design.md#checker-id-trial)
