@@ -1,6 +1,7 @@
 """Opt-in hosted trial of contiguous JSONL work, including preparation costs."""
 import argparse
 import json
+from itertools import permutations
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -18,6 +19,9 @@ LAYOUTS = ("uniform", "prefix", "spread")
 REPEATS = 42  # Each of seven policies follows each other policy seven times.
 ROWS = 16_384
 STRIDE = 64
+SIZES = (1024, ROWS, 65_536)
+CONTROLS = ("serial", "adaptive", "cap-128")
+MODES = ("single_scan", "single_search", "repeat_scan", "repeat_search")
 
 
 def records(layout, rows=ROWS):
@@ -86,12 +90,16 @@ def sample(binary, policy, source, deadline, expected, *, cancel=False, search=F
     if search and policy != "serial":
         selector = selector.upper()
     output, wall = invoke(binary, selector + ("!" if cancel else ""), source, deadline)
+    return {**batch_result(output, policy, expected, cancel), "wall_ns": wall}
+
+
+def batch_result(output, policy, expected, cancel=False):
     actual, ordered, rows, groups, prep, run = map(int, output.split())
     if ((actual, ordered, rows, groups) != expected or prep < 0 or run < 0
             or (not cancel and run == 0) or (policy == "serial" and prep)
             or (not cancel and policy != "serial" and not prep)):
         raise ValueError(f"{policy} returned invalid JSONL result {output[:128]!r}")
-    return {"prepare_ns": prep, "run_ns": run, "total_ns": prep + run, "wall_ns": wall}
+    return {"prepare_ns": prep, "run_ns": run, "total_ns": prep + run}
 
 
 def measured_orders():
@@ -130,7 +138,7 @@ def compare_indexes(scan, search):
         row["faster_than_scan"] = sum(b["total_ns"] < a["total_ns"] for a, b in pairs)
 
 
-def trial(binary, lines, source, deadline, *, smoke=False):
+def verify_input(binary, lines, source, deadline):
     expected = reference(lines)
     data = {"records": len(lines), "bytes": sum(map(len, lines)), "verified_sum": expected[0],
             "verified_ordered_sum": expected[1]}
@@ -138,6 +146,11 @@ def trial(binary, lines, source, deadline, *, smoke=False):
     if tuple(map(int, verified.split())) != (len(lines), data["bytes"]):
         raise ValueError(f"line index coverage mismatch {verified[:128]!r}")
     data["verified_offsets"] = len(lines) + 1
+    return data, expected
+
+
+def trial(binary, lines, source, deadline, *, smoke=False):
+    data, expected = verify_input(binary, lines, source, deadline)
     arms = ("policies", "search_policies")
     for arm in arms:
         data[arm] = {p: {"claim_bytes": partition_sizes(lines, p), "participants": 1 if p in ("serial", "indexed") else 4,
@@ -182,11 +195,92 @@ def trial(binary, lines, source, deadline, *, smoke=False):
     return data
 
 
-def collect(*, smoke=False):
+def sustained_orders():
+    """Cross all six policy orders with a balanced four-mode design."""
+    for cycle in range(4):
+        for turn, policies in enumerate(permutations(CONTROLS)):
+            # Every mode occupies each slot and follows every other mode once per policy order.
+            modes = [MODES[(turn + cycle + delta) % 4] for delta in (0, 1, 3, 2)]
+            yield {"policies": list(policies), "modes": modes}
+
+
+def process_sample(binary, source, deadline, policy, mode, expected, prefix=None):
+    selector = POLICIES[policy]
+    if mode.endswith("_search") and policy != "serial":
+        selector = selector.upper()
+    if prefix is not None:
+        suffix, checks = "?", [prefix, expected]
+    elif mode.startswith("repeat_"):
+        suffix, checks = "8", [expected] * 8
+    else:
+        suffix, checks = "", [expected]
+    output, wall = invoke(binary, selector + suffix, source, deadline)
+    batches = [batch_result(line, policy, check, cancel=prefix is not None and i == 0)
+               for i, (line, check) in enumerate(zip(output.splitlines(), checks, strict=True))]
+    outside = wall - sum(b["total_ns"] for b in batches)
+    if outside < 0:
+        raise ValueError("JSONL batch times exceed process wall time")
+    # Keep one statistical observation per process. The repeated observation
+    # excludes the first batch from kernel medians but includes it in wall time.
+    measured = batches[1:] or batches
+    return {"batches": batches, "process_ns": wall, "outside_ns": outside,
+            "wall_per_batch_ns": wall / len(batches), "first_total_ns": batches[0]["total_ns"],
+            **{key: median(b[key] for b in measured) for key in ("prepare_ns", "run_ns", "total_ns")}}
+
+
+def summarize_sustained(results):
+    for mode, policies in results.items():
+        for policy, row in policies.items():
+            samples = row["samples"]
+            med = {key: median(s[key] for s in samples) for key in samples[0] if key != "batches"}
+            row["median_ns"] = med
+            row["mad_total_ns"] = median(abs(s["total_ns"] - med["total_ns"]) for s in samples)
+            row["p95_total_ns"] = sorted(s["total_ns"] for s in samples)[(95 * len(samples) + 99) // 100 - 1]
+            for label, base in (("vs_serial", policies["serial"]), ("vs_adaptive", policies["adaptive"]),
+                                ("vs_scan", results[mode.replace("search", "scan")][policy]),
+                                ("vs_single", results[mode.replace("repeat", "single")][policy])):
+                pairs = list(zip(base["samples"], samples, strict=True))
+                keys = ["total_ns", "wall_per_batch_ns"]
+                if policy != "serial" and label != "vs_serial":
+                    keys.append("prepare_ns")
+                row[label] = {key: median(a[key] / b[key] for a, b in pairs) for key in keys}
+                row[label]["total_wins"] = sum(b["total_ns"] < a["total_ns"] for a, b in pairs)
+
+
+def sustained_trial(binary, lines, source, deadline, *, smoke=False):
+    data, expected = verify_input(binary, lines, source, deadline)
+    counts = {p: len(partition_sizes(lines, p)) for p in CONTROLS}
+    data["claim_counts"] = counts
+    data["cancelled_after_rows"] = {}
+    for policy in ("adaptive", "cap-128"):
+        grain = min(-(-len(lines) // 16), CAPS.get(policy, len(lines)))
+        prefix = (*reference(lines[:grain]), 1)
+        for mode in ("repeat_scan", "repeat_search"):
+            process_sample(binary, source, deadline, policy, mode, (*expected, counts[policy]), prefix)
+        data["cancelled_after_rows"][policy] = grain
+
+    results = {mode: {p: {"samples": []} for p in CONTROLS} for mode in MODES}
+    orders = list(sustained_orders())
+    for i, order in enumerate([orders[-1]] if smoke else [orders[-1], *orders]):
+        for policy in order["policies"]:
+            for mode in order["modes"]:
+                measured = process_sample(binary, source, deadline, policy, mode, (*expected, counts[policy]))
+                if i:
+                    results[mode][policy]["samples"].append(measured)
+    if not smoke:
+        summarize_sustained(results)
+        data["modes"] = results
+    return data
+
+
+def collect(*, smoke=False, sustained=False):
     deadline = time.monotonic() + 480
     report = {"runner": tasks.runner(), "participants": 4, "warmups": 0 if smoke else 1,
               "repeats": 0 if smoke else REPEATS, "layouts": {}, "smoke": smoke}
-    if not smoke:
+    if sustained:
+        report["measured_orders"] = list(sustained_orders())
+        report["repeats"] = len(report["measured_orders"])
+    elif not smoke:
         report["measured_orders"] = measured_orders()
         report["first_index_by_round"] = ["search", "scan"] * (REPEATS // 2)
     with tempfile.TemporaryDirectory(prefix="task-jsonl-") as directory:
@@ -195,15 +289,47 @@ def collect(*, smoke=False):
         drains = [r for r in effects["tasks"] if r["function"] == "run"]
         if len(drains) != 4 or any(r["runs"] != "pool" for r in drains):
             raise ValueError("expected four pool-eligible JSONL drain sites")
-        tasks.invoke([*tasks.CRANK, "build", SOURCE, "--target", "native", "--threads", "4", "--release",
-                      "-o", folder / "native"], deadline, 90)
-        for layout in LAYOUTS:
-            lines = records(layout)
-            path = folder / "input.jsonl"
-            path.write_bytes(b"".join(lines))
-            with path.open("rb") as source:
-                report["layouts"][layout] = trial(folder / "native/program", lines, source, deadline, smoke=smoke)
+        report["build_flags"] = ["--target", "native", "--threads", "4", "--release"]
+        tasks.invoke([*tasks.CRANK, "build", SOURCE, *report["build_flags"], "-o", folder / "native"], deadline, 90)
+        if sustained or smoke:
+            report["sizes"] = {}
+        for rows in SIZES if sustained or smoke else (ROWS,):
+            for layout in LAYOUTS:
+                lines = records(layout, rows)
+                path = folder / "input.jsonl"
+                path.write_bytes(b"".join(lines))
+                with path.open("rb") as source:
+                    binary = folder / "native/program"
+                    if rows == ROWS and not sustained:
+                        report["layouts"][layout] = trial(binary, lines, source, deadline, smoke=smoke)
+                    if sustained or smoke:
+                        cases = report["sizes"].setdefault(str(rows), {})
+                        cases[layout] = sustained_trial(binary, lines, source, deadline, smoke=smoke)
     return report
+
+
+def sustained_summary(report):
+    host = report["runner"]
+    lines = ["## JSONL process lifetime comparison", "",
+             f"{host['architecture']} · {host['available_cpus']} available CPUs · {report['repeats']} paired rounds",
+             "Single is a fresh process. Warm is the per-process median of batches 2–8, including preparation. "
+             "Wall per batch divides whole-process time by eight. Ratios above one favor checked search. "
+             "Serial repeats the same code in both blocks.", "",
+             "| Rows | Layout | Policy | Single ms | First ms | Warm prep ms | Warm ms | Warm p95 ms | "
+             "Wall/batch ms | Single vs scan | Warm vs scan | Warm vs serial | Warm vs adaptive | Wall/batch vs single |",
+             "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for rows, cases in report["sizes"].items():
+        for layout, data in cases.items():
+            for policy, repeated in data["modes"]["repeat_search"].items():
+                single = data["modes"]["single_search"][policy]
+                ms = repeated["median_ns"]
+                lines.append(f"| {rows} | {layout} | {policy} | {single['median_ns']['total_ns']/1e6:.3f} | "
+                             f"{ms['first_total_ns']/1e6:.3f} | {ms['prepare_ns']/1e6:.3f} | {ms['total_ns']/1e6:.3f} | "
+                             f"{repeated['p95_total_ns']/1e6:.3f} | {ms['wall_per_batch_ns']/1e6:.3f} | "
+                             f"{single['vs_scan']['total_ns']:.3f}× | {repeated['vs_scan']['total_ns']:.3f}× | "
+                             f"{repeated['vs_serial']['total_ns']:.3f}× | {repeated['vs_adaptive']['total_ns']:.3f}× | "
+                             f"{repeated['vs_single']['wall_per_batch_ns']:.3f}× |")
+    return "\n".join(lines) + "\n"
 
 
 def summary(report):
@@ -211,7 +337,10 @@ def summary(report):
     if report.get("smoke"):
         return (f"## JSONL native correctness ({host['architecture']})\n\n"
                 f"Verified every line offset, both indexing paths, all seven policies and six cancellation "
-                f"probes per path on each of three {ROWS:,}-record layouts. No timing samples retained.\n")
+                f"probes per path on each of three {ROWS:,}-record layouts. Also checked repeated batches "
+                "and recovery after cancellation at all three sizes. No timing samples retained.\n")
+    if "sizes" in report:
+        return sustained_summary(report)
     lines = ["## JSONL partition comparison with the byte loop", "",
              f"{host['architecture']} · {host['available_cpus']} available CPUs · up to four participants",
              "Total includes row indexing, partitioning and execution. Wall includes process startup and stdin. "
@@ -249,13 +378,15 @@ def summary(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--smoke", action="store_true", help="verify full-size inputs once without timing comparisons")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--sustained", action="store_true", help="compare fresh and repeated batches at three sizes")
+    modes.add_argument("--smoke", action="store_true", help="verify full-size inputs once without timing comparisons")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args(argv)
     if not tasks.hosted():
         parser.error("requires a GitHub-hosted Linux runner")
-    report = collect(smoke=args.smoke)
+    report = collect(smoke=args.smoke, sustained=args.sustained)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:
         file.write(summary(report))

@@ -9,17 +9,61 @@ Each invocation has a 15-second deadline.
 On changes to this harness, [native correctness](../../.github/workflows/task-jsonl.yml)
 checks seven selectors and six cancellation probes for each index builder
 on each full-size layout on x64 and ARM64. An extra invocation compares
-every offset. This is 81 invocations per host. The three caps
-must produce 256, 128 and 64 claims respectively. The PR job retains
-verification data without collecting timing comparisons.
+every offset. At 16,384 rows the three caps must produce 256, 128 and
+64 claims respectively. The PR job also verifies repeated batches at
+all three sizes below. It retains verification data without collecting
+timing comparisons (81 original and 153 additional invocations per host).
+
+## Comparing fresh and repeated batches
+
+Run `gh workflow run task-scaling.yml --ref dev -f jsonl_sustained=true`
+on its own. This trial uses 1,024, 16,384 and 65,536 rows on each of the
+three layouts below. For each size and layout it compares serial,
+adaptive and cap 128, crossing the byte loop and checked search with
+one and eight batches per process. Serial repeats identical code for a
+noise control. At 1,024 rows adaptive already claims 64 rows, so cap 128
+also serves as a same-grain control.
+
+Each process reads its input once. Each batch scores the same resident
+bytes, recreating the line index and work batch for both parallel policies.
+The initial index capacity stays at 16,385 offsets. Its growth at the
+largest size contributes to preparation time. Every batch must match
+the reference counts and both sums. A separate probe cancels after one
+claim, verifies that prefix, then requires a complete second batch in
+the same process. The driver also checks every offset at every size.
+
+After one discarded round, the driver runs all six policy orders with
+four balanced orders of the process and index combinations. This gives
+24 paired rounds per layout and size, 2,745 processes per host including
+verification. Compare the same policy within a round. A ratio above one
+favors the row over the named control.
+
+- **Single** times the sole batch of a new process. **First** times batch
+  one of eight. **Warm** uses the median of batches two through eight
+  within each process. Each batch total includes preparation and execution.
+- **Wall per batch** divides the measured process wall time by its batch
+  count, including batch one. The artifact records `outside_ns` as wall
+  time less the sum of all timed batches. This includes process startup,
+  reading stdin, printing, cleanup and harness overhead. Repeating also
+  amortizes the input read and can keep data hot in cache.
+- The artifact groups raw timings under `sizes`, then layout and `modes`.
+  It keeps one statistical observation per process. The reported median,
+  median absolute deviation and p95 use 24 observations per row. P95 is
+  the 23rd ordered observation. Treat small differences cautiously.
+
+Check the serial noise control and repeat on independent hosts. These
+inputs model reuse of an in-memory batch. Fresh files or a continuous
+stream can have different I/O and cache costs. Keep adaptive as the
+default while comparing cap 128 on clustered workloads.
 
 ## Inputs and policies
 
-Each layout has 16,384 LF-terminated JSON objects, the same IDs and the
-same total bytes. The uniform control repeats message lengths of 79, 80,
-80 and 80 bytes. The prefix and spread layouts permute the same records
-with 256 large messages (4,096 bytes versus 16). The large messages
-either form a prefix or appear every 64 rows.
+In the original trial each layout has 16,384 LF-terminated JSON objects.
+All layouts of a given size have the same IDs and total bytes. The uniform
+control repeats message lengths of 79, 80, 80 and 80 bytes. The prefix
+and spread layouts permute the same records. One in 64 messages is large
+(4,096 bytes versus 16), giving 256 large messages in the original trial.
+These messages either form a prefix or appear every 64 rows.
 
 - Serial scans and processes records in one pass without an index.
 - Indexed builds the line-end index and drains the four-participant
@@ -60,7 +104,7 @@ prefix and tries draining the closed batch. The driver checks the exact
 prefix length and both sums. This tests deterministic cancellation before
 the remaining workers start. It does not measure cancellation latency.
 
-For each layout, one warmup round precedes 42 measured rounds. Within
+In the original trial, one warmup round precedes 42 measured rounds per layout. Within
 each builder's sequence, each policy occupies each slot six times and
 follows every other policy seven times. Across the two interleaved blocks
 each ordered pair occurs 14 times including the final warmup transition.

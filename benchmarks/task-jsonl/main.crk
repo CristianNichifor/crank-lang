@@ -140,13 +140,27 @@ fn run(executor: task.Executor, jobs: ref work.Batch, data: []u8, ends: []usize,
 fn main(host: Host) -> Error!void {
     mut heap = system_allocator()
     let args = os.args(host, mut heap) catch fail Error.BadInput
-    let probe = args.len == 3 and args[1] == '!' and args[2] == 0
-    if !probe and (args.len != 2 or args[1] != 0) { fail Error.BadInput }
+    // A single optional suffix selects repeat or cancellation probes.
+    mut batches: usize = 1
+    mut cancel_first = false
+    if args.len == 3 and args[2] == 0 {
+        match args[1] {
+            '!' { cancel_first = true }
+            '?' {
+                cancel_first = true
+                batches = 2
+            }
+            '8' { batches = 8 }
+            _ { fail Error.BadInput }
+        }
+    } else {
+        if args.len != 2 or args[1] != 0 { fail Error.BadInput }
+    }
     let input = try io.read_stream(host.stdin, mut heap)
     let data = view(input)
     if data.len == 0 or data[data.len - 1] != 10 { fail Error.BadInput }
     mut policy = args[0]
-    if policy == 'v' and !probe {
+    if policy == 'v' and args.len == 2 {
         try verify_indexes(data)
         return
     }
@@ -154,53 +168,57 @@ fn main(host: Host) -> Error!void {
     let search = policy >= 'A' and policy <= 'Z'
     if search { policy = policy - 'A' + 'a' }
     let clock = time.monotonic(host)
-    let start = time.now(clock)
-    if policy == 's' {
-        if probe or search { fail Error.BadInput }
-        let sum = serial(data)
-        let end = time.now(clock)
-        print(sum.sum, sum.ordered, sum.rows, sum.claims, 0, time.as_nanos(end - start))
-        return
-    }
-    mut ends = try buffer.reserve(usize, mut heap, 16385)
-    try line_ends(data, mut ends, search)
-    mut count = (ends.len - 1) as u32
-    mut grain = work.adaptive_grain(count, 4)
-    mut cuts = [17]usize { repeat 0 }
-    mut used: usize = 0
-    match policy {
-        'a', 'i' {}
-        'l' { grain = work.bounded_grain(count, 4, 64) }
-        'h' { grain = work.bounded_grain(count, 4, 256) }
-        'c' { grain = work.bounded_grain(count, 4, 128) }
-        'b' {
-            let groups = byte_groups(view(ends), mut cuts)
-            count = groups as u32
-            used = groups + 1
-            grain = 1
+    // Reuse only the input. Each batch builds its own index and claim cursor.
+    for turn in 0..batches {
+        let probe = cancel_first and turn == 0
+        let start = time.now(clock)
+        if policy == 's' {
+            if probe or search { fail Error.BadInput }
+            let sum = serial(data)
+            let end = time.now(clock)
+            print(sum.sum, sum.ordered, sum.rows, sum.claims, 0, time.as_nanos(end - start))
+            continue
         }
-        _ { fail Error.BadInput }
+        mut ends = try buffer.reserve(usize, mut heap, 16385)
+        try line_ends(data, mut ends, search)
+        mut count = (ends.len - 1) as u32
+        mut grain = work.adaptive_grain(count, 4)
+        mut cuts = [17]usize { repeat 0 }
+        mut used: usize = 0
+        match policy {
+            'a', 'i' {}
+            'l' { grain = work.bounded_grain(count, 4, 64) }
+            'h' { grain = work.bounded_grain(count, 4, 256) }
+            'c' { grain = work.bounded_grain(count, 4, 128) }
+            'b' {
+                let groups = byte_groups(view(ends), mut cuts)
+                count = groups as u32
+                used = groups + 1
+                grain = 1
+            }
+            _ { fail Error.BadInput }
+        }
+        let jobs = try work.batch(count, grain)
+        let groups = cuts[0..used]
+        mut total = Totals { sum: 0, ordered: 0, rows: 0, claims: 0 }
+        if probe {
+            // Reserve one claim before cancellation. It must still be processed.
+            let first = work.claim(ref jobs)
+            if !work.cancel(ref jobs) or work.cancel(ref jobs) { fail Error.BadInput }
+            process(mut total, first, data, view(ends), groups)
+        }
+        let ready = time.now(clock)
+        if policy == 'i' {
+            merge(mut total, drain(ref jobs, data, view(ends), groups))
+        } else {
+            merge(mut total, try run(task.parallel(host), ref jobs, data, view(ends), groups))
+        }
+        let end = time.now(clock)
+        if probe {
+            if !work.cancelled(ref jobs) or work.claimed(ref jobs) != grain { fail Error.BadInput }
+        } else {
+            if work.claimed(ref jobs) != count { fail Error.BadInput }
+        }
+        print(total.sum, total.ordered, total.rows, total.claims, time.as_nanos(ready - start), time.as_nanos(end - ready))
     }
-    let jobs = try work.batch(count, grain)
-    let groups = cuts[0..used]
-    mut total = Totals { sum: 0, ordered: 0, rows: 0, claims: 0 }
-    if probe {
-        // Reserve one claim before cancellation. It must still be processed.
-        let first = work.claim(ref jobs)
-        if !work.cancel(ref jobs) or work.cancel(ref jobs) { fail Error.BadInput }
-        process(mut total, first, data, view(ends), groups)
-    }
-    let ready = time.now(clock)
-    if policy == 'i' {
-        merge(mut total, drain(ref jobs, data, view(ends), groups))
-    } else {
-        merge(mut total, try run(task.parallel(host), ref jobs, data, view(ends), groups))
-    }
-    let end = time.now(clock)
-    if probe {
-        if !work.cancelled(ref jobs) or work.claimed(ref jobs) != grain { fail Error.BadInput }
-    } else {
-        if work.claimed(ref jobs) != count { fail Error.BadInput }
-    }
-    print(total.sum, total.ordered, total.rows, total.claims, time.as_nanos(ready - start), time.as_nanos(end - ready))
 }
