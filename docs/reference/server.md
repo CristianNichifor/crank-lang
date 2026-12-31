@@ -94,9 +94,29 @@ at `44f0614b` passed all 16 rounds and shut down cleanly in 32.2 ms.
 Across rounds, p99 latency ranged from 21.25 to 21.67 ms for connect
 through first echo and from 208 to 327 µs for an echo at full occupancy.
 The server working set peaked at 5.59 MiB. Its drained size grew from
-5,028 to 5,588 KiB between the first and last rounds. Keep the 512-place
-opt-in limit. Before raising it, measure connection setup separately and
-run longer to see whether drained memory levels off.
+5,028 to 5,588 KiB between the first and last rounds.
+
+At `ac2594a6`, both [serial repeats](https://github.com/CristianNichifor/crank-lang/actions/runs/53052475427)
+and both [32-client repeats](https://github.com/CristianNichifor/crank-lang/actions/runs/53052498908)
+passed all 24 rounds each. Each server handled 12,288 connections,
+returned 24,576 exact replies and exited cleanly in 24–33 ms.
+Latency cells show the median of 24 per-round p99s, in milliseconds.
+Time sums the rounds. Memory change compares the drained quarter medians.
+
+| Arrivals | Repeat | Time (s) | Setup | First echo | Full table | Peak (MiB) | Change (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 181.8 | 21.55 | 0.36 | 0.29 | 5.72 | +470 |
+| 1 | 2 | 163.6 | 21.35 | 0.41 | 0.35 | 5.64 | +246 |
+| 32 | 1 | 11.0 | 26.52 | 3.42 | 0.28 | 5.19 | +22 |
+| 32 | 2 | 8.8 | 14.89 | 1.87 | 0.20 | 5.15 | +18 |
+
+Client setup took the most time in both modes. Parallel arrivals raised
+first-echo latency on these runners. Client scheduling and server work
+both contribute. Drained memory rose each quarter in both serial repeats.
+The shorter parallel runs leave the effect of elapsed time unresolved.
+Keep the 512-place opt-in limit. Next, pace both modes over equal durations
+and sample private committed bytes alongside the working set to distinguish
+allocation growth from changes in resident memory.
 
 ## An echo server
 
