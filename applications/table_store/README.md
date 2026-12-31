@@ -214,6 +214,41 @@ measured passes. Every scan must match the independent sorted output and
 leave the file unchanged. Results depend on physical page order and range
 length. A reduction in fills alone does not establish a speedup.
 
+### Comparing sequential and sparse leaves on Linux
+
+Run the [window trial](bench/window_trial.py) in a fresh folder on the
+hosted x64 and ARM64 runners. The companion interpreter test injects a
+partial read followed by a failure and checks the one-page retry.
+
+```sh
+python3 applications/table_store/bench/window_trial.py outputs/window-trial --leaves 2048 --runs 10 > window.json
+PYTHONPATH=tests python3 -m unittest test_table_store_interpreter.TableStoreInterpreterTests.test_failed_window_read_retries_only_the_requested_page
+```
+
+The trial builds one native release reader with an 8 MiB Crank memory
+limit. This limit covers the reader's managed allocations. It is not a
+limit on process RSS or the Python fixture generator. Each synthetic leaf
+holds 96 rows. Both files have the same size, tree shape and sorted output.
+The sequential cursor visits pages 1, 2, 3 and so on. The sparse cursor
+visits pages 1, 5, 9 and so on, then 2, 6, 10, continuing until it has
+visited every leaf. This layout deliberately removes reuse of prefetched
+leaves while retaining the same rows.
+
+Before timing, the reader must skip a damaged neighbor with `--limit 1`
+and report its checksum error on a full scan. Every warm-up and timed scan
+must preserve the fixture, emit the expected rows and match the predicted
+page counts. For grouped sequential reads each fill serves four leaves.
+For grouped sparse reads each fill serves one leaf and wastes three pages
+(12,288 bytes). Waste measures unused bytes in completed leaf-window reads.
+It excludes other cache traffic and disk-level effects.
+
+The JSON report records every pair in execution order. Within each layout
+one warm-up pair precedes alternating timed pairs. Median paired speedup is
+the median of one-page time divided by four-page time in each pair.
+Times include process startup, row output and statistics. These warm-file
+measurements do not model cold-storage latency. Compare architectures
+separately and repeat on fresh hosts before changing the default.
+
 ## Tests
 
 ```sh
