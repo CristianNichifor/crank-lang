@@ -269,6 +269,41 @@ Keep word dispatch. Test the 128-bit path next in end-to-end
 line parsing and aggregation, and the synthetic results give no common
 threshold for switching to grouped scans.
 
+## Whole-program log-summary trial
+
+Run the [native application comparison](../../tools/bench/simd_scan_log.py)
+on the hosted Linux x64 and ARM64 runners.
+
+```sh
+gh workflow run simd-scan.yml --ref dev -f log_summary=true
+```
+
+The driver copies [log-summary](../../applications/log_summary/README.md)
+into two temporary projects. Both build at the same revision with
+`--target native --release`. One keeps the word scan. In the other,
+`name_end` uses the checked 16-byte `visible_end` from [main.crk](main.crk)
+and maps load failure to a malformed service. The parser still checks
+separators and the service length. The installed library and application
+keep the word implementation.
+
+Both binaries must match the [Python oracle](../../applications/log_summary/oracle.py)
+on every standard log-summary case before sampling. The driver also
+checks status, exact output and empty stderr on every timed run. It times
+the standard 500, 20,000 and 800,000-line inputs plus 20,000 synthetic
+records with service lengths around lane boundaries, invalid bytes and
+the 64-byte limit. Each sample starts a new process with a regular file
+as stdin. Wall time includes startup, input, parsing, aggregation,
+sorting and output. File creation and validation happen outside timing.
+
+Pull requests run four passes for smoke. Manual runs use twelve. Each
+pass pairs the word and SIMD executables and independently pairs two
+runs of the same word executable. Every four passes balance all four
+positions. See `log-summary.json` in the `simd-scan-code` artifact for
+build and input hashes, executable sizes, raw nanoseconds and order.
+A median paired word/SIMD ratio above one favors SIMD. Compare the
+same-binary ratio with one to gauge variation. Repeat on independent
+hosts and check small inputs and binary size before changing dispatch.
+
 ## Verify native instructions
 
 The workflow selects LLVM 22 on both hosts before building the scan kernels.

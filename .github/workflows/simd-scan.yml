@@ -10,6 +10,10 @@ on:
         description: Compare newline counts and split checksums (leave long_buffers off)
         type: boolean
         default: false
+      log_summary:
+        description: Compare word and 128-bit scans in native log-summary
+        type: boolean
+        default: false
       base:
         description: Optional base revision for an additional 12-pass matched record trial
         type: string
@@ -27,6 +31,11 @@ on:
       - tools/checks/simd_native_probe/masks.c
       - core/simd_mask.crk
       - tests/test_simd_native_masks.py
+      - applications/log_summary/*.crk
+      - applications/log_summary/oracle.py
+      - core/bytes.crk
+      - tools/bench/simd_scan_log.py
+      - tests/test_simd_scan_log.py
       - tests/test_simd_scan_mixed.py
       - tools/bench/simd_scan_mixed.py
       - tests/test_simd_scan_pairs.py
@@ -76,6 +85,15 @@ jobs:
           fi
           python3 -m tools.bench.simd_scan "${options[@]}" --capture-dir simd-scan-code \
             --output simd-scan.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Compare service scans in native log-summary
+        if: github.event_name == 'pull_request' || inputs.log_summary
+        env:
+          CRANK_TASK_RUNNER: ${{ runner.environment }}
+        run: |
+          options=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then options+=(--smoke); fi
+          python3 -m tools.bench.simd_scan_log "${options[@]}" \
+            --output simd-scan-code/log-summary.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Check out the comparison compiler
         if: github.event_name == 'pull_request' || inputs.base != ''
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
