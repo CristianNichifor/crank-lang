@@ -215,9 +215,11 @@ class _Sink(SymbolIndex):
         origin = declaration.token
         key = origin.file, origin.start, name
         binding = self._bindings.get(key)
-        # Multiple instantiations may share a source token. Use the actual
-        # immutable type, never the spelling or a recycled object id.
-        if binding is None or binding[0] is not ty:
+        # Enum constructors can create a fresh Ty for each use of the
+        # same variant. Compare bare types by value, including any runtime
+        # tag on the cached type. Never walk a nested specialization here.
+        if binding is None or (binding[0] is not ty and (
+                ty.elem is not None or ty.size is not None or ty.args or binding[0] != ty)):
             target = self.site(origin, name)
             hover = f"{short_name(name)}: {spell(ty)}"
             if target is not None: self._bindings[key] = ty, target, hover

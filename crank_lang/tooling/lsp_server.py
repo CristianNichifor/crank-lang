@@ -96,6 +96,8 @@ def uri_from_path(path):
 
 def short_name(name):
     """The source spelling of a possibly module-renamed name."""
+    if "__" not in name and "@template_" not in name:
+        return name
     match = _RENAMED.fullmatch(name)
     return match.group(1) if match else name
 

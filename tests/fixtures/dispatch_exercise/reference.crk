@@ -1,0 +1,71 @@
+module dispatch
+
+import "core:host" as core_host
+import "core:io"
+import "base:mem"
+
+type Manifest {
+    routes: Buffer(u8),
+    batches: usize
+}
+
+fn count_batches(comptime T: Type, routes: []T) -> usize {
+    if routes.len == 0 { return 0 }
+    mut batches: usize = 1
+    mut i: usize = 1
+    while i < routes.len {
+        if routes[i] != routes[i - 1] { batches += 1 }
+        i += 1
+    }
+    return batches
+}
+
+fn collect(input: []u8) -> mem.Error!Manifest {
+    mut heap = system_allocator()
+    mut routes = try buffer.reserve(u8, mut heap, input.len)
+    for route in input {
+        if route != '\n' and route != '\r' {
+            try buffer.push(mut routes, route)
+        }
+    }
+    let batches = count_batches(view(routes))
+    return Manifest { routes: move routes, batches }
+}
+
+fn report(manifest: Manifest) using IO {
+    print("parcels", manifest.routes.len, "batches", manifest.batches)
+}
+
+error Error {
+    include io.Error,
+    include mem.Error,
+}
+
+fn main(host: core_host.Host) -> Error!void {
+    with IO = core_host.stdio(host) {
+        mut heap = system_allocator()
+        let input = try io.read_all(mut heap)
+        let manifest = try collect(input)
+        report(move manifest)
+    }
+}
+
+test "batch labels may exceed one byte" {
+    let labels = [5]u16 { 1, 257, 257, 1, 1 }
+    assert_equal(count_batches(view(labels)), 3)
+}
+
+test "a line break does not split a route" {
+    let manifest = try collect("AA\r\nABBBA")
+    assert_equal(manifest.routes.len, 7)
+    assert_equal(manifest.batches, 3)
+    assert_equal(manifest.routes[2], 'A')
+    assert_equal(manifest.routes[3], 'B')
+    assert_equal(manifest.routes[6], 'A')
+}
+
+test "no parcels" {
+    let manifest = try collect("")
+    assert_equal(manifest.routes.len, 0)
+    assert_equal(manifest.batches, 0)
+}
