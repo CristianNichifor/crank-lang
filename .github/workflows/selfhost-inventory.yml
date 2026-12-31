@@ -1,0 +1,46 @@
+name: bounded frontend inventory
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/selfhost-inventory.yml
+      - selfhost/**
+      - tools/checks/selfhost_*.py
+      - tests/fixtures/selfhost-parser-input.crk
+permissions: { contents: read }
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Build both drivers with the reference compiler
+        run: |
+          ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
+          ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
+      - name: Check the supported fixture and inventory the prototypes
+        run: |
+          python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
+            --parser "$RUNNER_TEMP/parser/program" tests/fixtures/selfhost-parser-input.crk selfhost > inventory.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          rows = json.loads(Path('inventory.json').read_text())
+          print(rows["corpus_sha256"], rows["counts"])
+          fixture = next(r for r in rows['files'] if r['path'] == 'tests/fixtures/selfhost-parser-input.crk')
+          if any(fixture[stage]['status'] != 'match' for stage in ('lexer', 'parser')):
+              raise SystemExit('supported fixture must match the Python frontend')
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: selfhost-inventory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: inventory.json
+          if-no-files-found: error
+          retention-days: 30
