@@ -132,8 +132,10 @@ interface with borrowed slices and bounded buffers.
    On the compiler side, [#525 inline row reuse](docs/reports/python-compiler-priorities.md#inline-row-reuse-and-compact-pruning-on-525)
    cut fresh scalar rows by 18.5% in plain builds and 15.6% with trap
    reports. Keep compact pruning opt-in pending paired instruction, time
-   and memory measurements. Try recording call offsets during local
-   renumbering for plain builds.
+   and memory measurements. Recording call offsets during local
+   renumbering [in #537](docs/reports/python-compiler-priorities.md#plain-call-records-on-537)
+   removed 36.4% of fresh instruction decodes in the plain trial.
+   Include the cost of unused records when measuring wall time.
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
    on fresh inputs and independent hosts. Compare whole-process costs
    for single batches and sustained workloads. Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
@@ -155,9 +157,10 @@ interface with borrowed slices and bounded buffers.
    separates correct behavior from an explanation of ownership. Record
    first attempts, hints and time to repair before judging readability.
 7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
-   with the [hosted churn workflow](.github/workflows/server-windows-churn.yml). The #532 hosted contract checked slot reuse,
-   deadlines, shutdown and HTTP persistence. Measure latency and memory
-   within the 512-slot limit before considering a larger table.
+   with the [hosted churn workflow](.github/workflows/server-windows-churn.yml). The #538 loopback
+   run completed 16 full 512-slot rounds, with 16,384 replies and a
+   5.59 MiB peak child working set. Measure parallel arrivals and longer
+   runs before considering a larger table.
 
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
@@ -203,7 +206,7 @@ and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md) | Compare 128-bit and word scans in [log-summary](benchmarks/simd-scan/README.md) on both hosts. Verify tails, failed stores, short inputs and code size. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/README.md). In #538 the SIMD variant won 3/12 large comparisons on x64 and 0/12 on ARM64. Trace the full parsing loop before revisiting dispatch. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Measure graph checks after edits at larger scales. Keep direct mode for Git and registry changes. |
 | 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
