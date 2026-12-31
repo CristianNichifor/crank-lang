@@ -680,9 +680,29 @@ class SymbolIndex:
             self.add(where, f"{name}: {spell(ty)}", self._target(field.token, name))
 
     @staticmethod
+    def _adjacent_label(source, start, end, name):
+        """Match a field name and colon immediately before a value or pattern binding."""
+        if end > len(source): return None
+        while end > start and source[end - 1].isspace(): end -= 1
+        if end <= start or source[end - 1] != ":": return None
+        end -= 1
+        while end > start and source[end - 1].isspace(): end -= 1
+        label = end - len(name)
+        if (label >= start and source.startswith(name, label)
+                and (label == start or not _is_word(source, label - 1))):
+            return label
+        return None
+
+    @staticmethod
     def _initializer_label(source, start, end, name):
         """Locate the label before its value, excluding trivia and nested records."""
         if end <= start: return None
+        # A same-line label immediately before a real value token cannot
+        # be in a comment. A value's token may also be an operator inside
+        # its expression, so keep the full search for non-adjacent labels.
+        label = SymbolIndex._adjacent_label(source, start, end, name)
+        if label is not None and source.find("\n", label, end) < 0:
+            return label
         found = re.compile(r"\b" + re.escape(name) + r"\s*:(?!:)").search(source, start, end)
         # An earlier lookalike leaves the real field still to come. A
         # comment can also separate the real name from its colon, leaving
@@ -708,8 +728,8 @@ class SymbolIndex:
         source = self.sources.get(file) if file else None
         if source is None:
             return
-        written = re.search(r"\b(" + re.escape(name) + r")\s*:\s*\Z", source[max(token.start - 4096, 0):token.start])
-        start = token.start if written is None else token.start - len(written.group())
+        start = self._adjacent_label(source, max(token.start - 4096, 0), token.start, name)
+        if start is None: start = token.start
         self.add((file, start, start + len(name)), f"{name}: {spell(ty)}", self._target(field.token, name))
 
     def at(self, file, offset):

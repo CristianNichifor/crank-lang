@@ -3244,6 +3244,7 @@ class Checker(ViewTypes):
         self._substituted = (None, {})
         self._type_answers = (0, {})  # (number of records, {question about a type -> its answer}) (ask_type)
         self._records_synced = (None, None, 0)
+        self._enum_tags = None
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
@@ -3661,6 +3662,25 @@ class Checker(ViewTypes):
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
         return None
+    def constructor_variant(self, declaration, name):
+        """A constructor selects the first matching variant, even after E104."""
+        children = declaration.children
+        # Includes have been expanded before checking bodies. Symbolic applications
+        # supply fresh declarations and never share tags with a concrete instance.
+        if self._enum_tags is not None and self.records.get(declaration.value) is declaration:
+            entry = self._enum_tags.get(declaration.value)
+            if entry is None or entry[0] is not children:
+                tags = {variant.value: tag for tag, variant in enumerate(children, 1)}
+                if len(tags) != len(children): tags.clear()  # duplicate variants need the first match
+                self._enum_tags[declaration.value] = children, tags
+            else:
+                tags = entry[1]
+            # Read the live node and payload. Fall back on duplicates or edits
+            # that changed a tag, including a reorder within the same list.
+            tag = tags.get(name)
+            if len(tags) == len(children) and tag and children[tag - 1].value == name:
+                return tag, children[tag - 1]
+        return next(((tag, v) for tag, v in enumerate(children, 1) if v.value == name), None)
     def nominal_declaration(self, ty, node=None):
         if ty.name in RAW_POINTER_TYPES or ty.name == "CFn":
             return None  # one machine word with no declaration behind it
@@ -4498,6 +4518,7 @@ class Checker(ViewTypes):
         closures.collect_templates(self)
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         if self.index_sink is not None: self.index_sink.bodies()
+        self._enum_tags = {}
         for n in self.bodies():
             if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
@@ -4615,6 +4636,7 @@ class Checker(ViewTypes):
                         if not self.returns(n.children): n.children.append(Node("return", end))
                         if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
+        self._enum_tags = None
         if self.data.bounded and not self.diagnostics:
             try: self.data.check_bounds(self)
             except Fault as error: self.diagnostics.append(error.diagnostic)
@@ -6558,7 +6580,7 @@ class Checker(ViewTypes):
             if declaration and declaration.kind == "enum" and self.index_sink is not None:
                 self.index_sink.reference(target.token, owner, declaration, None)
             if declaration and declaration.kind == "enum":
-                variant = next(((i+1,v) for i,v in enumerate(declaration.children) if v.value == callee.value),None)
+                variant = self.constructor_variant(declaration, callee.value)
                 if variant is None: self.fail("E190", f"Unknown variant {self.type_display(owner_type)}.{callee.value}", n)
                 tag,v = variant; payload = v.attrs["type"]; args = n.children[1:]
                 if self.index_sink is not None: self.index_sink.reference(callee.token, callee.value, v, owner_type)

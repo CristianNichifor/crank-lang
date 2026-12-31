@@ -590,6 +590,10 @@ counters. The trial adds `compact_pruning` with its own `totals`,
 - At function definition, `available` and `available_rows` measure exact
   scalar cache matches. The lookup never populates the cache. Other
   definitions count as `missing` or `rejected`.
+- In plain builds, the trial also records calls while encoding the final
+  local indices. `tidy_matches` and `tidy_rows` count definitions and
+  instructions matched by byte object identity, including over-budget records.
+  A match can cover a cache miss. The cache counters remain independent.
 - For bodies without source lines, the trial keeps call offsets, ends
   and targets for at most 512 bodies and 4,096 calls per emission.
   It retains no instruction rows. Missing records, changed bodies,
@@ -719,10 +723,10 @@ total fresh rows by 39.9% and scalar decode attempts by 9.5% (791 to
 memory before enabling this path. Row counts cannot verify the 5%
 instruction goal.
 
-Plain builds had zero matches in 230 definitions. Next, try recording
-call offsets as [local renumbering](../../crank_lang/backends/direct_wasm/wasm_tidy.py)
-emits the final bytes. Keep the structural walk for missing records and
-source lines.
+Plain builds had zero cache matches in 230 definitions. The next trial
+records call offsets as [local renumbering](../../crank_lang/backends/direct_wasm/wasm_tidy.py)
+emits the final bytes. Compare fresh rows against the control and check
+that ordinary structural walks still handle missing records and source lines.
 
 ## Cleanup and measurement rules
 

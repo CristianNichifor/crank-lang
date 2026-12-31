@@ -716,12 +716,18 @@ def _compact_locals(instructions, params, locals_):
     short = max(128 - params, 0)
     order = grouped(ranked[:short]) + grouped(ranked[short:])
     if order == list(range(params, params + len(locals_))):
-        return b''.join([item[2] for item in instructions]), locals_
+        return _encode_locals(instructions, None), locals_
     renamed = {}
     for index, slot in enumerate(order, params):
         encoded = _encode_u32(index)
         for op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
             renamed[op, slot] = bytes((op,)) + encoded
-    code = b''.join([renamed.get((op, local), raw) if LOCAL_GET <= op <= LOCAL_TEE else raw
+    return _encode_locals(instructions, renamed), tuple([locals_[slot - params] for slot in order])
+
+
+def _encode_locals(instructions, renamed):
+    """Emit the final bytes. The pruning trial records call sites here."""
+    if renamed is None:
+        return b''.join([item[2] for item in instructions])
+    return b''.join([renamed.get((op, local), raw) if LOCAL_GET <= op <= LOCAL_TEE else raw
                      for op, local, raw in instructions])
-    return code, tuple([locals_[slot - params] for slot in order])
