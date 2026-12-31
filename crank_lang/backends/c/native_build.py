@@ -630,6 +630,24 @@ def _wait_for_compilers(futures):
         pending = wait(pending, timeout=0.1).not_done
 
 
+def run_links(commands, link, probe=None):
+    """Wait for all jobs. Report link failures in order before a receipt failure."""
+    if len(commands) <= 1 and probe is None:
+        for command in commands: link(command)
+        return None
+    with ThreadPoolExecutor(max_workers=len(commands) + int(probe is not None)) as pool:
+        try:
+            pending = [pool.submit(worker(link), command) for command in commands]
+            if probe is not None:
+                pending.append(pool.submit(worker(probe), commands[0]))
+            _wait_for_compilers(pending)
+        except KeyboardInterrupt:
+            stop_all()
+            raise
+    for future in pending[:len(commands)]: future.result()
+    return pending[-1].result() if probe is not None else None
+
+
 @contextmanager
 def compiler_limit(work):
     """Say what the compiler was doing when its time ran out, not how it was started."""
@@ -1754,7 +1772,9 @@ def foreign_bitcode_inputs(paths, compiler, native_lto):
                     f"E322: foreign bitcode {invocation} has {label} {identity[key]!r} "
                     f"but this build's Clang produces {pin[key]!r}; "
                     "rebuild it with the same Clang version and target")
-        if sha256(resolved.read_bytes()).digest() != sha256(data).digest():
+        # Compare the exact bytes around the analyzer call. The receipt
+        # below needs just one digest of that verified snapshot.
+        if resolved.read_bytes() != data:
             raise ValueError(f"Foreign object changed while staging: {invocation}")
         inputs.append({"path": str(invocation), "resolved_path": str(resolved),
                        "sha256": sha256(data).hexdigest(), **identity})
@@ -1800,10 +1820,15 @@ def _driver_linker_path(executable):
     return path
 
 
-def link_tool_identity(command, *, cwd=None):
-    """Record the actual linker selected by the native compiler driver."""
-    trace = run([*command, "-###"], cwd=cwd, check=True, capture_output=True, text=True, timeout=60)
-    for line in reversed(trace.stderr.splitlines()):
+def link_driver_trace(command, *, cwd=None):
+    """Ask the driver for the jobs of this exact link, including the output path."""
+    return run([*command, "-###"], cwd=cwd, check=True, capture_output=True, text=True, timeout=60).stderr
+
+
+def link_tool_identity(command, *, cwd=None, trace=None):
+    """Resolve and read the selected linker after the link, even when its query ran in parallel."""
+    if trace is None: trace = link_driver_trace(command, cwd=cwd)
+    for line in reversed(trace.splitlines()):
         if not line.lstrip().startswith('"'):
             continue
         executable = shlex.split(line)[0]

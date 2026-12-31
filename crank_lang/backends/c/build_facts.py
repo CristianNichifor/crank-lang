@@ -40,9 +40,12 @@ def compiler_sha256():
     """
     sources = [_COMPILER_ROOT / "crank", _COMPILER_ROOT / "crank.py", *(_COMPILER_ROOT / "crank_lang").rglob("*.py")]
     digest = sha256()
-    for name in sorted(path.relative_to(_COMPILER_ROOT).as_posix() for path in sources):
+    # The walk already produced the paths to read. Keep them alongside the
+    # portable names and read each source from the original path.
+    prefix = _COMPILER_ROOT.as_posix().rstrip("/") + "/"
+    for name, path in sorted((path.as_posix().removeprefix(prefix), path) for path in sources):
         digest.update(name.encode("utf-8") + b"\0")
-        digest.update(sha256((_COMPILER_ROOT / name).read_bytes()).digest())
+        digest.update(sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
