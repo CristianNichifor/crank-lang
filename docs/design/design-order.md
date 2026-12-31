@@ -139,7 +139,7 @@ Owner-approved. A slice that needs to break one stops and asks.
 
 ## 3. Diagnostic code registry
 
-Codes in the tree today (`rg -o "E[0-9]{3}" *.py`): E001-E003, E101-E108,
+Codes in the tree today (`rg -o "E[0-9]{3}" *.py`): E001-E004, E101-E108,
 E110-E112, E120-E122, E130, E140, E150, E151, E160, E170-E172, E180-E185,
 E190-E193, E199, E201-E207, E210-E212, W001, and E290-E294 on
 `feat/collections`; traps R001-R006, R010, R099. `selfhost/parser.crk` uses
@@ -229,6 +229,7 @@ registered code that no source raises is missing from the table above or a code 
 | E001 | unexpected character, invalid string escape or malformed `0x` or `0b` number |
 | E002 | parser expected a specific token or an identifier |
 | E003 | source, type or expression nesting exceeds the prototype limit |
+| E004 | bounded Crank parser exceeded its input, node, edge, parameter or argument limit |
 | E101 | unknown name, or unknown `base:c` operation |
 | E102 | unknown type |
 | E103 | type mismatch, including a non-pointer given to a pointer operation |
