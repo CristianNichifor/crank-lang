@@ -843,6 +843,27 @@ of those differences. A missing scheduler counter stays unmeasured.
   at that pace only. Repeat on another host before inferring a service
   limit. The address index and service admission policy stay unchanged.
 
+[The #532 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53030165230)
+at `352d3da49` passed all 12 windows on one Linux EPYC 9V74 host with
+four available CPUs. All 100,000 sockets passed both checks per window,
+99,999 idle sockets closed and the restart recovered all 13 items.
+Missed sends below are counts per four-second window in execution order.
+Every miss was a final send that fell outside the window.
+
+| Readers | Scheduled per window | One driver | Two drivers | One driver |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 5,120 | 0 | 0, 0 | 0 |
+| 256 | 20,480 | 0 | 2, 1 | 1 |
+| 1,024 | 81,920 | 0 | 5, 2 | 0 |
+
+At 1,024 readers one driver verified all 81,920 replies in each trial,
+one after each window (20,479.75 in-window replies/s). Two drivers
+raised CPU headroom on the busiest generator from 7.4–7.5% to
+40.6–48.5%, but p95 send delay rose from 0.275–0.312 ms to
+1.042–1.048 ms. Keep one driver as the baseline and two as a diagnostic.
+Delivery differed, so leave service policy unchanged and repeat on
+another host before comparing response latency or inferring saturation.
+
 ##### Reader results at 100,000 connections
 
 [The #507 sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52895767876)
