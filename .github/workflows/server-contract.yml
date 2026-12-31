@@ -288,3 +288,35 @@ jobs:
           path: ${{ runner.temp }}/scale/
           if-no-files-found: error
           retention-days: 30
+  windows-readiness:
+    name: Experimental Windows server contract
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Use the preinstalled LLVM
+        shell: bash
+        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - name: Check Windows readiness, opt-in and ungranted behavior
+        shell: python
+        run: |
+          import sys
+          import unittest
+          sys.path.insert(0, ".")
+          tests = unittest.defaultTestLoader.loadTestsFromNames([
+              "tests.test_server.WindowsContract",
+              "tests.test_server.Backends.test_native_without_the_launcher",
+              "tests.test_server.Launcher.test_other_systems",
+              "tests.test_server_hosts.ServerHostTests",
+          ])
+          result = unittest.TextTestRunner(verbosity=2).run(tests)
+          if result.skipped or not result.wasSuccessful():
+              raise SystemExit(1)
