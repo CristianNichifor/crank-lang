@@ -380,15 +380,20 @@ class Grant(unittest.TestCase):
 class _Readiness:
     """Shared readiness, deadline, disconnect and peer-name checks."""
 
-    def probed(self, question, clients, places):
+    def probed(self, question, clients, places, *, replacement=False):
         """What the probe says to this question, and what each client got."""
         peers = []
 
         def queued(port):
-            for _ in range(clients):
+            for i in range(clients):
                 peer = connect(port)
                 peers.append(peer)
-                peer.sendall(b"here")
+                if replacement and i == clients - 1:
+                    # EOF keeps the replacement readable for a stale watch.
+                    # Unread data can make Winsock reset before delivering its reply.
+                    peer.shutdown(socket.SHUT_WR)
+                else:
+                    peer.sendall(b"here")
 
         try:
             with served("probe", question, places=places, before=queued) as (child, _):
@@ -401,14 +406,14 @@ class _Readiness:
 
     def test_an_old_event_of_the_same_list_does_nothing(self):
         gone = "the name is not that of an open connection"
-        lines, got = self.probed("stale", 3, 4)
+        lines, got = self.probed("stale", 3, 4, replacement=True)
         self.assertEqual(lines, ["same place: true open: 1", f"old read: {gone}", f"old write: {gone}", f"old finish: {gone}", f"old address: {gone}",
                                  f"nobody: {gone}", "events: 0", "third write: 2"])
         self.assertEqual(got[2], b"in")
         self.assertTrue(all(one in (b"", None) for one in got[:2]), got)
 
     def test_read_write_and_expiry_merge_before_reuse(self):
-        lines, got = self.probed("combined", 2, 1)
+        lines, got = self.probed("combined", 2, 1, replacement=True)
         self.assertEqual(lines, ["replacement: 2"])
         self.assertEqual(got[1], b"ok")
 
