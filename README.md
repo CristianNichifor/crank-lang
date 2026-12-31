@@ -88,10 +88,10 @@ change. The Python compiler remains authoritative.
   can reuse an unchanged linked image.
 - [Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
   now work in nested explicit type arguments and `buffer.reserve`.
-- The [#514 x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52909274906)
-  met the 200 ms first navigation and 75 ms undo targets in all 15
-  references-first sessions. Median opening across the three projects
-  ranged from 840 to 1,951 ms, above the 500 ms goal.
+- The [#514 editor replay](docs/reports/python-compiler-priorities.md#follow-up-on-514)
+  met the 200 ms first navigation and 75 ms undo targets in all 30
+  references-first sessions across x64 and ARM64. Median opening across
+  the three projects ranged from 817 to 1,903 ms, above the 500 ms goal.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.

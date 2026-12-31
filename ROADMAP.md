@@ -107,11 +107,12 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. The [#514 x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52909274906)
-   measured 1,951, 1,459 and 840 ms respectively. All 15 sessions met
-   200 ms for first navigation and 75 ms for undo. Sharing a parse on
-   edits leaves the cold opening work in place. Compare both architectures
-   and track retained memory after close.
+   and KV. The [#514 replay](docs/reports/python-compiler-priorities.md#follow-up-on-514)
+   measured 1,899, 1,460 and 817 ms on x64 and 1,903, 1,461 and 832 ms
+   on ARM64. All 30 sessions met 200 ms for first navigation and 75 ms
+   for undo. Sharing a parse on edits left cold opening work in place.
+   Measure copying and checking separately and track memory after
+   repeated closes.
 2. Repeat sustained KV edits across hosts. The [#494 edit run](docs/reports/python-compiler-priorities.md#follow-up-on-494)
    measured 140.4 ms on x64 against a 150 ms sustained goal. The prior
    204.5 ms result was on another CPU.

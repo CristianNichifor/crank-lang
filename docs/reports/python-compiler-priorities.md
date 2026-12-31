@@ -1,7 +1,7 @@
 # Python compiler performance and cleanup
 
 This plan uses the tested [#477 revision](https://github.com/CristianNichifor/crank-lang/pull/477)
-`40ff3d433`, merged as `ba2a92909`. The measurements below precede the
+`40ff3d433`, merged as `ba2a92909`. The original measurements precede the
 expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
@@ -46,6 +46,15 @@ Neither host reproduced the EPYC 7763 misses in #508, even on the base.
 There is no consistent speedup. Opening medians rose in five of six
 comparisons. Repeat with a same-revision control and measure parsing,
 copying and checking separately before extending reuse.
+
+In the separate memory replay with importer caching enabled, closing
+the edited dependency left no importer stores on either host. With
+`main.crk` still open, live traced allocations for the driver and server
+were 13,094,468 bytes on x64 and 13,094,448 on ARM64 for the formatter.
+KV retained 9,143,602 and 9,141,979 bytes respectively. This replay
+excludes allocations before tracing and measures a single close. Use
+[repeated closes](../../tools/bench/profile_lsp_reference_memory.py)
+to test for growth.
 
 ## Follow-up on #508
 
