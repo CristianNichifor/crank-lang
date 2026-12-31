@@ -52,7 +52,7 @@ def prepare(root):
     for arm, text in (("word", entry), ("simd128", candidate)):
         folder = root / arm / "applications/log_summary"
         folder.mkdir(parents=True)
-        (folder / "entry.crk").write_text(text)
+        (folder / "entry.crk").write_text(text, encoding="utf-8", newline="")
         sources[arm] = folder / "main.crk"
         sources[arm].write_bytes(main)
     return sources
