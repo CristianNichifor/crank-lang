@@ -1,0 +1,34 @@
+name: Windows server churn
+on:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: server-windows-churn
+  cancel-in-progress: false
+jobs:
+  churn:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Use the preinstalled LLVM
+        shell: bash
+        run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - name: Check trial gates
+        run: python -m unittest -v tests.test_server_windows_churn
+      - name: Refill the same 512 slots sixteen times
+        run: python -m tools.bench.server_windows_churn --output windows-churn.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: windows-churn-${{ github.run_id }}-${{ github.run_attempt }}
+          path: windows-churn.json
+          if-no-files-found: error
+          retention-days: 30
