@@ -1,5 +1,6 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
 from crank_lang.frontend.frontend import Parser, lex
+from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
@@ -8,8 +9,10 @@ KIND_NAMES = {
     11: 'binary',
 }
 TYPE_CODES = {
-    'i8': 12, 'i16': 13, 'u16': 14,
-    'void': 11, 'i32': 1, 'i64': 2, 'u8': 3, 'u32': 4, 'u64': 5,
+    fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
+    'void': 11,
+    fixed_width(32, signed=True): 1, fixed_width(64, signed=True): 2, fixed_width(8, signed=False): 3,
+    fixed_width(32, signed=False): 4, fixed_width(64, signed=False): 5,
     'usize': 6, 'f32': 7, 'f64': 8, 'bool': 9, 'str': 10,
 }
 
