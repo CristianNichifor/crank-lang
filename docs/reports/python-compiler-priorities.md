@@ -6,6 +6,32 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Follow-up on #514
+
+The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52909274906)
+compared `3e99c3f9c` with `6099b9e7c` on an EPYC 9V74. Each cell gives
+base → candidate medians in milliseconds over five fresh sessions per
+revision, with references requested first. Result parity passed.
+
+| Project | Open | Edit diagnostics | First navigation | Undo diagnostics |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 1,927.043 → 1,950.586 | 23.949 → 22.809 | 55.393 → 53.834 | 22.303 → 21.345 |
+| Build tool | 1,440.581 → 1,459.098 | 66.114 → 66.026 | 75.859 → 75.927 | 59.388 → 59.602 |
+| KV | 822.595 → 840.230 | 35.148 → 35.244 | 49.466 → 50.353 | 31.596 → 31.838 |
+
+On each revision, 15 of 15 sessions met the 200 ms first navigation and
+75 ms undo targets. None met 500 ms for opening. Opening medians rose
+1.2–2.1%. These latency targets are advisory.
+
+The edited entry now hands one private syntax copy to its importer
+during the same refresh. Both still check the file. The build tool's
+slowest candidate undo took 60.232 ms, but its median changed by only
++0.214 ms. The base already met the target on this CPU. The slower
+EPYC 7763 in #508 missed it, so the change in coverage across runs
+cannot establish a speedup. Repeat on that host and ARM64 with a
+same-revision control. Measure parsing, copying and checking separately
+before extending reuse.
+
 ## Follow-up on #508
 
 The [x64 editor replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52895631371)
