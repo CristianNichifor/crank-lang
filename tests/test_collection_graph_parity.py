@@ -6,6 +6,9 @@ Nothing opts the compiler or editor into reading nested manifests.
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -84,6 +87,20 @@ class CollectionParityTests(unittest.TestCase):
             "textDocument": {"uri": self.main.as_uri(), "text": self.main.read_text()}}})
         return [(d.code, d.message, d.token.file, d.token.line)
                 for group in server.analyses[str(self.main)].grouped.values() for d in group]
+
+    def warm_session(self, mode):
+        repo = Path(__file__).resolve().parents[1]
+        run = subprocess.run([sys.executable, "-I", "-S", repo / "crank_lang/incremental/compiler_bootstrap.py",
+                              repo / "tests/support/collection-graph-session.py", self.root, mode],
+                             timeout=120, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_warm_session_tracks_leaf_add_move_remove_and_failed_changes(self):
+        self.warm_session("interpreter")
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs Clang and Node")
+    def test_relocated_warm_ir_executes_like_flattened_on_all_backends(self):
+        self.warm_session("compiled")
 
     def test_diamond_imports_relocation_and_lock_bytes(self):
         pins = None

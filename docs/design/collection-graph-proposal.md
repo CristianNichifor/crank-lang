@@ -97,9 +97,22 @@ duration of each comparison. The control project maps every root explicitly.
 The two inputs must produce identical lock bytes, import observations,
 lowered IR and editor diagnostics. The harness also checks that the entry
 alone grants permissions and that C pins remain mandatory with `--unlocked`.
-A fresh walk sees a manifest added to a former leaf. Cached session
-invalidation and execution on all backends still need qualification when
-the setting is wired in.
+
+The [warm-session fixture](../../tests/support/collection-graph-session.py)
+walks the graph before every lookup and compares two cache entries with
+a fresh, explicitly mapped program. Adding a root changes the pins even
+if no source imports it. Adding a redundant edge leaves the table unchanged
+and permits reuse. Moving a root changes the ownership paths in the
+permissions table, so the first lookup rechecks and the next one reuses
+the answer. Failed imports, stale pins and denied output must leave the
+previous generation and lock intact. With Clang and Node available,
+the fixture executes the relocated program on native, Clang Wasm and
+Direct Wasm and checks the same output as the interpreter.
+
+This fixture supplies the bindings itself. Production sessions still
+read only the entry table. Before enabling the proposed setting, connect
+the graph walk to all compiler and editor lookups, including changes to
+previously absent manifests, and rerun these comparisons through that path.
 
 | Fixture | Required result |
 | --- | --- |

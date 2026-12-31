@@ -147,7 +147,7 @@ def _table(config):
 def collection_graph(entry, seen=None):
     """The CollectionGraph of the program that entry starts: an entry file, or a project directory.
 
-    seen is the caller's table of nearest_config."""
+    seen caches the entry lookup only. Each walk probes dependencies afresh."""
     entry = Path(entry)
     if entry.is_dir(): entry = entry / CONFIG_FILE  # so that the directory's own manifest is the nearest
     seen = {} if seen is None else seen
@@ -179,7 +179,10 @@ def collection_graph(entry, seen=None):
                 continue
             if root in followed: continue
             followed.add(root)
-            try: below = modules.nearest_config(root / CONFIG_FILE, seen)
+            # A dependency owns only the manifest directly in its root.
+            # Stop the nearest-config search before it lists an ancestor.
+            boundary = {root.parent: None} if root != root.parent else {}
+            try: below = modules.nearest_config(root / CONFIG_FILE, boundary)
             except ValueError as error:
                 invalid.append(Invalid(root / CONFIG_FILE, origins[name], str(error)))
                 continue
