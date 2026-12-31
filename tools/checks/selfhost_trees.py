@@ -6,7 +6,7 @@ from crank_lang.integer_types import fixed_width
 KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
-    11: 'binary', 12: 'module', 13: 'import',
+    11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -41,6 +41,16 @@ def canonical_tree(root):
             type_code = TYPE_CODES[str(node.attrs['return'])]
             children = [convert(param) for param in node.attrs['params']]
             children.extend(convert(child) for child in node.children)
+        elif kind == 'type':
+            if node.attrs.keys() - {'export'}:
+                raise AssertionError('Unsupported record attributes')
+            value = (node.value, int(node.attrs.get('export', False)))
+            children = [convert(child) for child in node.children]
+        elif kind == 'field':
+            if node.attrs.keys() - {'type', 'private', 'mutable'}:
+                raise AssertionError('Unsupported field attributes')
+            value = (node.value, int(node.attrs['private']) + 2 * node.attrs['mutable'])
+            type_code = TYPE_CODES[str(node.attrs['type'])]
         elif kind == 'param':
             value = node.value
             type_code = TYPE_CODES[str(node.attrs['type'])]
@@ -118,6 +128,10 @@ def _flat_tree(source, stdout, *, tokens=None):
         value, children = None, []
         if kind == 'fn':
             value = (tokens[aux_index].text, value_code)
+        elif kind == 'type':
+            value = (tokens[aux_index].text, value_code)
+        elif kind == 'field':
+            value = (tokens[token_index].text, value_code)
         elif kind in {'module', 'import'}:
             trivia = {'space', 'nl', 'comment'}
             if (aux_index < token_index or tokens[aux_index].kind in trivia | {'eof'}

@@ -19,6 +19,15 @@ character such as `@` still gives E001. Imports preserve project selections such
 The parser also accepts incomplete imports such as `import a.{` on a line
 by itself. It does no path validation, file loading or symbol resolution.
 
+A `type` or `pub type` declaration accepts zero or more scalar fields.
+For example, `pub type Item { private id: mut u16, ok: bool }` preserves
+both field modifiers. A colon after `private` or `align` makes it a field
+name. As in Python, each field may be followed by a comma and then a
+semicolon, both optional. Fields use the shared node and edge limits.
+Aliases, generic parameters, explicit alignment, scoped visibility,
+record construction and references to record types remain outside this
+slice. The parser does no field type checking or layout.
+
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
 and binary integers such as `0b101`. The [lexer](selfhost-lexer.md) checks
@@ -58,7 +67,8 @@ report their code and source span separately. Partial arenas remain owned by
 the result and are released when the caller leaves scope.
 
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
-number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12 and import=13. Type codes are
+number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
+type=14 and field=15. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters followed by body
@@ -68,11 +78,14 @@ child order. `token_index` points to the source token for the node; for
 functions it points to `fn`, while `aux_token_index` points to the function
 name. For a module or import, the indices point to the keyword and the last significant
 token of the line, both pointing to the keyword for an empty name. Each
-has no children and uses zero for both codes. Other nodes set both indices
-to their primary token.
+has no children and uses zero for both codes. A record points to `type`
+and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
+are the fields in declaration order. A field points to its name and
+uses bit 0 for `private` and bit 1 for `mut` in `value_code`. Other nodes
+set both indices to their primary token.
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

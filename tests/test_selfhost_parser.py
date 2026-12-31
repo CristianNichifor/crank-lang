@@ -122,7 +122,7 @@ class SelfhostParserTests(unittest.TestCase):
         cases = (
             ('module selfhost.parser\nimport "core:io"\npub error Parse { Bad }', 'pub'),
             ('import a.{f}\nerror Parse { Bad }', 'error'),
-            ('type Pair {left:i32}', 'type'),
+            ('type Pair {left:Other}', 'Other'),
             ('fn branch(x:bool)->i32 { if x {return 1} return 0 }', 'if'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
