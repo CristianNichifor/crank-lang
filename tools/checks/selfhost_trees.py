@@ -435,8 +435,8 @@ def _flat_tree(source, stdout, *, tokens=None):
                 if count != 1:
                     raise AssertionError('Invalid expression statement')
                 child_kind, child_token = nodes[edges[first]][:2]
-                if child_kind != 9 and not (child_kind == 10 and tokens[child_token].text == 'try'):
-                    raise AssertionError('Expected a call or try statement')
+                if child_kind != 9 and (child_kind, tokens[child_token].text) not in {(10, 'try'), (11, 'catch')}:
+                    raise AssertionError('Expected a call, try or catch statement')
         elif kind == 'with':
             if (token[1] != 'with' or aux_index <= token_index or tokens[aux_index].kind != 'id'
                     or type_code or count != value_code + 1):

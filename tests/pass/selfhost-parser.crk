@@ -522,3 +522,17 @@ test "fixed array literals retain the type span and ordered elements" {
     assert_equal(values.child_count, 2)
     assert(nodes[edges[values.first_child]].token_index < nodes[edges[values.first_child + 1]].token_index)
 }
+
+test "catch fallback binds after arithmetic and before the next statement" {
+    let result = try parse("fn f(){ let x = read() catch -1 + 3 return x }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.child_count, 2)
+    let binding = nodes[edges[function.first_child]]
+    let fallback = nodes[edges[binding.first_child]]
+    assert_equal(fallback.kind, 11)
+    assert_equal(nodes[edges[fallback.first_child]].kind, 9)
+    assert_equal(nodes[edges[fallback.first_child + 1]].kind, 11)
+}
