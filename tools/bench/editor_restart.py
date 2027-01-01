@@ -99,7 +99,20 @@ def _complete(store):
     _require(store.buffers[str(store.entry)] == store.sources[store.entry])
 
 
-def _encode(store, path):
+def _generation(digests):
+    return sha256(json.dumps(digests, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _navigation_digest(path, generation, record):
+    # An importer can retain its interface while a target moves in another
+    # file. Bind each capture to the entire source generation, including
+    # positions that would still be in bounds after such a move.
+    fields = [str(path), generation, record["indexes"], record["generic"],
+              record["occurrences"], record["closures"]]
+    return sha256(json.dumps(fields, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _encode(store, path, generation):
     module = store.modules[path]
     version, capture = store.opening_parts[path]
     _require(version is module.graph_version)
@@ -119,9 +132,11 @@ def _encode(store, path):
     warnings = [(d.code, d.message, d.token, d.hint, d.notes, d.follows) for d in module.warnings]
     data = writer.value((facts, warnings, headers, sink.missing_texts, store.parsed_helpers.get(path)))
     _require(max(len(writer.types), len(writer.tokens), len(writer.constants)) <= MAX_TABLE)
-    return dict(source=module.source, data=data, types=writer.types, tokens=writer.tokens,
-                constants=writer.constants, indexes=indexes, generic=generic,
-                occurrences=sink.occurrences, closures=list(sink.closures.items()))
+    record = dict(source=module.source, data=data, types=writer.types, tokens=writer.tokens,
+                  constants=writer.constants, indexes=indexes, generic=generic,
+                  occurrences=sink.occurrences, closures=list(sink.closures.items()))
+    record["navigation_digest"] = _navigation_digest(path, generation, record)
+    return record
 
 
 def _document(store):
@@ -129,9 +144,10 @@ def _document(store):
     _require(store.opening_parts is not None and store.opening_parts.keys() == store.modules.keys())
     _require(sum(len(record[1][0].closures) + sum(map(len, record[1][0].occurrences.values()))
                  for record in store.opening_parts.values()) <= MAX_SPANS)
+    generation = _generation(store.digests)
     return dict(format=FORMAT, compiler=_compiler(), files=list(map(str, store.files)),
                 names=list(store.names()), digests=store.digests, config=_config(store),
-                modules=[_encode(store, path) for path in store.files])
+                modules=[_encode(store, path, generation) for path in store.files])
 
 
 def save(store, folder, *, stop=None, stats=None):
@@ -198,7 +214,7 @@ def _prepare(store, data):
     for slot, (path, record) in enumerate(zip(files, data["modules"], strict=True)):
         if store.stop is not None and store.stop(): raise Superseded
         _require(record.keys() == {"source", "data", "types", "tokens", "constants", "indexes",
-                                   "generic", "occurrences", "closures"})
+                                   "generic", "occurrences", "closures", "navigation_digest"})
         # The module cache reader accepts only fixed compiler data tags.
         reader = _Reader(record, constants)
         facts, warnings, headers, missing, helpers = reader.value(record["data"])
@@ -231,6 +247,7 @@ def _prepare(store, data):
 
 
 def _attach(store, captures):
+    generation = _generation(store.digests)
     lengths = {str(path): len(text) for path, text in store.sources.items()}
     remaining = MAX_SPANS
 
@@ -268,6 +285,7 @@ def _attach(store, captures):
             _require(type(site) is list and len(site) == 3 and type(signature) is str)
             valid(*site)
             sink.closures[tuple(site)] = signature
+        _require(record["navigation_digest"] == _navigation_digest(path, generation, record))
         parts[path] = module.graph_version, (sink, forms, generic, module.reach)
     store.opening_parts = parts
 

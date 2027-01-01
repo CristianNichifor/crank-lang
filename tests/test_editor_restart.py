@@ -132,6 +132,20 @@ class EditorRestartTests(unittest.TestCase):
         self.assertEqual(self.record.read_bytes(), previous)
         self.assertIsNotNone(self.restore())
 
+    def test_in_range_target_from_previous_generation_is_a_miss(self):
+        self.snapshot()
+        old = json.loads(self.record.read_bytes().split(b"\n", 1)[1])
+        self.worker.write_text("\n" + WORKER, encoding="utf-8", newline="")
+        self.snapshot()
+        self.assertIsNotNone(self.restore())
+        new = json.loads(self.record.read_bytes().split(b"\n", 1)[1])
+        old_entry, new_entry = old["modules"][0], new["modules"][0]
+        self.assertNotEqual(old_entry["occurrences"], new_entry["occurrences"])
+        new_entry["occurrences"] = old_entry["occurrences"]
+        self.invalid(json.dumps(new).encode())
+        new["modules"][0] = old_entry
+        self.invalid(json.dumps(new).encode())
+
     def test_inconsistent_module_and_navigation_records_are_misses(self):
         self.snapshot()
         body = self.record.read_bytes().split(b"\n", 1)[1]
