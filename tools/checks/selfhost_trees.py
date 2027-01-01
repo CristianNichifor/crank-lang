@@ -8,6 +8,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
+    210: 'distinct', 211: 'distinct_base', 212: 'distinct_operation',
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode', 240: 'unsafe',
@@ -288,6 +289,13 @@ def canonical_tree(root, *, spans=None):
             if 'traps' in node.attrs:
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'type' and node.attrs.get('distinct'):
+            kind = 'distinct'
+            base, = node.children
+            value = (node.value, visibility_code(node), 'distinct_exports' in node.attrs)
+            children = [('distinct_base', None, str(base.attrs['type']), 0, ())]
+            children.extend(('distinct_operation', None, name, 0, ())
+                            for name in node.attrs.get('distinct_exports', ()))
         elif kind in {'const', 'type_alias'}:
             value = (node.value, visibility_code(node), str(node.attrs['type']))
             children = [convert(child) for child in node.children]
@@ -581,6 +589,22 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if token[1] != kind or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')
             value = (tokens[aux_index].text, value_code)
+        elif kind == 'distinct':
+            if (token[1] != 'distinct' or tokens[aux_index].kind != 'id' or aux_index <= token_index
+                    or type_code or value_code not in (0, 1, 2, 5, 6) or not 1 <= count <= 4
+                    or count > 1 and not value_code & 4 or nodes[edges[first]][0] != 211
+                    or any(nodes[edge][0] != 212 for edge in edges[first + 1:first + count])):
+                raise AssertionError('Invalid distinct declaration')
+            value = (tokens[aux_index].text, value_code & 3, bool(value_code & 4))
+        elif kind == 'distinct_base':
+            if type_code or value_code or count:
+                raise AssertionError('Invalid distinct base')
+            token, value = None, _type_text(tokens, token_index, aux_index)
+        elif kind == 'distinct_operation':
+            if (token[1] not in {'wrap', 'unwrap', 'base'} or token_index != aux_index
+                    or type_code or value_code or count):
+                raise AssertionError('Invalid distinct operation')
+            token, value = None, token[1]
         elif kind == 'type_alias':
             if token[1] != 'type' or value_code not in (0, 1, 2) or type_code or count:
                 raise AssertionError('Invalid type alias metadata')

@@ -47,6 +47,8 @@ fn drive() -> Error!void using IO {
             45 { code_name = "E230" }
             50 { code_name = "E222" }
             60 { code_name = "E309" }
+            91 { code_name = "E402" }
+            92 { code_name = "E403" }
             _ {}
         }
         if result.error_span_direct {
