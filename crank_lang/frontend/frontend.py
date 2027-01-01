@@ -1230,6 +1230,7 @@ _SPELLINGS = re.compile("|".join(dict(_LEXEMES).get(kind, kind) for kind in _SPE
 # read. No spelling but "nl" holds a newline, so a stretch that ends after one
 # splits no token.
 _SCAN_CHARS = 4096
+_CLASSIFIED_CARRY = 256  # maximum distinct interned spellings carried into another stretch
 _KIND_BY_FIRST = dict.fromkeys(" \t\r", "space")
 _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
@@ -1331,6 +1332,11 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
     line, start, line_base = 1, 0, -1
     length, find_newline = len(source), source.find
     scan = _SPELLINGS.findall
+    if not _lossless:
+        # Keep frequent operator and identifier classifications across
+        # stretches of this source only. The keys are interned already.
+        classified = {}
+        lookup = classified.get
     while start < length:
         cut = find_newline("\n", start + _SCAN_CHARS) + 1 or length
         if _lossless:
@@ -1353,11 +1359,9 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
                     if kind == "bad": diagnostics.append(_unexpected(t))
                 start = end
         else:
-            # One classification and symbol lookup per distinct identifier
-            # or operator in this stretch. Keep the table local to the scan
-            # so separate parsers and symbol tables never exchange ids.
-            classified = {}
-            lookup = classified.get
+            # A large vocabulary, even on one long line, must not grow
+            # the auxiliary table across the rest of the file.
+            if len(classified) > _CLASSIFIED_CARRY: classified.clear()
             for text in scan(source, start, cut):
                 if text == " ":
                     start += 1

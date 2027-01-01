@@ -341,7 +341,10 @@ class ModuleStore:
         interface = None
         if known is not None and known.source == text: spellings = known.spellings
         else:
-            if _WHOLE.search(source) and (found := _WHOLE.search(_COMMENT.sub("", source))): raise WholeProgram(found[1])
+            # Both alternatives in _WHOLE require one of these literal
+            # spellings. Leave word boundaries and whitespace to the regex.
+            if ("own" in source or "closure_in" in source) and _WHOLE.search(source):
+                if found := _WHOLE.search(_COMMENT.sub("", source)): raise WholeProgram(found[1])
             program = self.parsed[path] = self._parse(path)
             if self.keep_lowered is not None and "cancel_after" in source:
                 # A deadline in one module changes the lowering of task helpers in every module.

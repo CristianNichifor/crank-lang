@@ -267,6 +267,9 @@ def _module_scopes(store, profiler):
         for owner, name, label in (
             (store, "_start", "module setup"),
             (store, "_read", "source and import resolution"),
+            (store, "_text", "source bytes and digest"),
+            (store, "_parse", "module syntax"),
+            (store, "_follow", "import targets"),
             (store, "_current", "dependency validation"),
             (store, "_check", "module recheck"),
             (store.unit_type, "discover", "unit discovery"),

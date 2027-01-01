@@ -2,6 +2,7 @@
 import json
 import unittest
 from array import array
+from pathlib import Path
 from unittest import mock
 
 from crank_lang.frontend import frontend
@@ -71,7 +72,7 @@ class StretchBoundaryTests(unittest.TestCase):
                     self.assertEqual(run(lex, source, lossless), expected[lossless], (chars, lossless, source[:40]))
         return expected[True]
 
-    def test_significant_view_shares_only_symbol_lookups_within_a_stretch(self):
+    def test_significant_view_shares_only_symbol_lookups_across_stretches(self):
         source = 'name / name /= name // name\r\nname "name" 0 0 @ @\n'
         for extra in (None, "other"):
             symbols = new_symbol_table()
@@ -80,13 +81,41 @@ class StretchBoundaryTests(unittest.TestCase):
             view = ([], array("I"))
             with mock.patch.object(frontend, "_SCAN_CHARS", 1):
                 _, diagnostics = lex(source, symbols=symbols, _view=view, _lossless=False)
-            self.assertEqual([call.args[0] for call in symbols.find.call_args_list], ["name", "/", "/=", "name"])
+            self.assertEqual([call.args[0] for call in symbols.find.call_args_list], ["name", "/", "/="])
             self.assertEqual([d.token.start for d in diagnostics], [source.index("@"), source.rindex("@")])
             names = [token for token in view[0] if token.text == "name"]
             self.assertEqual(len({id(t) for t in names}), 4)
             self.assertTrue(all(t.text is symbols.text(view[1][0]) for t in names))
             self.assertEqual(view[1][0], frontend.FIXED_SYMBOL_COUNT + int(extra is not None))
             self.assertEqual(list(view[1][-6:]), [NO_SYMBOL] * 6)
+
+    def test_classification_carry_limit_and_symbol_order(self):
+        for count in (frontend._CLASSIFIED_CARRY, frontend._CLASSIFIED_CARRY + 1):
+            source = " ".join(f"v{i}" for i in range(count)) + "\nv0 v0 @\nv0\n"
+            symbols = new_symbol_table()
+            view = ([], array("I"))
+            symbols.find = mock.Mock(wraps=symbols.find)
+            with mock.patch.object(frontend, "_SCAN_CHARS", 1):
+                _, diagnostics = lex(source, symbols=symbols, _view=view, _lossless=False)
+            self.assertEqual(symbols.find.call_count, count + int(count > frontend._CLASSIFIED_CARRY))
+            self.assertEqual([d.token.start for d in diagnostics], [source.index("@")])
+            self.assertEqual(list(view[1][-5:]), [view[1][0], view[1][0], NO_SYMBOL, view[1][0], NO_SYMBOL])
+            self.assert_every_stretch(source, (1, 7))
+
+    def test_store_source_reuses_classifications_without_changing_tokens(self):
+        source = (Path(__file__).resolve().parents[1] / "applications/kv/store.crk").read_text(encoding="utf-8")
+        expected = run(reference_lex, source, False)
+        counts = []
+        for limit in (0, frontend._CLASSIFIED_CARRY):
+            symbols = new_symbol_table()
+            symbols.find = mock.Mock(wraps=symbols.find)
+            view = ([], array("I"))
+            with mock.patch.object(frontend, "_CLASSIFIED_CARRY", limit):
+                tokens, diagnostics = lex(source, file="m.crk", symbols=symbols, _view=view, _lossless=False)
+            self.assertEqual((tokens, [d.issue() for d in diagnostics], view[0], list(view[1]), list(symbols.texts)),
+                             expected)
+            counts.append(symbols.find.call_count)
+        self.assertLess(counts[1], counts[0])
 
     def test_the_stretch_length_is_a_positive_count_of_characters(self):
         self.assertIsInstance(frontend._SCAN_CHARS, int)
