@@ -176,10 +176,16 @@ class Part:
         return Part(files, closures, {file: now[file] for file in self.declarations}, included, self.reads)
 
 
+# Only unambiguous ASCII word boundaries take the direct path. Let
+# name_span handle any other character, including Unicode neighbors.
+_DELIMITERS = frozenset(" \t\n\r.,:;()[]{}+-*/%=<>!?&|^~")
+
+
 class _Sink(SymbolIndex):
     """The index sink of the check of one module."""
 
     _bindings = None
+    _local_source = None
 
     def __init__(self, sources, file, texts):
         super().__init__(sources)
@@ -189,8 +195,25 @@ class _Sink(SymbolIndex):
     def checking(self, stop):
         """A captured sink can outlive the request that collected its spans."""
         self.stop, self._bindings, self._targets = stop, {}, {}
+        self._local_source = self.sources.get(self.file) if self.sources and self.file else None
         try: yield
-        finally: self.stop = self._bindings = self._body_hovers = self._targets = None
+        finally: self.stop = self._bindings = self._body_hovers = self._targets = self._local_source = None
+
+    def site(self, token, name):
+        # Most resolved uses in a module point directly at an identifier
+        # in its own text. Check that text even for an exact token: generic
+        # and synthesized nodes can carry offsets from other declarations.
+        source = self._local_source
+        if (source is not None and token is not None and token.file == self.file
+                and name.isidentifier() and "__" not in name):
+            start = token.start
+            end = start + len(name)
+            if (start >= 0 and source.startswith(name, start)
+                    and (not start or source[start - 1] in _DELIMITERS)
+                    and (end == len(source) or source[end] in _DELIMITERS)):
+                if self.stop is not None and self.stop(): raise Superseded
+                return self.file, start, end
+        return super().site(token, name)
 
     def definition(self, token, name, ty):
         # The checker reports local definitions before their reads. A ref's
