@@ -94,6 +94,20 @@ implementation. Local bindings support qualified annotations such as
 A non-method item in an implementation gives E220. Duplicate methods
 give E222 at the repeated method. Conflicting implementations give E226
 at the second declaration, including conflicts with derived equality.
+
+For an unqualified trait declared in the same source, an extra method
+gives E222 at its `fn`. A missing required method gives E222 at `impl`.
+A default method can be omitted. Membership checks precede signature
+checks, independent of declaration order. E221 points to the implementation
+method whose parameter count, modes, resolved types or `using` clause
+disagree. Parameter names can differ.
+
+The comparison recognizes scalars, local nominal types and concrete
+`Self` targets. A bare associated type binds to the first recognized
+type in each implementation. Aliases, applied types, wrapped results and
+external names require further resolution. The reference compiler checks
+these and resolves imported traits. Derived methods are checked separately.
+
 Generic blocks such as `impl(comptime T: Type) Iterable for Buffer(T) {}`
 accept up to 256 type parameters and 32 comma-separated trait bounds.
 A target must apply one constructor to each declared parameter exactly
@@ -104,8 +118,11 @@ order or bounds differ. Generic equality can be derived with
 `impl(comptime Tag: Type) Equal for Place(Tag) from fields`. The target
 must be a local generic record or enum. A concrete derivation targeting
 a generic declaration, or the reverse, gives E220. The parser preserves
-parameter order and optional bounds. The reference compiler checks field
-comparability, expands the method and handles trait conformance. Other
+parameter order and optional bounds. After parsing, the prototype checks
+local field and variant payload
+types against known equality implementations and reports E237 for a
+missing implementation. Imported or unresolved names defer to the
+reference compiler, which expands the method and checks conformance. Other
 generic traits with `from fields` remain unsupported.
 
 A generic implementation (151) uses the same token span and target index
@@ -147,8 +164,8 @@ grammar above and can include error prefixes as in `io.Error!u32`.
 An alias cannot declare type parameters. A trailing semicolon is
 optional. Annotations on local bindings can use an alias, applied name
 or slice directly. The comparison tool preserves these spellings even
-if the alias follows its first use. Alias substitution, name collisions
-and cycle checks (E709) remain with the reference compiler.
+if the alias follows its first use. Alias substitution and name collisions
+remain with the reference compiler.
 
 A distinct type retains its name, base and optional operation list, as
 in `pub distinct type UserId = u64 { wrap, unwrap }`. The word `distinct`
@@ -166,8 +183,21 @@ before Python substitutes constant names, including forward references.
 For explicit integer, boolean and text constants, a direct call gives
 E705 at its opening parenthesis. Negating a matching boolean or text
 literal gives E705 at the minus sign. Both diagnostics follow syntax checks.
-Name resolution, aliases, aggregate constructors and constant evaluation
-remain with the reference compiler.
+The parser walks local alias references iteratively to detect cycles
+(E709). When classifying a constant type it follows local aliases for
+at most 1,024 declaration visits. Unresolved names and longer searches
+defer to the reference compiler.
+
+After syntax checks the parser evaluates local integer literals, unary
+minus, references, arithmetic and shifts in the declared integer range.
+A minus and its literal count as one number, allowing the minimum signed
+value. Overflow, invalid shift counts and division or remainder by zero
+give E706. A reference back to an active constant gives E707 at that
+reference. Completed values are cached for later references. Evaluation
+stops at 24 nested expression or reference steps. Unresolved imports,
+aggregate initializers, bitwise operations and deeper expressions remain
+available as source trees for the reference compiler.
+
 Records, aliases, distinct types, contexts, enums, errors, traits and constants accept `pub(package)`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
@@ -257,6 +287,13 @@ capability name, initializer and nested statements. An `unsafe` block
 (node 240) points to the keyword and contains its statements in order.
 Empty and nested blocks keep their boundaries. The compiler still checks
 capabilities and whether operations require an enclosing `unsafe` block.
+
+A `task_scope name = initializer { ... }` expression (250) records the
+keyword and scope name. Its first child is the initializer, followed by
+the body statements counted in `value_code`. A `spawn name, operand`
+expression (251) uses the same token positions and has one operand child.
+Both keywords are contextual. Ordinary variables and calls retain their
+meaning without the scope name and matching separator.
 
 A `context` or `pub context` declaration (73) shares the record field
 layout, keyword and name token positions and visibility code. A private
@@ -694,5 +731,5 @@ python3 -m unittest -v \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_keypolicy tests.test_selfhost_impls \
   tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds \
-  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_aliases tests.test_selfhost_distinct
+  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_constant_values tests.test_selfhost_alias_diagnostics tests.test_selfhost_aliases tests.test_selfhost_distinct
 ```

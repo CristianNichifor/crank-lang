@@ -56,6 +56,8 @@ class SelfhostLexerTests(unittest.TestCase):
 
     def test_utf8_byte_ranges_and_scalar_columns(self):
         for source in (
+            "٣ 1٣ 1.५ 1e１ 1e+２ 𝟜𝟝 3.2\r\nα🙂x",
+            'fn café(){ "税" ٣ }', '"unclosed é', "unclosed 'é",
             "x // é–💡\r\n/// e\u0301\nnext // 終", '"unfinished // €\nfoo',
             r'"hé\u0000🙂" == "hé" // 😀', '"// é" x "\\\\💡" "e\u0301" tail',
             r'"escaped \"💡" "\é" "😄"x', "'é' '💡' 'a' '\\é' next",
@@ -77,18 +79,18 @@ class SelfhostLexerTests(unittest.TestCase):
                     if token.kind != "eof":
                         self.assertEqual(data[start:end].decode(), token.text)
 
-    def test_invalid_utf8_and_non_ascii_outside_comments_and_literals(self):
-        for source in (b"name \xc3\xa9", b'"// \xc3"', b"//\x80",
+    def test_invalid_utf8_in_code_comments_and_literals(self):
+        for source in (b"name \xc3", b'"// \xc3"', b"//\x80",
                        b"//\xc0\xaf", b"//\xed\xa0\x80", b"//\xf4\x90\x80\x80",
                        b"//\xe2\x82\n", b"//\xe2\x82", b'"\xf4\x90\x80\x80"',
-                       b'"escape \\\xc3"', b"'\xed\xa0\x80'", b'"\xc3\xa9"\xc3\xa9'):
+                       b'"escape \\\xc3"', b"'\xed\xa0\x80'", b'"\xc3\xa9"\xc3'):
             with self.subTest(source=source):
                 run = subprocess.run(
                     [sys.executable, str(ROOT / "crank"), "run", str(DRIVER)],
                     input=source, capture_output=True, cwd=ROOT, timeout=10,
                 )
                 self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b"valid UTF-8 and ASCII outside comments and literals", run.stdout)
+                self.assertIn(b"valid UTF-8", run.stdout)
 
     def test_source_limit_is_enforced(self):
         run = subprocess.run(

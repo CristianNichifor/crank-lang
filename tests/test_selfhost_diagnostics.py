@@ -75,6 +75,50 @@ class DiagnosticTests(unittest.TestCase):
         row["path"] = "tests/reject/typed-error-no-variants.crk"
         self.assertTrue(list(diagnostics.errors(report)))
 
+    def test_empty_remaining_report_keeps_pins_in_the_cli_survey(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            pinned = folder / "syntax.crk"
+            pinned.write_text("fn broken(x:i32 -> i32 { return x }")
+            (folder / "type.crk").write_text("fn bad() -> i32 { return true }")
+            with (patch.object(diagnostics, "REJECT", folder),
+                  patch.object(diagnostics, "CASES", {"syntax": "E002"}),
+                  patch.object(scan, "compare") as compare):
+                report = diagnostics.remaining_report(None, None)
+                compare.assert_not_called()
+                self.assertEqual(report["files"], [])
+                self.assertEqual(report["counts"], {"lexer": {}, "parser": {}})
+                self.assertEqual(report["diagnostic_errors"], [])
+                with self.assertRaisesRegex(ValueError, "empty corpus"):
+                    scan.inventory([], None, None)
+                compare.return_value = dict(status="match")
+                output = StringIO()
+                with redirect_stdout(output):
+                    status = diagnostics.main(["--lexer", __file__, "--parser", __file__, "--survey"])
+                self.assertEqual(status, 1)
+                result = json.loads(output.getvalue())
+                self.assertTrue(result["survey"])
+                self.assertEqual([row["path"] for row in result["files"]], [pinned.as_posix()])
+                self.assertIn("expected diagnostic_match", result["diagnostic_errors"][0])
+
+    def test_remaining_report_detects_a_new_parser_regression(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            broken = folder / "extra.crk"
+            broken.write_text("fn broken(x:i32 -> i32 { return x }")
+
+            def compare(driver, data, check):
+                if driver == "lexer":
+                    return dict(status="match")
+                return check(driver)
+
+            with patch.object(diagnostics, "REJECT", folder), patch.object(scan, "compare", compare):
+                matched = diagnostics.remaining_report("lexer", b"ERR E002 8 16 18 1 17")
+                self.assertEqual(matched["diagnostic_errors"], [])
+                self.assertEqual([row["path"] for row in matched["files"]], [broken.as_posix()])
+                failed = diagnostics.remaining_report("lexer", b"ERR E002 8 16 18 1 18")
+                self.assertIn("got mismatch", failed["diagnostic_errors"][0])
+
     def test_survey_ignores_semantic_only_errors(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)

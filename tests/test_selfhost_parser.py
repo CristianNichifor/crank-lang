@@ -294,9 +294,9 @@ class SelfhostParserTests(unittest.TestCase):
     def test_utf8_comment_failure_points_to_first_invalid_byte(self):
         for prefix, suffix, line, col in (
             ('// é–💡 ', b'\xe2\x82', 1, 8),
-            ('// café\nfn ', b'\xc3\xa9', 2, 4),
+            ('// café\nfn ', b'\xc3', 2, 4),
             ('// café\n"// é ', b'\xc3"', 2, 7),
-            ('"é🙂" ', b'\xc3\xa9', 1, 6),
+            ('"é🙂" ', b'\xc3', 1, 6),
         ):
             with self.subTest(prefix=prefix):
                 start = len(prefix.encode())
@@ -306,7 +306,21 @@ class SelfhostParserTests(unittest.TestCase):
                 self.assertEqual(error[:2], [b'ERR', b'E001'])
                 self.assertEqual(tuple(map(int, error[3:])), (start, start + 1, line, col))
 
-    def test_non_ascii_input_reports_first_byte_span(self):
+    def test_non_ascii_digits_report_one_bad_token(self):
+        for suffix in ('', '-after', '-fraction', '-exponent'):
+            source = (ROOT / 'tests/reject' / ('number-other-digits' + suffix + '.crk')).read_text()
+            with self.subTest(source=source):
+                tokens, diagnostics = lex(source)
+                token = diagnostics[0].token
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], 'E001')
+                self.assertEqual(tuple(map(int, error[1:])), (
+                    tokens.index(token), len(source[:token.start].encode()), len(source[:token.end].encode()),
+                    token.line, token.col))
+
+    def test_non_ascii_input_distinguishes_bad_scalar_from_invalid_byte(self):
         source = b'fn bad()->i32 { return \xc3\xa9 }'
         run = self.parse_worker(source)
         self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
@@ -314,7 +328,7 @@ class SelfhostParserTests(unittest.TestCase):
         self.assertEqual(error[:2], ['ERR', 'E001'])
         start, end, line, col = map(int, error[3:7])
         first = source.index(b'\xc3')
-        self.assertEqual((start, end, line, col), (first, first + 1, 1, first + 1))
+        self.assertEqual((start, end, line, col), (first, first + 2, 1, first + 1))
         malformed_then_non_ascii = b'fn bad()->i32 { return 1e+ \xc3 }'
         run = self.parse_worker(malformed_then_non_ascii)
         self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))

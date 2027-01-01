@@ -25,9 +25,17 @@ one `bad` token with the full literal span. An unclosed quote consumes
 only the opener, so a later `//` can still start a comment.
 
 The scanner uses `core:utf8.decode` to validate non-ASCII scalars.
-Invalid sequences report their starting byte through `lex_at`, which
-also reports the first non-ASCII byte outside comments and literals.
-The parser uses that offset for E001. The 1 MiB limit is in
+Outside comments and quotes, a non-ASCII scalar forms one `bad` token
+covering its full UTF-8 byte range and advancing the column by one.
+For example, `1.५` gives a decimal number, a dot and a bad token for
+the digit. The parser reports E001 on that token. Identifiers and
+decimal numbers still use ASCII characters only.
+
+Python includes Unicode word characters in a prefixed number such as
+`0x٣`. The Crank lexer ends that candidate at the first non-ASCII
+character. The inventory excludes these inputs from comparisons.
+Malformed UTF-8 reports the starting byte of the invalid sequence through
+`lex_at`. The parser uses that offset for E001. The 1 MiB limit is in
 bytes and takes precedence over scanning.
 
 Token values contain only kind and scalar span/position fields. The
@@ -44,7 +52,7 @@ and the caller-owned input.
 Run the token driver with `./crank run selfhost/driver.crk`; it reads
 source from stdin and prints kind code, byte start/end, line, and column.
 The focused oracle test compares the actual interpreter output to
-`frontend.lex` on ASCII input, UTF-8 comments and quoted literals:
+`frontend.lex` on ASCII input, UTF-8 comments, quoted literals and invalid digits:
 
 ```sh
 python3 -m unittest tests.test_selfhost_lexer -v

@@ -13,6 +13,7 @@ KIND_NAMES = {
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode', 220: 'type', 221: 'type',
+    250: 'task_scope', 251: 'spawn',
     240: 'unsafe', 241: 'generic_derived_equal', 255: 'derived_ordered',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
@@ -459,7 +460,10 @@ def canonical_tree(root, *, spans=None):
             children.extend(convert(child) for child in _source_statements(node.attrs.get('else', ())))
         elif kind == 'unsafe':
             children = [convert(child) for child in _source_statements(node.attrs['body'])]
-        elif kind in {'with', 'catch_handler'}:
+        elif kind == 'spawn':
+            value = node.value
+            children = [convert(node.children[0])]
+        elif kind in {'with', 'catch_handler', 'task_scope'}:
             value = node.value
             if kind == 'catch_handler' and value is not None:
                 value = (value[0], token_key(value[1]))
@@ -890,10 +894,10 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                 child_kind, child_token = nodes[edges[first]][:2]
                 if child_kind not in {9, 61, 140} and (child_kind, tokens[child_token].text) not in {(10, 'try'), (11, 'catch')}:
                     raise AssertionError('Expected a call, try or catch statement')
-        elif kind == 'with':
-            if (token[1] != 'with' or aux_index <= token_index or tokens[aux_index].kind != 'id'
-                    or type_code or count != value_code + 1):
-                raise AssertionError('Invalid with header or body')
+        elif kind in {'with', 'task_scope', 'spawn'}:
+            if (token[1] != kind or aux_index <= token_index or tokens[aux_index].kind != 'id'
+                    or type_code or count != value_code + 1 or kind == 'spawn' and value_code):
+                raise AssertionError(f'Invalid {kind} header or body')
             value = tokens[aux_index].text
         elif kind == 'literal':
             value = tokens[token_index].text

@@ -146,8 +146,8 @@ counts for each prototype and example and saves the report even on failure.
 
 ## Parser diagnostics
 
-Use the same prebuilt drivers to check the 81 pinned malformed sources
-in `tests/reject/`. They cover 25 first diagnostic codes.
+Use the same prebuilt drivers to check the 111 pinned malformed sources
+in `tests/reject/`. They cover 33 first diagnostic codes.
 
 ```sh
 python3 -m tools.checks.selfhost_diagnostics \
@@ -161,10 +161,12 @@ syntax and resource limits all fail this check. CI saves the results in
 
 Append `--survey` to include every top-level rejection fixture that Python
 rejects during parsing. The command exits unsuccessfully on any mismatch
-in that expanded set. The hosted workflow reports the remaining 30 cases
-separately in `selfhost-survey.json`. Those results help prioritize work
-without affecting the pinned requirements. Files that fail only in
-type checking or lowering are outside the survey.
+in that expanded set. CI requires parity on all pinned cases. It reports
+additional parser rejections separately in `selfhost-survey.json` so
+new mismatches can be investigated before pinning them. This survey is
+informational in CI. Its file list and counts are empty when every Python
+parser rejection has a pin. Files that fail only in type checking or
+lowering are outside the survey.
 
 ## Exploratory runs
 
@@ -194,8 +196,9 @@ Record the compiler revision separately. Counts are per file and per stage.
   traits per bound. Closure literals allow up to 256 captures and 256
   parameters. Traits allow up to 32 supertraits and 256 body items.
   Before dispatch the inventory skips sources over 1 MiB (`source_limit`),
-  malformed UTF-8 (`invalid_utf8`) and non-ASCII text outside line comments
-  and closed quoted literals (`non_ascii`).
+  malformed UTF-8 (`invalid_utf8`) and non-ASCII characters in prefixed
+  number tokens such as `0x٣` (`non_ascii`). Non-ASCII digits outside
+  those tokens reach both drivers for comparison of the E001 byte range.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
   per-call timeout), a comparison failure or a nonempty `baseline_errors`
   list. In exploratory runs, exclusions and limits alone leave the exit
