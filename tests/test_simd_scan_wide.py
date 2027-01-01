@@ -24,6 +24,14 @@ def library():
 
 
 class TimingTests(unittest.TestCase):
+    def test_runner_identifies_workflow_attempt(self):
+        with patch.dict(timing.os.environ, GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="3"), \
+                patch.object(timing.tasks, "runner", return_value={"revision": "head"}), \
+                patch.object(timing.Path, "read_text", return_value="flags : simd"), \
+                patch.object(timing.subprocess, "check_output", return_value="clang\n"):
+            self.assertEqual(timing.runner(), {"revision": "head", "run_id": "42", "attempt": "3",
+                                               "cpu_features": ["simd"], "clang": "clang"})
+
     def test_positions_and_predecessors(self):
         for size in (4, 6, 8):
             labels = list(range(size))
@@ -79,6 +87,16 @@ class WideTests(unittest.TestCase):
         data = ctypes.create_string_buffer(b"\n")
         with self.assertRaisesRegex(ValueError, "count_wide"):
             wide.compare(functions, ctypes.addressof(data), 1, 1, [["count_wide"]])
+
+    def test_grouped_comparison_uses_same_pass_and_family(self):
+        data = ctypes.create_string_buffer(b"\n")
+        # 256 takes 8, grouped takes 6 or 3, and wide takes 2 in each family.
+        with patch.object(wide.time, "perf_counter_ns",
+                          side_effect=[0, 8, 8, 14, 14, 16, 16, 24, 24, 27, 27, 29]):
+            rows = wide.compare(dict.fromkeys(wide.EXPORTS, newline), ctypes.addressof(data), 1, 1,
+                                [["count_256", "count_2x256", "count_wide", "mask_256", "mask_2x256", "mask_wide"]])
+        self.assertEqual(rows["count_wide"]["vs_grouped"]["paired_speedup"], 3)
+        self.assertEqual(rows["mask_wide"]["vs_grouped"]["paired_speedup"], 1.5)
 
     def test_hosted_artifacts_and_controls(self):
         def build(command, deadline, limit):

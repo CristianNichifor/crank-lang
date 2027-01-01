@@ -1,4 +1,5 @@
 """Balanced same-host scan trials on GitHub-hosted Linux runners."""
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -45,5 +46,7 @@ def cpu_features(cpuinfo):
 
 
 def runner():
-    return dict(tasks.runner(), cpu_features=cpu_features(Path("/proc/cpuinfo").read_text()),
+    return dict(tasks.runner(), run_id=os.environ.get("GITHUB_RUN_ID"),
+                attempt=os.environ.get("GITHUB_RUN_ATTEMPT"),
+                cpu_features=cpu_features(Path("/proc/cpuinfo").read_text()),
                 clang=subprocess.check_output(["clang", "--version"], text=True, timeout=15).splitlines()[0])

@@ -70,6 +70,8 @@ def compare(functions, address, size, expected, orders):
                "vs_256": timing.paired(wall[baseline], samples)}
         if kind == "count" and arm in ARMS:
             row["vs_materialized"] = timing.paired(wall[f"mask_{arm}"], samples)
+        if arm == "wide":
+            row["vs_grouped"] = timing.paired(wall[f"{kind}_2x256"], samples)
         rows[label] = row
     return rows
 
@@ -115,20 +117,22 @@ def summary(report):
     host = report["runner"]
     lines = ["## Portable 64-byte newline comparisons", "",
              f"{host['architecture']} · {host['cpu_model']} · {len(report['orders'])} passes per case",
-             "Each speedup divides the 256-bit time by the listed time in the same pass, then takes the median. "
+             "Scalar through Wide show the median paired ratio of 256-bit time to each listed time. "
+             "Grouped/Wide directly compares two independent 256-bit loads with one private record. "
              "The control repeats that same 256-bit function twice. Wall time includes one ctypes call. "
              "The portable wide kernel does not require AVX-512.", "",
-             "| Family | Bytes | Offset | Scalar | 128 | 4×128 | 2×256 | Wide | Control A/B | Wide median ns | Wide p95 ns |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+             "| Family | Bytes | Offset | Scalar | 128 | 4×128 | 2×256 | Wide | Grouped/Wide | Control A/B | Wide median ns | Wide p95 ns |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for case in report["cases"]:
         rows = case["rows"]
         for kind in KINDS:
             wide = rows[f"{kind}_wide"]["wall_ns"]
+            grouped = rows[f"{kind}_wide"]["vs_grouped"]["paired_speedup"]
             noise = timing.paired(*(rows[f"{kind}_{key}"]["wall_ns"]["samples"] for key in CONTROLS))
             ratios = " | ".join(f"{rows[f'{kind}_{arm}']['vs_256']['paired_speedup']:.3f}×"
                                 for arm in ARMS if arm != "256")
             lines.append(f"| {kind} | {case['bytes']:,} | {case['address_mod_64']} | {ratios} | "
-                         f"{noise['paired_speedup']:.3f}× | {wide['median']:,.1f} | {wide['p95']:,} |")
+                         f"{grouped:.3f}× | {noise['paired_speedup']:.3f}× | {wide['median']:,.1f} | {wide['p95']:,} |")
     return "\n".join(lines) + "\n"
 
 
