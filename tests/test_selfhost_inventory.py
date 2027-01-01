@@ -94,9 +94,23 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual([node.value for node in declarations if node.kind == "enum"], ["Input", "Load"])
             elif module == "inventory.postfix":
                 self.assertTrue({"[", ".", ".."} <= {token.text for token in frontend.tokens})
+            elif module == "inventory.results":
+                drive, size = [node for node in declarations if node.kind == "fn"]
+                self.assertEqual(drive.attrs["using"], "IO")
+                self.assertEqual(str(drive.attrs["return"]), "Error!void")
+                self.assertEqual(str(size.attrs["return"]), "io.Error!u32")
+            elif module == "inventory.generics":
+                tree = next(node for node in declarations if node.value == "Tree")
+                self.assertEqual([str(field.attrs["type"]) for field in tree.children],
+                                 ["owned_list.List(Node)", "owned_list.List(usize)"])
+            elif module == "inventory.exports":
+                getter = next(node for node in declarations if node.value == "getter")
+                self.assertTrue(getter.attrs["export"])
+                self.assertTrue(getter.attrs["params"][0].attrs["readonly"])
         self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
                                       "inventory.records", "inventory.flow", "inventory.errors",
-                                      "inventory.postfix"])
+                                      "inventory.postfix", "inventory.results", "inventory.generics",
+                                      "inventory.exports"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
         source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
@@ -135,8 +149,30 @@ class InventoryTests(unittest.TestCase):
                 self.assertCountEqual(seen, prefixes)
                 self.assertEqual(report["counts"]["parser"],
                                  {"match": len(scan.FIXTURES), "unsupported": len(scan.PROTOTYPES)})
+                for row in report["files"]:
+                    if row["path"] in scan.PROTOTYPES:
+                        expected = len(scan.PROTOTYPES[row["path"]][0]) if prefix_status == "match" else 0
+                        self.assertEqual(row["prefix"]["verified_after_imports"], expected)
+                        self.assertEqual(row["parser"]["status"], "unsupported")
+                    else:
+                        self.assertNotIn("prefix", row)
                 self.assertEqual(len(list(scan.baseline_errors(report))),
                                  0 if prefix_status == "match" else len(scan.PROTOTYPES))
+
+    def test_driver_signature_regression_fails_even_with_a_matching_prefix(self):
+        rows = [dict(path=path, lexer=dict(status="match"), parser=dict(status="match"))
+                for path in scan.FIXTURES]
+        for path, (completed, name, token) in scan.PROTOTYPES.items():
+            blocked = dict(after_imports=completed, name=name, repeated=False)
+            result = dict(status="unsupported", blocked=blocked, token=token)
+            rows.append(dict(path=path, lexer=dict(status="match"), parser=result,
+                             prefix=dict(parser=dict(status="match"))))
+        report = dict(files=rows)
+        self.assertEqual(list(scan.baseline_errors(report)), [])
+        for row in rows:
+            if row["path"].endswith("driver.crk"):
+                row["parser"]["token"] = "Error"
+        self.assertEqual(len(list(scan.baseline_errors(report))), 2)
 
     def test_diagnostic_at_second_occurrence_cannot_mask_skipped_field(self):
         source = ("module example\nimport list.{List}\n"

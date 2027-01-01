@@ -46,7 +46,8 @@ jobs:
                   if "prefix" in row:
                       prefix = row["prefix"]
                       print("  Separate prefix check:", prefix["parser"]["status"],
-                            prefix["declarations"], "declarations,", prefix["bytes"], "bytes")
+                            prefix["verified_after_imports"], "verified declarations after imports,",
+                            prefix["bytes"], "bytes checked")
           for error in rows["baseline_errors"]:
               print(error)
           PY

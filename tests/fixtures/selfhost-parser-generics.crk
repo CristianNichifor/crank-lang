@@ -1,0 +1,12 @@
+module inventory.generics
+
+import "core:owned_list"
+
+type Node { value: u32 }
+
+type Tree {
+    nodes: owned_list.List(Node)
+    edges: owned_list.List(usize)
+}
+
+fn root() -> usize { return 0 }

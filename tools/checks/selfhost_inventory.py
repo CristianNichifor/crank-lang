@@ -22,14 +22,18 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-records.crk",
             "tests/fixtures/selfhost-parser-control.crk",
             "tests/fixtures/selfhost-parser-errors.crk",
-            "tests/fixtures/selfhost-parser-postfix.crk")
+            "tests/fixtures/selfhost-parser-postfix.crk",
+            "tests/fixtures/selfhost-parser-results.crk",
+            "tests/fixtures/selfhost-parser-generics.crk",
+            "tests/fixtures/selfhost-parser-exports.crk")
 # Completed declarations after imports, then the blocked declaration and
 # the first occurrence of the unsupported spelling within that declaration.
 PROTOTYPES = {
-    "selfhost/driver.crk": (["Error"], "drive", "Error"),
-    "selfhost/parser-driver.crk": (["Error"], "drive", "Error"),
-    "selfhost/lexer.crk": (["LexerError", "Token"], "kind_code", "export"),
-    "selfhost/parser.crk": (["ParserError", "Node"], "ParseResult", "owned_list"),
+    "selfhost/driver.crk": (["Error"], "drive", "mut"),
+    "selfhost/parser-driver.crk": (["Error"], "drive", "mut"),
+    "selfhost/lexer.crk": (["LexerError", "Token", "kind_code", "start", "end", "line", "col",
+                            "digit", "ident_start", "ident_continue", "horizontal"], "has", "["),
+    "selfhost/parser.crk": (["ParserError", "Node", "ParseResult", "State", "trivia"], "prepare", "["),
 }
 
 
@@ -135,7 +139,11 @@ def inspect(path, lexer, parser, *, baseline=False):
         blocked = result["blocked"]
         prefix = data[:blocked["start"]]
         check = compare(parser, prefix, lambda out: parser_result(Parser(prefix.decode("ascii")), out))
-        row["prefix"] = dict(bytes=len(prefix), declarations=blocked["index"], parser=check)
+        # Credit only declarations with a matching AST, excluding module/import
+        # lines so adding a dependency cannot inflate the progress measure.
+        verified = len(blocked["after_imports"]) if check["status"] == "match" else 0
+        row["prefix"] = dict(bytes=len(prefix), declarations=blocked["index"],
+                             verified_after_imports=verified, parser=check)
     return row
 
 

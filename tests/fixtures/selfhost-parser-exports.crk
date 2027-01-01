@@ -1,0 +1,5 @@
+module inventory.exports
+
+pub type Item { id: u32 }
+
+export fn getter(item: ref Item) -> u32 { return item.id }
