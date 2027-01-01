@@ -40,9 +40,8 @@ class RecordTests(unittest.TestCase):
                                  (index, token.start, token.end, token.line, token.col))
 
     def test_unsupported_record_forms(self):
-        for source, spelling in (("type Id = u32", "="), ("type Box(comptime T:Type) where T: Equal { item:T }", "where"),
-                                 ("pub(package) type X {}", "pub"), ("type R { a: [N*M]u8 }", "*"),
-                                 ("type R { align(16) tag:u8 }", "align"), ("type R { x:ref i8 }", "ref")):
+        for source, spelling in (("type R { a: [N*M]u8 }", "*"),
+                                 ("type R { align(16) tag:u8 }", "align"), ("type R { x:ref dyn Value }", "dyn")):
             with self.subTest(source=source):
                 run = self.parse_worker(source)
                 self.assertEqual(run.returncode, 0, run.stderr)
@@ -50,6 +49,25 @@ class RecordTests(unittest.TestCase):
                 self.assertEqual(error[0], "E900")
                 start = source.index(spelling)
                 self.assertEqual(tuple(map(int, error[2:4])), (start, start + len(spelling)))
+
+    def test_generic_implementation_with_a_borrowed_field(self):
+        self.assert_matches_frontend(
+            'pub(package) const START: usize = 0\n'
+            'pub(package) type Pair(comptime T: Type) { private source: ref T }\n'
+            'trait Read { type Item fn get(self: ref Self) -> ref Item }\n'
+            'impl(comptime T: Type) Read for Pair(T) { '
+            'fn get(self: ref Pair(T)) -> ref T { return ref self.source } }', steps=500000)
+
+    def test_reference_fields_are_distinct_from_parameter_modes(self):
+        for source in (
+            'pub type Pairs(comptime V: Type) { private source: ref Map(V) } '
+            'pub type Pair(comptime V: Type) { key: []u8, value: ref V }',
+            'type Entry { id: ref i32, data: ref []u8, private slot: mut ref store.Cell(T) } '
+            'fn read(input: ref Entry) { let x = input.id }',
+            'type Row { callback: ref fn(i32) -> i32, bytes: ref [N + 1]u8 }',
+        ):
+            with self.subTest(source=source):
+                self.assert_matches_frontend(source)
 
     def test_named_fields_and_parser_state(self):
         declarations = (parser.ROOT / 'selfhost/parser.crk').read_text().split('fn trivia(')[0]
@@ -75,6 +93,7 @@ class RecordTests(unittest.TestCase):
 
     def test_type_depth_and_arity_limits(self):
         for prefix, valid, excess, suffix, code in (
+                ('type R { item: ' + 'ref ' * 23, 'X', 'ref X', ' }', 'E003'),
                 ('type R { item: ' + 'T(' * 23, 'X', 'T(X)', ')' * 23 + ' }', 'E003'),
                 ('type R { item: T(' + 'A,' * 255, 'A', 'A,X', ') }', 'E004')):
             with self.subTest(code=code):

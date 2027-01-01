@@ -3,9 +3,10 @@
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
 lines, error declarations, records and functions with scalar, named, slice, fixed array or function
 results. Function bodies support `let` and `mut` bindings with inferred
-or explicit scalar, fixed array or function types, assignments, `with` blocks, `return`, branches and loops.
+or explicit scalar, named, slice, fixed array or function types, assignments,
+`with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
-names, named calls, field access, indexing, slices, parentheses, unary
+names, closure literals, calls, field access, indexing, slices, parentheses, unary
 `-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
@@ -28,28 +29,68 @@ name. As in Python, each field may be followed by a comma and then a
 semicolon, both optional. Fields use the shared node and edge limits.
 Named field types can be bare, qualified or applied to other types,
 as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Value))`.
+A field can borrow its value, as in `private source: ref Map(V)`.
+The `ref` prefix is part of the type span (code 15), independent of
+the field's `private` and `mut` flags. Each leading `ref` uses one level
+of the type depth budget. A parameter instead stores its mode separately.
 A type has at most one namespace qualifier. Type arguments start at
 depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
 The constructors `Buffer`, `Slab` and `Id` take one element type. A local
 binding with a storage annotation retains its full type span (code 15).
-Qualified `Vector` and the specialized `int`, `time` and `task` namespaces
-remain outside this subset. Aliases, explicit alignment,
-and scoped visibility remain unsupported. The parser does no field
-type checking or layout.
+The parser recognizes `task.Cancel`, `task.Executor` and `task.Error`.
+An unknown type in this namespace gives E309 at the member (driver code 60).
+Qualified `Vector` and the specialized `int` and `time` namespaces remain
+outside this subset. Explicit alignment remains unsupported.
+The parser does no field type checking or layout.
+
+Plain and public traits can be empty, as in `pub trait Integer {}`, or
+declare associated types, required methods and default methods. A trait
+can list up to 32 simple or qualified supertraits after a colon, separated
+by `+`. The body accepts up to 256 items in source order. Each method
+uses the function signature grammar. Duplicate methods and duplicate
+trait names give E220. A trait listing itself as a supertrait gives E230
+(driver code 45). These checks follow syntax diagnostics.
 
 A standalone `impl Equal for Item from fields` can precede or follow its
 local record or enum. After parsing the declarations, the parser checks
 that each target exists and is eligible for this syntax (E220) and that
 it has only one equality implementation (E226). A malformed `from fields`
-clause also gives E220. Qualified traits, generic targets and handwritten
-method bodies remain outside this subset.
+clause also gives E220. Derivation still requires the unqualified trait
+and target names.
+
+Concrete implementation blocks accept a named trait and target with an
+optional namespace on each, as in `impl io.Read for host.Stream { ... }`.
+A marker implementation has an empty body. Node 130 points to `impl`
+and the last token of the target, with the first target token in
+`value_code`. Children are ordinary functions in source order. The
+comparison uses the original method names before Python expands the
+implementation. Local bindings support qualified annotations such as
+`let value: Source.Item = extract(source)`.
+
+A non-method item in an implementation gives E220. Duplicate methods
+give E222 at the repeated method. Conflicting implementations give E226
+at the second declaration, including conflicts with derived equality.
+Generic blocks such as `impl(comptime T: Type) Iterable for Buffer(T) {}`
+accept up to 256 type parameters and 32 comma-separated trait bounds.
+A target must apply one constructor to each declared parameter exactly
+once. Parameter order may differ, as in `Pair(B, A)`. An invalid parameter
+type, head or bound target gives E220. Duplicate implementations (E226)
+are keyed by trait and target constructor, even when parameter names,
+order or bounds differ. Generic `from fields` and trait conformance
+checking remain outside this syntax experiment.
+
+A generic implementation (151) uses the same token span and target index
+as a concrete implementation. Its children are data parameters (95),
+optional trait bounds (105) and method declarations in source order.
 
 Records and enums accept up to 256 explicit data parameters, as in
 `type Box(comptime T: Type) { value: T }` and
 `enum Choice(comptime T: Type) { Empty, Value(T) }`. Each parameter
 starts with `comptime` and needs a type annotation. A trailing comma
-gives E002. Bounds on data declarations remain unsupported.
+gives E002. Data declarations accept trait bounds, for example
+`where T: Equal + sort.Ordered`. An undeclared parameter gives E220 at
+the parameter name in the bound.
 
 Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
@@ -69,8 +110,26 @@ expressions again, so `if check(Row { x }) {}` accepts the inner literal.
 A `with` initializer may construct a record before the body, as in
 `with IO = io.Writer { fd } { flush() }`.
 
+A transparent alias such as `pub type Channel = TypedChannel(u64)`
+retains its name and the original target type. The target uses the type
+grammar above and can include error prefixes as in `io.Error!u32`.
+An alias cannot declare type parameters. A trailing semicolon is
+optional. Annotations on local bindings can use an alias, applied name
+or slice directly. The comparison tool preserves these spellings even
+if the alias follows its first use. Alias substitution, name collisions
+and cycle checks (E709) remain with the reference compiler. A target
+starting with `ref` remains outside this subset.
+
+Module constants such as `const WORKING: i32 = -1` preserve the declared
+type and initializer expression. The checker compares source declarations
+before Python substitutes constant names, including forward references.
+Constant evaluation and validity checks remain with the reference compiler.
+Records, aliases, contexts, enums, errors, traits and constants accept `pub(package)`.
+
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
-set the same visibility flag in the Python frontend. Parameters accept
+set the same visibility flag in the Python frontend. A `pub(package) fn`
+uses a distinct node (150) to preserve its directory restriction.
+Parameters accept
 value, `ref` and `mut` modes. For example, the parser's own `prepare`
 takes `tokens: []Token` and `state: mut State`. Fields, parameters and
 results support slices of scalar, named, applied or other slice types.
@@ -82,7 +141,7 @@ specialization to the checker.
 
 An `export extern "C" fn` definition must have a body. The parser reports
 E210 for a different ABI or variadic parameters. External declarations
-without bodies, foreign types and allocators, and scoped visibility remain
+without bodies, foreign types and allocators remain
 outside the subset.
 
 Fixed array lengths accept integer literals, identifiers, parentheses,
@@ -113,10 +172,21 @@ Function results accept named error types such as `Error!void` and
 to the shared type depth limit. A bare `!T` gives E316 at the bang.
 A function may specify one `using` identifier after its return type or
 directly after its parameters. The parser records the context without
-checking capabilities. Numeric `where` clauses accept up to 32 comma-separated
-conditions, for example `where N <= 1024`. The 33rd condition gives E004.
+checking capabilities. `where` clauses accept up to 32 comma-separated
+entries. A function can mix trait bounds with conditions, as in
+`where T: sort.Ordered + Equal, N <= 1024`. Each bound can name up to 32
+traits separated by `+`. The 33rd entry or trait gives E004. A function
+bound needs a `comptime` parameter of type `Type`. An invalid target gives
+E220 on the function keyword after parsing, so syntax errors take priority.
 The checker determines whether each expression is a valid affine
-comparison. Trait bounds and mutable results remain outside the subset.
+comparison.
+
+A function can return a shared or mutable borrow, as in `-> ref Entry(V)`
+and `-> mut V`. A fallible function can return `Error!ref V` or
+`Error!mut V`. The latter accepts `mut` immediately after the outermost
+error prefix. A closure result uses ordinary type syntax without this
+special mutable mode. Each mode consumes one level of type depth. Checking
+which parameter supplies the returned place belongs to the compiler.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -129,7 +199,7 @@ capability name, initializer and nested statements. It leaves capability
 checking to the compiler.
 
 A `context` or `pub context` declaration (73) shares the record field
-layout, keyword and name token positions and visibility flag. A private
+layout, keyword and name token positions and visibility code. A private
 modifier on a context field gives E206 (driver code 20). A field named
 `private` followed by a colon remains valid. A `defer` statement (74)
 points to its keyword and has one expression child. The type checker
@@ -222,10 +292,16 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-trait bounds, `repeat` initializers and foreign imports. Malformed supported syntax
+trait objects and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
-E001 marks bad or non-ASCII input. E003 marks statement, expression or
+E001 marks malformed input, including invalid UTF-8 in line comments
+or non-ASCII bytes outside comments. Valid UTF-8 comments are permitted.
+The driver counts offsets in bytes and columns in Unicode scalar values.
+The differential checker projects Python's character offsets into the
+same byte ranges for both token keys and diagnostic spans. It shares
+one prefix table for an input and skips that allocation for ASCII.
+E003 marks statement, expression or
 type recursion reaching depth 24. E004 marks input, node, edge, parameter
 or argument limits. The 257th parameter, call argument or type argument
 triggers E004 at its first token.
@@ -264,8 +340,12 @@ function name. A C export (68) points to `extern` and the function name,
 matching the frontend's C entry point. For a module or import, the indices point to the keyword and the last significant
 token of the line, both pointing to the keyword for an empty name. Each
 has no children and uses zero for both codes. A record points to `type`
-and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
-are the fields in declaration order. A field points to its name and
+and its name. Its `value_code` is 0 for a private declaration, 1 for
+`pub` and 2 for `pub(package)`. A constant (160) uses the same visibility
+codes and points to its name and final type token. Its only child is the
+initializer. A type alias (180) uses the same visibility codes, spans
+the `type` keyword through the final target type token and has no
+children. The record's children are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
 type uses code 15, a slice uses code 16, a fixed array uses code 17 and a
 function type uses code 18.
@@ -277,34 +357,70 @@ parameters, 1 for `ref` and 2 for `mut`. Bit 2 marks `comptime` independently
 of these modes. Other nodes set both indices to
 their primary token.
 
-A noncapturing function type such as `fn(i32) -> i32` can appear in
+Function types such as `fn(i32) -> i32` and `own fn(i32)` can appear in
 fields, parameters, results, typed bindings and casts. Local bindings
 also keep the final type token in `aux_token_index`. Parameters are
 unnamed, with no trailing comma. An omitted result and an explicit
 `-> void` compare identically. Each parameter and result adds one level
-of type depth. A 257th parameter gives E004. Owned function types and
-fallible types inside function value signatures remain outside this subset.
+of type depth. A 257th parameter gives E004. Both plain and owned function
+types use code 18. The type span preserves `own`, callback argument
+references and fallible callback results. In `ref fn(ref T) -> bool`,
+the first `ref` is the enclosing parameter mode while the second belongs
+to the callback type. In `Error!own fn(i32) -> io.Error!i32`, only
+`Error` becomes an enclosing error node. The callback's error stays
+in its result span. Each reference or error prefix inside the callback
+adds one level of type depth.
 
-The function declaration's type code identifies the success type. Error type nodes
-(28) precede the success type node (30, for codes 15 through 18). Each spans
-the first to last token of its type. A `using` node (29) follows these
+Closure expressions accept an optional capture list and an optional result,
+as in `fn [copy k, ref limit](x) { return x * k <= limit }`. Each capture
+names a local after `copy`, `ref`, `mut` or `move`. Missing or unknown modes
+and missing names give E235. Parameters must all have annotations or all
+omit them. Mixing the forms gives E002 at the first untyped parameter.
+The 257th capture or parameter gives E004. A statement inside the closure
+adds one depth level relative to the closure expression.
+
+A closure node (110) points to `fn`. Its children are the captures,
+parameters, any result annotation nodes and then the body statements.
+Its `value_code` counts only parameters. Type code zero distinguishes
+an inferred result from an explicit `void`, and also marks an untyped
+parameter (3). Each capture (111) points to the local name and stores the
+mode token as its auxiliary index.
+
+The function declaration's type code identifies the underlying success
+type. Error nodes (28) and result modes (170) appear in source order
+before the success type node (30, for codes 15 through 18). A mode
+points both token indices to `ref` or `mut`. A type spans the first
+to last token of its spelling. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters. A `where` clause (100) follows any result and
 `using` nodes before the body, points to its keyword and stores its
-conditions in source order.
+conditions and trait bounds in source order. A bound (105) spans the
+parameter name to the final trait name and stores the number of trait
+paths in `value_code`. On records and enums, bound nodes follow the data
+parameters directly. The differential checker groups repeated parameter
+names as the Python frontend does.
 
 An ordinary enum (80) points to `enum` and the declaration name. Its
-visibility bit follows the record convention. It has one child (81)
+visibility code follows the record convention. It has one child (81)
 per variant, in source order. The variant points to its name and the
 last token of its payload type, or twice to its name for a unit case.
 
+A trait (120) points to the keyword and name, with the same visibility
+code as a record. Each supertrait (123) spans its path. An associated type
+(124) points to `type` and the declared name. Required methods (121) and
+default methods (122) follow the function node convention. An empty
+default body therefore stays distinct from a required method.
+The comparison tool retains source declarations before Python's trait
+expansion generates dispatch functions and rewrites implementation
+methods. Python still runs all expansion diagnostics.
+
 A derived equality declaration (85) points to `impl` and uses the target
-type name as its auxiliary token. It has no children. The comparison tool
-uses Python's pending implementation metadata to recover the same source
-declaration. It ignores the generated method's name and body.
+type name as its auxiliary token. It has no children. For an already expanded
+tree the comparison tool can also use pending implementation metadata
+to recover this declaration without reading the generated method body.
 
 An error enum points to the `error` keyword and its name. Its visibility
-bit follows the record convention. Children preserve declaration order.
+code follows the record convention. Children preserve declaration order.
 An include points to `include` and the last token of the type. A variant
 points to its identifier and its explicit message token, or twice to its
 identifier for a default message.
@@ -360,14 +476,26 @@ In `let State { key: x, y } = move s`, each binding points to its local
 name and keeps the original field in `aux_token_index`. A repeated field
 gives E753 there. A mutable pattern or a local named `_` gives E002.
 
-A direct return such as `return read() catch { return 0 }` carries a
-handler node (61) at `catch`. Its children are the operand followed by
-the block statements. The differential checker reconstructs this form
-from Python's temporary binding, error test and success extraction.
+A direct handler can follow the value of a binding, a return, a plain
+assignment to a local name, or a standalone expression. For example,
+`read() catch |why| { log(why) }` names the error. A handler can also
+leave immediately with `return`, `fail`, `break` or `continue`. End the
+statement with a newline, semicolon or closing brace. Handler statements
+add one level of depth relative to the operand.
+
+The handler node points to `catch`. An unbound handler (61) repeats that
+token in its auxiliary index. A bound handler (140) stores the name
+between the bars there. Its children are the operand followed by the
+handler statements. The comparison tool reconstructs this form from
+Python's temporary binding, error test, optional error binding and
+success extraction. A single immediate transfer has the same tree as
+a block containing only that transfer.
+
 An expression fallback such as `read() catch -1` uses an ordinary binary
 node (11). It has the lowest precedence, so `a catch b or c` groups as
-`a catch (b or c)`. Captures, immediate transfers such as `catch return 0`,
-and block handlers outside direct returns give E900.
+`a catch (b or c)`. Bound expression fallbacks, handlers inside nested
+operands (such as a call argument), and handlers on compound assignments
+remain outside this subset.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
@@ -407,7 +535,14 @@ base and start. The differential checker reconstructs Python's implicit
 
 Array literals (64) point to the opening bracket and the last token of
 the element type. Their type code is 17 and their children are the listed
-expressions in order. An explicit fixed array binding stores the final
+expressions in order. An initializer such as `[96]u8 { repeat 0 }` uses
+`value_code` 1 and one child regardless of the array length. The parser
+checks the operand for unsupported operations such as `move` or `try`.
+The checker decides which calls build copyable data. The comparison uses
+one original operand when Python makes copies. For zero-length arrays
+Python can discard the operand, so only its syntax and the repeat flag
+are checked. A call such as `repeat(4)` remains a listed element.
+An explicit fixed array binding stores the final
 type token in `aux_token_index` like an array parameter.
 
 A test declaration (78) points to `test` and uses the quoted label as its
@@ -427,13 +562,15 @@ Run the parser differential checks with
 
 ```sh
 python3 -m unittest -v \
-  tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals \
+  tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_records tests.test_selfhost_record_literals \
   tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix \
   tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
-  tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
+  tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_bound_catches tests.test_selfhost_comptime \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
-  tests.test_selfhost_storage tests.test_selfhost_generic_data \
-  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths
+  tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_impls \
+  tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds \
+  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_aliases
 ```

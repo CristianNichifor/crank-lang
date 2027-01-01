@@ -42,7 +42,6 @@ class EnumTests(unittest.TestCase):
 
     def test_declaration_limits(self):
         for source, code, word in (
-            ('enum Foo(comptime T: Type) where T: Equal { X(T) }', 'E900', 'where'),
             ('enum Bar { X { field: u8 } }', 'E900', '{ field'),
             ('enum Size { X(' + '[]' * 24 + 'u8) }', 'E003', 'u8'),
         ):

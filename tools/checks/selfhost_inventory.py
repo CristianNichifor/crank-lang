@@ -7,14 +7,14 @@ import json
 from pathlib import Path
 import subprocess
 
-from crank_lang.frontend.frontend import Parser
-from tools.checks.selfhost_trees import _flat_tree, canonical_tree
+from tools.checks.selfhost_trees import ByteSpans, SourceParser, _flat_tree, canonical_tree
 
 
 KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
 LIMITS = dict(source_bytes=1 << 20, expression_depth=24, type_depth=24,
               nodes=65536, edges=65536, parameters=256, arguments=256, type_arguments=256, type_parameters=256,
-              array_length_nodes=128, array_length_symbols=32, where_constraints=32)
+              array_length_nodes=128, array_length_symbols=32, where_constraints=32,
+              traits_per_bound=32, closure_captures=256, supertraits=32, trait_items=256)
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
 FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-module.crk",
@@ -39,40 +39,62 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-arrays.crk",
             "tests/fixtures/selfhost-parser-variants.crk")
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
+# Pin both tiers so removing a dependency never silently reduces syntax coverage.
+DIRECT_IMPORTS = ("core/mem.crk", "core/owned_list.crk", "core/io.crk", "core/json.crk",
+                  "core/host.crk", "core/map.crk", "core/utf8.crk")
+INDIRECT_IMPORTS = ("base/cleanup.crk", "base/iter.crk", "base/task.crk", "core/file_read.crk",
+                    "core/format_digits.crk", "core/index_error.crk", "core/key_error.crk",
+                    "core/missing_key_error.crk", "core/option.crk", "core/room_error.crk",
+                    "core/text.crk")
 EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/direct-aggregates.crk", "examples/direct-ownership.crk",
             "examples/buffers.crk", "examples/comptime.crk", "examples/function-values.crk",
             "examples/generic-data.crk", "examples/fallible-views.crk", "examples/utf8-echo.crk",
-            "examples/owning-buffer.crk", "core/key_error.crk")
+            "examples/owning-buffer.crk", "examples/errors.crk", "examples/generic-functions.crk",
+            "examples/closures.crk", "examples/closures-values.crk", "examples/closures-escaping.crk",
+            "examples/closures-escaping-callbacks.crk", "examples/closures-escaping-dispatch.crk",
+            "examples/closures-escaping-exhausted.crk", "examples/closures-escaping-fields.crk",
+            "examples/closures-escaping-move.crk", "examples/closures-escaping-nested.crk",
+            "examples/closures-escaping-owned-callbacks.crk", "examples/closures-escaping-views.crk",
+            "examples/config-location.crk", "examples/json-lines.crk", "examples/json-lines-stream.crk",
+            "examples/error-context.crk", "examples/owning-rows.crk", "examples/storage-collections.crk",
+            *DIRECT_IMPORTS, *INDIRECT_IMPORTS,
+            "core/number.crk", "core/io_source.crk", "core/io_sink.crk", "core/watch.crk",
+            "core/fixed_buffers.crk", "core/search.crk",
+            "tests/pass/generic-data-bounds.crk", "tests/pass/trait-call-on-ref.crk",
+            "tests/pass/traits-concrete-associated.crk", "tests/pass/catch-owned-values.crk",
+            "tests/pass/const-alias.crk")
 
 
 def span(token):
     return [token.start, token.end, token.line, token.col]
 
 
-def lexer_result(tokens, output):
+def lexer_result(tokens, output, *, spans=span):
     for index, (token, line) in enumerate(zip_longest(tokens, output.splitlines())):
-        expected = [KINDS.index(token.kind), *span(token)] if token else None
+        expected = [KINDS.index(token.kind), *spans(token)] if token else None
         actual = list(map(int, line.split())) if line is not None else None
         if actual != expected:
             return dict(status="mismatch", index=index, expected=expected, actual=actual)
     return dict(status="match", tokens=len(tokens))
 
 
-def parser_result(parser, output):
+def parser_result(parser, output, *, spans=None):
+    if spans is None:
+        spans = ByteSpans(parser.source)
     # Preserve declaration starts before the frontend folds visibility modifiers,
     # aliases and constants into the canonical tree.
     items = dict(declarations=[], constants={}, aliases={})
     root = parser.program(item_docs=items)
     tokens = parser.lossless
     diagnostic = parser.diagnostics[0] if parser.diagnostics else None
-    reference = dict(code=diagnostic.code, span=span(diagnostic.token)) if diagnostic else None
-    tree, error = _flat_tree(parser.source, output, tokens=tokens)
+    reference = dict(code=diagnostic.code, span=spans(diagnostic.token)) if diagnostic else None
+    tree, error = _flat_tree(parser.source, output, tokens=tokens, spans=spans)
     if error is None:
         if diagnostic:
             return dict(status="mismatch", python=reference, worker="accepted")
         try:
-            equal = tree == canonical_tree(root)
+            equal = tree == canonical_tree(root, spans=spans)
         except (KeyError, AssertionError):
             return dict(status="mismatch", reason="worker accepted outside canonical subset")
         if not equal:
@@ -88,7 +110,7 @@ def parser_result(parser, output):
     index = int(index)
     position = list(map(int, position))
     if (len(output.splitlines()) != 1 or not 0 <= index < len(tokens)
-            or position != span(tokens[index])):
+            or position != spans(tokens[index])):
         return dict(status="mismatch", reason="diagnostic token/span", code=code, index=index,
                     span=position, python=reference)
     status = {"E900": "unsupported", "E003": "depth_limit", "E004": "storage_or_list_limit"}.get(code)
@@ -111,12 +133,12 @@ def parser_result(parser, output):
             # E900 can now point inside a declaration (a field type or return
             # type). Never count that declaration as part of the parsed prefix.
             blocked = next((i for i in reversed(range(len(declarations)))
-                            if declarations[i][0].start <= position[0]), None)
+                            if declarations[i][0].start <= tokens[index].start), None)
             if blocked is not None and blocked > imports:
                 start, _, name = declarations[blocked]
-                result["blocked"] = dict(name=name, start=start.start, index=blocked,
+                result["blocked"] = dict(name=name, start=spans(start)[0], index=blocked,
                                          after_imports=[d[2] for d in declarations[imports + 1:blocked]],
-                                         repeated=any(start.start <= t.start < position[0]
+                                         repeated=any(start.start <= t.start < tokens[index].start
                                                       and t.text == tokens[index].text for t in parser.tokens))
     return result
 
@@ -143,12 +165,22 @@ def inspect(path, lexer, parser):
             digest.update(block)
         size = stream.tell()
     row = dict(path=path.as_posix(), bytes=size, sha256=digest.hexdigest())
-    if size > LIMITS["source_bytes"] or not data.isascii():
-        reason = "source_limit" if size > LIMITS["source_bytes"] else "non_ascii"
+
+    def excluded(reason):
         return dict(row, lexer=dict(status=reason), parser=dict(status=reason))
-    python = Parser(data.decode("ascii"))
-    row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out))
-    row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
+
+    if size > LIMITS["source_bytes"]:
+        return excluded("source_limit")
+    try:
+        source = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return excluded("invalid_utf8")
+    python = SourceParser(source)
+    if not source.isascii() and any(t.kind != "comment" and not t.text.isascii() for t in python.lossless):
+        return excluded("non_ascii")
+    spans = ByteSpans(source)
+    row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out, spans=spans))
+    row["parser"] = compare(parser, data, lambda out: parser_result(python, out, spans=spans))
     return row
 
 

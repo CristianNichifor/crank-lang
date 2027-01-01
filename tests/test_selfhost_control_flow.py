@@ -45,7 +45,7 @@ class ControlFlowTests(unittest.TestCase):
 
     def test_unsupported_syntax_inside_control_flow(self):
         for source, spelling in (("fn f(){ while true { break outer } }", "outer"),
-                                 ("fn f(){ if x { mut y:Other = 1 } }", "Other"),
+                                 ("fn f(){ if x { mut y:void = 1 } }", "void"),
                                  ("fn f(){ if x.foo { continue outer } }", "outer"),
                                  ("fn f(){ while x[0] { break outer } }", "outer")):
             with self.subTest(source=source):

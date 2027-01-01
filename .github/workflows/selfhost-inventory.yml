@@ -17,7 +17,44 @@ on:
       - examples/fallible-views.crk
       - examples/utf8-echo.crk
       - examples/owning-buffer.crk
+      - examples/errors.crk
+      - examples/generic-functions.crk
+      - examples/closures*.crk
+      - examples/config-location.crk
+      - examples/json-lines.crk
+      - examples/json-lines-stream.crk
+      - examples/error-context.crk
+      - examples/owning-rows.crk
+      - examples/storage-collections.crk
+      - base/cleanup.crk
+      - base/iter.crk
+      - base/task.crk
+      - core/host.crk
+      - core/map.crk
+      - core/file_read.crk
+      - core/format_digits.crk
+      - core/index_error.crk
+      - core/missing_key_error.crk
+      - core/room_error.crk
+      - core/text.crk
+      - core/utf8.crk
+      - core/mem.crk
+      - core/owned_list.crk
+      - core/io.crk
+      - core/json.crk
+      - core/number.crk
+      - core/io_source.crk
+      - core/io_sink.crk
+      - core/watch.crk
       - core/key_error.crk
+      - core/fixed_buffers.crk
+      - core/option.crk
+      - core/search.crk
+      - tests/pass/const-alias.crk
+      - tests/pass/generic-data-bounds.crk
+      - tests/pass/trait-call-on-ref.crk
+      - tests/pass/traits-concrete-associated.crk
+      - tests/pass/catch-owned-values.crk
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk
       - tests/test_selfhost_inventory.py
@@ -33,11 +70,16 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
+      - name: Verify the explicit native imports and workflow paths
+        run: |
+          python -m unittest \
+            tests.test_selfhost_inventory.InventoryTests.test_explicit_imports_match_the_pinned_native_dependency_sets \
+            tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
       - name: Build both drivers with the reference compiler
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
-      - name: Compare frontend sources, syntax fixtures, examples and core errors
+      - name: Compare frontend sources, syntax fixtures, examples and core modules
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
@@ -52,7 +94,7 @@ jobs:
           print("First unsupported tokens", rows["unsupported_tokens"])
           for row in rows["files"]:
               result = row["parser"]
-              if not row["path"].startswith("tests/") and result["status"] == "match":
+              if not row["path"].startswith("tests/fixtures/") and result["status"] == "match":
                   print(row["path"], result["verified_after_imports"], "declarations after imports,",
                         result["nodes"], "/", rows["limits"]["nodes"], "nodes,",
                         result["edges"], "/", rows["limits"]["edges"], "edges")

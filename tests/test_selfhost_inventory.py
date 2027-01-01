@@ -1,5 +1,6 @@
 """Corpus classification and protocol checks without invoking a compiler."""
 import contextlib
+from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Parser
+from crank_lang.frontend.modules import parse_import, resolve_import
 from tools.checks import selfhost_inventory as scan
 
 
@@ -25,8 +27,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 0 0 5 1 1", "unsupported"),
-            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 2 0 5 1 1", "mismatch"),
+            ("distinct type Code = i32", b"ERR E900 0 0 8 1 1", "unsupported"),
+            ("distinct type Code = i32", b"ERR E900 2 0 8 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -43,12 +45,51 @@ class InventoryTests(unittest.TestCase):
             other.write_bytes(b"// \xff")
             first = scan.inventory([folder, other], None, None)
             self.assertEqual(first, scan.inventory([other, large], None, None))
-            self.assertEqual(first["counts"]["parser"], {"non_ascii": 1, "source_limit": 1})
+            self.assertEqual(first["counts"]["parser"], {"invalid_utf8": 1, "source_limit": 1})
             self.assertEqual(first["files"][0]["sha256"], hashlib.sha256(large.read_bytes()).hexdigest())
             with large.open("ab") as file:
                 file.write(b"y")
             self.assertNotEqual(first["corpus_sha256"], scan.inventory([folder], None, None)["corpus_sha256"])
             run.assert_not_called()
+
+    @patch.object(scan.subprocess, "run")
+    def test_utf8_comment_preserves_bytes_and_scalar_columns(self, run):
+        source = ("//é🙂\n" + SOURCE).encode("utf-8")
+        tokens = (b"1 0 8 1 1\n2 8 9 1 5\n5 9 11 2 1\n0 11 12 2 3\n5 12 13 2 4\n"
+                  b"6 13 14 2 5\n6 14 15 2 6\n6 15 17 2 7\n5 17 21 2 9\n0 21 22 2 13\n"
+                  b"6 22 23 2 14\n6 23 24 2 15\n8 24 24 2 16\n")
+        tree = b"OK 1 2 1\nN 2 2 4 0 11 0 0\nN 1 2 2 0 0 0 1\nE 0\n"
+        run.side_effect = [subprocess.CompletedProcess([], 0, stdout=data) for data in (tokens, tree)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "comments.crk"
+            path.write_bytes(source)
+            row = scan.inspect(path, "lexer", "parser")
+        self.assertEqual(row["sha256"], hashlib.sha256(source).hexdigest())
+        self.assertEqual([call.kwargs["input"] for call in run.call_args_list], [source, source])
+        self.assertEqual(row["lexer"], dict(status="match", tokens=13))
+        self.assertEqual(row["parser"]["status"], "match")
+
+    @patch.object(scan.subprocess, "run")
+    def test_comment_markers_inside_strings_do_not_admit_unicode(self, run):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "code.crk"
+            for text in ('fn f(){ print("//é") }', '// ok\nfn café(){}', '// é\n"🙂"'):
+                path.write_bytes(text.encode("utf-8"))
+                row = scan.inspect(path, "lexer", "parser")
+                for stage in ("lexer", "parser"):
+                    self.assertEqual(row[stage]["status"], "non_ascii")
+            run.assert_not_called()
+
+    def test_diagnostics_and_blocked_declarations_use_byte_offsets(self):
+        broken = "//é🙂\nfn broken(x:i32 -> i32 { return x }"
+        result = scan.parser_result(Parser(broken), b"ERR E002 10 25 27 2 17")
+        self.assertEqual(result["status"], "diagnostic_match")
+        wrong = scan.parser_result(Parser(broken), b"ERR E002 10 21 23 2 17")
+        self.assertEqual(wrong["status"], "mismatch")
+        source = '//é🙂\nmodule x\nimport "core:bytes"\ntype Pair { first: ref i32, second: ref i32 }'
+        result = scan.parser_result(Parser(source), b"ERR E900 27 74 77 4 37")
+        self.assertEqual(result["blocked"]["start"], 38)
+        self.assertTrue(result["blocked"]["repeated"])
 
     @patch.object(scan.subprocess, "run")
     def test_real_file_is_only_passed_as_stdin_and_failures_are_independent(self, run):
@@ -164,7 +205,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub trait Fail { fn code(self: ref Self) -> i32 }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub distinct type Fail = i32'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -186,11 +227,54 @@ class InventoryTests(unittest.TestCase):
         report["files"] = [row for row in report["files"] if row["path"] not in scan.PROTOTYPES]
         self.assertEqual(len(list(scan.baseline_errors(report))), 4)
 
+    def test_explicit_imports_match_the_pinned_native_dependency_sets(self):
+        root = FIXTURE.parents[2]
+
+        def imports(path):
+            parser = Parser((root / path).read_text(encoding="utf-8"))
+            program = parser.program()
+            self.assertFalse(parser.diagnostics, path)
+            for item in program.children:
+                if item.kind == "import":
+                    name, _, _ = parse_import(item)
+                    source = resolve_import(root / path, name, target="native", token=item.token)
+                    yield source.relative_to(root).as_posix()
+
+        prototypes = set(scan.PROTOTYPES)
+        direct = {dep for path in prototypes for dep in imports(path)} - prototypes
+        self.assertCountEqual(direct, scan.DIRECT_IMPORTS)
+        visited = set(prototypes)
+        pending = direct.copy()
+        while pending:
+            path = pending.pop()
+            visited.add(path)
+            pending.update(set(imports(path)) - visited)
+        self.assertCountEqual(visited - prototypes - direct, scan.INDIRECT_IMPORTS)
+        self.assertTrue((visited - prototypes).issubset(scan.EXAMPLES))
+
+    def test_hosted_paths_trigger_inventory_checks(self):
+        workflow = (FIXTURE.parents[2] / ".github/workflows/selfhost-inventory.yml").read_text()
+        filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
+        patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
+        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES):
+            self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns), path)
+
     def test_examples_are_checked_as_complete_files(self):
         for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
                      "buffers", "comptime", "function-values", "generic-data",
-                     "fallible-views", "utf8-echo", "owning-buffer"):
+                     "fallible-views", "utf8-echo", "owning-buffer", "errors", "generic-functions",
+                     "closures", "closures-values", "closures-escaping", "closures-escaping-callbacks",
+                     "closures-escaping-dispatch", "closures-escaping-exhausted", "closures-escaping-fields",
+                     "closures-escaping-move", "closures-escaping-nested", "closures-escaping-owned-callbacks",
+                     "closures-escaping-views", "config-location", "json-lines", "json-lines-stream",
+                     "error-context", "owning-rows", "storage-collections"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
+        for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
+                     "number", "io_source", "io_sink", "watch"):
+            self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
+        for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated",
+                     "catch-owned-values", "const-alias"):
+            self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")
             lexer, parser = Path(__file__).resolve(), FIXTURE.resolve()

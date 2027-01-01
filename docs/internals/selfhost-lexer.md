@@ -1,11 +1,11 @@
 # Self-hosted lexer slice
 
-`selfhost/lexer.crk` is the first bounded ASCII lexer implementation in Crank.
+`selfhost/lexer.crk` is the bounded lexer implementation in Crank.
 It implements a subset of the lossless token categories and matching order in
 [`crank_lang/frontend/frontend.py`](../../crank_lang/frontend/frontend.py)'s `lex` function: horizontal whitespace,
 comments, line feeds, numbers, quoted strings, identifiers, operators,
 bad tokens, and EOF. It retains byte offsets and one-based
-line/column numbers. CRLF is represented as horizontal whitespace followed by
+line/column numbers. Columns count Unicode scalar values. CRLF is represented as horizontal whitespace followed by
 a newline, matching the Python frontend.
 
 The Python frontend remains the oracle. Decimal and exponent spellings,
@@ -18,9 +18,15 @@ forms one `bad` token (7).
 
 The lexer source limit is 1 MiB. The stdin example driver buffers the input
 before it calls the lexer, so this limit does not bound the driver's initial
-stdin allocation. The lexer validates the entire input as ASCII before
-scanning, so non-ASCII bytes are rejected even inside comments, strings, or
-escapes. Token values contain only kind and scalar span/position fields. The
+stdin allocation. The lexer accepts UTF-8 in line comments and
+requires ASCII elsewhere. A `//` inside a closed string or byte literal
+belongs to that literal. The comment scanner uses `core:utf8.decode` to
+validate each non-ASCII scalar. Invalid sequences report their starting
+byte through `lex_at`, which also reports the first non-ASCII byte outside
+a comment. The parser uses that offset for E001. The 1 MiB limit is in
+bytes and takes precedence over scanning.
+
+Token values contain only kind and scalar span/position fields. The
 caller keeps the input buffer alive and uses `[start..end]` to inspect spelling.
 This slice does not claim full compiler or Unicode lexer parity. Malformed
 ASCII input is still tokenized, including unclosed quotes (the quote is a
@@ -32,9 +38,9 @@ On an error, normal Crank ownership cleanup releases the partially built list
 and the caller-owned input.
 
 Run the token driver with `./crank run selfhost/driver.crk`; it reads
-ASCII source from stdin and prints kind code, byte start/end, line, and column.
+source from stdin and prints kind code, byte start/end, line, and column.
 The focused oracle test compares the actual interpreter output to
-`frontend.lex` on valid and malformed ASCII vectors:
+`frontend.lex` on valid and malformed ASCII input and UTF-8 comments:
 
 ```sh
 python3 -m unittest tests.test_selfhost_lexer -v

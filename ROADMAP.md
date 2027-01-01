@@ -321,8 +321,8 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 ### Before self-hosting
 
 **Current decision.** Keep Python authoritative. The
-[lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
-source. The [parser](docs/internals/selfhost-parser.md) handles module and
+[lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of
+source. It accepts UTF-8 comments and requires ASCII elsewhere. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
 subset includes qualified generic, fixed array and slice types, exported
 functions with `ref` and `mut` parameters, typed error returns and `using`
@@ -331,7 +331,11 @@ exported C functions with bodies and named test blocks. It also handles
 ordinary enums with positional payloads, variant matches, derived
 equality and `catch` fallback expressions. It recognizes generic records
 and enums, applied constructors, function types, storage types, affine
-array lengths and numeric `where` constraints.
+array lengths and numeric `where` constraints. It supports trait bounds, closure
+literals and owned and fallible callback types. It also handles trait declarations,
+concrete and generic implementations, package visibility, constants, type aliases,
+reference fields, shared and mutable results, repeated array initializers
+and bound error handlers.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
 literal `match` arms, member access, indexing, slices, scalar casts and
 bitwise operations. It handles `with` blocks, record literals,
@@ -384,8 +388,9 @@ That includes twenty fixtures, the lexer and parser sources themselves,
 and both stdin drivers. Python still handles type checking, lowering and
 code generation.
 
-The current inventory requires **38 complete file matches** at each
-stage. It covers 22 fixtures, four prototype files,
+The [#560 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53154562333)
+matched Python on **38 of 38 complete files** for both lexer and parser.
+It covers 22 fixtures, four prototype files,
 [shared error declarations](core/key_error.crk) and eleven example programs.
 [Aggregates](examples/direct-aggregates.crk) now requires one complete
 tree including `enum Choice`, the variant match and derived equality.
@@ -399,10 +404,33 @@ The additional examples exercise [buffers](examples/buffers.crk),
 [owned storage](examples/owning-buffer.crk) and [UTF-8 echo](examples/utf8-echo.crk).
 The echo program itself is ASCII source.
 
-Next, compare fallible function types and closure syntax with Python.
-The interpreter probe for [closure values](examples/closures-values.crk)
-stops at the `!` in `ref fn(Point) -> Error!i64`. Keep non-ASCII inputs
-outside these counts until the lexer supports them.
+The next 17 cases include
+[generic functions](examples/generic-functions.crk), [typed errors](examples/errors.crk),
+eleven closure programs, the [generic bounds test](tests/pass/generic-data-bounds.crk)
+and three more core modules. They exercise borrowed, fallible and owned
+function types, typed and inferred closure parameters, explicit captures,
+and trait bounds on functions, records and enums.
+
+The [inventory](docs/internals/selfhost-inventory.md) requires **85
+complete file matches** at each stage. It covers typed handlers in
+[error context](examples/error-context.crk), traits in [number](core/number.crk),
+concrete implementations in [IO sources](core/io_source.crk) and
+[aliases with constant lengths](tests/pass/const-alias.crk). The
+comparison preserves alias spellings and initializers before substitution.
+
+The inventory includes all explicit native imports of the four prototype
+and driver files. Seven direct imports include [host](core/host.crk)
+and [map](core/map.crk). The lexer now imports [UTF-8](core/utf8.crk)
+directly and accepts the original comments in that module. Eleven
+additional files are transitive imports. CI resolves the imports and
+checks the file lists before comparing complete token streams and syntax
+trees with Python. Spans use byte offsets and columns count Unicode scalars.
+
+Next, cover UTF-8 string literals. In [direct errors](examples/direct-errors.crk),
+`strings` combines multibyte characters and an escaped zero byte.
+Compare source positions, byte lengths and malformed escapes before
+including this file. The Python compiler still builds both drivers and
+handles name resolution, type checking, lowering and code generation.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).

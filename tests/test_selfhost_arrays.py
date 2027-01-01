@@ -26,9 +26,26 @@ class ArrayTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_repeat_initializers(self):
+        for body in (
+            'return [3]i32 { repeat -1, }',
+            'return [96]u8 { repeat 0 }',
+            'return [N]u8 { repeat x + a[1] }',
+            'return [2][3]i32 { repeat [3]i32 { repeat seed } }',
+            'return [0]i32 { repeat 1 }',
+            'return [3]Pair { repeat Pair { left: v, right: n as i32 } }',
+            'return [2]Cell { repeat Cell.Full(seed) }',
+        ):
+            with self.subTest(body=body):
+                self.assert_matches_frontend('fn f(){ ' + body + ' }')
+
     def test_array_faults(self):
         for source in ('fn f(a: [2) {}', 'fn f(){ return [1]u8 { 1 2 } }',
-                       'fn f(){ let a = [0]u8 }', 'fn f(a: [0b2]u8) {}'):
+                       'fn f(){ let a = [0]u8 }', 'fn f(a: [0b2]u8) {}',
+                       'fn f(){ return [2]i32 { repeat } }', 'fn f(){ return [2]i32 { repeat, } }',
+                       'fn f(){ return [2]i32 { repeat 0, 1 } }', 'fn f(){ return [2]i32 { repeat try read() } }',
+                       'fn f(){ return [2]i32 { repeat x catch 0 } }',
+                       'fn f(){ return [2]i32 { repeat read(move x) } }'):
             with self.subTest(source=source):
                 _, diagnostic = _python_tree(source)
                 token = diagnostic.token
@@ -44,7 +61,6 @@ class ArrayTests(unittest.TestCase):
     def test_subset_and_depth(self):
         for source, code, word in (
             ('fn f(a: [1.5]u8) {}', 'E900', '1.5'),
-            ('fn f(){ return [3]i32 { repeat 1 } }', 'E900', 'repeat'),
             ('fn f(a: ' + '[1][]' * 12 + 'u8) {}', 'E003', 'u8'),
         ):
             with self.subTest(source=source):

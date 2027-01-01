@@ -15,7 +15,7 @@ FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.crk'
 
 class SelfhostParserTests(unittest.TestCase):
     def parse_worker(self, source, timeout=20, backend='interpreter', *, steps=None):
-        source_bytes = source if isinstance(source, bytes) else source.encode('ascii')
+        source_bytes = source if isinstance(source, bytes) else source.encode('utf-8')
         return subprocess.run(
             [sys.executable, str(ROOT / 'crank'), 'run', str(DRIVER),
              '--backend', backend, *(['--steps', str(steps)] if steps else [])],
@@ -48,6 +48,44 @@ class SelfhostParserTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
+
+    def test_bounded_generic_with_a_fallible_callback(self):
+        self.assert_matches_frontend(
+            'error Read { Negative }\n'
+            'type Item { value: i32 }\n'
+            'impl Equal for Item from fields\n'
+            'fn apply(comptime T: Type, x: T, f: ref fn(T) -> Read!i32) -> Read!i32 '
+            'where T: Equal { return try f(x) }\n'
+            'fn scale(k: i32) -> Read!i32 { '
+            'return try apply(Item, Item { value: k }, fn [copy k](n) { '
+            'if n.value < 0 { fail Read.Negative } return n.value * k }) }', steps=500000)
+
+    def test_package_functions_and_task_types(self):
+        self.assert_matches_frontend(
+            'pub // scope\n (package) fn checked(t: task.Cancel, e: task.Executor) -> task.Error!void {} '
+            'pub fn outside() {}')
+        for source in ('pub(internal) fn hidden() {}', 'pub(package fn hidden() {}',
+                       'fn f(x: task.Other) {}'):
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual((error[0], int(error[2]), int(error[3])),
+                                 (diagnostic.code, diagnostic.token.start, diagnostic.token.end))
+
+    def test_handler_inside_trait_implementation(self):
+        self.assert_matches_frontend(
+            'error Read { Missing }\n'
+            'trait Count { fn count(self: ref Self) -> Read!i32 }\n'
+            'type Entry { value: i32 }\n'
+            'fn fetch(x: i32) -> Read!i32 { if x == 0 { fail Read.Missing } return x }\n'
+            'impl Count for Entry { fn count(self: ref Entry) -> Read!i32 {\n'
+            '    let item = fetch(self.value) catch |why| { fail why }\n'
+            '    let values = [3]i32 { repeat item }\n'
+            '    return values[0]\n'
+            '} }', steps=500000)
 
     def test_record_handoff_and_recovery_share_one_tree(self):
         self.assert_matches_frontend(
@@ -172,14 +210,11 @@ class SelfhostParserTests(unittest.TestCase):
         cases = (
             ('pub error Parse { Bad { at:u8 } }', '{'),
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
-            ('error Parse { Bad }\npub(package) fn f() {}', 'pub'),
             ('type Pair {left:Other!u8}', '!'),
             ('fn owner(x:Buffer(ref u8))->void { return }', 'ref'),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
             ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),
-            ('fn comptime_type(comptime T:Type)->void where T:Item { return }', 'where'),
             ('fn array()->[N*M]i32 { return 0 }', '*'),
-            ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
             ('fn borrowed(x:ref []Buffer(own u8))->void { return }', 'own'),
             ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
             ('fn call()->i32 { work() break outer }', 'outer'),
@@ -236,6 +271,20 @@ class SelfhostParserTests(unittest.TestCase):
         _, error = _flat_tree(large, run.stdout)
         self.assertIsNotNone(error)
         self.assertEqual(error[0], 'E004')
+
+    def test_utf8_comment_failure_points_to_first_invalid_byte(self):
+        for prefix, suffix, line, col in (
+            ('// é–💡 ', b'\xe2\x82', 1, 8),
+            ('// café\nfn ', b'\xc3\xa9', 2, 4),
+            ('// café\n"// ', b'\xc3\xa9"', 2, 5),
+        ):
+            with self.subTest(prefix=prefix):
+                start = len(prefix.encode())
+                run = self.parse_worker(prefix.encode() + suffix)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                error = run.stdout.split()
+                self.assertEqual(error[:2], [b'ERR', b'E001'])
+                self.assertEqual(tuple(map(int, error[3:])), (start, start + 1, line, col))
 
     def test_non_ascii_input_reports_first_byte_span(self):
         source = b'fn bad()->i32 { return \xc3\xa9 }'

@@ -54,7 +54,6 @@ class LengthTests(unittest.TestCase):
             ('fn f(x:[N * 9223372036854775807 + 1]u8) {}', 'E900', '+'),
             ('fn f(x:[' + '(' * 24 + 'N' + ')' * 24 + ']u8) {}', 'E003', 'N'),
             ('fn f() where ' + 'N < 1, ' * 32 + 'last > 0 {}', 'E004', 'last'),
-            ('fn f() where T:Item {}', 'E900', 'where'),
         ):
             with self.subTest(source=source):
                 run = self.parse_worker(source, steps=500000)

@@ -660,3 +660,214 @@ test "computed widths keep their type span and where precedes the body" {
     assert_equal(nodes[edges[clause.first_child]].kind, 11)
     assert_equal(nodes[edges[function.first_child + 2]].kind, 5)
 }
+
+test "owned callbacks retain inner error results within the success type" {
+    let result = try parse("fn make(f: ref fn(ref T) -> bool) -> Error!own fn(i32) -> io.Error!i32 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.type_code, 18)
+    assert_equal(function.child_count, 3)
+    let param = nodes[edges[function.first_child]]
+    assert_equal(param.type_code, 18)
+    assert_equal(param.value_code, 1)
+    assert_equal(nodes[edges[function.first_child + 1]].kind, 28)
+    let output = nodes[edges[function.first_child + 2]]
+    assert_equal(output.kind, 30)
+    assert(output.aux_token_index > output.token_index)
+}
+
+test "closure captures precede inferred parameters and body statements" {
+    let source = view("fn f(){let g = fn [copy n](x) {return x+n}}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let binding = nodes[edges[function.first_child]]
+    let literal = nodes[edges[binding.first_child]]
+    assert_equal(literal.kind, 110)
+    assert_equal(literal.value_code, 1)
+    assert_equal(literal.type_code, 0)
+    assert_equal(literal.child_count, 3)
+    let capture = nodes[edges[literal.first_child]]
+    assert_equal(capture.kind, 111)
+    assert_equal(capture.token_index, 17)
+    assert_equal(capture.aux_token_index, 15)
+    let parameter = nodes[edges[literal.first_child + 1]]
+    assert_equal(parameter.kind, 3)
+    assert_equal(parameter.type_code, 0)
+    assert_equal(nodes[edges[literal.first_child + 2]].kind, 5)
+}
+
+test "generic data and functions keep qualified trait bounds" {
+    let result = try parse("type Box(comptime T:Type) where T: Equal { item:T } fn f(comptime T:Type) where T: Equal + sort.Ordered, N <= 3 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let declaration = nodes[edges[root.first_child]]
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 15)
+    let function = nodes[edges[root.first_child + 1]]
+    let clause = nodes[edges[function.first_child + 1]]
+    assert_equal(clause.kind, 100)
+    assert_equal(clause.child_count, 2)
+    let bound = nodes[edges[clause.first_child]]
+    assert_equal(bound.kind, 105)
+    assert_equal(bound.value_code, 2)
+    assert_equal(nodes[edges[clause.first_child + 1]].kind, 11)
+}
+
+test "repeat retains one source operand independently of the array length" {
+    let result = try parse("fn f(){ let bytes = [96]u8 { repeat 0 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let binding = nodes[edges[function.first_child]]
+    let values = nodes[edges[binding.first_child]]
+    assert_equal(values.kind, 64)
+    assert_equal(values.value_code, 1)
+    assert_equal(values.child_count, 1)
+    assert_equal(nodes[edges[values.first_child]].kind, 6)
+}
+
+test "bound handlers preserve the error name and statement order" {
+    let source = view("fn f(){read() catch |why| {log(why) fail why}}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let statement = nodes[edges[function.first_child]]
+    let handler = nodes[edges[statement.first_child]]
+    assert_equal(handler.kind, 140)
+    assert_equal(handler.token_index, 10)
+    assert_equal(handler.aux_token_index, 13)
+    assert_equal(handler.child_count, 3)
+    assert_equal(nodes[edges[handler.first_child]].kind, 9)
+    assert_equal(nodes[edges[handler.first_child + 1]].kind, 36)
+    assert_equal(nodes[edges[handler.first_child + 2]].kind, 57)
+}
+
+test "implementation heads retain qualified paths and method order" {
+    let result = try parse("impl a.Read for b.Input { fn get() -> i32 { return 1 } fn reset() {} } impl Empty for T {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let item = nodes[edges[program.first_child]]
+    assert_equal(item.kind, 130)
+    assert(item.token_index < item.value_code)
+    assert(item.value_code < item.aux_token_index)
+    assert_equal(item.child_count, 2)
+    assert_equal(nodes[edges[item.first_child]].kind, 2)
+    assert_equal(nodes[edges[item.first_child]].child_count, 1)
+    assert_equal(nodes[edges[item.first_child + 1]].child_count, 0)
+    let marker = nodes[edges[program.first_child + 1]]
+    assert_equal(marker.kind, 130)
+    assert_equal(marker.child_count, 0)
+}
+
+test "trait paths, associated types, requirements and empty defaults stay distinct" {
+    let result = try parse("pub trait Read: io.Source { type Item fn read(self: ref Self) -> Item fn close() {} }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 120)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 4)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 123)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 124)
+    let method = nodes[edges[declaration.first_child + 2]]
+    assert_equal(method.kind, 121)
+    assert_equal(method.value_code, 1)
+    assert_equal(method.child_count, 2)
+    assert_equal(nodes[edges[declaration.first_child + 3]].kind, 122)
+}
+
+test "reference fields retain their type prefix and visibility flags" {
+    let result = try parse("type Pair(comptime T: Type){ private value: ref T }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    let field = nodes[edges[declaration.first_child + 1]]
+    assert_equal(field.kind, 15)
+    assert_equal(field.value_code, 1)
+    assert_equal(field.type_code, 15)
+    assert_equal(field.aux_token_index, field.token_index + 5)
+}
+
+test "borrowed and mutable result modes preserve their signature positions" {
+    let result = try parse("fn get() -> Error!ref Item {} fn edit() -> mut i32 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let get = nodes[edges[program.first_child]]
+    assert_equal(get.child_count, 3)
+    assert_equal(nodes[edges[get.first_child]].kind, 28)
+    let mode = nodes[edges[get.first_child + 1]]
+    assert_equal(mode.kind, 170)
+    assert_equal(mode.token_index, mode.aux_token_index)
+    let item = nodes[edges[get.first_child + 2]]
+    assert_equal(item.kind, 30)
+    assert(mode.token_index < item.token_index)
+    let edit = nodes[edges[program.first_child + 1]]
+    assert_equal(edit.type_code, 1)
+    assert_equal(edit.child_count, 1)
+    assert_equal(nodes[edges[edit.first_child]].kind, 170)
+}
+
+test "generic impl retains parameters, bounds and method declarations" {
+    let result = try parse("impl(comptime V: Type) iter.Iterable for Map(V) where V: Equal { fn start(self: ref Map(V)) -> usize { return 0 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 151)
+    assert_equal(declaration.child_count, 3)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 2)
+}
+
+test "package constants preserve initializer and name uses" {
+    let result = try parse("pub(package) const WORKING: i32 = -1; fn get()->i32 { return WORKING }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let declaration = nodes[edges[program.first_child]]
+    assert_equal(declaration.kind, 160)
+    assert_equal(declaration.value_code, 2)
+    assert_equal(declaration.child_count, 1)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 10)
+    let function = nodes[edges[program.first_child + 1]]
+    let statement = nodes[edges[function.first_child]]
+    assert_equal(nodes[edges[statement.first_child]].kind, 8)
+}
+
+test "alias keeps the original type range and a named local keeps the alias" {
+    let result = try parse("pub type Row = Pair(i32); fn f(a:Row) { let item: Row = a }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let declaration = nodes[edges[root.first_child]]
+    assert_equal(declaration.kind, 180)
+    assert_equal(declaration.token_index, 2)
+    assert_equal(declaration.aux_token_index, 11)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 0)
+    let function = nodes[edges[root.first_child + 1]]
+    let binding = nodes[edges[function.first_child + 1]]
+    assert_equal(binding.kind, 4)
+    assert_equal(binding.type_code, 15)
+    assert_equal(binding.aux_token_index, binding.token_index + 3)
+}
