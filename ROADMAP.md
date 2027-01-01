@@ -327,7 +327,9 @@ import lines, records, error declarations and functions. Its supported
 subset includes qualified generic, fixed array and slice types, exported
 functions with `ref` and `mut` parameters, typed error returns and `using`
 clauses. It accepts context declarations, `defer`, `comptime` parameters,
-exported C functions with bodies and named test blocks.
+exported C functions with bodies and named test blocks. It also handles
+ordinary enums with positional payloads, variant matches, derived
+equality and `catch` fallback expressions.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
 literal `match` arms, member access, indexing, slices, scalar casts and
 bitwise operations. It handles `with` blocks, record literals,
@@ -380,15 +382,22 @@ That includes twenty fixtures, the lexer and parser sources themselves,
 and both stdin drivers. Python still handles type checking, lowering and
 code generation.
 
-The next inventory requires 28 complete parser matches. It adds a fixed
-array fixture, [shared error declarations](core/key_error.crk),
-[direct-scalar](examples/direct-scalar.crk) and
-[direct-capabilities](examples/direct-capabilities.crk). It also checks
-the entire token stream and 20 declarations in three separate sections
-of [direct-aggregates](examples/direct-aggregates.crk). The first gap
-there is `enum Choice`. Follow with variant patterns in `read_choice`
-and derived `impl Equal` declarations. Track partial declarations
-separately from complete files. Keep non-ASCII inputs outside these
+The current inventory requires **31 complete file matches** at each
+stage. It covers 22 fixtures, four prototype files,
+[shared error declarations](core/key_error.crk) and four direct examples.
+[Aggregates](examples/direct-aggregates.crk) now requires one complete
+tree including `enum Choice`, the variant match and derived equality.
+[Ownership](examples/direct-ownership.crk) adds expression fallbacks.
+[Scalar functions](examples/direct-scalar.crk) and
+[capabilities](examples/direct-capabilities.crk) include their test blocks.
+
+Focused interpreter probes give the next syntax targets. Start with
+`Buffer(T)` in [buffers](examples/buffers.crk), then generic type
+parameters and applied constructors in [generic data](examples/generic-data.crk).
+Also compare `fn` types in [function values](examples/function-values.crk)
+and `where` bounds and computed array lengths in
+[compile-time parameters](examples/comptime.crk). Verify complete trees
+and malformed examples against Python. Keep non-ASCII inputs outside these
 counts until the lexer supports them.
 
 Check the current sources before reusing work from

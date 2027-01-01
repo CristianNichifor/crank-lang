@@ -91,8 +91,8 @@ Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
 may be empty. The parser accepts all plain and compound assignment operators
 between supported expressions. Type checking determines whether the target
-is writable and the condition is boolean. Calls and `try` expressions
-can stand alone. For example, the driver uses `try outcome` inside
+is writable and the condition is boolean. Calls, `try` and `catch` fallback
+expressions can stand alone. For example, the driver uses `try outcome` inside
 `with IO = core_host.stdio(host) { ... }`. The parser records the
 capability name, initializer and nested statements. It leaves capability
 checking to the compiler.
@@ -276,8 +276,8 @@ stores nodes for the source statement and its operand.
 Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
 `let`. An assignment points to its operator and stores the left expression
 before the right expression. An expression statement points to its first
-token and has one child, a call or a `try` prefix. A string literal has
-type code 10.
+token and has one child, a call, a `try` prefix or a `catch` fallback.
+A string literal has type code 10.
 
 A capability block (52) points to `with` and stores the capability name in
 `aux_token_index`. Its initializer is the first child, followed by
@@ -322,8 +322,10 @@ A direct return such as `return read() catch { return 0 }` carries a
 handler node (61) at `catch`. Its children are the operand followed by
 the block statements. The differential checker reconstructs this form
 from Python's temporary binding, error test and success extraction.
-Captures, expression handlers and other catch placements remain outside
-this subset and give E900.
+An expression fallback such as `read() catch -1` uses an ordinary binary
+node (11). It has the lowest precedence, so `a catch b or c` groups as
+`a catch (b or c)`. Captures, immediate transfers such as `catch return 0`,
+and block handlers outside direct returns give E900.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
@@ -383,5 +385,6 @@ python3 -m unittest -v \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
-  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_derived_equal
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks \
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal
 ```

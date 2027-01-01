@@ -45,6 +45,16 @@ class HandlerTests(unittest.TestCase):
                 self.assertEqual(tuple(map(int, error[1:])), (tokens.index(token), token.start, token.end,
                                                               token.line, token.col))
 
+    def test_variant_match_and_expression_fallback_share_exported_type(self):
+        self.assert_matches_frontend(
+            'pub enum Choice { Empty, Value(i32) }\n'
+            'impl Equal for Choice from fields\n'
+            'error Read { Missing }\n'
+            'fn read(item: Choice) -> Read!i32 { match item { '
+            'Choice.Empty { fail Read.Missing } Choice.Value(n) { return n } } }\n'
+            'test "payload" { let item = Choice.Value(7) '
+            'assert(item != Choice.Empty) assert_equal(read(item) catch -1, 7) }')
+
     def test_expression_fallback_precedence_and_placement(self):
         for body in ('let x = read() catch -1 return x', 'return read() catch 0',
                      'return a + b catch c or d catch 1', 'print(get() catch f(x) * 2)',
