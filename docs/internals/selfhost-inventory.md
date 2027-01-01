@@ -57,19 +57,21 @@ implementations for local and qualified types. `core/watch.crk` combines
 callback types with fallible operations. The pass cases `trait-call-on-ref`,
 `traits-concrete-associated` and `catch-owned-values` check trait calls,
 associated type projections and early exits from handlers.
+`tests/pass/const-alias.crk` combines scalar aliases with an array alias
+whose length comes from a named constant.
 
 ### Explicit imports
 
-The four prototypes and drivers import six bundled modules directly.
-Their imports reach twelve additional modules. The baseline pins each file
+The four prototypes and drivers import seven bundled modules directly.
+Their imports reach eleven additional modules. The baseline pins each file
 once, even when several modules import it. Both drivers compare each file
 independently against Python.
 
 | Import path | Files |
 | --- | --- |
-| Direct | `core/host.crk`, `core/io.crk`, `core/json.crk`, `core/map.crk`, `core/mem.crk`, `core/owned_list.crk` |
+| Direct | `core/host.crk`, `core/io.crk`, `core/json.crk`, `core/map.crk`, `core/mem.crk`, `core/owned_list.crk`, `core/utf8.crk` |
 | Indirect, under `base/` | `cleanup.crk`, `iter.crk`, `task.crk` |
-| Indirect, under `core/` | `file_read.crk`, `format_digits.crk`, `index_error.crk`, `key_error.crk`, `missing_key_error.crk`, `option.crk`, `room_error.crk`, `text.crk`, `utf8.crk` |
+| Indirect, under `core/` | `file_read.crk`, `format_digits.crk`, `index_error.crk`, `key_error.crk`, `missing_key_error.crk`, `option.crk`, `room_error.crk`, `text.crk` |
 
 Before building, the workflow walks explicit imports with the Python
 frontend's native resolver. This resolves aliases and maps `base:mem` to
@@ -78,9 +80,11 @@ between these groups requires updating `DIRECT_IMPORTS` or `INDIRECT_IMPORTS`
 and checking the workflow path filters. The check excludes implicit
 compiler dependencies and the dependencies of unrelated example programs.
 
-The source of `core/utf8.crk` uses ASCII text for the byte ranges in
-a comment so the lexer can read the module. Its runtime handles UTF-8
-data. The inventory still rejects non-ASCII source, including comments.
+The inventory sends UTF-8 comments unchanged, including the range
+punctuation in `core/utf8.crk`. All token and diagnostic spans use
+zero-based UTF-8 byte offsets with an exclusive end. Lines and columns
+start at one. Columns count Unicode scalar values, so a four-byte character
+in a comment advances the column by one.
 
 ### How to interpret coverage
 
@@ -131,8 +135,9 @@ Record the compiler revision separately. Counts are per file and per stage.
   occurrences. A declaration allows up to 32 constraints, with up to 32
   traits per bound. Closure literals allow up to 256 captures and 256
   parameters. Traits allow up to 32 supertraits and 256 body items.
-  Input over 1 MiB or containing non-ASCII bytes is counted and skipped
-  before dispatch.
+  Before dispatch the inventory skips sources over 1 MiB (`source_limit`),
+  malformed UTF-8 (`invalid_utf8`) and non-ASCII text outside line comments
+  (`non_ascii`), including non-ASCII string literals.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
   per-call timeout), a comparison failure or a nonempty `baseline_errors`
   list. In exploratory runs, exclusions and limits alone leave the exit

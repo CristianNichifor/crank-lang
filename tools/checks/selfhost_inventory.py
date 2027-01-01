@@ -41,11 +41,11 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
 # Pin both tiers so removing a dependency never silently reduces syntax coverage.
 DIRECT_IMPORTS = ("core/mem.crk", "core/owned_list.crk", "core/io.crk", "core/json.crk",
-                  "core/host.crk", "core/map.crk")
+                  "core/host.crk", "core/map.crk", "core/utf8.crk")
 INDIRECT_IMPORTS = ("base/cleanup.crk", "base/iter.crk", "base/task.crk", "core/file_read.crk",
                     "core/format_digits.crk", "core/index_error.crk", "core/key_error.crk",
                     "core/missing_key_error.crk", "core/option.crk", "core/room_error.crk",
-                    "core/text.crk", "core/utf8.crk")
+                    "core/text.crk")
 EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/direct-aggregates.crk", "examples/direct-ownership.crk",
             "examples/buffers.crk", "examples/comptime.crk", "examples/function-values.crk",
@@ -165,6 +165,7 @@ def inspect(path, lexer, parser):
             digest.update(block)
         size = stream.tell()
     row = dict(path=path.as_posix(), bytes=size, sha256=digest.hexdigest())
+
     def excluded(reason):
         return dict(row, lexer=dict(status=reason), parser=dict(status=reason))
 

@@ -50,6 +50,7 @@ on:
       - core/fixed_buffers.crk
       - core/option.crk
       - core/search.crk
+      - tests/pass/const-alias.crk
       - tests/pass/generic-data-bounds.crk
       - tests/pass/trait-call-on-ref.crk
       - tests/pass/traits-concrete-associated.crk
