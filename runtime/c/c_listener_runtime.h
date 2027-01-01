@@ -184,6 +184,14 @@ static int uni_listen_checked(uni_listen_socket socket, unsigned width, const un
     return on != 0;
 }
 
+#ifdef _WIN32
+/* Accepted tokens can outlive a closed listener. Keep Winsock available
+   until exit. A server owns all its clients and can release it at close. */
+static void uni_listen_cleanup(void) {
+    WSACleanup();
+}
+#endif
+
 /* The socket that the variable names, or none. */
 static uni_listen_socket uni_listen_inherited(unsigned long number) {
 #ifdef _WIN32
@@ -203,6 +211,7 @@ static uni_listen_socket uni_listen_inherited(unsigned long number) {
     if (WSAStartup(MAKEWORD(2, 2), &startup)) return UNI_LISTEN_NONE;
     socket = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0,
                         WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    if (socket == INVALID_SOCKET) uni_listen_cleanup();
     return socket;
 #else
     return number >= 3 && number <= 2147483647UL ? (int)number : UNI_LISTEN_NONE;
@@ -241,7 +250,16 @@ static void uni_listen_grant(const char *text) {
     /* Whatever follows, no child process gets this socket. */
     int usable = uni_listen_private(socket) == 0;
     if (usable) usable = uni_listen_number(&text, uni_listen_most, &places) && places >= 1 && *text++ == ',';
-    if (!usable || !uni_listen_endpoint(socket, text)) return;
+    if (usable) usable = uni_listen_endpoint(socket, text);
+#ifdef _WIN32
+    if (!usable || atexit(uni_listen_cleanup)) {
+        uni_listen_shut(socket);
+        uni_listen_cleanup();
+        return;
+    }
+#else
+    if (!usable) return;
+#endif
     uni_listen_door = socket;
     uni_listen_places = (unsigned)places;
     uni_listen_state = 1;
