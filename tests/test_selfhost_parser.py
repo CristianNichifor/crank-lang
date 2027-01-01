@@ -165,7 +165,7 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn branch(x:bool)->i32 { if x {defer work()} return 0 }', 'defer'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
-            ('fn needs()->void using IO { mut n = 1 fail E.End }', 'fail'),
+            ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),

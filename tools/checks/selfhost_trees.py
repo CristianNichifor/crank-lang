@@ -13,7 +13,7 @@ KIND_NAMES = {
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
-    52: 'with',
+    52: 'with', 57: 'fail',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
 TYPE_CODES = {
@@ -391,6 +391,13 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = value_code
         for child in edges[first:first + count]:
             children.append(convert(child, value[0] if kind == 'enum' else None))
+        if kind == 'fail':
+            if token[1] != 'fail' or aux_index != token_index or type_code or value_code or count != 1:
+                raise AssertionError('Invalid fail statement')
+            # Parser.leave lowers fail X into return fail(X) at the keyword.
+            name = ('name', token, 'fail', 0, ())
+            call = ('call', token, None, 0, (name, children[0]))
+            return ('return', token, None, 0, (call,))
         if kind == 'slice' and value_code:
             # Python synthesizes base.len at the opening bracket. Reuse the
             # canonical tuple, leaving the worker's edges a strict tree.

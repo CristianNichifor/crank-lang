@@ -669,18 +669,29 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
     }
-    if tokens[start].kind == 5 and is_text(source, tokens, start, 432467002103457138) {
+    if binding == 432467002103457138 or binding == 288230377970557286 { // return or fail
         take(tokens, mut state)
         let next = current(tokens, mut state)
+        let bare = tokens[next].kind == 8 or tokens[next].line > tokens[start].line or
+        is_text(source, tokens, next, 72057594037928061) or is_text(source, tokens, next, 72057594037927995)
+        mut kind: u8 = 5
+        if binding == 288230377970557286 {
+            if bare { mark_error(mut state, 2, start); return 0 }
+            kind = 57
+        } else if !bare and is_text(source, tokens, next, 288230377970557286) {
+            mark_error(mut state, 2, start)
+            return 0
+        }
         mut count: usize = 0
         mut first = owned_list.len(usize, state.edges)
-        if !is_text(source, tokens, next, 72057594037928061) and !is_text(source, tokens, next, 72057594037927995) and tokens[next].line <= tokens[start].line {
+        if !bare {
             let value = try expr(source, tokens, mut state, 0, depth + 1)
+            if state.failed { return 0 }
             first = owned_list.len(usize, state.edges)
             try append_edge(mut state, value, start)
             count = 1
         }
-        let node = try append_node(mut state, 5, start, start, 0, 0, first, count)
+        let node = try append_node(mut state, kind, start, start, 0, 0, first, count)
         let semi = current(tokens, mut state)
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
@@ -754,7 +765,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
     }
     if binding == 360288418534809965 { return try literal_match(source, tokens, mut state, depth) }
     // Keep unsupported statement keywords out of the expression grammar.
-    if binding == 288230377970557286 or binding == 360288461517120868 or binding == 432457054623592053 {
+    if binding == 360288461517120868 or binding == 432457054623592053 {
         mark_error(mut state, 9, start)
         return 0
     }

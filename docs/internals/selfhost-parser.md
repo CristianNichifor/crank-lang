@@ -64,6 +64,11 @@ can stand alone. For example, the driver uses `try outcome` inside
 capability name, initializer and nested statements. It leaves capability
 checking to the compiler.
 
+A `fail` statement needs an error expression starting on the same line.
+A bare `fail` gives E002 at the keyword. Writing `return fail E.Bad`
+gives E002 at `return`. A newline can separate a bare `return` from
+a subsequent `fail` statement.
+
 Collection loops accept `for item in items` and `for mut item in items`.
 Range loops accept `for i in lo..hi` and `for i in lo..=hi`. A mutable
 range index gives E002 at the variable. Both bounds, the iterable and
@@ -202,6 +207,11 @@ An include points to `include` and the last token of the type. A variant
 points to its identifier and its explicit message token, or twice to its
 identifier for a default message.
 
+A failure statement (57) points to `fail` and stores its operand as the
+only child. The comparison tool reconstructs the Python frontend's
+implicit return, call and callee name at that keyword. The arena only
+stores nodes for the source statement and its operand.
+
 Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
 `let`. An assignment points to its operator and stores the left expression
 before the right expression. An expression statement points to its first
@@ -257,6 +267,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.
