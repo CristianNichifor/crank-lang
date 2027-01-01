@@ -45,7 +45,7 @@ class FirstResponseTests(unittest.TestCase):
         def deliver(message):
             send(message)
             events.append(message.get("method", message.get("id")))
-            if message.get("method") == SYNTAX:
+            if message.get("method") == SYNTAX and events.count(SYNTAX) == 1:
                 for arrival in arrivals:
                     inbox.put(arrival)
 
@@ -105,6 +105,17 @@ class FirstResponseTests(unittest.TestCase):
         self.assertEqual(final["params"]["diagnostics"], [])
         self.assertEqual(reply["result"][0]["range"]["start"], {"line": 1, "character": 3})
         self.assertLess(events.index(1), events.index("idle"))
+
+    def test_malformed_change_cannot_suppress_pending_semantic_diagnostics(self):
+        expected, _ = self.session(UNKNOWN)
+        for changes in ({}, {"contentChanges": [{}]}, {"contentChanges": [{"text": None}]}):
+            with self.subTest(changes=changes):
+                document = {"uri": self.uri, "version": 18}
+                malformed = {"method": "textDocument/didChange", "params": {"textDocument": document, **changes}}
+                (early, final), events = self.enabled(UNKNOWN, malformed)
+                self.assertEqual(early["method"], SYNTAX)
+                self.assertIn(("check", UNKNOWN), events)
+                self.assertEqual([final], expected)
 
     def test_cancelled_navigation_does_not_cancel_next_reply_or_apply_future_edit(self):
         cancel = {"method": "$/cancelRequest", "params": {"id": 1}}
