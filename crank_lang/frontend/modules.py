@@ -1443,7 +1443,7 @@ class ModuleLoader:
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
         known_methods = {method for methods in self.trait_table.values() for method in methods}
-        def check_function_operands(callee, arguments, parameters, strict, name=None):
+        def check_function_operands(callee, parts, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
             if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in RAW_POINTER_TYPES
                     and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods and callee.value != "dyn"
@@ -1454,11 +1454,10 @@ class ModuleLoader:
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token, f"Did you mean {hint[0]}?" if hint else "")
             operands = self.type_operands.get(name, ())
             # A call that omits its whole comptime block has no type operands to resolve.
-            if operands and len(arguments) == self.runtime_arity[name]: return
+            if not operands or len(parts) == self.runtime_arity[name] + 1: return
             for index in operands:
-                if index < len(arguments):
-                    operand = arguments[index]
-                    check_type_operand(operand, parameters, argument=True)
+                if index + 1 < len(parts):
+                    check_type_operand(parts[index + 1], parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
@@ -1502,19 +1501,23 @@ class ModuleLoader:
                                f"Call one of its exported functions: {value}.name(...)")
                 n.value = mapping.get(value, value)
             elif kind == "call":
-                callee, *arguments = n.children
+                # Resolution only reads a few type positions. Keep the
+                # callee at slot zero instead of copying every argument list.
+                parts = n.children
+                callee = parts[0]
                 if callee.kind == "name":
                     if callee.value in resolved_symbols:
                         # namespace.function(...) is a direct call of the export.
-                        check_function_operands(callee, arguments, parameters, strict, callee.value)
+                        if self.type_operands.get(callee.value):
+                            check_function_operands(callee, parts, parameters, strict, callee.value)
                     else:
-                        check_function_operands(callee, arguments, parameters, strict)
+                        check_function_operands(callee, parts, parameters, strict)
                         if callee.value in {"key_hash", "key_equal", "key_policy_check"}:
-                            for operand in arguments[:2 if callee.value == "key_policy_check" else 1]:
+                            for operand in parts[1:3 if callee.value == "key_policy_check" else 2]:
                                 ty(type_operand(operand), operand, parameters, argument=True)
                         type_index = TYPE_OPERAND_POSITIONS.get(callee.value)
-                        if type_index is not None and type_index < len(arguments):
-                            operand = arguments[type_index]
+                        if type_index is not None and type_index + 1 < len(parts):
+                            operand = parts[type_index + 1]
                             check_applied_operand(operand, parameters)
                             if not entry and operand.kind == "name" and "alias_type_operand" not in operand.attrs:
                                 ty(Ty(operand.value), operand, parameters, argument=True)

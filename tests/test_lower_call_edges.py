@@ -85,6 +85,41 @@ fn slice_at(bytes: []u8) -> []u8 { return tail(bytes, 1) }
 fn storage(space: mut Arena) -> i32 { return base(7) }
 """
 
+    def test_concrete_module_calls_use_registered_functions_without_respecializing(self):
+        from crank_lang.ir.ir import Lowerer
+
+        specialize = Lowerer.specialize
+        requests = []
+
+        def observed(lowerer, name, mapping, site=None):
+            if site is not None: requests.append((name, bool(mapping)))
+            return specialize(lowerer, name, mapping, site)
+
+        with patch.object(Lowerer, "specialize", observed):
+            expected = lower(checked(self.WITH_VIEWS))
+            self.assertEqual(requests.count(("base", False)), 4)
+            self.assertIn(("tail", False), requests)  # recursive call
+            requests.clear()
+            actual = _lower_owned_fresh(checked(self.WITH_VIEWS), _observe=lambda *args: None)
+        self.assertEqual(requests, [("identity", True)])
+        self.assertEqual(actual.dump(), expected.dump())
+
+    def test_view_result_and_argument_loan_share_the_projection(self):
+        from crank_lang.semantics.origins import Origins
+
+        places, seen = Origins.places, []
+        def observed(analysis, node, roots):
+            if analysis.function.value == "slice_at": seen.append(node.value)
+            return places(analysis, node, roots)
+
+        with patch.object(Origins, "places", observed):
+            program = lower(checked(self.WITH_VIEWS))
+        # tail borrows only bytes. Its scalar offset needs no fields, and
+        # the same projection of bytes supplies both the loan and result.
+        self.assertEqual(seen, ["bytes"])
+        for function in ("tail", "slice_at"):
+            self.assertEqual(program.functions[function].attrs["return_origins"], [0])
+
     def test_module_summaries_use_the_same_edges_as_independent_walks(self):
         from crank_lang.semantics.arena_provenance import ArenaProvenance
         from crank_lang.semantics.origins import Origins

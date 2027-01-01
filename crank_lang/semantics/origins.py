@@ -1106,7 +1106,8 @@ class Origins:
         outer_partial, outer_held_partial = self.partial, self.held_partial
         self.partial, self.held_partial = outer_partial.copy(), {}
         outer_keeps, keeps = self.keeps_view, self.keeps_view is None or self.keeps_view and self.shows(node)
-        shown = {} if (self.enforce or self.settling) and (name == "view" or name in self.summaries) else None
+        summary = self.summaries.get(name)
+        shown = {} if (self.enforce or self.settling) and (name == "view" or summary is not None) else None
         outer_settled, outer_waiting, outer_rewritten = self.settled, self.waiting, self.rewritten
         actual_origins, lenders = [], []
         type_operand = TYPE_OPERAND_POSITIONS.get(name)
@@ -1139,7 +1140,10 @@ class Origins:
             self.keeps_view = keeps and (is_view or not function and self.shows(actual))
             roots = self.expression(actual, seen_held, seen_writes)
             actual_origins.append(roots)
-            if shown is not None: shown[index] = self.places(actual, roots)
+            # A call's summary is fixed for this pass. Only sources of
+            # its result need a projection beyond this argument list.
+            if shown is not None and (name == "view" or index in summary):
+                shown[index] = self.places(actual, roots)
             if writes_trait:
                 # Pin the descriptor as well as its backing storage. A loan
                 # through a child view also suspends each forwarding parent.
@@ -1183,7 +1187,9 @@ class Origins:
                 # the entire call, including evaluation of later arguments.
                 if is_view or inspected:
                     if base is not None or span_held: self.track_spans(span_held, roots, held, base)
-                    found = self.places(actual, roots)
+                    # The same projection also describes the loan held
+                    # during this call. No other operand has run since.
+                    found = shown[index] if shown is not None and index in shown else self.places(actual, roots)
                     for root in roots:
                         if root in found and (root not in held or root in self.held_partial):
                             self.held_partial[root] = self.held_partial.get(root, ()) + found[root]
@@ -1216,10 +1222,10 @@ class Origins:
         if name == "view" and shown: self.result_places[id(node)] = shown[0]
         if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local") or node.attrs.get("dyn_made"):
             return actual_origins[0]
-        if name in self.summaries:
-            result = set() if self.enforce or self.summaries[name] else {UNKNOWN}
+        if summary is not None:
+            result = set() if self.enforce or summary else {UNKNOWN}
             found, whole = {}, set()  # the places of the result, and the roots it may show at any place
-            for index in self.summaries[name]:
+            for index in summary:
                 if index < 0:
                     result.add(STATIC if index == STATIC else TEMPORARY)
                 else:

@@ -62,6 +62,19 @@ class ImportParts(unittest.TestCase):
         self.entry.write_text(self.entry.read_text().replace("as n", "as other", 1))
         self.assertFalse(self.store.check_modules().diagnostics)
 
+    def test_qualified_calls_resolve_explicit_and_inferred_type_positions(self):
+        self.write("helper.crk", "pub fn first(comptime A: Type, comptime B: Type, a: A, b: B) -> A { return a }\n")
+        source = ('import "project:helper"\n'
+                  'fn main() { print(helper.first(i32, bool, 4, false), helper.first(3 as i32, true)) }\n')
+        self.entry.write_text(source)
+        self.assertFalse(self.store.check_modules().diagnostics)
+        self.assertFalse(modules.ModuleLoader().load(self.entry)[2])
+        self.entry.write_text(source.replace("bool", "Missing"))
+        with self.assertRaises(Fault) as failed:
+            modules.ModuleLoader().discover(self.entry)
+        fault = failed.exception.diagnostic
+        self.assertEqual((fault.code, fault.token.text), ("E130", "Missing"))
+
     def test_runtime_arity_excludes_type_and_integer_parameters(self):
         self.entry.write_text("fn identity(comptime T: Type, comptime N: usize, data: [N]T) -> [N]T { return data }\n"
                               "fn main() {}\n")
