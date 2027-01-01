@@ -466,3 +466,24 @@ test "test declarations keep host parameters and trap expectations before statem
     assert_equal(nodes[edges[declaration.first_child + 1]].kind, 79)
     assert_equal(nodes[edges[declaration.first_child + 2]].kind, 36)
 }
+
+test "public contexts retain mutable fields and defer wraps a call" {
+    let result = try parse("pub context Counter { count: mut i32 } fn scoped() using Counter { defer finish() }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let counter = nodes[edges[root.first_child]]
+    assert_equal(counter.kind, 73)
+    assert_equal(counter.value_code, 1)
+    assert_equal(counter.child_count, 1)
+    let field = nodes[edges[counter.first_child]]
+    assert_equal(field.kind, 15)
+    assert_equal(field.value_code, 2)
+    let function = nodes[edges[root.first_child + 1]]
+    assert_equal(nodes[edges[function.first_child]].kind, 29)
+    let deferred = nodes[edges[function.first_child + 1]]
+    assert_equal(deferred.kind, 74)
+    assert_equal(deferred.child_count, 1)
+    assert_equal(nodes[edges[deferred.first_child]].kind, 9)
+}

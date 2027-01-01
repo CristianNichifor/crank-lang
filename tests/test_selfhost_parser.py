@@ -174,7 +174,6 @@ class SelfhostParserTests(unittest.TestCase):
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
             ('error Parse { Bad }\npub(package) fn f() {}', 'pub'),
             ('type Pair {left:Other!u8}', '!'),
-            ('fn branch(x:bool)->i32 { if x {defer work()} return 0 }', 'defer'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
             ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),

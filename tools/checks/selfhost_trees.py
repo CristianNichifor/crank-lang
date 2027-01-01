@@ -16,6 +16,7 @@ KIND_NAMES = {
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
     61: 'return_catch', 62: 'destructure', 63: 'destructure_field',
+    73: 'context', 74: 'defer',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
 TYPE_CODES = {
@@ -146,7 +147,7 @@ def canonical_tree(root):
             if node.attrs['using'] is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
-        elif kind == 'type':
+        elif kind in {'type', 'context'}:
             if node.attrs.keys() - {'export'}:
                 raise AssertionError('Unsupported record attributes')
             value = (node.value, int(node.attrs.get('export', False)))
@@ -207,7 +208,7 @@ def canonical_tree(root):
         elif kind == 'assign':
             value = node.value
             children = [convert(child) for child in node.children]
-        elif kind in {'return', 'expr'}:
+        elif kind in {'return', 'expr', 'defer'}:
             children = [convert(child) for child in node.children]
         elif kind == 'literal':
             value = node.token.text
@@ -288,7 +289,9 @@ def _flat_tree(source, stdout, *, tokens=None):
         value, children = None, []
         if kind == 'fn':
             value = (tokens[aux_index].text, value_code, int(kind_code == 31))
-        elif kind == 'type':
+        elif kind in {'type', 'context'}:
+            if token[1] != kind or value_code not in (0, 1) or type_code or tokens[aux_index].kind != 'id':
+                raise AssertionError('Invalid record declaration')
             value = (tokens[aux_index].text, value_code)
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
@@ -384,6 +387,9 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = (tokens[token_index].text, value_code)
         elif kind == 'name':
             value = tokens[token_index].text
+        elif kind == 'defer':
+            if token[1] != 'defer' or aux_index != token_index or count != 1 or type_code or value_code:
+                raise AssertionError('Invalid defer statement')
         elif kind in {'assign', 'expr'}:
             if type_code or value_code or aux_index != token_index:
                 raise AssertionError('Invalid statement metadata')

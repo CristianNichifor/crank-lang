@@ -35,6 +35,7 @@ fn drive() -> Error!void using IO {
         else if result.error_code == 14 { code_name = "E704" }
         else if result.error_code == 15 { code_name = "E753" }
         else if result.error_code == 17 { code_name = "E717" }
+        else if result.error_code == 20 { code_name = "E206" }
         if result.error_span_direct {
             print("ERR", code_name, result.error_token, result.error_start, result.error_end,
                 result.error_line, result.error_col)

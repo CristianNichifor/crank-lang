@@ -76,6 +76,13 @@ can stand alone. For example, the driver uses `try outcome` inside
 capability name, initializer and nested statements. It leaves capability
 checking to the compiler.
 
+A `context` or `pub context` declaration (73) shares the record field
+layout, keyword and name token positions and visibility flag. A private
+modifier on a context field gives E206 (driver code 20). A field named
+`private` followed by a colon remains valid. A `defer` statement (74)
+points to its keyword and has one expression child. The type checker
+requires that expression to be a call.
+
 A `fail` statement needs an error expression starting on the same line.
 A bare `fail` gives E002 at the keyword. Writing `return fail E.Bad`
 gives E002 at `return`. A newline can separate a bare `return` from
