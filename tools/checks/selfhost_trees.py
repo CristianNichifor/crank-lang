@@ -20,9 +20,9 @@ KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
-    80: 'enum', 81: 'variant_decl',
+    80: 'enum', 81: 'variant_decl', 242: 'named_variant', 243: 'variant_constructor',
     95: 'data_parameter', 96: 'record',
-    17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
+    17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl', 244: 'named_error',
     25: 'member', 26: 'index', 27: 'slice',
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 68: 'fn', 150: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
@@ -150,6 +150,8 @@ class SourceParser(Parser):
             item = super().decl()
             # expand() mutates impl methods in place and synthesizes dispatchers.
             self._source_items.append(deepcopy(item) if self._substitutions or item.kind == 'impl' else item)
+            if self.variant_records:
+                self._source_items.extend(deepcopy(self.variant_records) if self._substitutions else self.variant_records)
             return item
         finally:
             self._inside_item = False
@@ -261,6 +263,14 @@ def canonical_tree(root, *, spans=None):
             derived[id(methods[0])] = ('derived_equal', token_key(keyword), str(target), 0, ())
         elif len(methods) == 1 and methods[0].attrs.get('derived_trait') == 'Ordered':
             derived[id(methods[0])] = ('derived_ordered', token_key(keyword), (trait, str(target)), 0, ())
+
+    # The frontend places synthesized records after their enum. Pair them
+    # by declaration order so repeated names still preserve distinct spans.
+    declarations = root.attrs.get('source_items', root.children)
+    variants = (child for item in declarations if item.kind == 'enum'
+                for child in item.children if 'named_fields' in child.attrs)
+    records = (item for item in declarations if item.attrs.get('variant_record'))
+    variant_fields = {id(v): record.children for v, record in zip(variants, records, strict=True)}
 
     def visibility_code(node):
         return 2 if node.attrs.get('export_core') else int(node.attrs.get('export', False))
@@ -381,7 +391,13 @@ def canonical_tree(root, *, spans=None):
         elif kind == 'include':
             value = str(node.attrs['type'])
         elif kind == 'variant_decl':
-            if node.attrs.keys() == {'type'}:
+            if 'named_fields' in node.attrs:
+                if 'message' in node.attrs:
+                    kind, value = 'named_error', (node.value, node.attrs['message'])
+                else:
+                    kind, value = 'named_variant', node.value
+                children = [convert(field) for field in variant_fields[id(node)]]
+            elif node.attrs.keys() == {'type'}:
                 value = (node.value, str(node.attrs['type']))
             else:
                 if str(node.attrs['type']) != 'void' or 'message' not in node.attrs:
@@ -486,10 +502,16 @@ def canonical_tree(root, *, spans=None):
         elif kind in {'prefix', 'binary', 'member'}:
             value = node.value
             children = [convert(child) for child in node.children]
+        elif kind == 'call' and len(node.children) == 2 and node.children[1].attrs.get('variant_payload'):
+            member, payload = node.children
+            kind, value = 'variant_constructor', token_key(member.token)
+            children = [convert(member.children[0])]
+            children.extend(('initializer', None, field, 0, (convert(item),))
+                            for field, item in payload.attrs['fields'].items())
         elif kind in {'call', 'index', 'slice'}:
             children = [convert(child) for child in node.children]
         elif kind == 'program':
-            children = [convert(child) for child in node.attrs.get('source_items', node.children)]
+            children = [convert(child) for child in declarations if not child.attrs.get('variant_record')]
         else:
             raise AssertionError('Unexpected Python parser node in supported slice: ' + kind)
         return (kind, token, value, type_code, tuple(children))
@@ -693,6 +715,11 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                 raise AssertionError('Invalid include token range')
             value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
                             if t.kind not in {'space', 'nl', 'comment'})
+        elif kind == 'named_variant':
+            if (owner is None or token[0] != 'id' or aux_index != token_index or type_code or value_code
+                    or not count or any(nodes[edge][0] != 15 for edge in edges[first:first + count])):
+                raise AssertionError('Invalid named enum payload')
+            value = token[1]
         elif kind_code == 81:
             if owner is None or token[0] != 'id' or aux_index < token_index or count or type_code or value_code:
                 raise AssertionError('Invalid enum variant')
@@ -706,8 +733,10 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                     raise AssertionError('Missing positional payload')
                 payload = _type_text(tokens, start, aux_index)
             value = (token[1], payload)
-        elif kind == 'variant_decl':
-            if owner is None or aux_index < token_index:
+        elif kind in {'variant_decl', 'named_error'}:
+            if (owner is None or token[0] != 'id' or aux_index < token_index or type_code or value_code
+                    or bool(count) != (kind == 'named_error')
+                    or any(nodes[edge][0] != 15 for edge in edges[first:first + count])):
                 raise AssertionError('Invalid error variant')
             if aux_index == token_index:
                 message = f'{owner}.{token[1]}'
@@ -767,6 +796,13 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if token[0] != 'id' or count or type_code or value_code:
                 raise AssertionError('Invalid generic data parameter')
             value = (token[1], _annotation(tokens, token_index, aux_index))
+        elif kind == 'variant_constructor':
+            if (token[0] != 'id' or not token[1][:1].isupper() or type_code or value_code
+                    or aux_index >= token_index or tokens[aux_index].text != '.' or not count
+                    or nodes[edges[first]][0] not in (8, 9, 25)
+                    or any(nodes[edge][0] != 54 for edge in edges[first + 1:first + count])):
+                raise AssertionError('Invalid named variant constructor')
+            value, token = token, token_key(tokens[aux_index])
         elif kind_code == 96:
             if (token[0] != 'id' or aux_index != token_index or type_code or value_code
                     or not count or nodes[edges[first]][0] != 9

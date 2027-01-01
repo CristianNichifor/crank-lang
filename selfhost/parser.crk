@@ -2009,8 +2009,34 @@ fn message_unique(names: mut ErrorNames, owner: []u8, raw: []u8, state: mut Stat
     return try remember(mut names.messages, text)
 }
 
+fn variant_fields(source: []u8, tokens: []Token, state: mut State, name: usize) -> ParserError!void {
+    let first = owned_list.len(usize, state.edges)
+    take(tokens, mut state)
+    while !state.failed {
+        let at = current(tokens, mut state)
+        if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
+        let field = record_identifier(source, tokens, mut state)
+        if state.failed { return }
+        if is_text(source, tokens, field, 532960092860543600) and tokens[current(tokens, mut state)].kind == 5 {
+            mark_error(mut state, 20, field)
+            return
+        }
+        expect(source, tokens, mut state, 72057594037927994)
+        if state.failed { return }
+        let entry = try annotated_node(source, tokens, mut state, 15, field, 0)
+        if state.failed { return }
+        try append_edge(mut state, entry, field)
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    }
+    expect(source, tokens, mut state, 72057594037928061)
+    if state.failed { return }
+    if owned_list.len(usize, state.edges) == first { mark_error(mut state, 21, name); return }
+}
+
 fn error_item(source: []u8, tokens: []Token, state: mut State, names: mut ErrorNames,
-    owner: []u8) -> ParserError!void {
+    owner: []u8, items: mut owned_list.List(usize)) -> ParserError!void {
+    let first = owned_list.len(usize, state.edges)
     let item = record_identifier(source, tokens, mut state)
     if state.failed { return }
     let next = current(tokens, mut state)
@@ -2035,8 +2061,12 @@ fn error_item(source: []u8, tokens: []Token, state: mut State, names: mut ErrorN
             mark_error(mut state, 10, item)
             return
         }
-        if tag == 72057594037928059 { mark_error(mut state, 9, next); return }
-        if tag == 72057594037927997 {
+        if tag == 72057594037928059 {
+            kind = 244
+            try variant_fields(source, tokens, mut state, item)
+            if state.failed { return }
+        }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927997) {
             take(tokens, mut state)
             last = current(tokens, mut state)
             if tokens[last].kind != 4 {
@@ -2052,9 +2082,9 @@ fn error_item(source: []u8, tokens: []Token, state: mut State, names: mut ErrorN
         } else if !(try remember(mut names.defaults, name)) { mark_error(mut state, 10, item) }
     }
     if state.failed { return }
-    let first = owned_list.len(usize, state.edges)
-    let node = try append_node(mut state, kind, item, last, 0, 0, first, 0)
-    try append_edge(mut state, node, item)
+    let count = owned_list.len(usize, state.edges) - first
+    let node = try append_node(mut state, kind, item, last, 0, 0, first, count)
+    if !state.failed { try owned_list.push(usize, mut items, node) }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
 }
@@ -2085,27 +2115,8 @@ fn enum_variant(source: []u8, tokens: []Token, state: mut State, items: mut owne
         }
     } else if is_text(source, tokens, next, 72057594037928059) {
         kind = 242
-        take(tokens, mut state)
-        while !state.failed {
-            let at = current(tokens, mut state)
-            if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
-            let field = record_identifier(source, tokens, mut state)
-            if state.failed { return }
-            if is_text(source, tokens, field, 532960092860543600) and tokens[current(tokens, mut state)].kind == 5 {
-                mark_error(mut state, 20, field)
-                return
-            }
-            expect(source, tokens, mut state, 72057594037927994)
-            if state.failed { return }
-            let entry = try annotated_node(source, tokens, mut state, 15, field, 0)
-            if state.failed { return }
-            try append_edge(mut state, entry, field)
-            if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
-            if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
-        }
-        expect(source, tokens, mut state, 72057594037928061)
+        try variant_fields(source, tokens, mut state, name)
         if state.failed { return }
-        if owned_list.len(usize, state.edges) == first { mark_error(mut state, 21, name); return }
     }
     let count = owned_list.len(usize, state.edges) - first
     let variant = try append_node(mut state, kind, name, last, 0, 0, first, count)
@@ -2145,16 +2156,18 @@ fn error_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize
     mut heap = system_allocator()
     mut names = ErrorNames { variants: try map.new(bool, mut heap, 0), defaults: try map.new(bool, mut heap, 0),
         messages: try map.new(bool, mut heap, 0) }
-    let first = owned_list.len(usize, state.edges)
+    mut items = try owned_list.with_capacity(usize, mut heap, 0)
     while !state.failed {
         let at = current(tokens, mut state)
         if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
-        try error_item(source, tokens, mut state, mut names, owner)
+        try error_item(source, tokens, mut state, mut names, owner, mut items)
     }
     expect(source, tokens, mut state, 72057594037928061)
     if state.failed { return 0 }
-    let count = owned_list.len(usize, state.edges) - first
+    let count = owned_list.len(usize, items)
     if count == 0 or count > 65535 { mark_error(mut state, 10, keyword); return 0 }
+    let first = owned_list.len(usize, state.edges)
+    for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, name) }
     return try append_node(mut state, 19, keyword, name, visibility, 0, first, count)
 }
 
