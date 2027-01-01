@@ -61,17 +61,7 @@ on:
       - tests/pass/trait-call-on-ref.crk
       - tests/pass/traits-concrete-associated.crk
       - tests/pass/catch-owned-values.crk
-      - tests/reject/array-repeat-two-values.crk
-      - tests/reject/byte-literal-non-ascii.crk
-      - tests/reject/destructure-duplicate-field.crk
-      - tests/reject/distinct-list-base-mut.crk
-      - tests/reject/error-without-enum.crk
-      - tests/reject/field-alignment-not-power.crk
-      - tests/reject/match-text-borrow.crk
-      - tests/reject/match-text-range.crk
-      - tests/reject/match-text-wildcard-first.crk
-      - tests/reject/test-trap-unknown.crk
-      - tests/reject/typed-error-no-variants.crk
+      - tests/reject/*.crk
       - tests/test_selfhost_diagnostics.py
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk

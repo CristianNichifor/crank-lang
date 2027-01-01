@@ -1,7 +1,7 @@
 """Compare the prototype token stream and first parser diagnostic against Python.
 
 Run from the repository root with the prebuilt lexer and parser drivers. The
-default corpus has one rejection per pinned diagnostic. The optional survey
+default corpus pins each rejection to its expected diagnostic. The optional survey
 also reports gaps in the remaining top-level rejection fixtures. Programs
 rejected only during type checking or lowering are outside this comparison.
 """
@@ -14,18 +14,69 @@ from tools.checks.selfhost_inventory import inventory
 
 
 REJECT = Path("tests/reject")
+# The interpreter smoke test takes the first case per code. Native CI checks every entry.
 CASES = {
     "byte-literal-non-ascii": "E001",
+    "byte-literal-empty": "E001",
+    "byte-literal-escape": "E001",
+    "byte-literal-escape-one-digit": "E001",
+    "byte-literal-two-characters": "E001",
+    "number-binary-digit": "E001",
+    "number-hex-digit": "E001",
+    "number-hex-empty": "E001",
+    "number-hex-separator": "E001",
+    "string-escape-cut-character": "E001",
+    "string-escape-not-utf8": "E001",
+    "string-escape-one-digit": "E001",
     "array-repeat-two-values": "E002",
+    "array-repeat-variable-name": "E002",
+    "closure-short-mixed": "E002",
+    "destructure-annotation": "E002",
+    "destructure-mut-pattern": "E002",
+    "destructure-nested": "E002",
+    "destructure-underscore": "E002",
+    "fail-after-return": "E002",
+    "fail-reserved-word": "E002",
+    "fail-statement-no-value": "E002",
+    "match-text-guard": "E002",
+    "range-loop-inclusive-mut-index": "E002",
+    "range-loop-mut-index": "E002",
+    "typed-error-reserved-word": "E002",
+    "comptime-coefficient-limit": "E180",
+    "match-several-variants-other-enum": "E190",
+    "variant-fields-declare-empty": "E190",
+    "variant-fields-declare-private": "E206",
+    "distinct-equal-from-fields": "E220",
+    "trait-generic-impl-head": "E220",
+    "trait-conflicting-impls": "E226",
+    "trait-generic-impl-conflict": "E226",
+    "traits-derived-order-duplicate": "E226",
     "typed-error-no-variants": "E310",
+    "typed-error-duplicate-message": "E310",
+    "typed-error-payload-variant": "E310",
     "error-without-enum": "E316",
     "field-alignment-not-power": "E350",
+    "field-alignment-context": "E350",
+    "field-alignment-too-large": "E350",
     "distinct-list-base-mut": "E403",
+    "distinct-list-not-exported": "E403",
     "match-text-wildcard-first": "E700",
+    "match-text-wildcard-listed": "E700",
+    "match-wildcard-duplicate": "E700",
+    "match-wildcard-not-last": "E700",
     "match-text-range": "E701",
+    "match-text-after-number": "E701",
+    "match-text-after-variant": "E701",
+    "match-text-constant": "E701",
+    "match-text-then-number": "E701",
+    "match-text-then-variant": "E701",
+    "variant-fields-nested": "E703",
     "match-text-borrow": "E704",
     "test-trap-unknown": "E717",
+    "test-trap-interpreter-limit": "E717",
+    "test-trap-missing": "E717",
     "destructure-duplicate-field": "E753",
+    "variant-fields-field-twice": "E753",
 }
 
 
