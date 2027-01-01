@@ -1,5 +1,5 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
-from crank_lang.frontend.frontend import (BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
+from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
                                            Parser, lex)
 from crank_lang.integer_types import fixed_width
 
@@ -10,7 +10,8 @@ KIND_NAMES = {
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
-    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 38: 'name',
+    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
+    35: 'assign', 36: 'expr', 37: 'literal', 38: 'name',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -105,7 +106,7 @@ def canonical_tree(root):
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'bind':
-            value = node.value
+            value = (node.value, int(node.attrs['mutable']))
             if node.attrs.get('type') is not None:
                 type_code = TYPE_CODES[str(node.attrs['type'])]
             children = [convert(child) for child in node.children]
@@ -114,11 +115,16 @@ def canonical_tree(root):
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in node.attrs['body'])
             children.extend(convert(child) for child in node.attrs.get('else', ()))
-        elif kind == 'return':
+        elif kind == 'assign':
+            value = node.value
+            children = [convert(child) for child in node.children]
+        elif kind in {'return', 'expr'}:
             children = [convert(child) for child in node.children]
         elif kind == 'literal':
             value = node.token.text
-            if node.token.kind == 'id' and value in {'true', 'false'}:
+            if node.token.kind == 'string':
+                type_code = TYPE_CODES['str']
+            elif node.token.kind == 'id' and value in {'true', 'false'}:
                 type_code = TYPE_CODES['bool']
         elif kind in {'name', 'module', 'import'}:
             value = node.value
@@ -240,10 +246,25 @@ def _flat_tree(source, stdout, *, tokens=None):
             if (token[1] != '(' or aux_index != token_index or type_code or value_code
                     or not 1 <= count <= 257):
                 raise AssertionError('Invalid call node')
-        elif kind in {'bind', 'name'}:
+        elif kind == 'bind':
+            if value_code not in (0, 1) or count != 1 or aux_index != token_index:
+                raise AssertionError('Invalid binding')
+            value = (tokens[token_index].text, value_code)
+        elif kind == 'name':
             value = tokens[token_index].text
+        elif kind in {'assign', 'expr'}:
+            if type_code or value_code or aux_index != token_index:
+                raise AssertionError('Invalid statement metadata')
+            if kind == 'assign':
+                value = tokens[token_index].text
+                if count != 2 or value not in ASSIGNMENTS:
+                    raise AssertionError('Invalid assignment')
+            elif count != 1 or nodes[edges[first]][0] != 9:
+                raise AssertionError('Invalid call statement')
         elif kind == 'literal':
             value = tokens[token_index].text
+            if kind_code == 37 and (tokens[token_index].kind != 'string' or type_code != TYPE_CODES['str']):
+                raise AssertionError('Invalid string literal')
             if kind_code == 7:
                 expected = 1 if value == 'true' else 0
                 if value_code != expected:

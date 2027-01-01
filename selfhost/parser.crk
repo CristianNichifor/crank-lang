@@ -296,7 +296,16 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
     let token = tokens[token_index]
     mut left: usize = 0
     mut left_kind: u8 = 0
-    if token.kind == 3 {
+    if token.kind == 4 {
+        let raw = source[token.start..token.end]
+        mut decoded = try buffer(u8, mut heap, raw.len)
+        decode_literal(raw, mut decoded, mut state, token_index)
+        if state.failed { return 0 }
+        take(tokens, mut state)
+        left_kind = 37
+        let first = owned_list.len(usize, state.edges)
+        left = try append_node(mut state, left_kind, token_index, token_index, 0, 10, first, 0)
+    } else if token.kind == 3 {
         if !valid_number(source[token.start..token.end]) {
             mark_error(mut state, 1, token_index)
             return 0
@@ -329,9 +338,6 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
         expect(source, tokens, mut state, 72057594037927977)
         let node_view = owned_list.as_slice(Node, state.nodes)
         if left < node_view.len { left_kind = node_view[left].kind }
-    } else if token.kind == 4 {
-        mark_error(mut state, 9, token_index)
-        return 0
     } else if token.kind == 6 {
         if is_text(source, tokens, token_index, 72057594037927979) { mark_error(mut state, 9, token_index) }
         else { mark_error(mut state, 2, token_index) }
@@ -448,12 +454,24 @@ fn parse_block(source: []u8, tokens: []Token, state: mut State, depth: usize,
     return
 }
 
+// Keep the operator token as the source of truth for plain and compound assignment.
+fn assignment_operator(op: u64) -> bool {
+    return op == 72057594037927997 or // =
+    op == 144115188075871531 or op == 144115188075871533 or // += -=
+    op == 144115188075871530 or op == 144115188075871535 or op == 144115188075871525 or // *= /= %=
+    op == 144115188075871526 or op == 144115188075871612 or op == 144115188075871582 or // &= |= ^=
+    op == 216172782117796924 or op == 216172782117797438 // <<= >>=
+}
+
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
-    if tokens[start].kind == 5 and is_text(source, tokens, start, 216172782121411948) {
+    let binding = spelling(source, tokens[start])
+    if binding == 216172782121411948 or binding == 216172782121416045 { // let, mut
+        mut mutable: usize = 0
+        if binding == 216172782121416045 { mutable = 1 }
         take(tokens, mut state)
-        let name_index = identifier(tokens, mut state)
+        let name_index = record_identifier(source, tokens, mut state)
         mut declared: u8 = 0
         let colon = current(tokens, mut state)
         if is_text(source, tokens, colon, 72057594037927994) {
@@ -466,7 +484,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         let value = try expr(source, tokens, mut state, 0, depth + 1)
         let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, value, start)
-        let node = try append_node(mut state, 4, name_index, name_index, 0, declared, first, 1)
+        let node = try append_node(mut state, 4, name_index, name_index, mutable, declared, first, 1)
         let semi = current(tokens, mut state)
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
@@ -518,8 +536,8 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, start) }
         return try append_node(mut state, kind, start, start, body_count, 0, first, 1 + owned_list.len(usize, items))
     }
-    // Assignment and the remaining statement families are outside this parser.
-    if is_text(source, tokens, start, 216172782121416045) or is_text(source, tokens, start, 216172782121283430) or
+    // Keep unsupported statement keywords out of the expression grammar.
+    if is_text(source, tokens, start, 288230377970557286) or is_text(source, tokens, start, 216172782121283430) or
     is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
     is_text(source, tokens, start, 288230377904171383) or is_text(source, tokens, start, 432457054623592053) {
         mark_error(mut state, 9, start)
@@ -530,8 +548,26 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
     is_text(source, tokens, start, 72057594037927981) or is_text(source, tokens, start, 72057594037927969)
     if expression_start {
         let expression = try expr(source, tokens, mut state, 0, depth + 1)
-        if !state.failed { mark_error(mut state, 9, start) }
-        return expression
+        if state.failed { return 0 }
+        mut kind: u8 = 36
+        mut anchor = start
+        let next = current(tokens, mut state)
+        mut rhs: usize = 0
+        if assignment_operator(spelling(source, tokens[next])) {
+            kind = 35
+            anchor = take(tokens, mut state)
+            rhs = try expr(source, tokens, mut state, 0, depth + 1)
+            if state.failed { return 0 }
+        } else if owned_list.as_slice(Node, state.nodes)[expression].kind != 9 {
+            mark_error(mut state, 9, start)
+            return 0
+        }
+        let first = owned_list.len(usize, state.edges)
+        try append_edge(mut state, expression, anchor)
+        if kind == 35 { try append_edge(mut state, rhs, anchor) }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+        let count = owned_list.len(usize, state.edges) - first
+        return try append_node(mut state, kind, anchor, anchor, 0, 0, first, count)
     }
     mark_error(mut state, 9, start)
     return 0
@@ -732,22 +768,27 @@ fn remember(table: mut map.Map(bool), key: []u8) -> ParserError!bool {
     return true
 }
 
-fn message_unique(names: mut ErrorNames, owner: []u8, raw: []u8, state: mut State, index: usize) -> ParserError!bool {
-    mut heap = system_allocator()
-    mut decoded = try buffer(u8, mut heap, raw.len)
-    let size = json.decode_string(raw, mut decoded) catch {
+fn decode_literal(raw: []u8, decoded: mut []u8, state: mut State, index: usize) -> usize {
+    return json.decode_string(raw, mut decoded) catch {
         // Crank also allows byte escapes outside JSON's string grammar.
         mut at: usize = 1
         while at + 1 < raw.len {
             if raw[at] == '\\' {
                 at += 1
-                if raw[at] == '0' or raw[at] == 'x' { mark_error(mut state, 9, index); return false }
+                if raw[at] == '0' or raw[at] == 'x' { mark_error(mut state, 9, index); return 0 }
             }
             at += 1
         }
         mark_error(mut state, 1, index)
-        return false
+        return 0
     }
+}
+
+fn message_unique(names: mut ErrorNames, owner: []u8, raw: []u8, state: mut State, index: usize) -> ParserError!bool {
+    mut heap = system_allocator()
+    mut decoded = try buffer(u8, mut heap, raw.len)
+    let size = decode_literal(raw, mut decoded, mut state, index)
+    if state.failed { return false }
     let text = view(decoded)[0..size]
     if size > owner.len and text[owner.len] == '.' and text[0..owner.len] == owner {
         return try remember(mut names.defaults, text[owner.len + 1..size])

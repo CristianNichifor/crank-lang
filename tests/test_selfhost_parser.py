@@ -151,17 +151,17 @@ class SelfhostParserTests(unittest.TestCase):
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
             ('error Parse { Bad }\npub(package) fn f() {}', 'pub'),
             ('type Pair {left:Other!u8}', '!'),
-            ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
+            ('fn branch(x:bool)->i32 { if x {defer work()} return 0 }', 'defer'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
-            ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
-            ('fn needs()->void using IO { mut n = 1 }', 'mut'),
+            ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
+            ('fn needs()->void using IO { mut n = 1 fail E.End }', 'fail'),
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
             ('fn borrowed(x:ref []Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
-            ('fn call()->i32 { work() return 1 }', 'work'),
-            ('fn call_then_let()->i32 { work() let value = 1 return value }', 'work'),
+            ('fn call()->i32 { work() break }', 'break'),
+            ('fn call_then_let()->i32 { work() let value = 1 continue }', 'continue'),
         )
         for source, unsupported in cases:
             with self.subTest(source=source):

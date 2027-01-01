@@ -17,11 +17,7 @@ class ResultTests(unittest.TestCase):
                 body = source.index('{', source.index('fn drive(')) + 1
                 self.assert_matches_frontend(source[:body] + '}')
                 probe = source[:body] + ' mut heap = system_allocator() }'
-                run = self.parse_worker(probe)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                _, error = _flat_tree(probe, run.stdout)
-                self.assertEqual(error[0], 'E900')
-                self.assertEqual(tuple(map(int, error[2:4])), (body + 1, body + 4))
+                self.assert_matches_frontend(probe)
 
     def test_return_and_using_metadata(self):
         for source in (

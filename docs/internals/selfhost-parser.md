@@ -2,9 +2,9 @@
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
 lines, error declarations, records and functions with scalar, named or slice
-results. Function bodies support immutable `let` bindings with inferred
-or scalar types, `return`,
-branches and loops. Expressions include numeric and boolean literals,
+results. Function bodies support `let` and `mut` bindings with inferred
+or scalar types, assignments, call statements, `return`, branches and loops.
+Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
@@ -56,9 +56,15 @@ checking capabilities. Mutable results and `where` clauses give E900.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
-may be empty. Conditions are parsed without checking their type. Mutable
-bindings, assignments, `break`, `continue`, labelled loops and `for` remain
+may be empty. The parser accepts all plain and compound assignment operators
+between supported expressions. Type checking determines whether the target
+is writable and the condition is boolean. Only calls can stand alone as
+expression statements. `break`, `continue`, labelled loops and `for` remain
 outside the supported subset.
+
+String literals use the same JSON escape validation as error messages.
+The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
+escape gives E001 at the literal. The tree preserves the quoted spelling.
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
@@ -132,7 +138,8 @@ Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
-using=29, named or slice success type=30 and exported function=31. Type codes are
+using=29, named or slice success type=30, exported function=31, assignment=35,
+call statement=36, string literal=37 and intrinsic name=38. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters, optional
@@ -165,6 +172,11 @@ An include points to `include` and the last token of the type. A variant
 points to its identifier and its explicit message token, or twice to its
 identifier for a default message.
 
+Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
+`let`. An assignment points to its operator and stores the left expression
+before the right expression. A call statement points to its first token
+and has one child, the call. A string literal has type code 10.
+
 A control-flow node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
@@ -188,6 +200,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

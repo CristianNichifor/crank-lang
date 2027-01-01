@@ -308,3 +308,24 @@ test "try and argument prefixes preserve member calls and intrinsic names" {
     assert_equal(intrinsic.token_index, 24)
     assert_equal(intrinsic.aux_token_index, 22)
 }
+
+test "assignment and call statements retain the operator and mutable binding" {
+    let source = view("fn f(){ mut x = 1 x += 2 print(x) }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.child_count, 3)
+    let binding = nodes[edges[function.first_child]]
+    assert_equal(binding.kind, 4)
+    assert_equal(binding.value_code, 1)
+    let update = nodes[edges[function.first_child + 1]]
+    assert_equal(update.kind, 35)
+    assert_equal(update.child_count, 2)
+    assert_equal(nodes[edges[update.first_child]].kind, 8)
+    assert_equal(nodes[edges[update.first_child + 1]].kind, 6)
+    let call = nodes[edges[function.first_child + 2]]
+    assert_equal(call.kind, 36)
+    assert_equal(nodes[edges[call.first_child]].kind, 9)
+}
