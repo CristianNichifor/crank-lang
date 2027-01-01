@@ -5,6 +5,8 @@ Status: partly built.
 - Built: [128-bit and 256-bit shapes](../../SPEC.md#explicit-simd),
   [checked slice loads and stores](../reference/simd-slice.md), first-match
   masks and widening byte sums.
+- Experimental: [64-byte scans](../../benchmarks/simd-scan/README.md#portable-64-byte-trial)
+  built from two 256-bit values in private benchmark code.
 - Not built: 512-bit vectors or dedicated AVX2 and AVX-512 paths.
   [Numerics S4](numerics-design.md#7-simd) proposed the 256-bit extension.
 
@@ -91,12 +93,49 @@ These kernel trials leave the real-application gate open. Require a
 reproducible win over the best 256-bit version on a real workload before
 expanding the language.
 
-A 64-byte value would retain alignment 16. A 64-lane byte comparison
-cannot fit in today's public 32-bit mask. Prefer a separate wide-mask
-representation and explicit 64-bit extraction if a use justifies them.
-Review generic callers and layout compatibility before adopting that API.
-Do not truncate, change the existing mask silently or assume AVX-512
-availability from the CPU architecture name.
+### What the portable trial can decide
+
+The [newline kernels](../../benchmarks/simd-wide/main.crk) and
+[service scans](../../benchmarks/simd-scan/service.crk) each compare two
+independent 32-byte loads with a private record holding the same halves.
+Both consume the same bytes and handle the same tail. Compare the record
+against the grouped control first. A tie can mean that the compiler already
+eliminates the record. A win over a single 32-byte block alone may come
+from unrolling. Inspect the linked code before attributing a gain to width.
+
+The public [mask](../reference/simd-mask.md) stays a single `u32`. The
+experiment widens each half to `u64` before shifting the high half by 32.
+Bytes 0, 31, 32 and 63 map to those exact bits, regardless of host byte
+order. Empty halves contribute zero. A count can add the two populations
+without packing either mask. Single-bit tests check all 64 positions because
+population counts alone cannot expose swapped halves.
+
+Any future 64-byte vector would retain 16-byte alignment. Keep the existing
+128/256 layouts and generic `Mask(V)` callers intact. Require a separate
+wide mask and explicit 64-bit extraction before admitting 64 byte lanes.
+Never truncate a wide result or widen the current return type implicitly.
+The benchmark passes only slices and scalar results across the C boundary.
+
+The native trial uses ordinary release flags on x64 and ARM64. Both permit
+narrower instructions. Direct Wasm can use SIMD128 blocks while Clang Wasm
+and the interpreter provide additional semantic checks. The timed results
+apply only to the native host. CPU flags describe the runner. They cannot
+establish that a particular instruction executed. Dedicated AVX-512 remains
+unmeasured and would require separate CPU and OS feature checks.
+
+### Application decision
+
+Keep the word scan in log-summary. Reconsider only after independent full
+[application trials](../../benchmarks/simd-scan/application.md) on the same
+revision. Within each architecture and input, compare the 64-byte candidate
+against every ordinary implementation, including the production word scan,
+one 256-bit block and the grouped control. Pair times by pass before taking
+the median. Use the same-binary control in both directions to gauge noise.
+If the gain disappears on repetition, changes sign, or only occurs on the
+synthetic long names, keep the existing dispatch. Check small inputs, p95,
+CPU, peak RSS and executable bytes alongside ordinary streaming throughput.
+An architecture-specific gain warrants a trial on that architecture only.
+Even a repeatable application gain leaves the public mask decision separate.
 
 ## Evidence required for each decision
 

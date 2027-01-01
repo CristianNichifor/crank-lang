@@ -1,5 +1,8 @@
 # Visible ASCII, newline and delimiter scans
 
+For the matched grouped controls and whole-program comparison, see the
+[portable 64-byte trial](#portable-64-byte-trial).
+
 Each short-scan export in [main.crk](main.crk) takes a `u64` round count and returns
 the sum of the visible prefix lengths as a `u64`. A visible byte lies
 between `!` and `~`, inclusive. The first other byte ends the scan.
@@ -401,3 +404,47 @@ and 1.217× on ARM64 for newline counts, and 1.619× and 1.699× for comma
 checksums. These ratios use the same paired medians. The trial has no
 grouped direct-count kernel. It cannot establish a benefit from a
 [512-bit type](../../docs/design/wider-simd.md#batch-3-decide-on-512-bits).
+
+## Portable 64-byte trial
+
+Run the [native SIMD scan workflow](../../.github/workflows/simd-scan.yml)
+on a single revision. The wide option measures the
+[newline kernels](../simd-wide/main.crk) and the [whole log-summary
+program](application.md) on the same hosted Linux machine per architecture.
+
+```sh
+gh workflow run simd-scan.yml --ref dev -f wide=true
+```
+
+Both kernel families return the exact newline count. `count_*` calls
+`simd_mask.count` directly on byte equality where applicable. `mask_*`
+extracts positions and then counts the bits. These are source forms.
+An optimizer may produce the same instructions for both.
+
+| Suffix | Work per full iteration |
+| --- | --- |
+| `scalar` | Plain byte loop or a scalar 64-bit mask |
+| `128`, `256` | One 16-byte or 32-byte block |
+| `4x128`, `2x256` | Four 16-byte or two 32-byte blocks |
+| `wide` | One private record containing two 32-byte blocks |
+
+The [driver](../../tools/bench/simd_scan_wide.py) checks dense and sparse
+matches, empty slices, short tails and isolated matches before timing.
+Each timed call reads 67 bytes, 64 KiB or 4 MiB plus three bytes at offsets
+0, 1, 15, 31 and 63 from a 64-byte boundary. Inputs are reused. The small
+case includes the cost of one Python `ctypes` call. Process CPU time also
+includes clock reads. These timings do not establish cold-memory bandwidth.
+
+Each of 24 passes includes two repeats of the same 256-bit export in
+each family. Compare their variation against the paired speedups. The
+job summary divides 256-bit time by each candidate time within a pass,
+then takes the median. The separate Grouped/Wide column divides `2x256`
+time by `wide` time in each pass to isolate the record representation.
+
+In the `simd-scan-code-*` artifact, `wide/wide.json` contains the host,
+compiler flags, source and binary hashes, input checks, pass order, wall
+and CPU samples, medians and nearest-rank p95. Match the binary hash in
+`wide/exports.json` before inspecting `wide/module.asm`. Follow jumps and
+calls from wrappers into the actual loop. Keep x64 and ARM64 results
+separate and apply the [application decision](../../docs/design/wider-simd.md#application-decision)
+before proposing a language change.
