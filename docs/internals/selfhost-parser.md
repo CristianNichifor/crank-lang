@@ -180,8 +180,21 @@ before Python substitutes constant names, including forward references.
 For explicit integer, boolean and text constants, a direct call gives
 E705 at its opening parenthesis. Negating a matching boolean or text
 literal gives E705 at the minus sign. Both diagnostics follow syntax checks.
-Name resolution, aliases, aggregate constructors and constant evaluation
-remain with the reference compiler.
+The parser walks local alias references iteratively to detect cycles
+(E709). When classifying a constant type it follows local aliases for
+at most 1,024 declaration visits. Unresolved names and longer searches
+defer to the reference compiler.
+
+After syntax checks the parser evaluates local integer literals, unary
+minus, references, arithmetic and shifts in the declared integer range.
+A minus and its literal count as one number, allowing the minimum signed
+value. Overflow, invalid shift counts and division or remainder by zero
+give E706. A reference back to an active constant gives E707 at that
+reference. Completed values are cached for later references. Evaluation
+stops at 24 nested expression or reference steps. Unresolved imports,
+aggregate initializers, bitwise operations and deeper expressions remain
+available as source trees for the reference compiler.
+
 Records, aliases, distinct types, contexts, enums, errors, traits and constants accept `pub(package)`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
@@ -708,5 +721,5 @@ python3 -m unittest -v \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_keypolicy tests.test_selfhost_impls \
   tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds \
-  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_aliases tests.test_selfhost_distinct
+  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_constant_values tests.test_selfhost_alias_diagnostics tests.test_selfhost_aliases tests.test_selfhost_distinct
 ```
