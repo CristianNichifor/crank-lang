@@ -2581,7 +2581,8 @@ class Server:
                     first_factory = partial(SiblingStore, sibling=donor)
                     sibling = None
                 self._update_diagnostics(entry, targets, saved=saved or entry in self.saved_entries,
-                                         can_start_store=start_store, opening=opening, first_factory=first_factory)
+                                         can_start_store=start_store, opening=opening and entry not in self.saved_entries,
+                                         first_factory=first_factory)
         self._publish_targets(targets)
 
     @staticmethod

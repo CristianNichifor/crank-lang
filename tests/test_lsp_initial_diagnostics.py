@@ -79,6 +79,19 @@ class InitialDiagnosticsTests(unittest.TestCase):
         self.manifest.write_text("# reopened\n")
         query([])
 
+    def test_opening_an_import_preserves_ownership_checks_on_saved_importers(self):
+        leaf = self.root / "leaf.crk"
+        leaf.write_text("pub fn value() -> i32 { return 7 }\n")
+        text = 'import leaf.{value}\n' + MOVED.replace("fn main() {}", "fn main() { print(value()) }")
+        self.entry.write_text(text)
+        self.send("didOpen", text)
+        self.assertEqual(self.send("didSave"), ["E160"])
+        for server in self.servers:
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": leaf.as_uri(), "text": leaf.read_text()}}})
+            self.assertEqual([d["code"] for group in server.published[str(self.entry)].values()
+                              for d in group], ["E160"])
+
     def test_permissions_require_ownership_diagnostics_already_on_open(self):
         self.manifest.write_text('[permissions]\nproject = ["output"]\n')
         self.assertEqual(self.send("didOpen", MOVED), ["E160"])
