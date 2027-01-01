@@ -23,7 +23,7 @@ from crank_lang.ir.stable_names import StableNames
 from crank_lang.tooling.lsp_index import OpeningStore, _Sink
 from crank_lang.tooling.lsp_store import Superseded
 
-FORMAT = "crank.editor-restart.v1"
+FORMAT = "crank.editor-restart.v2"
 MAX_BYTES = 16 << 20
 MAX_MODULES = 256
 MAX_SPANS = 250_000
@@ -38,17 +38,39 @@ def _require(condition):
     if not condition: raise cache.Miss
 
 
+class _Writer(cache._Writer):
+    """Reuse the ordered file table instead of repeating paths for every token."""
+
+    def __init__(self, slots):
+        super().__init__()
+        self.slots = slots
+
+    def _token(self, token):
+        file = self.slots[token.file] if token.file else token.file
+        return [token.kind, token.text, token.start, token.end, token.line, token.col, file]
+
+
+def _file(files, slot):
+    _require(type(slot) is int and 0 <= slot < len(files))
+    return files[slot]
+
+
 class _Reader(cache._Reader):
     """Retain the module cache's fixed data vocabulary with bounded table references."""
 
-    def __init__(self, record, constants):
+    def __init__(self, record, constants, files):
         for key in ("tokens", "types", "constants"):
             _require(type(record[key]) is list and len(record[key]) <= MAX_TABLE)
         super().__init__(record, constants)
+        self.files = files
 
     def token(self, place):
         _require(type(place) is int and 0 <= place < len(self.document["tokens"]))
-        return super().token(place)
+        if place not in self.tokens:
+            kind, text, start, end, line, col, slot = self.document["tokens"][place]
+            file = slot if slot is None or slot == "" else _file(self.files, slot)
+            self.tokens[place] = Token(kind, text, start, end, line, col, file)
+        return self.tokens[place]
 
     def type(self, place):
         _require(type(place) is int and 0 <= place < len(self.document["types"]))
@@ -99,8 +121,9 @@ def _complete(store):
     _require(store.buffers[str(store.entry)] == store.sources[store.entry])
 
 
-def _generation(digests):
-    return sha256(json.dumps(digests, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def _generation(files, digests):
+    ordered = [(file, digests[file]) for file in files]
+    return sha256(json.dumps(ordered, separators=(",", ":")).encode()).hexdigest()
 
 
 def _navigation_digest(path, generation, record):
@@ -112,7 +135,7 @@ def _navigation_digest(path, generation, record):
     return sha256(json.dumps(fields, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def _encode(store, path, generation):
+def _encode(store, path, generation, slots):
     module = store.modules[path]
     version, capture = store.opening_parts[path]
     _require(version is module.graph_version)
@@ -124,7 +147,7 @@ def _encode(store, path, generation):
     for form in forms:
         if not headers or form is not headers[-1]: headers.append(form)
         indexes.append(len(headers) - 1)
-    writer = cache._Writer()
+    writer = _Writer(slots)
     facts = {name: getattr(module, name) for name in _FIELDS}
     traits = {name: {method: form.value for method, form in methods.items()}
               for name, methods in module.tables["trait_table"].items()}
@@ -132,9 +155,14 @@ def _encode(store, path, generation):
     warnings = [(d.code, d.message, d.token, d.hint, d.notes, d.follows) for d in module.warnings]
     data = writer.value((facts, warnings, headers, sink.missing_texts, store.parsed_helpers.get(path)))
     _require(max(len(writer.types), len(writer.tokens), len(writer.constants)) <= MAX_TABLE)
+    occurrences = {
+        file: [(start, end, hover, None if target is None else (slots[target[0]], target[1], target[2]))
+               for start, end, hover, target in items]
+        for file, items in sink.occurrences.items()}
+    closures = [((slots[file], start, end), label) for (file, start, end), label in sink.closures.items()]
     record = dict(source=module.source, data=data, types=writer.types, tokens=writer.tokens,
                   constants=writer.constants, indexes=indexes, generic=generic,
-                  occurrences=sink.occurrences, closures=list(sink.closures.items()))
+                  occurrences=occurrences, closures=closures)
     record["navigation_digest"] = _navigation_digest(path, generation, record)
     return record
 
@@ -144,17 +172,25 @@ def _document(store):
     _require(store.opening_parts is not None and store.opening_parts.keys() == store.modules.keys())
     _require(sum(len(record[1][0].closures) + sum(map(len, record[1][0].occurrences.values()))
                  for record in store.opening_parts.values()) <= MAX_SPANS)
-    generation = _generation(store.digests)
-    return dict(format=FORMAT, compiler=_compiler(), files=list(map(str, store.files)),
+    files = list(map(str, store.files))
+    slots = {name: index for index, name in enumerate(files)}
+    generation = _generation(files, store.digests)
+    return dict(format=FORMAT, compiler=_compiler(), files=files,
                 names=list(store.names()), digests=store.digests, config=_config(store),
-                modules=[_encode(store, path, generation) for path in store.files])
+                modules=[_encode(store, path, generation, slots) for path in store.files])
 
 
 def save(store, folder, *, stop=None, stats=None):
     """Atomically publish a complete initial opening. Never persist an overlay."""
     try:
-        body = json.dumps(_document(store), allow_nan=False, separators=(",", ":")).encode()
-        if stats is not None: stats["encoded_bytes"] = len(body) + 65
+        start = perf_counter_ns()
+        document = _document(store)
+        packed = perf_counter_ns()
+        body = json.dumps(document, allow_nan=False, separators=(",", ":")).encode()
+        del document
+        if stats is not None:
+            stats.update(encoded_bytes=len(body) + 65, pack_ms=(packed - start) / 1e6,
+                         serialize_ms=(perf_counter_ns() - packed) / 1e6)
         if len(body) + 65 > MAX_BYTES: raise cache.Miss("record byte limit")
         tag = cache.seal(cache.cache_key(), body)
         directory = Path(folder)
@@ -216,7 +252,7 @@ def _prepare(store, data):
         _require(record.keys() == {"source", "data", "types", "tokens", "constants", "indexes",
                                    "generic", "occurrences", "closures", "navigation_digest"})
         # The module cache reader accepts only fixed compiler data tags.
-        reader = _Reader(record, constants)
+        reader = _Reader(record, constants, data["files"])
         facts, warnings, headers, missing, helpers = reader.value(record["data"])
         _require(facts.keys() == set(_FIELDS))
         _require(type(facts["spellings"]) is list and all(
@@ -238,6 +274,9 @@ def _prepare(store, data):
             _require(helpers[0] == module.source)
             store.parsed_helpers[path] = helpers
         store.modules[path] = module
+        # These tables are already materialized in this module. Release
+        # their JSON containers before expanding the next module.
+        for key in ("data", "tokens", "types", "constants"): del record[key]
         captures.append((record, headers, missing))
     for module in store.modules.values():
         _require(module.path not in module.reach and len(set(module.reach)) == len(module.reach))
@@ -247,7 +286,8 @@ def _prepare(store, data):
 
 
 def _attach(store, captures):
-    generation = _generation(store.digests)
+    files = list(map(str, store.files))
+    generation = _generation(files, store.digests)
     lengths = {str(path): len(text) for path, text in store.sources.items()}
     remaining = MAX_SPANS
 
@@ -276,15 +316,16 @@ def _attach(store, captures):
                 _require(type(hover) is str)
                 if target is not None:
                     _require(type(target) is list and len(target) == 3)
+                    target = _file(files, target[0]), target[1], target[2]
                     valid(*target)
-                    target = tuple(target)
                 resolved.append((start, end, hover, target))
         remaining -= len(record["closures"])
         _require(remaining >= 0)
         for site, signature in record["closures"]:
             _require(type(site) is list and len(site) == 3 and type(signature) is str)
+            site = _file(files, site[0]), site[1], site[2]
             valid(*site)
-            sink.closures[tuple(site)] = signature
+            sink.closures[site] = signature
         _require(record["navigation_digest"] == _navigation_digest(path, generation, record))
         parts[path] = module.graph_version, (sink, forms, generic, module.reach)
     store.opening_parts = parts
@@ -294,13 +335,16 @@ def _miss(*args, **kwargs):
     raise cache.Miss
 
 
-def _restore(entry, buffers, folder, stop=None):
+def _restore(entry, buffers, folder, stop=None, stats=None):
     store = OpeningStore(entry, buffers)
     # Keep the normal shared text facts private until discovery succeeds.
     store.ownership, store.stop, store.facts = False, stop, {}
     _eligible(store)
+    start = perf_counter_ns()
     data = _read(folder)
+    decoded = perf_counter_ns()
     captures = _prepare(store, data)
+    prepared = perf_counter_ns()
     # Discovery resolves current targets, policy, permissions and pins.
     # An edit must not use a previous interface to validate old spans.
     store._check = store._parse = _miss
@@ -310,7 +354,11 @@ def _restore(entry, buffers, folder, stop=None):
     _require(not result.diagnostics and not result.modules)
     _require(list(store.names()) == data["names"] and store.digests == data["digests"])
     _require(_config(store) == data["config"])
+    validated = perf_counter_ns()
     _attach(store, captures)
+    if stats is not None:
+        stats.update(decode_ms=(decoded - start) / 1e6, prepare_ms=(prepared - decoded) / 1e6,
+                     validate_ms=(validated - prepared) / 1e6, attach_ms=(perf_counter_ns() - validated) / 1e6)
     if stop is not None and stop(): raise Superseded
     store.stop = None
     return result, store
@@ -336,7 +384,7 @@ def installed(server, folder, stats, *, publish=True):
             return normal()
         start = perf_counter_ns()
         try:
-            answer, store = _restore(entry, buffers, folder, stop)
+            answer, store = _restore(entry, buffers, folder, stop, stats)
         except _ERRORS as error:
             stats["miss"] = type(error).__name__
         else:

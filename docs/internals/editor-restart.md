@@ -5,6 +5,49 @@ saves checked interfaces, declaration headers and resolved occurrences
 for an unchanged project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
 installs the adapter. Ordinary `crank lsp` sessions do not read or write it.
 
+## First hosted restart results
+
+[Run #580](https://github.com/CristianNichifor/crank-lang/actions/runs/53216404420)
+used Python 3.14.0 on AMD EPYC 9V74 and ARM Neoverse-N2 hosts. Values
+are medians in milliseconds over three rounds per project and host in
+`editor-restart.json`. Opening includes full diagnostics for both files.
+Write is the synchronous adapter cost inside the empty-cache opening.
+Read includes record validation and reconstruction inside the restart
+opening. Through navigation includes opening, the first edit and both
+lookups on that same server. Undo measures diagnostics after undo.
+
+| Host | Project | Ordinary open | Empty open | Write | Restart open | Read | Navigation | Through navigation | Undo |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Formatter | 1623.6 | 1707.6 | 109.3 | 203.8 | 145.8 | 105.4 | 333.8 | 21.0 |
+| x64 | Build tool | 1211.0 | 1341.5 | 95.6 | 208.3 | 124.3 | 168.3 | 438.7 | 57.9 |
+| x64 | KV | 707.4 | 793.3 | 71.0 | 160.1 | 95.4 | 114.6 | 312.9 | 29.4 |
+| ARM64 | Formatter | 1649.2 | 1753.0 | 120.0 | 212.7 | 153.8 | 111.5 | 348.5 | 23.5 |
+| ARM64 | Build tool | 1256.2 | 1389.5 | 104.4 | 217.7 | 130.8 | 180.7 | 465.0 | 62.7 |
+| ARM64 | KV | 743.0 | 842.1 | 78.6 | 164.7 | 100.2 | 121.8 | 328.0 | 32.8 |
+
+All 18 restart-arm sessions passed parity with zero opening module
+rechecks. Their maxima were 218.4 ms opening, 184.7 ms navigation and
+64.8 ms undo. Navigation medians increased by 22–30 ms over ordinary
+sessions, leaving the ARM64 build tool closest to the 200 ms goal.
+Formatter median peak RSS increased by 6.25 MiB on x64 and 6.52 MiB on
+ARM64. Neither other project showed a median RSS increase.
+
+**Control limitation.** The restart arm wrote its statistics over
+`restart.json` after closing the server. In the 12 rounds where the
+control ran later it fell back to an ordinary check. The six controls
+that ran first all hit. Exclude these control medians from repeatability
+claims. The next replay writes separate statistics files and checks that
+each process leaves the original record unchanged.
+
+The v1 records measured 4.19 MiB for formatter, 2.96 MiB for build tool
+and 2.07 MiB for KV. The next trial uses checked file slots for tokens,
+navigation targets and closure sites, and releases decoded tables after
+each module. Compare the same hosts again before attributing a speedup.
+The trial now separates packing and JSON serialization on writes, and
+reading plus decoding, module reconstruction, live validation and
+navigation attachment on hits. Recheck the first navigation cost and
+peak memory alongside opening latency.
+
 ## Why keep the navigation data?
 
 The [#571 x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53188983007)
@@ -107,8 +150,7 @@ toward latency. Check the hit and write counts before interpreting the
 results. A successful restart requires zero diagnostic module rechecks.
 The [#574 opener run](https://github.com/CristianNichifor/crank-lang/actions/runs/53202888414)
 opened 46 modules for formatter, 46 for build tool and 31 for KV.
-These fit the 256-module cap. Their serialized sizes are unknown until
-the hosted trial. The artifact includes the attempted encoded size even
+These fit the 256-module cap. The artifact includes the attempted encoded size even
 when it exceeds 16 MiB. Check the per-project write failure before
 interpreting any missing restart data. An empty-cache run always comes
 first in the round, so use it to inspect write cost, and use the rotated

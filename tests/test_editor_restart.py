@@ -146,6 +146,25 @@ class EditorRestartTests(unittest.TestCase):
         new["modules"][0] = old_entry
         self.invalid(json.dumps(new).encode())
 
+    def test_file_table_slots_for_tokens_and_navigation_are_bounded(self):
+        self.snapshot()
+        document = restart._read(self.folder)
+        module = document["modules"][0]
+        self.assertEqual(module["tokens"][0][-1], 0)
+        site = module["occurrences"][str(self.entry)][0][3]
+        self.assertEqual(document["files"][site[0]], str(self.worker))
+        for bad in (-1, False, len(document["files"])):
+            with self.subTest(slot=bad):
+                module["tokens"][0][-1] = bad
+                self.invalid(json.dumps(document).encode())
+                module["tokens"][0][-1] = 0
+                site[0] = bad
+                generation = restart._generation(document["files"], document["digests"])
+                module["navigation_digest"] = restart._navigation_digest(self.entry, generation, module)
+                self.invalid(json.dumps(document).encode())
+                site[0] = document["files"].index(str(self.worker))
+                module["navigation_digest"] = restart._navigation_digest(self.entry, generation, module)
+
     def test_inconsistent_module_and_navigation_records_are_misses(self):
         self.snapshot()
         body = self.record.read_bytes().split(b"\n", 1)[1]

@@ -65,6 +65,9 @@ class RestartProfileTests(unittest.TestCase):
         self.assertEqual(hit["status"], "hit")
         self.assertEqual(hit["rechecked"], 0)
         self.assertEqual(hit["bytes"], seed["bytes"])
+        self.assertLessEqual(seed["pack_ms"] + seed["serialize_ms"], seed["write_ms"])
+        self.assertLessEqual(sum(hit[key] for key in ("decode_ms", "prepare_ms", "validate_ms", "attach_ms")),
+                             hit["read_ms"])
         original = self.worker.read_bytes()
         self.worker.write_bytes(b"// shifted\n" + original)
         changed = self.opening()
