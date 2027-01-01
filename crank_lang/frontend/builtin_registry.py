@@ -97,6 +97,7 @@ BUILTINS = {
     'host_dir_change': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_dir_create': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_dir_list': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
+    'host_dir_lock': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_dir_mode': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_dir_open': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_dir_open_file': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),

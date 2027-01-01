@@ -28,7 +28,7 @@ FIRST_ARGUMENT_MUTATORS = frozenset(
 INSPECTING_INTRINSICS = frozenset({
     "view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open",
     "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode",
-    "host_file_write", "host_dir_open", "host_dir_open_file"})
+    "host_file_write", "host_dir_open", "host_dir_open_file", "host_dir_lock"})
 
 
 _PROJECTIONS = frozenset({"member", "index", "slice", "enum_borrow", "deref"})

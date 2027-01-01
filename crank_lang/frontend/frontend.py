@@ -649,7 +649,7 @@ HOST_NETWORK_LISTEN = 'host_net_listen'
 HOST_NETWORK_SERVE = frozenset({'host_net_serve', 'host_net_serve_read', 'host_net_serve_write'})
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                                   "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
-                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_process_stop", "host_process_wait_any", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
+                                  "host_dir_open", "host_dir_open_file", "host_dir_lock", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_process_stop", "host_process_wait_any", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
     """Whether this is the Host record of core.host: the capability type with these fields."""

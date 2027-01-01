@@ -651,6 +651,9 @@ def emit_io(emitter, node, into=None):
 
     if name in CANCEL_IMPORTS:
         return emit_cancel(emitter, name, args)
+    if name == "host_dir_lock":
+        # No kernel lock grant in either Wasm ABI. Evaluate both operands as usual.
+        return emitter.eager(args) + OP["drop"] * 2 + const(-15, "i32")
     if name == "host_net_listen":
         # No listener in a Wasm module: core/listener.crk reads this as ListenerUnavailable. Its operand is a plain number.
         return const(-5, "i32")

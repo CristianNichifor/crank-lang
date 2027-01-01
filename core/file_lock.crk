@@ -23,3 +23,36 @@ export fn release(folder: ref host.DirectoryAccess, marker: ref path.Path) -> fs
 export fn discard(folder: ref host.DirectoryAccess, marker: ref path.Path) {
     release(folder, marker) catch return
 }
+
+pub error Error {
+    include fs.Error,
+    LockBusy = "another writer holds the lock",
+    LockUnsupported = "kernel file locking is unsupported",
+}
+
+/// Owns an exclusive advisory lock until unlock, discard_lock or process exit.
+pub type Lock { private file: host.FileAccess }
+
+/// Try once on a dedicated, stable local file. The file stays in place after
+/// release. All writers must use this protocol and never replace or unlink
+/// the file. Do not mix with acquire, which uses a separate marker protocol.
+export fn try_lock(folder: ref host.DirectoryAccess, marker: ref path.Path) -> Error!Lock {
+    if !host.dir_can_write(folder) { fail Error.NoWriteRight }
+    let handle = host_dir_lock(host.dir_handle(folder), path.as_bytes(marker))
+    if handle == -14 { fail Error.LockBusy }
+    if handle == -15 { fail Error.LockUnsupported }
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return Lock { file: host.file_from_handle(handle, 2) }
+}
+
+/// Release the kernel lock by closing its file. Report any close error.
+export fn unlock(lock: Lock) -> fs.Error!void {
+    let Lock { file } = move lock
+    try fs.close(move file)
+}
+
+/// Release at scope exit when cleanup errors cannot be reported.
+export fn discard_lock(lock: Lock) {
+    let Lock { file } = move lock
+    fs.discard(move file)
+}
