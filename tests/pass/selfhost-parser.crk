@@ -752,3 +752,22 @@ test "bound handlers preserve the error name and statement order" {
     assert_equal(nodes[edges[handler.first_child + 1]].kind, 36)
     assert_equal(nodes[edges[handler.first_child + 2]].kind, 57)
 }
+
+test "implementation heads retain qualified paths and method order" {
+    let result = try parse("impl a.Read for b.Input { fn get() -> i32 { return 1 } fn reset() {} } impl Empty for T {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let item = nodes[edges[program.first_child]]
+    assert_equal(item.kind, 130)
+    assert(item.token_index < item.value_code)
+    assert(item.value_code < item.aux_token_index)
+    assert_equal(item.child_count, 2)
+    assert_equal(nodes[edges[item.first_child]].kind, 2)
+    assert_equal(nodes[edges[item.first_child]].child_count, 1)
+    assert_equal(nodes[edges[item.first_child + 1]].child_count, 0)
+    let marker = nodes[edges[program.first_child + 1]]
+    assert_equal(marker.kind, 130)
+    assert_equal(marker.child_count, 0)
+}

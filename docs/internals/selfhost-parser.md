@@ -43,8 +43,23 @@ A standalone `impl Equal for Item from fields` can precede or follow its
 local record or enum. After parsing the declarations, the parser checks
 that each target exists and is eligible for this syntax (E220) and that
 it has only one equality implementation (E226). A malformed `from fields`
-clause also gives E220. Qualified traits, generic targets and handwritten
-method bodies remain outside this subset.
+clause also gives E220. Derivation still requires the unqualified trait
+and target names.
+
+Concrete implementation blocks accept a named trait and target with an
+optional namespace on each, as in `impl io.Read for host.Stream { ... }`.
+A marker implementation has an empty body. Node 130 points to `impl`
+and the last token of the target, with the first target token in
+`value_code`. Children are ordinary functions in source order. The
+comparison uses the original method names before Python expands the
+implementation. Local bindings support qualified annotations such as
+`let value: Source.Item = extract(source)`.
+
+A non-method item in an implementation gives E220. Duplicate methods
+give E222 at the repeated method. Conflicting implementations give E226
+at the second declaration, including conflicts with derived equality.
+Generic implementation heads, implementation bounds and trait conformance
+checking remain outside this syntax experiment.
 
 Records and enums accept up to 256 explicit data parameters, as in
 `type Box(comptime T: Type) { value: T }` and
@@ -486,5 +501,5 @@ python3 -m unittest -v \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_bound_catches tests.test_selfhost_comptime \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
-  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths tests.test_selfhost_bounds
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_impls tests.test_selfhost_lengths tests.test_selfhost_bounds
 ```
