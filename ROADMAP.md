@@ -335,8 +335,9 @@ subset includes qualified generic, fixed array and slice types, exported
 functions with `ref` and `mut` parameters, error-union parameters, typed error returns and `using`
 clauses. It accepts context declarations, `defer`, `comptime` parameters,
 exported C functions with bodies and named test blocks. It also handles
-ordinary enums with positional payloads, variant matches, derived
-equality and `catch` fallback expressions. It recognizes generic records
+ordinary enums with positional and named payloads, named error fields,
+variant matches, derived equality, derived ordering and `catch` fallback
+expressions. It recognizes generic records
 and enums, applied constructors, function types, storage types, affine
 array lengths and numeric `where` constraints. It supports trait bounds, closure
 literals and owned and fallible callback types. It also handles trait declarations,
@@ -423,7 +424,10 @@ The [#564 hosted inventory](https://github.com/CristianNichifor/crank-lang/actio
 matched Python on **85 of 85 complete files** for both lexer and parser
 with zero errors.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires **150
+The [#567 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633260)
+matched Python on **150 of 150 complete files** for both lexer and parser.
+
+The [inventory](docs/internals/selfhost-inventory.md) now requires **171
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
@@ -454,20 +458,19 @@ The inventory now covers **all 69 top-level example files**. CI checks the
 list against `examples/*.crk`. The [typed ID trial](tests/pass/checker-tagged-ids.crk)
 covers generic equality derived from fields, including the applied target
 `Place(Tag)`. The comparison keeps the type parameters and trait bounds.
-It also covers the checker’s [IDs](applications/type_checker/checker/ids.crk)
-and [pass sequence](applications/type_checker/checker/check.crk), plus the
-lexer, parser and evaluator of the [compiler workload](examples/compiler-workload/parser.crk).
+The expanded checks cover all 22 files in the [type checker](applications/type_checker/README.md)
+and all four files in the [compiler workload](examples/compiler-workload/main.crk).
+The checker exercises named variant payloads, constructors, field bindings,
+grouped match arms and ordering derived from record fields. The parser now
+handles long `else if` chains iteratively while preserving the nesting
+limit for expressions and blocks.
 
-Two measured gaps guide the next steps.
-
-- Parse named variant payloads and their matching patterns. The checker’s
-  [tree](applications/type_checker/checker/tree.crk) stops at the opening
-  brace of `Expr.Field` with E900. Verify the field names, order and types
-  before adding that file and the [resolver](applications/type_checker/checker/resolve.crk).
-- Parse long `else if` chains iteratively while preserving the nesting
-  budget for expressions and blocks. The compiler workload’s
-  [main file](examples/compiler-workload/main.crk) reaches E003 in fixture 20.
-  Check the complete tree and the existing depth-limit diagnostics.
+CI also requires **11 malformed sources** to match the full token stream
+and first parser diagnostic, including its byte span, line and column.
+The [diagnostic survey](docs/internals/selfhost-inventory.md#parser-diagnostics)
+tracks the remaining 100 parser rejects separately. Next, group mismatches by
+grammar rule, fix the earliest diagnostic and its span, then promote verified
+cases to the required set. Keep unsupported syntax and limit failures visible.
 
 The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.

@@ -1,4 +1,4 @@
-"""Ordinary enum declarations and positional constructors in the bounded parser."""
+"""Enum declarations and constructors in the bounded parser."""
 import unittest
 
 from crank_lang.frontend.frontend import lex
@@ -26,9 +26,26 @@ class EnumTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_named_fields_and_type_checker_constructors(self):
+        checker = parser.ROOT / 'applications' / 'type_checker' / 'checker'
+        infer = (checker / 'infer.crk').read_text()
+        lookup = (checker / 'lookup.crk').read_text()
+        body = [next(line for line in text.splitlines() if name in line)
+                for text, name in ((infer, 'problems.What.InfiniteType {'), (lookup, 'problems.What.UnknownMember {'))]
+        self.assert_matches_frontend('fn f(){\n' + '\n'.join(body) + '\n}', steps=500000)
+
+    def test_named_payloads_in_declaration_order(self):
+        self.assert_matches_frontend(
+            'type ItemId = u32 pub enum Choice(comptime T: Type) where T: Equal { '
+            'None, Pair { left: T, right: []T, }, Tag(ItemId), Item { id: ItemId; data: ns.Box(T) } } '
+            'enum Other { Item { name: str } } '
+            'fn make(){ return ns.Choice(ItemId).Item { id, data: ns.Box(ItemId) { value: 3 } } }', steps=500000)
+
     def test_first_fault(self):
         for source in ('enum A { Void(void) }', 'enum E { private Hide }', 'enum E { Missing() }',
-                       'pub enum E { X(i32, u8) }', 'enum E { A', 'enum E { Y(m.) }'):
+                       'pub enum E { X(i32, u8) }', 'enum E { A', 'enum E { Y(m.) }',
+                       'enum E { Empty {} }', 'enum E { X { private field: u8 } }',
+                       'enum E { X { name T } }', 'enum E { X { name: } }'):
             with self.subTest(source=source):
                 _, diagnostic = _python_tree(source)
                 token = diagnostic.token
@@ -42,7 +59,7 @@ class EnumTests(unittest.TestCase):
 
     def test_declaration_limits(self):
         for source, code, word in (
-            ('enum Bar { X { field: u8 } }', 'E900', '{ field'),
+            ('enum Bar { X { field: ' + '[]' * 24 + 'u8 } }', 'E003', 'u8'),
             ('enum Size { X(' + '[]' * 24 + 'u8) }', 'E003', 'u8'),
         ):
             with self.subTest(source=source):

@@ -75,8 +75,12 @@ local record, enum or key policy. C records and opaque types also qualify
 at this stage. After parsing the declarations, the parser checks
 that each target exists and is eligible for this syntax (E220) and that
 it has only one equality implementation (E226). A malformed `from fields`
-clause also gives E220. Derivation still requires the unqualified trait
-and target names.
+clause also gives E220. Equality derivation requires an unqualified
+trait and target name. A concrete `Ordered` implementation can include
+a trait qualifier, as in `impl sort.Ordered for Rank from fields`.
+Node 255 records the `impl` token, the local target name and its index
+in `value_code`. Comparison checks the full trait path and target without
+traversing the compiler-generated ordering method.
 
 Concrete implementation blocks accept a named trait and target with an
 optional namespace on each, as in `impl io.Read for host.Stream { ... }`.
@@ -102,7 +106,7 @@ must be a local generic record or enum. A concrete derivation targeting
 a generic declaration, or the reverse, gives E220. The parser preserves
 parameter order and optional bounds. The reference compiler checks field
 comparability, expands the method and handles trait conformance. Other
-traits with `from fields` remain unsupported.
+generic traits with `from fields` remain unsupported.
 
 A generic implementation (151) uses the same token span and target index
 as a concrete implementation. Its children are data parameters (95),
@@ -122,7 +126,8 @@ Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
 source order, allow a trailing comma and can contain nested expressions.
 Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
-Named-field enum payload literals remain outside this subset.
+Named variant constructors use the same fields after a variant path,
+including `Choice.Pair { x, y }` and `ns.Choice(T).Pair { x, y }`.
 
 Applied constructors such as `ns.Box(Pair(T, U)) { value }` retain
 their type arguments. Only the brace turns the preceding call into a
@@ -284,20 +289,25 @@ byte respectively. The decoded bytes must form valid UTF-8 together.
 A malformed escape or invalid byte sequence gives E001 at the literal.
 The tree preserves the quoted spelling.
 
-Plain and `pub enum` declarations accept unit and positional variants,
+Plain and `pub enum` declarations accept unit, positional and named variants,
 such as `enum Choice { None, Number(i32), Item(Item) }`. Positional
 payloads use the same type grammar and depth limit as parameters.
 `Choice.None` and `Choice.Number(7)` use ordinary member and call nodes.
 The parser leaves constructor resolution and duplicate checks to later
 stages. Private variants give E206 and an explicit `(void)` gives E190
-(driver code 21) at the variant name. Named-field payloads remain outside this subset.
+(driver code 21) at the variant name. A named variant such as
+`Pair { x: i32, y: i32 }` requires at least one field (E190) and rejects
+private fields (E206).
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
 same line as `include` or the word names a case. Each case defaults to
 `Type.Case` for its message. An explicit message is a quoted string with
-the same decoding rules as expression strings. Payload fields and generic
-includes remain outside the subset (E900). The driver maps internal code 10 to E310 for duplicate
+the same decoding rules as expression strings. An error variant can have
+named fields with or without a message, as in
+`Token { wanted: tokens.Kind } = "a token is missing"`. The same field
+rules apply as for ordinary enum variants. Generic includes remain
+outside the subset (E900). The driver maps internal code 10 to E310 for duplicate
 names or decoded messages, empty error enums, positional payloads and
 non-string scalar messages. The driver checks syntax only and does not
 expand included enums.
@@ -455,9 +465,12 @@ parameters directly. The differential checker groups repeated parameter
 names as the Python frontend does.
 
 An ordinary enum (80) points to `enum` and the declaration name. Its
-visibility code follows the record convention. It has one child (81)
-per variant, in source order. The variant points to its name and the
+visibility code follows the record convention. Each variant is a child
+in source order. A positional variant (81) points to its name and the
 last token of its payload type, or twice to its name for a unit case.
+A named variant (242) points twice to its name and owns field nodes (15).
+Its constructor (243) points to the variant and preceding dot, with the
+owner expression first and field initializers (54) following it.
 
 A trait (120) points to the keyword and name, with the same visibility
 code as a record. Each supertrait (123) spans its path. An associated type
@@ -484,7 +497,9 @@ An error enum points to the `error` keyword and its name. Its visibility
 code follows the record convention. Children preserve declaration order.
 An include points to `include` and the last token of the type. A variant
 points to its identifier and its explicit message token, or twice to its
-identifier for a default message.
+identifier for a default message. A payload-free case (21) has no
+children. A named error case (244) owns its field nodes (15) in source
+order, including when its message is implicit.
 
 A failure statement (57) points to `fail` and stores its operand as the
 only child. The comparison tool reconstructs the Python frontend's
@@ -520,8 +535,23 @@ points to `item`, or is zero for a pattern such as `Choice.None`.
 A final wildcard (91) points to `_`. Arm children are body statements.
 Python preserves only the wildcard line, so the comparison checks its
 line and body. An applied owner such as `Choice(Box(T)).Item(item)` retains
-the owner type arguments in its token span. Shared arms and nested or field patterns
-remain outside this subset.
+the owner type arguments in its token span.
+
+A shared unit arm (248) groups alternatives such as `tokens.Kind.Name,
+tokens.Kind.Int`. The first variant and its owner use the same token
+indices as a single arm. The remaining variants (249) precede the
+statements and `value_code` counts them. Mixing owners gives E190.
+A wildcard after a comma gives E700. Shared arms with payloads or
+applied owners and nested variant patterns remain outside this subset.
+
+A named variant arm (247) keeps the same variant and owner indices.
+In `tree.Stmt.If { condition, body: inner, has_else: _ } { ... }`,
+the first three children are field bindings (63), followed by the body
+statements. The arm's `value_code` counts those bindings. The parser
+distinguishes an empty field pattern followed by a block from an empty
+body. Only an explicit `field: _` can ignore a field. Duplicate field
+names give E753. Matching a nested pattern in a field gives E703
+(driver code 110).
 
 A literal match (46) points to `match`. Its first child is the subject,
 followed by arms in source order. Each arm (47) points to its first
@@ -565,7 +595,12 @@ condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
 nested `if` there. As in Python, an absent and an empty alternative both
 contribute zero children. A top-level function statement has depth zero.
-Each condition, nested statement and recursive expression adds one level.
+The parser collects consecutive `else if` arms at one statement depth
+and emits their nodes from last to first. Each condition, statement in
+a braced block and recursive expression adds one level. A chain remains
+bounded by the node and edge limits. For example, the dispatch in
+`examples/compiler-workload/main.crk` can have more than 24 arms
+while a condition reaching expression depth 24 still gives E003.
 
 The prefix node (10) holds the operator token and its single operand.
 A call (9) points to the opening parenthesis. Its first child is the callee.

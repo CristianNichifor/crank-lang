@@ -66,8 +66,34 @@ class MatchTests(unittest.TestCase):
             with self.subTest(arms=arms):
                 self.assert_diagnostic('fn f(){ match x { ' + arms + ' } }')
 
+    def test_type_checker_statement_resolution(self):
+        source = (parser.ROOT / 'applications/type_checker/checker/resolve.crk').read_text()
+        self.assert_matches_frontend(source[source.index('fn statement('):source.index('fn variant(')],
+                                     steps=1000000)
+
+    def test_named_variant_fields(self):
+        for arms in ('T.One { key: x, value, ignored: _, } { return x } _ {}',
+                     'ns.T(K).A { x } {} T.B {} T.C {} {}',
+                     'E.A { one // field\n : alias } { return alias } E.B { return 1 }',
+                     'E.A { x: _ } { let Pair { a, b } = pair }'):
+            with self.subTest(arms=arms):
+                self.assert_matches_frontend('fn f(){ match borrow x { ' + arms + ' } }')
+
+    def test_named_variant_diagnostics(self):
+        for arms in ('E.A { x, x: y } {}', 'E.A { _ } {}', 'E.A { a: } {}',
+                     'E.A { key: B.X } {}', 'E.A { key: B(x) } {}',
+                     'E.A { x, y { item } } {}', 'E.A { x, y }'):
+            with self.subTest(arms=arms):
+                self.assert_diagnostic('fn f(){ match x { ' + arms + ' } }')
+
+    def test_shared_unit_arms(self):
+        for arms in ('E.A, E.B {}', 'tokens.Kind.Name, tokens // hi\n .Kind.TypeName, tokens.Kind.Int { return 1 } _ {}'):
+            self.assert_matches_frontend('fn f(){ match found { ' + arms + ' } }')
+        for arms in ('E.A, F.B {}', 'E.A, _ {}', 'm.E.A, m.F.B {}', 'E.A, {}'):
+            self.assert_diagnostic('fn f(){ match found { ' + arms + ' } }')
+
     def test_unsupported_variant_patterns(self):
-        for arms in ('E.A(F.B(x)) {}', 'E.A, E.B {}', 'E.A { x: y } {}', 'E(T).A, E(T).B {}'):
+        for arms in ('E.A(F.B(x)) {}', 'E.A, E.B(x) {}', 'E.A { x: y }, E.B {}', 'E(T).A, E(T).B {}'):
             with self.subTest(arms=arms):
                 source = 'fn f(){ match x { ' + arms + ' } }'
                 run = self.parse_worker(source)

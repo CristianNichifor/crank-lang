@@ -54,10 +54,26 @@ class ControlFlowTests(unittest.TestCase):
                 start = source.index(spelling)
                 self.assertEqual(tuple(map(int, error[2:4])), (start, start + len(spelling)))
 
-    def test_nested_blocks_and_else_if_share_the_depth_limit(self):
+    def test_else_if_chains_preserve_statement_order_and_semicolons(self):
+        chain = " else ".join(f"if x == {i} {{ x += 1 return {i} }}" for i in range(32))
+        self.assert_matches_frontend("fn f(){ " + chain + " else { return 99 };; return 0 }", steps=1000000)
+        self.assert_matches_frontend("fn f(){ " + "if x {} else " * 40 + "if y { work() } }", steps=500000)
+
+    def test_long_chain_reports_first_malformed_arm(self):
+        source = "fn f(){" + "if true {} else " * 30 + "if x return }"
+        _, diagnostic = _python_tree(source)
+        token = diagnostic.token
+        error = self.error(source)
+        self.assertEqual(error[0], diagnostic.code)
+        self.assertEqual(tuple(map(int, error[1:])),
+                         (lex(source)[0].index(token), token.start, token.end, token.line, token.col))
+
+    def test_depth_limit_applies_to_real_nesting_inside_a_chain(self):
         self.assert_matches_frontend("fn f(){" + "if true {" * 23 + "}" * 24, steps=500000)
+        prefix = "fn f(){" + "if true {} else " * 25
         for source in ("fn f(){" + "while true {" * 24 + "}" * 25,
-                       "fn f(){" + "if true {} else " * 24 + "{} }"):
+                       prefix + "if true {" * 24 + "}" * 25,
+                       prefix + "if " + "(" * 23 + "true" + ")" * 23 + " {} }"):
             with self.subTest(source=source):
                 error = self.error(source)
                 self.assertEqual(error[0], "E003")

@@ -83,11 +83,17 @@ policies with local and qualified functions. `tests/pass/checker-tagged-ids.crk`
 combines distinct tags, public type aliases, record constants and derived
 equality on a generic record.
 
-The baseline also checks `lexer.crk`, `parser.crk` and `evaluator.crk`
-in `examples/compiler-workload/`. The nested `main.crk` still
-reaches the parser depth limit (E003) in its chain of conditional branches.
-In `applications/type_checker/checker/`, the inventory checks `ids.crk`
-and `check.crk` independently of the rest of the application.
+### Compiler applications
+
+The baseline checks all four files in `examples/compiler-workload/`,
+including the long conditional chain in `main.crk`. It also checks all
+22 sources in `applications/type_checker/`, from the lexer and syntax tree
+through type inference and diagnostic reporting. Each file must match
+independently. The drivers do not execute either application.
+
+Before building, the workflow compares both directory trees with
+`COMPILER_WORKLOAD` and `TYPE_CHECKER`. Update the sorted lists when adding,
+renaming or removing a source in either directory.
 
 ### Explicit imports
 
@@ -137,6 +143,28 @@ declarations excluding modules and imports. `nodes` and `edges` count records
 in the driver's flat tree. The tool verifies both counts against the emitted
 records and checks each against its limit of 65,536. The workflow logs these
 counts for each prototype and example and saves the report even on failure.
+
+## Parser diagnostics
+
+Use the same prebuilt drivers to check the 11 pinned malformed sources
+in `tests/reject/`.
+
+```sh
+python3 -m tools.checks.selfhost_diagnostics \
+  --lexer out/selfhost-lexer/program --parser out/selfhost-parser/program
+```
+
+Every case must match the full token stream and Python’s first parser
+diagnostic code, byte range, line and scalar column. Acceptance, unsupported
+syntax and resource limits all fail this check. CI saves the results in
+`selfhost-diagnostics.json`.
+
+Append `--survey` to include every top-level rejection fixture that Python
+rejects during parsing. The command exits unsuccessfully on any mismatch
+in that expanded set. The hosted workflow reports the remaining 100 cases
+separately in `selfhost-survey.json`. Those results help prioritize work
+without affecting the pinned requirements. Files that fail only in
+type checking or lowering are outside the survey.
 
 ## Exploratory runs
 

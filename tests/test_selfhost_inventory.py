@@ -219,7 +219,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub enum Result { Value { item: i32 } }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub type Holder { item: ref dyn Show }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -267,10 +267,13 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue((visited - prototypes).issubset(scan.EXAMPLES))
 
     def test_hosted_paths_trigger_inventory_checks(self):
+        from tools.checks.selfhost_diagnostics import paths
+
         workflow = (FIXTURE.parents[2] / ".github/workflows/selfhost-inventory.yml").read_text()
         filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
         patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
-        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES):
+        rejects = [path.as_posix() for path in paths(False)]
+        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, *rejects):
             self.assertTrue(any(PurePosixPath(path).match(pattern) for pattern in patterns), path)
 
     def test_top_level_examples_match_the_pinned_inventory(self):
@@ -280,11 +283,17 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(list(scan.TOP_LEVEL_EXAMPLES), paths)
         self.assertEqual([path for path in scan.EXAMPLES if Path(path).parent == Path("examples")], paths)
 
+    def test_compiler_applications_match_the_pinned_inventory(self):
+        root = FIXTURE.parents[2]
+        for folder, pinned in (("examples/compiler-workload", scan.COMPILER_WORKLOAD),
+                               ("applications/type_checker", scan.TYPE_CHECKER)):
+            with self.subTest(folder=folder):
+                files = sorted(path.relative_to(root).as_posix()
+                               for path in (root / folder).rglob("*.crk") if path.is_file())
+                self.assertEqual(list(pinned), files)
+                self.assertEqual([path for path in scan.EXAMPLES if path.startswith(folder + "/")], files)
+
     def test_examples_are_checked_as_complete_files(self):
-        for name in ("lexer", "parser", "evaluator"):
-            self.assertIn(f"examples/compiler-workload/{name}.crk", scan.EXAMPLES)
-        for name in ("ids", "check"):
-            self.assertIn(f"applications/type_checker/checker/{name}.crk", scan.EXAMPLES)
         for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
                      "number", "io_source", "io_sink", "watch", "sync", "path"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)

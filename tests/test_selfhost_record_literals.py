@@ -40,7 +40,7 @@ class RecordLiteralTests(unittest.TestCase):
 
     def test_first_constructor_error(self):
         for body in (
-            'return Item { x, x }', 'return Item { x: 1, x: }',
+            'return State.Ready { x, x }', 'return Item { x, x }', 'return Item { x: 1, x: }',
             'return Item { move x }', 'return Item { x 1 }', 'return Item { a: 1 b: 2 }',
             'return Item { a: }', 'return Item { x,, }', 'return Item { fail }',
             'with IO = Stream {}', 'return ns.Item { x:',
@@ -57,11 +57,6 @@ class RecordLiteralTests(unittest.TestCase):
                 self.assertEqual(tuple(map(int, error[1:])),
                                  (tokens.index(token), token.start, token.end, token.line, token.col))
 
-    def test_unsupported_constructors_do_not_lose_variant(self):
-        for expr, token in (('State.Ready { x }', 'Ready'), ('Mode.Active { n: 1 }', 'Active')):
-            with self.subTest(expr=expr):
-                source = 'fn f(){ return ' + expr + ' }'
-                run = self.parse_worker(source)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                _, error = _flat_tree(source, run.stdout)
-                self.assertEqual((error[0], int(error[2])), ('E900', source.index(token, 8)))
+    def test_named_constructors_do_not_lose_variant(self):
+        self.assert_matches_frontend(
+            'fn f(){ if State.Ready { return State.Ready { x } } return Mode.Active { n: 1 } }')

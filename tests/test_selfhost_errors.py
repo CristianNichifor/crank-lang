@@ -27,8 +27,23 @@ class ErrorDeclarationTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_named_error_payloads_keep_fields_and_messages(self):
+        for source in (
+            'pub error Parse { Bad { at:u8 } }',
+            'type Frame { id: usize } error Stop { include io.Error, '
+            'Token { wanted: tokens.Kind } = "a token is missing", '
+            'Other { frame: Frame, offset: usize }, TooDeep = "too deep" } '
+            'fn expect(wanted:tokens.Kind) -> Stop!void { fail Stop.Token { wanted } }',
+            'error Read { Missing { path: str } = "é", Empty } '
+            'enum Result { Value { data: []u8 }, Done }',
+        ):
+            with self.subTest(source=source):
+                self.assert_matches_frontend(source, steps=500000)
+
     def test_error_diagnostic_location(self):
         for source in (
+            'error E { Bad {} }', 'error E { Bad { private x: u8 } }',
+            'error E { Bad { at: usize } = "E.Empty", Empty }',
             'pub error Empty {}', 'error E { A, A }', 'error E { A(u8) }',
             'error E { A, B = "E.A" }', 'error E { B = "E.A", A }',
             r'error E { A = "x", B = "\u0078" }',
