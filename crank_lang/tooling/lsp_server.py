@@ -1091,7 +1091,10 @@ class Server:
             discovery_only = (scan_workspace and required_source is not None
                               and required_source not in sources and not loader.target_files)
             if not discovery_only:
-                checker, found = loader.check(program, index_sink=index)
+                # Each analysis owns a fresh parse or a private copy from the
+                # cache. Refactorings read the original bodies, and the checker
+                # rewrites its own bodies. Both only read the source positions.
+                checker, found = loader.check(program, index_sink=index, _share_source_tokens=True)
                 if (check_ownership or loader.permissions is not None and refused is None) and not found:
                     from crank_lang.ir.ir import lower
                     ir = lower(checker)  # Ownership and permissions run on the lowered program.

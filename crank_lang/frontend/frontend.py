@@ -220,19 +220,19 @@ _references = sys.getrefcount
 
 
 class _TemplateMemo(dict):
-    """For the checker's pristine ref fn templates only. Source positions are read-only."""
+    """For private syntax snapshots whose source positions are read-only."""
 
 
-def _snapshot_template(fn):
-    """Keep syntax for specialization before checking writes into the function.
+def _snapshot_template(declaration):
+    """Keep separate syntax before checking writes into a declaration.
 
-    The checker shares plain lexer tokens with this private snapshot. Each
-    specialization still gets its own tokens via clone_ast. A generated token
-    with a made_at link or other extra state uses the ordinary graph copier.
+    Closure templates and editor-private generic expansion can share plain
+    lexer tokens. Generated tokens with a made_at link or extra state still
+    take the ordinary graph copier. Specializations get their own tokens.
     """
     if not (_COPY_ATOMICS_IGNORE_MEMO and _PRIVATE_REFERENCES):
-        return clone_ast(fn)
-    return _copy_owned(fn, _TemplateMemo())
+        return clone_ast(declaration)
+    return _copy_owned(declaration, _TemplateMemo())
 
 
 def _copy_owned(value, memo):
@@ -3261,6 +3261,7 @@ class Checker(ViewTypes):
         self._analysis_reuse = _analysis_reuse
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
+        self._share_source_tokens = False
         # The program came out of lowering, so a checker already rewrote the forms of its source.
         self._lowered = _lowered
         self.functions, self.records, self.contexts = {}, {}, {}
@@ -4346,7 +4347,8 @@ class Checker(ViewTypes):
                 from crank_lang.frontend.reserved_names import set_aside
                 self.diagnostics.extend(set_aside(self.program, RESERVED_DECLARATIONS))
             self.data = GenericData(self.program)
-            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
+            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data,
+                                                         _share_source_tokens=self._share_source_tokens)
             self.chains = InstanceChains(self.data, _function_spelling(self))
         except Fault as error:
             self.diagnostics.append(error.diagnostic)

@@ -1772,7 +1772,8 @@ class ModuleLoader:
     def public_names(self):
         """The exported declarations of every module of the program, as the program names them."""
         return frozenset(name for public in self.modules.values() for name in public.values())
-    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None, reached_only=False):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None,
+              imported=None, reached_only=False, _share_source_tokens=False):
         from crank_lang.frontend.instance_chains import release_owner
         from crank_lang.support.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
@@ -1781,6 +1782,7 @@ class ModuleLoader:
         checker.source_collections = self.collection_table()
         checker.public_names = self.public_names()
         checker.index_sink = index_sink
+        checker._share_source_tokens = _share_source_tokens
         checker.reached_only = reached_only
         checker.backend_entries = frozenset(name for symbols in self.implicit_symbols.values() for name in symbols.values())
         if imported is not None: checker.imported = imported
