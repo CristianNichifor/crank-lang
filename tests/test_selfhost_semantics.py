@@ -106,3 +106,7 @@ class SemanticComparisonTests(unittest.TestCase):
                 self.assertEqual(pinned["errors"], [])
                 self.assertTrue(semantics.inventory("driver", {"sample.crk": "match"})["errors"])
                 self.assertTrue(semantics.inventory("driver", {"sample.crk": "E101"})["errors"])
+                for data in (b"fn f() -> i32 { return missing }", b"fn f("):
+                    with self.subTest(data=data):
+                        (Path(work) / "sample.crk").write_bytes(data)
+                        self.assertTrue(semantics.inventory("driver", {"sample.crk": "unsupported"})["errors"])

@@ -82,8 +82,9 @@ def compare(source, output):
     except ValueError as error:
         return dict(status="mismatch", python=expected, reason=str(error))
     status = "mismatch"
-    if "unsupported" in worker:
-        # Even a refusal must point to a source token using UTF-8 bytes.
+    if "unsupported" in worker and "uses" in expected:
+        # Only valid programs can pin the unsupported boundary. A refusal
+        # must still point to a source token using UTF-8 byte coordinates.
         spans = ByteSpans(source)
         if any(spans(token)[:2] == worker["unsupported"] for token in Parser(source).tokens
                if token.start < token.end):
