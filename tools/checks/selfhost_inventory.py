@@ -63,10 +63,16 @@ TOP_LEVEL_EXAMPLES = tuple(f"examples/{name}.crk" for name in (
     "semantics", "set-words", "storage-collections", "telemetry", "text-validate", "utf8-count",
     "utf8-echo", "views", "word-count",
 ))
-EXAMPLES = (*TOP_LEVEL_EXAMPLES, *DIRECT_IMPORTS, *INDIRECT_IMPORTS,
-            "examples/compiler-workload/lexer.crk", "examples/compiler-workload/parser.crk",
-            "examples/compiler-workload/evaluator.crk", "applications/type_checker/checker/check.crk",
-            "applications/type_checker/checker/ids.crk",
+COMPILER_WORKLOAD = tuple(f"examples/compiler-workload/{name}.crk" for name in (
+    "evaluator", "lexer", "main", "parser",
+))
+TYPE_CHECKER = tuple(f"applications/type_checker/{name}.crk" for name in (
+    "checker/bundle", "checker/check", "checker/context", "checker/declare", "checker/exhaust",
+    "checker/ids", "checker/infer", "checker/lexer", "checker/lookup", "checker/modules",
+    "checker/parser", "checker/problems", "checker/report", "checker/resolve", "checker/scopes",
+    "checker/source", "checker/tokens", "checker/tree", "checker/types", "checks", "main", "options",
+))
+EXAMPLES = (*TOP_LEVEL_EXAMPLES, *DIRECT_IMPORTS, *INDIRECT_IMPORTS, *COMPILER_WORKLOAD, *TYPE_CHECKER,
             "core/number.crk", "core/io_source.crk", "core/io_sink.crk", "core/watch.crk",
             "core/fixed_buffers.crk", "core/search.crk", "core/sync.crk", "core/path.crk",
             "tests/pass/generic-data-bounds.crk", "tests/pass/trait-call-on-ref.crk",

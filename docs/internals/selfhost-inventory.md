@@ -83,11 +83,17 @@ policies with local and qualified functions. `tests/pass/checker-tagged-ids.crk`
 combines distinct tags, public type aliases, record constants and derived
 equality on a generic record.
 
-The baseline also checks `lexer.crk`, `parser.crk` and `evaluator.crk`
-in `examples/compiler-workload/`. The nested `main.crk` still
-reaches the parser depth limit (E003) in its chain of conditional branches.
-In `applications/type_checker/checker/`, the inventory checks `ids.crk`
-and `check.crk` independently of the rest of the application.
+### Compiler applications
+
+The baseline checks all four files in `examples/compiler-workload/`,
+including the long conditional chain in `main.crk`. It also checks all
+22 sources in `applications/type_checker/`, from the lexer and syntax tree
+through type inference and diagnostic reporting. Each file must match
+independently. The drivers do not execute either application.
+
+Before building, the workflow compares both directory trees with
+`COMPILER_WORKLOAD` and `TYPE_CHECKER`. Update the sorted lists when adding,
+renaming or removing a source in either directory.
 
 ### Explicit imports
 

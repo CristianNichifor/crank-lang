@@ -7,11 +7,10 @@ on:
       - .github/workflows/selfhost-inventory.yml
       - selfhost/**
       - examples/*.crk
-      - examples/compiler-workload/lexer.crk
-      - examples/compiler-workload/parser.crk
-      - examples/compiler-workload/evaluator.crk
-      - applications/type_checker/checker/ids.crk
-      - applications/type_checker/checker/check.crk
+      - examples/compiler-workload/*.crk
+      - examples/compiler-workload/**/*.crk
+      - applications/type_checker/*.crk
+      - applications/type_checker/**/*.crk
       - tests/pass/checker-tagged-ids.crk
       - core/path.crk
       - tests/pass/distinct-generic.crk
@@ -82,6 +81,7 @@ jobs:
           python -m unittest \
             tests.test_selfhost_inventory.InventoryTests.test_explicit_imports_match_the_pinned_native_dependency_sets \
             tests.test_selfhost_inventory.InventoryTests.test_top_level_examples_match_the_pinned_inventory \
+            tests.test_selfhost_inventory.InventoryTests.test_compiler_applications_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
       - name: Build both drivers with the reference compiler
         run: |

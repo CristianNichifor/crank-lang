@@ -280,11 +280,17 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(list(scan.TOP_LEVEL_EXAMPLES), paths)
         self.assertEqual([path for path in scan.EXAMPLES if Path(path).parent == Path("examples")], paths)
 
+    def test_compiler_applications_match_the_pinned_inventory(self):
+        root = FIXTURE.parents[2]
+        for folder, pinned in (("examples/compiler-workload", scan.COMPILER_WORKLOAD),
+                               ("applications/type_checker", scan.TYPE_CHECKER)):
+            with self.subTest(folder=folder):
+                files = sorted(path.relative_to(root).as_posix()
+                               for path in (root / folder).rglob("*.crk") if path.is_file())
+                self.assertEqual(list(pinned), files)
+                self.assertEqual([path for path in scan.EXAMPLES if path.startswith(folder + "/")], files)
+
     def test_examples_are_checked_as_complete_files(self):
-        for name in ("lexer", "parser", "evaluator"):
-            self.assertIn(f"examples/compiler-workload/{name}.crk", scan.EXAMPLES)
-        for name in ("ids", "check"):
-            self.assertIn(f"applications/type_checker/checker/{name}.crk", scan.EXAMPLES)
         for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
                      "number", "io_source", "io_sink", "watch", "sync", "path"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
