@@ -1,4 +1,5 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
+from array import array
 from copy import deepcopy
 
 from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
@@ -38,8 +39,30 @@ TYPE_CODES = {
 }
 
 
-def _token_key(token):
-    return (token.kind, token.text, token.start, token.end, token.line, token.col)
+class ByteSpans:
+    """Map frontend character positions to driver byte ranges, keeping scalar columns."""
+
+    def __init__(self, source):
+        self.offsets = None
+        if not source.isascii():
+            # The inventory bounds the UTF-8 input to 1 MiB. Build one compact
+            # prefix table per input instead of re-encoding a prefix per token.
+            offsets = array('I', [0])
+            total = 0
+            for char in source:
+                total += 1 if char.isascii() else len(char.encode('utf-8'))
+                offsets.append(total)
+            self.offsets = offsets
+
+    def __call__(self, token):
+        if self.offsets is None:
+            return [token.start, token.end, token.line, token.col]
+        return [self.offsets[token.start], self.offsets[token.end], token.line, token.col]
+
+    def key(self, token):
+        if self.offsets is None:
+            return (token.kind, token.text, token.start, token.end, token.line, token.col)
+        return (token.kind, token.text, *self(token))
 
 
 def _type_code(text):
@@ -131,7 +154,7 @@ def _python_tree(source):
     if parser.diagnostics:
         return None, parser.diagnostics[0]
 
-    return canonical_tree(root), None
+    return canonical_tree(root, spans=ByteSpans(source)), None
 
 
 def _source_statements(items):
@@ -163,14 +186,14 @@ def _source_statements(items):
             if (local.kind != 'bind' or error.kind != 'enum_take' or error.attrs['tag'] != 'error'
                     or error.children[0].value != held.value or local.value != local.attrs['caught']):
                 raise AssertionError('Invalid catch binding')
-            binding = (local.value, _token_key(local.token))
+            binding = (local.value, local.token)
         caught = Node('catch_handler', held.token, binding, held.children, {'body': body})
         children = [*statement.children[:-1], caught]
         result.append(Node(statement.kind, statement.token, statement.value, children, statement.attrs))
     return result
 
 
-def _literal_match(node, convert):
+def _literal_match(node, convert, token_key):
     """Project Python's synthetic binding and if chain onto source arms."""
     def pattern(test):
         if test.value == 'and':
@@ -179,10 +202,10 @@ def _literal_match(node, convert):
             bounds = [test.children[1]]
         spellings = []
         for bound in bounds:
-            spellings.append(_token_key(bound.token))
+            spellings.append(token_key(bound.token))
             if bound.kind == 'prefix':
-                spellings.append(_token_key(bound.children[0].token))
-        return ('pattern', _token_key(test.token), (len(bounds) - 1, tuple(spellings)), 0, ())
+                spellings.append(token_key(bound.children[0].token))
+        return ('pattern', token_key(test.token), (len(bounds) - 1, tuple(spellings)), 0, ())
 
     binding, *chain = node.attrs['body']
     children = [convert(binding.children[0])]
@@ -196,12 +219,12 @@ def _literal_match(node, convert):
         patterns.append(pattern(condition))
         patterns.reverse()
         body = [convert(item) for item in _source_statements(arm.attrs['body'])]
-        children.append(('arm', _token_key(arm.token), len(patterns), 0, (*patterns, *body)))
+        children.append(('arm', token_key(arm.token), len(patterns), 0, (*patterns, *body)))
         chain = arm.attrs['else']
     if node.attrs['literal_match']['wildcard']:
         # The frontend records no wildcard column or token.
         children.append(('arm', None, 0, 0, tuple(convert(item) for item in _source_statements(chain))))
-    return ('literal_match', _token_key(node.token), None, 0, tuple(children))
+    return ('literal_match', token_key(node.token), None, 0, tuple(children))
 
 
 def _bound_nodes(bounds):
@@ -221,19 +244,20 @@ def _group_bounds(children):
     return _bound_nodes(bounds) + rest
 
 
-def canonical_tree(root):
+def canonical_tree(root, *, spans=None):
+    token_key = (spans if spans is not None else ByteSpans('')).key
     # Trait expansion substitutes a method for each source declaration.
     # Recover its position and target without reading generated names or code.
     derived = {}
     for trait, target, keyword, methods in root.attrs.get('pending_impls', ()):
         if trait == 'Equal' and len(methods) == 1 and methods[0].attrs.get('from_fields'):
-            derived[id(methods[0])] = ('derived_equal', _token_key(keyword), str(target), 0, ())
+            derived[id(methods[0])] = ('derived_equal', token_key(keyword), str(target), 0, ())
 
     def visibility_code(node):
         return 2 if node.attrs.get('export_core') else int(node.attrs.get('export', False))
 
     def data_children(node):
-        parameters = [('data_parameter', _token_key(p.token), (p.value, str(p.attrs['type'])), 0, ())
+        parameters = [('data_parameter', token_key(p.token), (p.value, str(p.attrs['type'])), 0, ())
                       for p in node.attrs.get('type_params', ())]
         return parameters + _bound_nodes(node.attrs.get('bounds', {})) + [convert(child) for child in node.children]
 
@@ -241,7 +265,7 @@ def canonical_tree(root):
         if id(node) in derived:
             return derived[id(node)]
         kind, value = node.kind, None
-        token = _token_key(node.token)
+        token = token_key(node.token)
         type_code = 0
         children = []
         if kind == 'impl' and node.attrs.get('from_fields') and node.value == 'Equal':
@@ -250,7 +274,7 @@ def canonical_tree(root):
             if node.attrs.get('from_fields'):
                 raise AssertionError('Unsupported implementation')
             value = (node.value, str(node.attrs['self_type']))
-            children = [('data_parameter', _token_key(p), (p.text, 'Type'), 0, ())
+            children = [('data_parameter', token_key(p), (p.text, 'Type'), 0, ())
                         for p in node.attrs['generics']]
             children.extend(_bound_nodes(node.attrs['bounds']))
             children.extend(convert(child) for child in node.children)
@@ -352,7 +376,7 @@ def canonical_tree(root):
             value = str(node.attrs['type'])
             children = [convert(node.children[0])]
             for field, local in node.attrs['pattern'].items():
-                children.append(('destructure_field', _token_key(local.token), (field, local.value), 0, ()))
+                children.append(('destructure_field', token_key(local.token), (field, local.value), 0, ()))
         elif kind == 'match':
             value = int(node.attrs.get('borrowed', False))
             children = [convert(node.children[0])]
@@ -362,12 +386,12 @@ def canonical_tree(root):
                 owner = str(arm.attrs.get('enum_type', arm.attrs['enum']))
                 pattern = (owner, arm.value, arm.attrs['payload_name'])
                 body = tuple(convert(child) for child in _source_statements(arm.children))
-                children.append(('variant_arm', _token_key(arm.token), pattern, 0, body))
+                children.append(('variant_arm', token_key(arm.token), pattern, 0, body))
             if node.attrs.get('wildcard'):
                 body = tuple(convert(child) for child in _source_statements(node.attrs['else']))
                 children.append(('variant_wildcard', None, node.attrs['wildcard_arm'][1], 0, body))
         elif kind == 'if' and node.attrs.get('match_scope'):
-            return _literal_match(node, convert)
+            return _literal_match(node, convert, token_key)
         elif kind in {'if', 'while'}:
             body = _source_statements(node.attrs['body'])
             value = len(body)
@@ -376,6 +400,8 @@ def canonical_tree(root):
             children.extend(convert(child) for child in _source_statements(node.attrs.get('else', ())))
         elif kind in {'with', 'catch_handler'}:
             value = node.value
+            if kind == 'catch_handler' and value is not None:
+                value = (value[0], token_key(value[1]))
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in _source_statements(node.attrs['body']))
         elif kind == 'for':
@@ -447,7 +473,7 @@ def _instance_type(tree):
     raise AssertionError('Invalid instance type operand')
 
 
-def _flat_tree(source, stdout, *, tokens=None):
+def _flat_tree(source, stdout, *, tokens=None, spans=None):
     lines = stdout.decode('ascii').splitlines()
     header = lines[0].split()
     if header[0] == 'ERR':
@@ -472,6 +498,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         raise AssertionError('Parser worker node/edge counts disagree with header')
     if tokens is None:
         tokens, _ = lex(source)
+    token_key = (spans if spans is not None else ByteSpans(source)).key
     if not 0 <= root < len(nodes):
         raise AssertionError('Parser worker root index is out of range')
     for kind, token_index, aux_index, value_code, type_code, first, count in nodes:
@@ -490,7 +517,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         seen.add(index)
         kind_code, token_index, aux_index, value_code, type_code, first, count = nodes[index]
         kind = KIND_NAMES[kind_code]
-        token = _token_key(tokens[token_index])
+        token = token_key(tokens[token_index])
         value, children = None, []
         if kind == 'impl':
             if token[1] != 'impl' or not token_index < value_code <= aux_index or type_code:
@@ -677,7 +704,7 @@ def _flat_tree(source, stdout, *, tokens=None):
             if kind_code == 140:
                 if aux_index <= token_index or tokens[aux_index].kind != 'id':
                     raise AssertionError('Invalid catch binding')
-                value = (tokens[aux_index].text, _token_key(tokens[aux_index]))
+                value = (tokens[aux_index].text, token_key(tokens[aux_index]))
             elif aux_index != token_index:
                 raise AssertionError('Unexpected catch binding')
         elif kind_code == 38:
@@ -779,7 +806,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'pattern':
             if aux_index < token_index or type_code or count or value_code not in (0, 1):
                 raise AssertionError('Invalid pattern')
-            value = (value_code, tuple(_token_key(t) for t in tokens[token_index:aux_index + 1]
+            value = (value_code, tuple(token_key(t) for t in tokens[token_index:aux_index + 1]
                                        if t.kind not in {'nl', 'space', 'comment'} and t.text not in {'..', '='}))
         elif kind in {'member', 'index', 'slice'}:
             if (aux_index != token_index or type_code != 0
