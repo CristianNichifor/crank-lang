@@ -19,22 +19,33 @@ python3 -m tools.checks.selfhost_inventory \
   --baseline
 ```
 
-The hosted baseline requires matching tokens and trees for six fixtures.
+The hosted baseline requires matching tokens and trees for eight fixtures.
 Three exercise scalar functions with no module header, a simple header and
 a dotted header with leading trivia. The others cover project selections,
-bundled imports and aliases, private and public scalar records, and nested
-`if`, `else if` and `while` statements. Imports are parsed without resolving
-files or names.
+bundled imports and aliases, private and public scalar records, nested
+`if`, `else if` and `while` statements, error declarations with messages
+and includes, and chained field, index and slice expressions. The parser
+does not resolve imports or names.
 
-The four prototypes must have matching tokens and parse in Python without
-diagnostics. The bounded parser must report E900 at the first declaration
-after the module and **all** leading imports. Python supplies the declaration
-starts, including a leading `pub`, so adding another import requires no
-hardcoded line number or token spelling. Stopping at an import or skipping
-the first following declaration fails the check. When support advances,
-update the expected first gap and add a supported fixture for that syntax.
-The workflow logs each first unsupported token, its span and the import
-count, then saves the complete report even when the baseline fails.
+All four prototypes must have matching tokens and parse in Python without
+diagnostics. The bounded parser still reports E900 on each full file.
+The baseline checks the first occurrence of the specified token inside
+the blocked declaration. It also reruns the parser on the original bytes
+up to that declaration and compares the resulting tree with Python.
+
+| Prototype | Checked prefix after module and imports | Blocked declaration | E900 token |
+| --- | --- | --- | --- |
+| `driver.crk` | `Error` | `drive` | `Error` |
+| `parser-driver.crk` | `Error` | `drive` | `Error` |
+| `lexer.crk` | `LexerError`, `Token` | `kind_code` | `export` |
+| `parser.crk` | `ParserError`, `Node` | `ParseResult` | `owned_list` |
+
+Python supplies the declaration starts, including visibility modifiers.
+The separate `prefix` result includes the byte length, count of complete
+declarations including headers, and parser comparison. Prefix matches
+never increase the full-file match count. A change to the expected gap
+or a prefix mismatch fails the baseline. The workflow logs both results
+and saves the report on failure.
 
 For an exploratory run, replace `--baseline` with individual files or
 directories such as `core` to scan all nested
