@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from crank_lang.frontend.frontend import Parser
-from tools.checks.selfhost_trees import _flat_tree, canonical_tree
+from tools.checks.selfhost_trees import SourceParser, _flat_tree, canonical_tree
 
 
 KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
@@ -154,7 +153,7 @@ def inspect(path, lexer, parser):
     if size > LIMITS["source_bytes"] or not data.isascii():
         reason = "source_limit" if size > LIMITS["source_bytes"] else "non_ascii"
         return dict(row, lexer=dict(status=reason), parser=dict(status=reason))
-    python = Parser(data.decode("ascii"))
+    python = SourceParser(data.decode("ascii"))
     row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out))
     row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
     return row

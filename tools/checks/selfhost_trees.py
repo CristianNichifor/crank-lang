@@ -1,4 +1,6 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
+from copy import deepcopy
+
 from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
                                            Node, Parser, PORTABLE_TRAPS, integer_literal, lex)
 from crank_lang.integer_types import fixed_width
@@ -94,8 +96,32 @@ def _annotation(tokens, token_index, aux_index):
     return _type_text(tokens, first, aux_index)
 
 
+class SourceParser(Parser):
+    """Keep declarations for comparison before trait expansion rewrites methods."""
+
+    def program(self, **kwargs):
+        self._source_items = []
+        self._inside_item = False
+        root = super().program(**kwargs)
+        if any(item.kind in {'trait', 'impl'} for item in self._source_items):
+            root.attrs['source_items'] = self._source_items
+        return root
+
+    def decl(self):
+        if self._inside_item:
+            return super().decl()
+        self._inside_item = True
+        try:
+            item = super().decl()
+            # expand() mutates impl methods in place and synthesizes dispatchers.
+            self._source_items.append(deepcopy(item) if item.kind == 'impl' else item)
+            return item
+        finally:
+            self._inside_item = False
+
+
 def _python_tree(source):
-    parser = Parser(source)
+    parser = SourceParser(source)
     root = parser.program()
     if parser.diagnostics:
         return None, parser.diagnostics[0]
@@ -197,7 +223,9 @@ def canonical_tree(root):
         token = _token_key(node.token)
         type_code = 0
         children = []
-        if kind == 'test':
+        if kind == 'impl' and node.attrs.get('from_fields') and node.value == 'Equal':
+            return ('derived_equal', token, str(node.attrs['self_type']), 0, ())
+        elif kind == 'test':
             params = node.attrs.get('params', ())
             value = (node.value, len(params))
             children = [convert(param) for param in params]
@@ -350,7 +378,7 @@ def canonical_tree(root):
         elif kind in {'call', 'index', 'slice'}:
             children = [convert(child) for child in node.children]
         elif kind == 'program':
-            children = [convert(child) for child in node.children]
+            children = [convert(child) for child in node.attrs.get('source_items', node.children)]
         else:
             raise AssertionError('Unexpected Python parser node in supported slice: ' + kind)
         return (kind, token, value, type_code, tuple(children))
