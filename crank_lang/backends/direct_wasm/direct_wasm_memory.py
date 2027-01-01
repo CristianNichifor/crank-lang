@@ -3955,7 +3955,7 @@ class MemoryEmitter(FunctionEmitter):
             return code if into is not None else code + result
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
-        if self.proven and "__read_le__ct_" in name:
+        if "__read_le__ct_" in name and self.proven:
             word = self.guarded_word_load(n, name, args)
             if word is not None:
                 return word
