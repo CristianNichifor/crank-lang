@@ -946,3 +946,17 @@ test "distinct types retain exported operations and explicitly empty lists" {
     assert_equal(key.value_code, 5)
     assert_equal(key.child_count, 1)
 }
+
+test "aligned fields retain visibility and mutability, including explicit align one" {
+    let result = try parse("type T { private align(64) x: mut i32 } extern \"C\" type C { align(1) align:u8 }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let ordinary = nodes[edges[program.first_child]]
+    let foreign = nodes[edges[program.first_child + 1]]
+    assert_equal(ordinary.kind, 14)
+    assert_equal(foreign.kind, 220)
+    assert_equal(nodes[edges[ordinary.first_child]].value_code, 259)
+    assert_equal(nodes[edges[foreign.first_child]].value_code, 4)
+}

@@ -27,6 +27,11 @@ For example, `pub type Item { private id: mut u16, ok: bool }` preserves
 both field modifiers. A colon after `private` or `align` makes it a field
 name. As in Python, each field may be followed by a comma and then a
 semicolon, both optional. Fields use the shared node and edge limits.
+An ordinary record accepts `private align(64) value: mut u64`.
+An `extern "C" type` declaration accepts aligned fields without a
+`private` modifier, or a semicolon for an opaque type. Alignment must be
+a power of two from 1 through 4096. E350 (driver code 96) points to
+the invalid literal or to the `align` keyword on a context field.
 Named field types can be bare, qualified or applied to other types,
 as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Value))`.
 A field can borrow its value, as in `private source: ref Map(V)`.
@@ -41,7 +46,7 @@ binding with a storage annotation retains its full type span (code 15).
 The parser recognizes `task.Cancel`, `task.Executor` and `task.Error`.
 An unknown type in this namespace gives E309 at the member (driver code 60).
 Qualified `Vector` and the specialized `int` and `time` namespaces remain
-outside this subset. Explicit alignment remains unsupported.
+outside this subset.
 The parser does no field type checking or layout.
 
 A `keypolicy` declaration accepts a key type and exactly two operations,
@@ -380,8 +385,12 @@ and its name. Its `value_code` is 0 for a private declaration, 1 for
 codes and points to its name and final type token. Its only child is the
 initializer. A type alias (180) uses the same visibility codes, spans
 the `type` keyword through the final target type token and has no
-children. The record's children are the fields in declaration order. A field points to its name and
-uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
+children. A C record (220) and an opaque C type (221) point to
+`extern` and the type name with the same visibility codes as a record.
+The record's children are the fields in declaration order. A field points
+to its name and uses bit 0 for `private` and bit 1 for `mut` in
+`value_code`. The higher bits hold the alignment in bytes, with zero
+for an omitted alignment. This preserves explicit `align(1)`. A named field
 type uses code 15, a slice uses code 16, a fixed array uses code 17 and a
 function type uses code 18.
 All store the last significant
@@ -606,7 +615,7 @@ Run the parser differential checks with
 
 ```sh
 python3 -m unittest -v \
-  tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_utf8_literals tests.test_selfhost_records tests.test_selfhost_record_literals \
+  tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_utf8_literals tests.test_selfhost_records tests.test_selfhost_alignment tests.test_selfhost_record_literals \
   tests.test_selfhost_errors tests.test_selfhost_error_types tests.test_selfhost_control_flow tests.test_selfhost_postfix \
   tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
