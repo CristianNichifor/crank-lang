@@ -554,5 +554,6 @@ python3 -m unittest -v \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_impls \
-  tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds
+  tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds \
+  tests.test_selfhost_generic_impls tests.test_selfhost_constants
 ```

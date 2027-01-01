@@ -78,6 +78,10 @@ between these groups requires updating `DIRECT_IMPORTS` or `INDIRECT_IMPORTS`
 and checking the workflow path filters. The check excludes implicit
 compiler dependencies and the dependencies of unrelated example programs.
 
+The source of `core/utf8.crk` uses ASCII text for the byte ranges in
+a comment so the lexer can read the module. Its runtime handles UTF-8
+data. The inventory still rejects non-ASCII source, including comments.
+
 ### How to interpret coverage
 
 A missing required file, an excluded input, a limit reached or a matching

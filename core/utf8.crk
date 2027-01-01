@@ -77,7 +77,7 @@ fn validate_mixed(bytes: []u8) -> Error!void {
                 lead = int.truncate(u8, word >> shift)
             }
         }
-        // The allowed non-ASCII lead ranges are C2–DF, E0–EF and F0–F4.
+        // Valid non-ASCII lead bytes range from C2 to DF, E0 to EF, or F0 to F4.
         if lead < 194 or lead > 244 { fail Error.InvalidUtf8 }
         mut width: usize = 2
         if lead >= 240 { width = 4 }

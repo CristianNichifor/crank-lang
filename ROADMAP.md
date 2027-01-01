@@ -333,7 +333,8 @@ equality and `catch` fallback expressions. It recognizes generic records
 and enums, applied constructors, function types, storage types, affine
 array lengths and numeric `where` constraints. It supports trait bounds, closure
 literals and owned and fallible callback types. It also handles trait declarations,
-concrete implementations, package functions, repeated array initializers
+concrete and generic implementations, package visibility, constants,
+reference fields, shared and mutable results, repeated array initializers
 and bound error handlers.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
 literal `match` arms, member access, indexing, slices, scalar casts and
@@ -410,21 +411,25 @@ and three more core modules. They exercise borrowed, fallible and owned
 function types, typed and inferred closure parameters, explicit captures,
 and trait bounds on functions, records and enums.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires
-**72 complete file matches** at each stage. It includes typed handlers
-in [error context](examples/error-context.crk), traits in [number](core/number.crk)
-and concrete implementations in [IO sources](core/io_source.crk). Four
-of the six modules directly imported by the prototypes and drivers are
-covered, including [memory errors](core/mem.crk), [owned lists](core/owned_list.crk),
-[IO](core/io.crk) and [JSON](core/json.crk).
+The [inventory](docs/internals/selfhost-inventory.md) requires **84
+complete file matches** at each stage. It includes typed handlers in
+[error context](examples/error-context.crk), traits in [number](core/number.crk)
+and concrete implementations in [IO sources](core/io_source.crk). The four
+prototype and driver files now have their entire explicit native import
+graph in the inventory. Six direct imports include [host](core/host.crk)
+with constants and package visibility and [map](core/map.crk) with borrowed
+fields, generic implementations and alias returns. Twelve more files are
+transitive imports. CI resolves the imports and checks the file lists
+before comparing each complete token stream and syntax tree with Python.
 
-Next, finish syntax coverage of those direct imports. The interpreter
-stops at `const WORKING` in [host](core/host.crk) and at `Error!ref V`
-in [map](core/map.crk). Cover constants, borrowed and mutable function
-results and generic implementations. Require both complete files, then
-inventory their transitive imports. Python still performs name resolution,
-type checking, lowering and code generation. The inventory excludes
-non-ASCII source until the lexer supports it.
+Next, compare aliases such as `pub type Channel = TypedChannel(u64)`
+in [sync](core/sync.crk), where a focused interpreter probe reaches the
+`=` token. Add cases for malformed aliases and check whether alias names
+and source positions survive Python's substitution. Source containing
+non-ASCII bytes remains outside the inventory. Before expanding that
+scope, test UTF-8 byte offsets and diagnostic columns against Python.
+The Python compiler still builds both drivers and handles name resolution,
+type checking, lowering and code generation.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
