@@ -625,6 +625,37 @@ fn contextual_expr(source: []u8, tokens: []Token, state: mut State, minimum: i32
         return 0
     } else if token.kind == 5 {
         take(tokens, mut state)
+        // task_scope and spawn are contextual. Ordinary variables and
+        // calls with these spellings keep the regular postfix grammar.
+        if token.end - token.start == 10 or token.end - token.start == 5 {
+            let text = source[token.start..token.end]
+            let scope = current(tokens, mut state)
+            if tokens[scope].kind == 5 and (text == "task_scope" or text == "spawn") {
+                let separator = record_next(tokens, scope)
+                if text == "spawn" and is_text(source, tokens, separator, 72057594037927980) {
+                    state.pos = separator + 1
+                    let child = try contextual_expr(source, tokens, mut state, 13, depth + 1, records, true, blocked)
+                    if state.failed { return 0 }
+                    let first = owned_list.len(usize, state.edges)
+                    try append_edge(mut state, child, token_index)
+                    return try append_node(mut state, 251, token_index, scope, 0, 0, first, 1)
+                }
+                if text == "task_scope" and is_text(source, tokens, separator, 72057594037927997) {
+                    state.pos = separator + 1
+                    let init = try contextual_expr(source, tokens, mut state, 0, depth + 1, false, false, blocked)
+                    if state.failed { return 0 }
+                    mut heap = system_allocator()
+                    mut body = try owned_list.with_capacity(usize, mut heap, 0)
+                    try parse_block(source, tokens, mut state, depth + 1, mut body)
+                    if state.failed { return 0 }
+                    let first = owned_list.len(usize, state.edges)
+                    try append_edge(mut state, init, token_index)
+                    for item in owned_list.as_slice(usize, body) { try append_edge(mut state, item, token_index) }
+                    let count = owned_list.len(usize, body)
+                    return try append_node(mut state, 250, token_index, scope, count, 0, first, count + 1)
+                }
+            }
+        }
         mut name = tokens.len
         if records { name = constructor_name(source, tokens, token_index, mut state) }
         if state.failed { return 0 }
