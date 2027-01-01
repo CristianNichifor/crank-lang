@@ -777,7 +777,7 @@ class DirectWasmBackend:
         if self.audit_ir:
             from crank_lang.backends.direct_wasm import body_verify, output_verify
             expected_layout = {}
-        emitted, debug_frames = {}, {}
+        emitted, debug_frames, word_sums = {}, {}, set()
         for name, fn in self.ir.functions.items():
             if self.left_out is not None and name not in self.left_out: continue
             if self.memory:
@@ -789,6 +789,9 @@ class DirectWasmBackend:
                 # what turns unbounded recursion into a checked trap.
                 emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
+                if emitter.word_sum:
+                    # Keep one copy of the word loop and its scalar tail.
+                    word_sums.add(self.functions[name])
                 if self.audit_ir:
                     output_verify.frame(emitter, code)
                 if emitter.debug_frame:
@@ -825,7 +828,8 @@ class DirectWasmBackend:
             self.inline_names = names
             equality = self.helpers.get(("bytes_equal",)) if plain and self.worker_stacks is None else None
             inlined, unreferenced = wasm_inline.inline_calls(
-                emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None,
+                emitted, keep, compact=self.formatter_function_indices() | word_sums,
+                debug=self if self.line_table else None,
                 shift_bounds=shift_bounds if plain else None, byte_equality=equality)
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced if index != equality}

@@ -802,10 +802,24 @@ static __attribute__((noinline, unused)) void uni_integer(uni_i64 x, int is_unsi
     int negative = !is_unsigned && x < 0;
     uni_u64 magnitude = (uni_u64)x;
     if (negative) magnitude = 0 - magnitude;
-    do {
-        *--start = (char)('0' + magnitude % 10);
-        magnitude /= 10;
-    } while (magnitude);
+    /* Emit two digits per division. Interior pairs include their leading
+       zero. The final group is always one or two digits, including zero. */
+    static const char pairs[] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    while (magnitude >= 100) {
+        start -= 2;
+        __builtin_memcpy(start, pairs + 2 * (magnitude % 100), 2);
+        magnitude /= 100;
+    }
+    if (magnitude < 10) *--start = (char)('0' + magnitude);
+    else {
+        start -= 2;
+        __builtin_memcpy(start, pairs + 2 * magnitude, 2);
+    }
     if (negative) *--start = '-';
     fwrite(start, 1, (size_t)(end - start), stdout);
 }

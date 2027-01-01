@@ -782,6 +782,8 @@ READ_ALL_INTRINSICS = {"read_stdin", "allocator_read_stdin", "allocator_read_fil
 
 
 class MemoryEmitter(FunctionEmitter):
+    word_sum = False
+
     def __init__(self, backend, fn):
         self.backend, self.fn = backend, fn
         # Set by the backend before generate(): the frame may be dropped when

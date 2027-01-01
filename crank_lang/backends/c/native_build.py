@@ -110,8 +110,14 @@ class NativeTarget:
         return [item["path"] if item.get("exact") or self.format == "macho" and item["path"].endswith(".tbd")
                 else f"-l{item['name']}" for item in libraries]
 
-    def math_library(self):
-        return [] if self.format == "coff" else ["-lm"]
+    def math_library(self, *, standalone=False):
+        if self.format == "coff": return []
+        if standalone and self.format == "elf" and platform.system() == "Linux":
+            # Have the linker decide from the finished objects. Even generated
+            # code without an explicit math call can require a libm symbol.
+            # Restore the driver's policy before its own libraries follow.
+            return ["-Wl,--push-state,--as-needed", "-lm", "-Wl,--pop-state"]
+        return ["-lm"]
 
     def random_library(self):
         return ["-lbcrypt"] if self.format == "coff" else []

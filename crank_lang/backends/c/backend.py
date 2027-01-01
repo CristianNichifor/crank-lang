@@ -6717,7 +6717,13 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/native.program_name
-        links.append([*native_common,*driver_options,*link_options,*map(str,link_inputs),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
+        # Preserve library loading for foreign code. Only the executable
+        # link can omit unused libm, even when also producing a library.
+        standalone = optimize and not (foreign_objects or foreign_inputs or foreign_bitcode or libraries
+                                       or emitter.foreign_functions or emitter.provider_enabled)
+        links.append([*native_common, *driver_options, *link_options, *map(str, link_inputs),
+                      *hardening.link_options(program=True), *library_options,
+                      *native.math_library(standalone=standalone), "-o", str(dest)])
         artifacts.append(dest)
     if link_cwd is not None:
         for command in links:
