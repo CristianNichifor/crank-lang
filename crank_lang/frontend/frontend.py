@@ -3068,7 +3068,7 @@ class Binding:
     alias_mutable: bool = False
     # For a local that holds views, the names it borrows from; none means static bytes. None: not known here.
     view_sources: frozenset | None = None
-    # The declaring node, recorded only for an index sink (editor tooling).
+    # The declaring node for editor indexing and string-literal repair hints.
     site: object = field(default=None, compare=False, repr=False)
     # The index of a range loop: only the loop's own step changes it.
     loop_index: bool = False
@@ -5309,7 +5309,12 @@ class Checker(ViewTypes):
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
-            if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+            if n.value in self.scopes[-1]:
+                hint = ""
+                if n.value == "_":
+                    hint = "In a let or mut binding, _ is a local name. Use a different name in this scope."
+                    if want.name == "error": hint += " Handle a fallible call with try or catch."
+                self.fail("E104", f"Duplicate local binding {n.value}", n, hint)
             if want.name == "slice" and init.kind in {"slice", "member", "index"} and self.argument_field_path(init): init.attrs["field_place"] = True
             sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else None
             # Resolve the source before introducing a potentially shadowing name.
@@ -5318,6 +5323,7 @@ class Checker(ViewTypes):
             bound = Binding(want, n.attrs["mutable"] and not moves, moves=moves, view_sources=sources,
                             view_declaration=n.token if sources is not None else None,
                             exclusive_slot=bool(init.attrs.get("exclusive_slot")))
+            if want.name == "str" and not bound.mutable and _string_literal(init): bound.site = n
             if not bound.mutable and want.name in RAW_POINTER_TYPES:
                 from crank_lang.frontend.unsafe_advice import address
                 bound.raw_span = address(self, init)
@@ -5922,7 +5928,12 @@ class Checker(ViewTypes):
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if idx.name == "ref" and idx.elem.name in LANGUAGE_INTEGERS: idx = self.read_through(n.children[1], idx)
             if self.distinct: self.reject_distinct_operand(base, n, "indexing")
-            if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
+            if base.name not in {"array", "slice", "buffer"}:
+                hint = ""
+                if base == STRING:
+                    from crank_lang.frontend.repair_hints import string_index
+                    hint = string_index(self, source, n.children[1])
+                self.fail("E103", "Indexing requires an array or slice", n, hint)
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
             if is_slab(base):
                 if not lowered:

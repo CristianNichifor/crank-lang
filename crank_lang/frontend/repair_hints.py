@@ -34,6 +34,31 @@ def spelled(node):
     return f"{base}[{first}..{'' if end == base + '.len' else end}]"
 
 
+def string_index(checker, source, index):
+    """Offer a byte view, with the original spelling for a short literal."""
+    place = spelled(source)
+    hint = "Index the UTF-8 bytes of a str with view."
+    if place and "@" not in place and "__" not in place:
+        at = spelled(index)
+        access = f"[{at}]" if at and "@" not in at and "__" not in at else ""
+        hint = f"Read the UTF-8 bytes with view({place}){access}."
+    if source.kind == "name":
+        bound = checker.slice_binding(source.value)
+        site = bound.site if bound is not None else None
+        if not site or site.kind != "bind" or site.attrs.get("mutable") or not site.children or place != site.token.text:
+            return hint
+        literal = site.children[0]
+    elif source.kind == "literal":
+        literal = source
+        place = checker.hint_local_name(("tag", "data", "raw"))
+    else:
+        return hint
+    token = literal.token
+    if not place or literal.kind != "literal" or token.kind != "string" or len(token.text) > 64 or not token.text.isprintable():
+        return hint
+    return f"{hint} To bind the literal as bytes, write let {place}: []u8 = {token.text}."
+
+
 def view_field(field, value):
     """How to give a view field its storage (E714)."""
     name = field.value
