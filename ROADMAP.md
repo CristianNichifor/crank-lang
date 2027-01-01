@@ -417,7 +417,7 @@ The [#564 hosted inventory](https://github.com/CristianNichifor/crank-lang/actio
 matched Python on **85 of 85 complete files** for both lexer and parser
 with zero errors.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires **111
+The [inventory](docs/internals/selfhost-inventory.md) now requires **150
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
@@ -444,10 +444,25 @@ and explicit [operation lists](tests/pass/distinct-types/ids.crk), aligned
 and four freestanding examples. The parser compares syntax in `unsafe` blocks.
 The inventory does not execute those blocks or check memory layout.
 
-Next, handle generic equality derived from fields. The prototype stops at
-`impl` on line 10 of [the typed ID trial](tests/pass/checker-tagged-ids.crk)
-with E900. Preserve the generic parameters and applied target in the
-comparison, check duplicate implementations, then compare the entire file.
+The inventory now covers **all 69 top-level example files**. CI checks the
+list against `examples/*.crk`. The [typed ID trial](tests/pass/checker-tagged-ids.crk)
+covers generic equality derived from fields, including the applied target
+`Place(Tag)`. The comparison keeps the type parameters and trait bounds.
+It also covers the checker’s [IDs](applications/type_checker/checker/ids.crk)
+and [pass sequence](applications/type_checker/checker/check.crk), plus the
+lexer, parser and evaluator of the [compiler workload](examples/compiler-workload/parser.crk).
+
+Two measured gaps guide the next steps.
+
+- Parse named variant payloads and their matching patterns. The checker’s
+  [tree](applications/type_checker/checker/tree.crk) stops at the opening
+  brace of `Expr.Field` with E900. Verify the field names, order and types
+  before adding that file and the [resolver](applications/type_checker/checker/resolve.crk).
+- Parse long `else if` chains iteratively while preserving the nesting
+  budget for expressions and blocks. The compiler workload’s
+  [main file](examples/compiler-workload/main.crk) reaches E003 in fixture 20.
+  Check the complete tree and the existing depth-limit diagnostics.
+
 The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.
 

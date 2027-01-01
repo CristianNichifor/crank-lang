@@ -69,6 +69,20 @@ class DerivedEqualTests(unittest.TestCase):
         self.assertEqual(declaration[2], ('Equal', 'Place(Tag)'))
         self.assertEqual([item[0] for item in declaration[4]], ['data_parameter'])
 
+    def test_generic_derivation_is_distinct_from_an_empty_impl(self):
+        source = ('pub distinct type ExprTag = u8 { wrap, unwrap } '
+                  'type Slot(comptime T:Type) { align(8) tag: T } '
+                  'impl(comptime Tag:Type) Equal for Slot(Tag) where Tag: Equal from fields')
+        expected, diagnostic = _python_tree(source)
+        self.assertIsNone(diagnostic)
+        run = self.parse_worker(source, steps=500000)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(_flat_tree(source, run.stdout), (expected, None))
+        changed = run.stdout.replace(b'N 241 ', b'N 151 ', 1)
+        ordinary, error = _flat_tree(source, changed)
+        self.assertIsNone(error)
+        self.assertNotEqual(ordinary, expected)
+
     def test_generic_forward_targets_and_bound_order(self):
         self.assert_matches_frontend(
             'impl(comptime X:Type, comptime Y:Type) Equal for Pair(Y, X) where X: Equal, Y: Equal from fields; '
