@@ -38,6 +38,7 @@ class RestartWorkflowTests(unittest.TestCase):
         def row(status):
             timings = dict.fromkeys((*trial.editor_pairs.STAGES, "through_navigation_ms",
                                      "definition_ms", "references_ms"), 100 if status == "miss" else 10)
+            timings["open_entry_ms"] = timings["open_import_ms"] = timings["open_ms"] / 2
             return dict(timings, trial=dict(status=status, rechecked=0, bytes=20, modules=2))
 
         rounds = []
