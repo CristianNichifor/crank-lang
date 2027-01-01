@@ -1,0 +1,16 @@
+module inventory.recovery
+
+error Input { Empty }
+type Point { x: u32, y: u32 }
+
+fn read(x: u32, y: u32) -> Input!u32 {
+    if x == 0 { fail Input.Empty }
+    return y
+}
+
+fn value(point: Point) -> u32 {
+    let Point { x, y: second } = move point
+    return read(x, second) catch {
+        return 0
+    }
+}

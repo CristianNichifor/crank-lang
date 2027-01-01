@@ -135,12 +135,23 @@ class InventoryTests(unittest.TestCase):
             elif module == "inventory.patterns":
                 self.assertIn("literal_match", declarations[-1].children[0].attrs)
                 self.assertIn("..=", "".join(token.text for token in frontend.tokens))
+            elif module == "inventory.failure":
+                failure = declarations[-1].children[0].attrs["body"][0]
+                self.assertEqual(failure.token.text, "fail")
+            elif module == "inventory.construction":
+                record = declarations[-1].children[0].children[0]
+                self.assertEqual(record.attrs["fields"]["item"].kind, "record")
+            elif module == "inventory.recovery":
+                body = declarations[-1].children
+                self.assertEqual(body[0].kind, "destructure")
+                self.assertTrue(any("catch_handler" in node.attrs for node in body))
         self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
                                       "inventory.records", "inventory.flow", "inventory.errors",
                                       "inventory.postfix", "inventory.results", "inventory.generics",
                                       "inventory.exports", "inventory.mutation", "inventory.slices",
                                       "inventory.calls", "inventory.casts", "inventory.loops",
-                                      "inventory.patterns"])
+                                      "inventory.patterns", "inventory.failure", "inventory.construction",
+                                      "inventory.recovery"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
         source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
@@ -149,63 +160,37 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(result["declaration_index"], 2)
         self.assertEqual(result["header_imports"], 1)
 
-    def test_full_source_rejection_and_prefix_comparison_are_independent(self):
-        def simulate(executable, data, check):
-            if executable == "lexer":
-                return dict(status="match")
-            if data in prefixes:
-                seen.append(data)
-                return dict(status=prefix_status)
-            if data in errors:
-                return check(errors[data])
-            return dict(status="match")
+    def test_baseline_requires_complete_files_at_both_stages(self):
+        rows = [dict(path=path, parser=dict(status="match"), lexer=dict(status="match"))
+                for path in (*scan.FIXTURES, *scan.PROTOTYPES, "selfhost/new.crk")]
+        report = dict(files=rows)
+        self.assertEqual(list(scan.baseline_errors(report)), [])
+        for row in rows:
+            for stage in ("parser", "lexer"):
+                with self.subTest(path=row["path"], stage=stage):
+                    row[stage] = dict(status="unsupported")
+                    failures = list(scan.baseline_errors(report))
+                    self.assertEqual(len(failures), 1)
+                    self.assertIn(row["path"], failures[0])
+                    row[stage] = dict(status="match")
+        report["files"] = [row for row in rows if row["path"] not in scan.PROTOTYPES]
+        self.assertEqual(len(list(scan.baseline_errors(report))), 4)
 
-        errors, prefixes = {}, set()
-        with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare", side_effect=simulate):
-            for path, (_, name, sequence) in scan.PARTIAL.items():
-                data = Path(path).read_bytes()
-                frontend = Parser(data.decode("ascii"))
-                items = dict(declarations=[], constants={}, aliases={})
-                frontend.program(item_docs=items)
-                start = next(t for t, _, value in items["declarations"] if value == name)
-                prefixes.add(data[:start.start])
-                position = scan.first_gap_span(frontend.tokens, start.start, sequence)
-                self.assertIsNotNone(position)
-                index = next(i for i, t in enumerate(frontend.lossless) if t.start == position[0])
-                fields = " ".join(map(str, [index, *position]))
-                errors[data] = f"ERR E900 {fields}".encode()
-            for prefix_status in ("match", "mismatch"):
-                seen = []
-                paths = list(map(Path, [*scan.FIXTURES, *scan.DRIVERS, *scan.PARTIAL]))
-                report = scan.inventory(paths, "lexer", "parser", baseline=True)
-                self.assertCountEqual(seen, prefixes)
-                self.assertEqual(report["counts"]["parser"],
-                                 {"match": len(scan.FIXTURES) + len(scan.DRIVERS),
-                                  "unsupported": len(scan.PARTIAL)})
-                for row in report["files"]:
-                    if row["path"] in scan.PARTIAL:
-                        expected = len(scan.PARTIAL[row["path"]][0]) if prefix_status == "match" else 0
-                        self.assertEqual(row["prefix"]["verified_after_imports"], expected)
-                        self.assertEqual(row["parser"]["status"], "unsupported")
-                    else:
-                        self.assertNotIn("prefix", row)
-                self.assertEqual(len(list(scan.baseline_errors(report))),
-                                 0 if prefix_status == "match" else len(scan.PARTIAL))
-
-    def test_full_drivers_cannot_regress_to_matching_prefixes(self):
-        rows = [dict(path=path, lexer=dict(status="match"),
-                     parser=dict(status="unsupported", token="for"),
-                     prefix=dict(parser=dict(status="match"))) for path in scan.DRIVERS]
-        failures = list(scan.baseline_errors(dict(files=rows)))
-        for path in scan.DRIVERS:
-            self.assertIn(f"{path}: expected parser match, got unsupported", failures)
-
-    def test_constructor_gap_distinguishes_the_type_argument_and_ignores_trivia(self):
-        source = "push(Node, mut nodes, Node // constructor\n { value: n })"
-        frontend = Parser(source)
-        position = scan.first_gap_span(frontend.tokens, 0, ("Node", "{"))
-        self.assertEqual(position[0], source.rindex("Node"))
-        self.assertIsNone(scan.first_gap_span(frontend.tokens, position[1], ("Node", "{")))
+    def test_arena_counts_only_for_whole_tree_matches(self):
+        source = "module x\n" + SOURCE
+        output = (b"OK 2 3 2\nN 12 0 2 0 0 0 0\nN 2 4 6 0 11 0 0\n"
+                  b"N 1 0 0 0 0 0 2\nE 0\nE 1\n")
+        with patch.dict(scan.LIMITS, nodes=3, edges=2):
+            self.assertEqual(scan.parser_result(Parser(source), output),
+                             dict(status="match", nodes=3, edges=2, verified_after_imports=1))
+        for limits in (dict(nodes=2), dict(edges=1)):
+            with patch.dict(scan.LIMITS, limits):
+                result = scan.parser_result(Parser(source), output)
+                self.assertEqual(result["status"], "mismatch")
+                self.assertNotIn("verified_after_imports", result)
+        result = scan.parser_result(Parser(source), b"ERR E900 4 9 11 2 1")
+        self.assertEqual(result["status"], "unsupported")
+        self.assertNotIn("verified_after_imports", result)
 
     def test_diagnostic_at_second_occurrence_cannot_mask_skipped_field(self):
         source = ("module example\nimport list.{List}\n"

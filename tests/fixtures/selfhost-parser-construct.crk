@@ -1,0 +1,8 @@
+module inventory.construction
+
+type Item { value: u32 }
+type Row { id: u32, item: Item }
+
+fn wrap(id: u32) -> Row {
+    return Row { id, item: Item { value: id + 1 } }
+}

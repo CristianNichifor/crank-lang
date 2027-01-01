@@ -1,0 +1,8 @@
+module inventory.failure
+
+error Input { Empty }
+
+fn first(data: []u8) -> Input!u8 {
+    if data.len == 0 { fail Input.Empty }
+    return data[0]
+}

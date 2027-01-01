@@ -19,42 +19,31 @@ python3 -m tools.checks.selfhost_inventory \
   --baseline
 ```
 
-The hosted baseline requires matching tokens and trees for seventeen fixtures
-and both complete stdin drivers (`driver.crk` and `parser-driver.crk`).
-Three exercise scalar functions with no module header, a simple header and
-a dotted header with leading trivia. The others cover project selections,
-bundled imports and aliases, private and public scalar records, nested
-`if`, `else if` and `while` statements, error declarations with messages
-and includes, and chained field, index and slice expressions. The corpus
-also tests typed error returns with `using IO`, qualified generic record
-fields, exported functions with `ref` parameters, mutable locals with
-assignments, borrowed and mutable slices, and `try` on qualified calls
-with explicit `mut` arguments. The last three fixtures cover scalar casts
-and bitwise operators, collection and range loops, and literal matches with
-grouped patterns and inclusive ranges. The parser does not resolve imports
-or names. Matching a driver checks its syntax without compiling it in Crank.
+## Hosted baseline
 
-The lexer and parser sources must have matching tokens and parse in Python
-without diagnostics. The bounded parser still reports E900 on both full files.
-The baseline checks the first occurrence of the specified token sequence
-inside the blocked declaration. For `Node {`, the diagnostic must point
-at the constructor name, skipping the earlier `Node` type argument. It also reruns the parser on the original bytes
-up to that declaration and compares the resulting tree with Python.
+The baseline requires **complete token and syntax tree matches** for
+`selfhost/lexer.crk`, `selfhost/parser.crk`, both stdin drivers and twenty
+fixtures. It also checks any new `.crk` files under `selfhost/`. A missing
+required file, an excluded input, a limit reached or a matching diagnostic
+fails this gate. No prefix check can count as a complete file.
 
-| Prototype | Checked prefix after module and imports | Blocked declaration | E900 token sequence |
-| --- | --- | --- | --- |
-| `lexer.crk` | 15 declarations through `valid_byte` | `lex` | `fail` |
-| `parser.crk` | 18 declarations through `scalar_code` | `append_node` | `Node {` |
+This is a syntax check. The bounded frontend reads its own source as
+input. Python still builds the drivers and handles name resolution, type
+checking and code generation.
 
-Python supplies the declaration starts, including visibility modifiers.
-The separate `prefix` result includes the byte length, count of complete
-declarations including headers, and parser comparison.
-`prefix.verified_after_imports` counts only complete declarations after the
-imports when the prefix AST matches. It is zero on a prefix failure.
-Full driver matches count once per file. Prefix matches
-never increase the full-file match count. A change to the expected gap
-or a prefix mismatch fails the baseline. The workflow logs both results
-and saves the report on failure.
+The fixtures exercise module and import lines, records, error declarations,
+typed returns, scalar and slice parameters, mutable bindings, calls, loops,
+casts, operators, control flow and literal patterns. The last three cover
+`fail`, nested record literals with shorthand fields, and destructuring
+followed by a block-form `catch`.
+
+On a full parser match, `verified_after_imports` counts top-level source
+declarations excluding modules and imports. `nodes` and `edges` count records
+in the driver's flat tree. The tool verifies both counts against the emitted
+records and checks each against its limit of 65,536. The workflow logs these
+counts for each prototype and saves the report even on failure.
+
+## Exploratory runs
 
 For an exploratory run, replace `--baseline` with individual files or
 directories such as `core` to scan all nested

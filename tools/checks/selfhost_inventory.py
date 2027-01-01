@@ -31,33 +31,15 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-try.crk",
             "tests/fixtures/selfhost-parser-casts.crk",
             "tests/fixtures/selfhost-parser-for.crk",
-            "tests/fixtures/selfhost-parser-match.crk")
-DRIVERS = ("selfhost/driver.crk", "selfhost/parser-driver.crk")
-# Completed declarations after imports, then the blocked declaration and
-# the first occurrence of a significant token sequence in that declaration.
-PARTIAL = {
-    "selfhost/lexer.crk": (["LexerError", "Token", "kind_code", "start", "end", "line", "col",
-                            "digit", "ident_start", "ident_continue", "horizontal", "has",
-                            "number_prefix", "hex_digit", "valid_byte"], "lex", ("fail",)),
-    "selfhost/parser.crk": (["ParserError", "Node", "ParseResult", "State", "trivia",
-                             "prepare", "current", "take", "spelling", "is_text", "is_keypolicy",
-                             "is_unsupported_type_start", "is_comptime", "mark_error", "expect",
-                             "identifier", "binding_type_code", "scalar_code"], "append_node", ("Node", "{")),
-}
+            "tests/fixtures/selfhost-parser-match.crk",
+            "tests/fixtures/selfhost-parser-fail.crk",
+            "tests/fixtures/selfhost-parser-construct.crk",
+            "tests/fixtures/selfhost-parser-recovery.crk")
+PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
 
 
 def span(token):
     return [token.start, token.end, token.line, token.col]
-
-
-def first_gap_span(tokens, start, sequence):
-    # The Node type argument and Node constructor share a spelling. The
-    # diagnostic must identify the constructor, even with intervening trivia.
-    for i, token in enumerate(tokens):
-        if token.start >= start and token.text == sequence[0]:
-            if tuple(t.text for t in tokens[i:i + len(sequence)]) == sequence:
-                return span(token)
-    return None
 
 
 def lexer_result(tokens, output):
@@ -85,7 +67,14 @@ def parser_result(parser, output):
             equal = tree == canonical_tree(root)
         except (KeyError, AssertionError):
             return dict(status="mismatch", reason="worker accepted outside canonical subset")
-        return dict(status="match") if equal else dict(status="mismatch", reason="AST")
+        if not equal:
+            return dict(status="mismatch", reason="AST")
+        # _flat_tree checked both header counts against the emitted records.
+        nodes, edges = map(int, output.partition(b"\n")[0].split()[2:])
+        if nodes > LIMITS["nodes"] or edges > LIMITS["edges"]:
+            return dict(status="mismatch", reason="parser exceeded arena limits")
+        verified = sum(kind not in {"module", "import"} for _, kind, _ in items["declarations"])
+        return dict(status="match", nodes=nodes, edges=edges, verified_after_imports=verified)
 
     code, index, *position = error
     index = int(index)
@@ -137,7 +126,7 @@ def compare(executable, data, check):
         return dict(status="comparison_error", reason=type(error).__name__)
 
 
-def inspect(path, lexer, parser, *, baseline=False):
+def inspect(path, lexer, parser):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         data = stream.read(LIMITS["source_bytes"] + 1)
@@ -151,24 +140,11 @@ def inspect(path, lexer, parser, *, baseline=False):
         return dict(row, lexer=dict(status=reason), parser=dict(status=reason))
     python = Parser(data.decode("ascii"))
     row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out))
-    result = row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
-    if baseline and row["path"] in PARTIAL and "blocked" in result:
-        # A later diagnostic alone cannot prove that the preceding AST was
-        # preserved. Compare that complete prefix independently of the full file.
-        blocked = result["blocked"]
-        sequence = PARTIAL[row["path"]][2]
-        row["expected_gap_span"] = first_gap_span(python.tokens, blocked["start"], sequence)
-        prefix = data[:blocked["start"]]
-        check = compare(parser, prefix, lambda out: parser_result(Parser(prefix.decode("ascii")), out))
-        # Credit only declarations with a matching AST, excluding module/import
-        # lines so adding a dependency cannot inflate the progress measure.
-        verified = len(blocked["after_imports"]) if check["status"] == "match" else 0
-        row["prefix"] = dict(bytes=len(prefix), declarations=blocked["index"],
-                             verified_after_imports=verified, parser=check)
+    row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
     return row
 
 
-def inventory(paths, lexer, parser, *, baseline=False):
+def inventory(paths, lexer, parser):
     files = set()
     for path in paths:
         if path.is_dir():
@@ -177,7 +153,7 @@ def inventory(paths, lexer, parser, *, baseline=False):
             files.add(path)
     if not files:
         raise ValueError("empty corpus")
-    rows = [inspect(path, lexer, parser, baseline=baseline) for path in sorted(files)]
+    rows = [inspect(path, lexer, parser) for path in sorted(files)]
     identity = [[row["path"], row["sha256"]] for row in rows]
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
     counts = {stage: Counter(row[stage]["status"] for row in rows) for stage in ("lexer", "parser")}
@@ -187,27 +163,14 @@ def inventory(paths, lexer, parser, *, baseline=False):
 
 
 def baseline_errors(report):
-    """Keep the supported fixtures and the first gap in each prototype explicit."""
-    rows = {row["path"]: row for row in report["files"]}
-    for path in (*FIXTURES, *DRIVERS, *PARTIAL):
-        if path not in rows:
-            yield f"{path}: missing from inventory"
-            continue
-        row = rows[path]
-        if row["lexer"]["status"] != "match":
-            yield f"{path}: expected lexer match, got {row['lexer']['status']}"
-        result = row["parser"]
-        if path not in PARTIAL:
+    """Each baseline file must match both stages, including newly discovered sources."""
+    for path in sorted(set(FIXTURES + PROTOTYPES) - {row["path"] for row in report["files"]}):
+        yield f"{path}: missing from inventory"
+    for row in report["files"]:
+        for stage in ("lexer", "parser"):
+            result = row[stage]
             if result["status"] != "match":
-                yield f"{path}: expected parser match, got {result['status']}"
-            continue
-        completed, name, sequence = PARTIAL[path]
-        blocked = result.get("blocked")
-        if (result["status"] != "unsupported" or not blocked or blocked["after_imports"] != completed
-                or blocked["name"] != name or result["worker"]["span"] != row["expected_gap_span"]):
-            yield f"{path}: expected first {' '.join(sequence)} in {name} after {completed}, got {result}"
-        elif row["prefix"]["parser"]["status"] != "match":
-            yield f"{path}: expected preceding declarations to match, got {row['prefix']}"
+                yield f"{row['path']}: expected {stage} match, got {result}"
 
 
 def main(argv=None):
@@ -221,8 +184,7 @@ def main(argv=None):
         cli.error("specify either --baseline or one or more paths")
     paths = [*map(Path, FIXTURES), Path("selfhost")] if args.baseline else args.paths
     try:
-        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True),
-                           baseline=args.baseline)
+        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True))
     except (OSError, ValueError) as error:
         cli.error(str(error))
     if args.baseline:
