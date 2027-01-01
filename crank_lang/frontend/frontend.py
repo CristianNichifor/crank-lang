@@ -608,6 +608,7 @@ def _static_view(node):
     return _string_literal(node.children[1]) or node.children[1].attrs.get("resolved") == STRING
 
 
+KEY_POLICY_INTRINSICS = frozenset({"key_hash", "key_equal", "key_policy_check"})
 OS_INTRINSIC_MEMBERS = {"args", "env"}
 OS_INTRINSICS = {"os." + member for member in OS_INTRINSIC_MEMBERS}
 TYPE_OPERAND_POSITIONS = {"buffer": 0, "buffer.reserve": 0, "slab_reserve": 0, "arena_reserve": 1, "allocator_reserve": 1,
@@ -4437,7 +4438,9 @@ class Checker(ViewTypes):
         c_records = c_layout_records(self.records)
         self.diagnostics.extend(self.data.invalid_cells.values())
         reported_cells = len(self.data.invalid_cells)
+        policies = []
         for n in self.records.values():
+            if "key_policy_type" in n.attrs: policies.append(n)
             positions = {}
             if n.attrs.get("c_layout"):
                 try:
@@ -4526,8 +4529,9 @@ class Checker(ViewTypes):
             if owned is not None:
                 self.diagnostics.append(Diagnostic("E713", f"An enum with a view payload cannot also own storage in {owned.value}", owned.token,
                                                    "Use one enum for views and another for owned values."))
-        from crank_lang.frontend.key_policies import validate_declarations
-        validate_declarations(self)
+        if policies:
+            from crank_lang.frontend.key_policies import validate_declarations
+            validate_declarations(self, policies)
         check_exported_pointers(self)
         if self.trait_dispatch:
             from crank_lang.frontend.traits import mark_instance_checked
@@ -5345,12 +5349,13 @@ class Checker(ViewTypes):
             if ty.name == "ref" and self.writable_result(left):
                 ty = self.read_through(left, ty, owning=True)
                 left.attrs["alias_mut"] = True
-            # A plain field reached through an owning element is written in place:
-            # no owner is created, dropped or duplicated by the store.
-            from crank_lang.semantics.ownership import owns
-            # A field of an owning element is written in place; an owning field
-            # is replaced with its old owner destroyed first (see below).
-            field = left.kind == "member" and (self.plain_value(ty) or owns(ty, self.records))
+            # A plain field can be written through an owning element. Replacing
+            # an owner also destroys its old value. Find that owner only once.
+            owner = False
+            if ty.elem is not None or ty.name not in _PLAIN_SCALARS or ty.name in self.records:
+                from crank_lang.semantics.ownership import owns
+                owner = owns(ty, self.records)
+            field = left.kind == "member" and (self.plain_value(ty) or owner)
             self.check_projection(left, ty, owning_ok=field)
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
@@ -5359,7 +5364,7 @@ class Checker(ViewTypes):
                           "Build a new record where the other place is in scope.")
             self.mutable(left, owning_ok=field, assigned=True)
             # Ownership admits only field places; every engine destroys the old owner first.
-            if owns(ty, self.records): n.attrs["replaces_owner"] = True
+            if owner: n.attrs["replaces_owner"] = True
             self.expect_data(ty, right)
             timed = time_assignment(n.value, ty)
             self.check_as(timed or ty, right)
@@ -5709,7 +5714,6 @@ class Checker(ViewTypes):
             from crank_lang.frontend.simd import check_lowered
             return check_lowered(self, n)
         if k == "call":
-            from crank_lang.frontend.error_handlers import builtin_result
             written = n.children
             callee = written[0]
             try:
@@ -5718,7 +5722,9 @@ class Checker(ViewTypes):
                 if callee.kind == "member" and error.diagnostic.code in {"E101", "E108", "E111", "E130"}:
                     self.trait_argument_count_error(callee, written[1:], n, error.diagnostic)
                 raise
-            result = builtin_result(self, n, result)
+            if result.name == "error" and result.size is None:
+                from crank_lang.frontend.error_handlers import builtin_result
+                result = builtin_result(self, n, result)
             if n.kind != "call": self.rewritten = True
             if self.unsafe_depth and n.kind == "call" and len(n.children) > 2:
                 from crank_lang.frontend.unsafe_advice import arguments
@@ -6677,8 +6683,9 @@ class Checker(ViewTypes):
         if name == "error_message" or name == "error_name":
             from crank_lang.frontend.error_handlers import check_text_call
             return check_text_call(self, n, name, args)
-        from crank_lang.frontend.key_policies import INTRINSICS, check_call
-        if name in INTRINSICS: return check_call(self, n, name, args)
+        if name in KEY_POLICY_INTRINSICS:
+            from crank_lang.frontend.key_policies import check_call
+            return check_call(self, n, name, args)
         if name.startswith("@simd."):
             from crank_lang.frontend.simd import check_call
             return check_call(self, n, name.removeprefix("@simd."), args)

@@ -190,7 +190,9 @@ def walk(top, project, entry_document=None):
             except ValueError as error:
                 invalid.append(Invalid(root / CONFIG_FILE, origins[name], str(error)))
                 continue
-            if below is not None and below.parent.resolve() == root:
+            # The root is already canonical. nearest_config probes only
+            # this directory, returning the manifest as spelled.
+            if below is not None and below.parent == root:
                 queue.append((below, name))
     absent = {found.name for found in missing}
     return CollectionGraph(
@@ -219,6 +221,23 @@ def validated_union(graph):
     A flat table cannot represent them. Leave the implicit project binding
     to the caller, just as for one manifest's [collections] section.
     """
+    _check_union(graph)
+    # A caller may have kept this offline report across filesystem edits.
+    return modules._checked_collection_table(graph.roots)
+
+
+def resolved_union(config, project, document):
+    """Build the union directly from one fresh walk.
+
+    Each edge already passed the named root checks in _table. Only aliases
+    between different manifests remain to check after the walk.
+    """
+    graph = walk(config, project, document)
+    _check_union(graph)
+    return graph.roots
+
+
+def _check_union(graph):
     if not graph.ok:
         raise ValueError("\n".join(issues(graph)))
     owners = {}
@@ -229,4 +248,3 @@ def validated_union(graph):
             raise ValueError(f"{_trace(first)} ({first[-1].config}) and "
                              f"{_trace(second)} ({second[-1].config}) name the same directory {root}")
         owners[root] = name
-    return modules._checked_collection_table(graph.roots)

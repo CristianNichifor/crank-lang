@@ -36,6 +36,27 @@ class TransitiveResolutionTests(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostic.code, "E414")
         return loader
 
+    def test_fresh_union_resolves_each_edge_once_but_offline_reports_recheck(self):
+        self.config.write_text(ENABLED + DIRECT + "[permissions]\n")
+        resolves = []
+        resolve = Path.resolve
+
+        def observe(path, *args, **kwargs):
+            resolves.append(path)
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", observe):
+            roots = modules.named_collections(self.entry)
+        self.assertEqual(resolves, [self.config.parent, self.config.parent / "../parser",
+                                    self.dependency.parent / "../tokens"])
+        report = collection_graph.collection_graph(self.entry)
+        self.assertEqual(roots, {**collection_graph.validated_union(report), "project": report.project})
+        (self.root / "tokens").rmdir()
+        with self.assertRaises(modules.CollectionDirectoryError):
+            collection_graph.validated_union(report)
+        with self.assertRaisesRegex(ValueError, "missing root"):
+            modules.named_collections(self.entry)
+
     def test_disabled_does_not_walk_even_with_permissions_and_overrides(self):
         self.dependency.write_text("broken = [")
         with patch.object(collection_graph, "walk", side_effect=AssertionError):

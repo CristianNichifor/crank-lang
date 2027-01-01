@@ -214,3 +214,30 @@ smaller split-once module (`ccb38d843` prefix).
 Split-once's ARM64 median reversed direction and both repeat intervals
 included equal time. Retain the smaller cursor replacement for its
 reduced memory traffic without claiming a timing gain.
+
+## Split-once byte sums on #546
+
+The [two-host replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53065006203)
+compared `3e19f79c6` with its parent `15706e37a`. Both compilers used
+the candidate sources. Source hashes, the 802,482-byte input and both
+Direct Wasm module hashes matched across hosts. Node 24.11.1 ran with
+`--no-wasm-lazy-compilation`. Each revision ran first in five of ten
+pairs. The ratio is the median of candidate / parent guest times within
+pairs, with a 95% bootstrap interval on that host.
+
+| Host | Parent median ms | Candidate median ms | Paired ratio (95% interval) | Candidate faster |
+| --- | ---: | ---: | ---: | ---: |
+| Xeon 6975P-C | 4.39 | 4.28 | 0.950 (0.913–0.975) | 9/10 |
+| Neoverse-V3 | 3.50 | 2.75 | 0.759 (0.707–0.856) | 10/10 |
+
+Summing eight bytes at a time with a scalar tail cut executed instructions
+from 19,574,731 to 15,084,011 (22.9%) and loads from 1,374,906 to 921,703
+in separate instrumented runs. Sharing the checksum loop increased calls
+from 65,585 to 120,197. The module grew from 2,954 to 2,999 bytes.
+
+Keep the reduction for its lower instruction count and favorable large-input
+results. Repeat the x64 timing on an independent host. Byte-identical sort
+shifted 2.3% slower there and byte-identical log-summary shifted 4.9%
+faster. The separate four-pair Direct / Clang comparison still favored
+Clang on x64 (1.130) and Direct on ARM64 (0.854). This replay did not
+measure small inputs.

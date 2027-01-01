@@ -10,6 +10,7 @@ Both checks apply to every program below a crank.toml that reads a named root.
 A single file without a crank.toml needs no lock; one that exists is verified.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -524,6 +525,18 @@ def read_package(config, roots=None, loaded=None):
     return Package(str(config), name, *(tuple(sorted(allowed)) for allowed in lists.values()))
 
 
+def _pin_identity(raw):
+    """Hash the validated inventory independent of root locations."""
+    roots = read_lock_text(raw.decode("utf-8"))
+    pins = sorted((name, sorted({**root["files"], **root["inputs"]}.items())) for name, root in roots.items())
+    return hashlib.sha256(repr(pins).encode("utf-8")).hexdigest()
+
+
+# Keep only immutable bytes and their derived identity, at most 1 MiB of
+# lock text. Never cache paths, file metadata or mutable parsed tables.
+_small_pin_identity = lru_cache(maxsize=16)(_pin_identity)
+
+
 def config_identity(entry, seen=None, *, roots=None):
     """What a cached result depends on besides [permissions]: [package], the bytes of crank.lock and --unlocked.
 
@@ -534,10 +547,11 @@ def config_identity(entry, seen=None, *, roots=None):
     package = read_package(config) if config is not None else None
     locked = ""
     if lock.is_file():
-        # The root names and file digests, not the paths: a root moved with the same content is the same program.
-        try: locked = repr(sorted((name, sorted({**root["files"], **root["inputs"]}.items())) for name, root in read_lock(lock).items()))
-        except LockError: locked = repr(lock.read_bytes())
-        locked = hashlib.sha256(locked.encode("utf-8")).hexdigest()
+        # Always read the current bytes, including the second observation
+        # of a warm hit. Never let a timestamp stand in for the lock.
+        raw = lock.read_bytes()
+        try: locked = _small_pin_identity(raw) if len(raw) <= 65536 else _pin_identity(raw)
+        except (LockError, UnicodeDecodeError): locked = hashlib.sha256(repr(raw).encode("utf-8")).hexdigest()
     # Only a project with named roots can have C inputs, and only a program below a crank.toml may use them.
     brought = ""
     if config is not None:

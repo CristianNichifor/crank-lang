@@ -108,9 +108,11 @@ collection names with independent directories, prices and locks.
 | small | 4 | 2 | 5 | 6 | 84 |
 | medium | 8 | 16 | 19 | 34 | 168 |
 | large | 8 | 64 | 67 | 130 | 168 |
+| tariff | 8 | 64 | 67 | 130 | 48 |
 
 Each size starts a new bootstrapped Python process. After a first check
-of every member, the trial rotates the edited region through four rounds.
+of every member, the first three trials rotate the edited region through
+four rounds. The tariff trial checks one round at the largest graph size.
 At every stage it checks **all** members. The other regions provide a
 control for changes to an unrelated package.
 
@@ -145,3 +147,42 @@ from the repository root.
 ```sh
 python3 -I -S crank_lang/incremental/compiler_bootstrap.py tools/bench/parcel_workspace.py --verify-only
 ```
+
+### Attribute warm requests
+
+Compare `large` and `tariff` at fixed membership and graph size. In the
+latter, each carrier quotes six weight bands and the cheapest carrier
+changes with the band. The 24 parcels cover weights from 75 to 17,500
+grams, including exact thresholds and values just above them. In zone
+zero the initial total is 21,645 cents separately or 10,925 together.
+The larger source bodies change how much code the compiler checks and
+copies. The extra interpreter work stays outside the compiler timings.
+
+After collecting ordinary timings, the workflow launches a separate
+one-round [profile replay](../../tools/bench/parcel_profile.py) for each
+64-carrier input. The replay still compares every result with fresh IR,
+output or a diagnostic. In `large-profile.json` and `tariff-profile.json`
+each request includes its phase counts and nanoseconds. The summary
+shows all members for the first check and warm repeat, then only the
+edited region. The JSON retains all control members.
+
+A standalone graph probe measures one call. A verified warm request
+checks the manifest twice, once on either side of returning a private
+copy of cached IR. Read the recorded phases together to explain the
+difference between those measurements.
+
+- `graph` and `pins` isolate the collection walks and policy pin checks.
+  `verify` covers the remaining manifest validation, including source
+  and import probes. `identity` checks the compiler runtime.
+- `return_copy` measures restoring IR for the caller. A warm hit must
+  record one copy, two verifications, two graph walks and two pin checks,
+  with no fresh discovery or checking.
+- `discovery`, `manifest`, `check` and `snapshot` distinguish discovery,
+  constructing dependency manifests, checking and lowering, and storing
+  a private snapshot on misses. `other` includes publication and work
+  outside those phases.
+
+Each exclusive interval belongs to its nearest named phase. These costs
+must sum to the measured total for each request. Medians across requests
+can differ from that sum. Use the uninstrumented run for latency and the
+profile replay to locate costs.

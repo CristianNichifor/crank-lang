@@ -14,6 +14,8 @@ on:
       - crank_lang/incremental/semantic_dependencies.py
       - tools/bench/edit_support.py
       - tools/bench/parcel_workspace.py
+      - tools/bench/parcel_profile.py
+      - crank_lang/support/compiler_profile.py
       - tests/test_parcel_scaling.py
 permissions: { contents: read }
 concurrency:
@@ -39,9 +41,16 @@ jobs:
           out="$RUNNER_TEMP/parcel"
           mkdir -p "$out"
           { git rev-parse HEAD; python --version; uname -a; lscpu; free -b; } > "$out/host.txt"
-          for size in small medium large; do
+          for size in small medium large tariff; do
             python -I -S crank_lang/incremental/compiler_bootstrap.py tools/bench/parcel_workspace.py \
               --scale "$size" --json "$out/$size.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Attribute session work on the two 64-carrier inputs
+        shell: bash
+        run: |
+          for size in large tariff; do
+            python -I -S crank_lang/incremental/compiler_bootstrap.py tools/bench/parcel_workspace.py \
+              --scale "$size" --profile --json "$RUNNER_TEMP/parcel/$size-profile.json" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()

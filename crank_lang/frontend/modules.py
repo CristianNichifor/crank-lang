@@ -385,11 +385,13 @@ def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
             raise ConfigError(f"{config}: {error}", "Use transitive = true or false.") from None
         section = document.get("collections", {})
         if transitive:
-            from crank_lang.frontend.collection_graph import validated_union, walk
+            from crank_lang.frontend.collection_graph import resolved_union
             if on_transitive is not None: on_transitive()
             if overrides:
                 raise _TransitiveError("--collection overrides are unavailable with transitive resolution")
-            try: roots = validated_union(walk(config, project.resolve(), document))
+            try:
+                project = project.resolve()
+                roots = resolved_union(config, project, document)
             except ConfigError: raise
             except ValueError as error: raise _TransitiveError(str(error)) from None
             indirect = next((name for name in roots if name not in section), None)
@@ -405,7 +407,7 @@ def named_collections(entry, seen=None, *, flags=None, pending_cache=None,
         table.update(overrides)
         roots = _checked_collection_table(table, pending_cache=pending_cache)
     # One explicit name may refer to the entry project itself.
-    roots[PROJECT_COLLECTION] = project.resolve()
+    roots[PROJECT_COLLECTION] = project if transitive else project.resolve()
     ordered = sorted(roots.items())
     return _TransitiveRoots(ordered) if transitive else dict(ordered)
 
