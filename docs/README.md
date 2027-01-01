@@ -182,6 +182,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 ### I/O and network
 
 - [Held file metadata and timestamps](reference/file-metadata.md)
+- [Strict file replacement](reference/file-replacement.md)
 - [Cooperative file locks](reference/file-lock.md)
 - [Polling for directory and file changes](reference/watch.md)
 - [Explicit child environments](reference/environment.md)

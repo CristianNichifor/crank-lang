@@ -2638,8 +2638,9 @@ Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
 `tests/fixtures/fs-append.crk`, `tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
 
-Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
-same cause gives the same variant on all four backends:
+Why a file call failed. File and directory calls use `fs.Error` for the
+cause. Strict replacement wraps that cause in `dir.ReplaceError` to identify
+whether the name was published. The causes are shared by all four backends.
 
 | `fs.Error` | Cause |
 | --- | --- |
@@ -2655,14 +2656,14 @@ same cause gives the same variant on all four backends:
 | `NoReadRight`, `NoWriteRight` | the token lacks the right; the host is not asked |
 | `Unavailable` | the host gives the program no file access: no file system, no directories, or no working directory under `--wasi`; also an unavailable or indeterminate file kind query |
 | `NotGranted` | only under `--wasi`: a path given to `open_path` is in no directory that the host gave |
-| `SyncUnsupported` | only under `--wasi`: the host syncs files, but no directory (Wasmtime) |
+| `SyncUnsupported` | the host cannot sync directories, as on Windows and Wasmtime under WASI |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
 | `OpenFailed`, `ReadFailed`, `WriteFailed`, `SyncFailed`, `SizeFailed`, `ResizeFailed`, `CloseFailed`, `CreateFailed`, `RenameFailed`, `DeleteFailed` | any other failure, by the step that failed |
 
 `core:io` fails with `io.Error`: `NoInputRight`, `NoOutputRight`,
 `InputTooLarge`, `InputFailed` and `OutputFailed`. The variants of `fs.Error`,
 `io.Error` and `parse.Error` have different names, so one error enum may
-include all three. `core:dir` has no enum of its own.
+include all three.
 
 For LF-delimited bytes, `core:lines.reader(mut allocator, capacity)` allocates
 one reader buffer. Zero capacity fails with `lines.Error.InvalidLineCapacity`.
@@ -2738,6 +2739,17 @@ away while it is open stays open and takes the program along.
   made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
   WASI and Windows have no POSIX permission bits, so each result has the permissions of a new file.
   On Windows the new file inherits its access list from the folder. A read-only target is refused.
+- [`replace_file_strict(ref DirectoryAccess, ref path.Path, bytes: []u8) -> dir.ReplaceError!void`](docs/reference/file-replacement.md)
+  follows the same replacement and permission rules, with a required sync of
+  the held parent directory before creating the temporary file. It then
+  writes, syncs and closes the file, renames it and requires a final sync of
+  that same directory. `BeforeRename { cause: fs.Error }` means this attempt
+  did not publish, including when preflight reports `SyncUnsupported`.
+  `Visible { cause: fs.Error }` means the rename succeeded but its durability
+  is uncertain because the last sync failed. With exclusive writer access
+  and a stable path, retry with identical bytes. Each retry repeats all
+  steps. Only success confirms durability. An earlier publication can remain
+  visible even if a retry fails before rename.
 - `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
   `rename(ref DirectoryAccess, from: ref path.Path, to: ref path.Path)` moves a file or directory
   beneath the same one, over an existing file or empty directory. They act on a link
