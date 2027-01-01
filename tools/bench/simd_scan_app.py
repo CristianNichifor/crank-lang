@@ -52,16 +52,19 @@ def prepare(root):
     return projects
 
 
-def build(root):
+def build(root, prepare_projects=prepare):
     paths, builds = {}, {}
-    for arm, source in prepare(root).items():
+    for arm, source in prepare_projects(root).items():
         output = root / arm / "out"
         subprocess.run([sys.executable, timing.tasks.ROOT / "crank", "build", source, *log.FLAGS, "-o", output],
                        cwd=root / arm, check=True, timeout=180)
         paths[arm] = output / "program"
         binary = paths[arm].read_bytes()
+        sources = {p.relative_to(source.parent).as_posix(): log.programs.digest(p.read_bytes())
+                   for p in sorted(source.parent.rglob("*"))
+                   if p.suffix == ".crk" or p.name in ("crank.toml", "crank.lock")}
         builds[arm] = {"program_sha256": log.programs.digest(binary), "program_bytes": len(binary),
-                       "sources": {p.name: log.programs.digest(p.read_bytes()) for p in source.parent.glob("*.crk")}}
+                       "sources": sources}
     return paths, builds
 
 
@@ -82,7 +85,7 @@ def wait_usage(child):
     try:
         if not select.select([fd], [], [], 60)[0]:
             child.kill()
-            raise TimeoutError("log-summary exceeded 60 seconds")
+            raise TimeoutError("application exceeded 60 seconds")
         _, status, usage = os.wait4(child.pid, 0)
         child.returncode = os.waitstatus_to_exitcode(status)
         return usage
@@ -91,16 +94,21 @@ def wait_usage(child):
 
 
 def execute(path, stdin, expected):
+    with stdin.open("rb") as source:
+        return run_program([path], expected, stdin.name, stdin=source)
+
+
+def run_program(command, expected, case, *, status=0, cwd=None, stdin=subprocess.DEVNULL):
     # File-backed output avoids a full pipe blocking the child before wait4.
-    with stdin.open("rb") as source, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         start = time.perf_counter_ns()
-        with subprocess.Popen([path], stdin=source, stdout=out, stderr=err) as child:
+        with subprocess.Popen(command, cwd=cwd, stdin=stdin, stdout=out, stderr=err) as child:
             usage = wait_usage(child)
             wall = time.perf_counter_ns() - start
         out.seek(0)
         err.seek(0)
-        if child.returncode or err.read(1) or out.read(len(expected) + 1) != expected:
-            raise ValueError(f"{path}: unexpected exit, stderr or output for {stdin.name}")
+        if child.returncode != status or err.read(1) or out.read(len(expected) + 1) != expected:
+            raise ValueError(f"{command[0]}: unexpected exit, stderr or output for {case}")
     return {"wall_ns": wall, "cpu_ns": round((usage.ru_utime + usage.ru_stime) * 1e9)}
 
 

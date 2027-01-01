@@ -1,0 +1,151 @@
+// Alternate LF counters for isolated copies of applications/search.
+// A trailing unterminated line adds no LF. Only complete blocks are loaded.
+import "base:simd"
+import "core:simd_mask"
+import "core:simd_slice"
+
+fn tail(text: []u8) -> u64 {
+    mut lines: u64 = 0
+    for byte in text { if byte == '\n' { lines += 1 } }
+    return lines
+}
+
+pub fn word(text: []u8) -> u64 {
+    mut lines: u64 = 0
+    mut at: usize = 0
+    while text.len - at >= 8 {
+        // As in matching.find.equal_bytes, each byte matches independently.
+        // Low seven bits plus 127 cannot carry into the next lane.
+        let other = load_little_endian(text, u64, at) ^ 0x0a0a0a0a0a0a0a0a
+        let low: u64 = 0x7f7f7f7f7f7f7f7f
+        let hits = (int.wrapping_add(other & low, low) | other | low) ^ int.max_value(u64)
+        lines += int.count_ones(hits) as u64
+        at += 8
+    }
+    return lines + tail(text[at..])
+}
+
+// Keep count(equal(...)) intact for native direct byte counts.
+fn direct(comptime N: usize, block: simd.Vector(u8, N)) -> u64 {
+    return simd_mask.count(simd_mask.equal(block, simd.splat(u8, N, '\n'))) as u64
+}
+
+fn bits(comptime N: usize, block: simd.Vector(u8, N)) -> u64 {
+    return simd_mask.bitmask(simd_mask.equal(block, simd.splat(u8, N, '\n'))) as u64
+}
+
+// The separate mask forms explicitly extract bits before counting.
+pub fn single(comptime N: usize, comptime masked: usize, text: []u8) -> simd_slice.Error!u64 {
+    mut lines: u64 = 0
+    mut at: usize = 0
+    while text.len - at >= N {
+        let block = try simd_slice.load(u8, N, text, at)
+        if masked == 0 {
+            lines += direct(N, block)
+        } else {
+            lines += int.count_ones(bits(N, block)) as u64
+        }
+        at += N
+    }
+    return lines + tail(text[at..])
+}
+
+// Both 64-byte paths use the same stride and tail. The control keeps the
+// halves separate. The logical block groups them in a private record.
+type Wide { low: simd.Vector(u8, 32), high: simd.Vector(u8, 32) }
+
+fn wide_bits(block: Wide) -> u64 { return bits(32, block.low) | (bits(32, block.high) << 32) }
+fn wide_count(block: Wide) -> u64 { return direct(32, block.low) + direct(32, block.high) }
+
+pub fn grouped(comptime masked: usize, text: []u8) -> simd_slice.Error!u64 {
+    mut lines: u64 = 0
+    mut at: usize = 0
+    while text.len - at >= 64 {
+        let low = try simd_slice.load(u8, 32, text, at)
+        let high = try simd_slice.load(u8, 32, text, at + 32)
+        if masked == 0 {
+            lines += direct(32, low) + direct(32, high)
+        } else {
+            let mask = bits(32, low) | (bits(32, high) << 32)
+            lines += int.count_ones(mask) as u64
+        }
+        at += 64
+    }
+    return lines + tail(text[at..])
+}
+
+pub fn logical(comptime masked: usize, text: []u8) -> simd_slice.Error!u64 {
+    mut lines: u64 = 0
+    mut at: usize = 0
+    while text.len - at >= 64 {
+        let block = Wide {
+            low: try simd_slice.load(u8, 32, text, at),
+            high: try simd_slice.load(u8, 32, text, at + 32)
+        }
+        if masked == 0 {
+            lines += wide_count(block)
+        } else {
+            lines += int.count_ones(wide_bits(block)) as u64
+        }
+        at += 64
+    }
+    return lines + tail(text[at..])
+}
+
+fn check_counts(text: []u8, expected: u64) -> simd_slice.Error!void {
+    assert_equal(tail(text), expected)
+    assert_equal(word(text), expected)
+    assert_equal(try single(16, 0, text), expected)
+    assert_equal(try single(32, 0, text), expected)
+    assert_equal(try single(16, 1, text), expected)
+    assert_equal(try single(32, 1, text), expected)
+    assert_equal(try grouped(0, text), expected)
+    assert_equal(try grouped(1, text), expected)
+    assert_equal(try logical(0, text), expected)
+    assert_equal(try logical(1, text), expected)
+}
+
+test "empty gaps, carriage returns and no final LF" {
+    try check_counts("", 0)
+    try check_counts("\r\n\n\rtext", 2)
+    try check_counts("unbroken", 0)
+    let data = [67]u8 { repeat 138 }
+    try check_counts(data, 0)
+}
+
+test "full masks and an unaligned short tail" {
+    let data = [132]u8 { repeat '\n' }
+    try check_counts(data[1..132], 131)
+}
+
+test "unaligned lane boundaries, neighboring LF bytes and exact high bit" {
+    mut data = [66]u8 { repeat 255 }
+    data[0] = 10
+    data[65] = 10
+    data[1] = 10
+    data[16] = 10
+    data[17] = 10
+    data[32] = 10
+    data[33] = 10
+    data[48] = 10
+    data[49] = 10
+    data[64] = 10
+    let block = Wide {
+        low: try simd_slice.load(u8, 32, data, 1),
+        high: try simd_slice.load(u8, 32, data, 33)
+    }
+    assert_equal(wide_bits(block), 0x8001800180018001)
+    try check_counts(data[1..65], 8)
+    try check_counts(data[1..64], 7)
+}
+
+test "small tails straddle word and vector boundaries" {
+    let data = [36]u8 { repeat '\n' }
+    try check_counts(data[1..8], 7)
+    try check_counts(data[1..9], 8)
+    try check_counts(data[1..16], 15)
+    try check_counts(data[1..17], 16)
+    try check_counts(data[1..32], 31)
+    try check_counts(data[1..33], 32)
+    try check_counts(data[1..34], 33)
+}

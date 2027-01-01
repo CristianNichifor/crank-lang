@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       wide:
-        description: Compare portable 64-byte newline scans and log-summary variants
+        description: Compare portable 64-byte scans, log-summary and search
         type: boolean
         default: false
       base:
@@ -28,6 +28,17 @@ on:
       - .github/workflows/simd-scan.yml
       - benchmarks/simd-scan/main.crk
       - benchmarks/simd-scan/service.crk
+      - benchmarks/simd-scan/search.crk
+      - applications/search/*.crk
+      - applications/search/matching/*.crk
+      - applications/search/crank.toml
+      - tools/bench/simd_scan_search.py
+      - tools/bench/simd_scan_search_source.py
+      - tools/bench/simd_scan_search_inputs.py
+      - tests/test_simd_scan_search.py
+      - tests/test_simd_scan_search_source.py
+      - tests/test_simd_scan_search_inputs.py
+      - tests/test_ci_simd_bulk.py
       - benchmarks/simd-wide/main.crk
       - tools/bench/simd_scan_wide.py
       - tools/bench/simd_timing.py
@@ -109,13 +120,17 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then options+=(--smoke); fi
           python3 -m tools.bench.simd_scan_log "${options[@]}" \
             --output simd-scan-code/log-summary.json --summary "$GITHUB_STEP_SUMMARY"
-      - name: Compare portable wide scans and log-summary on the same host
+      - name: Compare portable wide scans, log-summary and search on the same host
         if: github.event_name == 'pull_request' || inputs.wide
         env:
           CRANK_TASK_RUNNER: ${{ runner.environment }}
         run: |
           python3 -m tools.bench.simd_scan_wide --output simd-scan-code/wide --summary "$GITHUB_STEP_SUMMARY"
           python3 -m tools.bench.simd_scan_app --output simd-scan-code/app --summary "$GITHUB_STEP_SUMMARY"
+          python3 -m tools.bench.simd_scan_search --output simd-scan-code/search --summary "$GITHUB_STEP_SUMMARY"
+          test -s simd-scan-code/wide/wide.json
+          test -s simd-scan-code/app/log-summary.json
+          test -s simd-scan-code/search/search.json
       - name: Check out the comparison compiler
         if: github.event_name == 'pull_request' || inputs.base != ''
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -177,3 +192,5 @@ jobs:
           ./crank test benchmarks/simd-wide/main.crk --backend all
           ./crank fmt --check benchmarks/simd-scan/service.crk
           ./crank test benchmarks/simd-scan/service.crk --backend all
+          ./crank fmt --check benchmarks/simd-scan/search.crk
+          ./crank test benchmarks/simd-scan/search.crk --backend all

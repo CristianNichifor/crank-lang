@@ -18,7 +18,11 @@ NAMES = ("files", "anywhere", "process", "network", "listen", "random", "input",
 UNKNOWN = "unknown"
 # The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
 UNOWNED = "(no library)"
-_KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
+_KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null", "simd"}
+# Only these lowered operations act entirely on local values. Their operands
+# still contribute every use and edge. Review future SIMD operations separately.
+_LOCAL_SIMD = frozenset({"splat", "from_array", "to_array", "extract", "replace",
+                         "wrapping_add", "equal", "not_equal"})
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
     "host_process_pipeline": "process", "host_process_inherit": "process",
@@ -92,7 +96,8 @@ class HostUses:
             node = pop()
             if node.__class__ is not Node and not isinstance(node, Node): continue
             kind, attrs = node.kind, node.attrs
-            if kind not in known_nodes: uses.setdefault(UNKNOWN, (kind, node))
+            if kind not in known_nodes or (kind == "simd" and node.value not in _LOCAL_SIMD):
+                uses.setdefault(UNKNOWN, (kind, node))
             if kind in _NAMING_NODES:
                 target = None
                 if (kind == "record" or kind == "variant") and "resolved" in attrs:  # else its destruction stays in place
