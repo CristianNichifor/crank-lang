@@ -1,0 +1,27 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+error Error { include fs.Error, include path.Error }
+
+fn verify(files: ref host.DirectoryAccess) -> Error!void {
+    mut heap = system_allocator()
+    let target = try path.parse(mut heap, "state")
+    let reader = try dir.read_only(files)
+    defer dir.discard(move reader)
+    dir.replace_file_strict(reader, target, "new") catch |why| {
+        match why {
+            dir.ReplaceError.BeforeRename { cause } { assert_equal(cause, fs.Error.NoWriteRight) }
+            dir.ReplaceError.Visible { cause: _ } { assert(false) }
+        }
+        return
+    }
+    assert(false)
+}
+
+fn main(system: host.Host) -> Error!void { try verify(system.files) }
+
+test "strict replacement rejects a read-only parent before publication" (system: host.Host) {
+    try verify(system.files)
+}
