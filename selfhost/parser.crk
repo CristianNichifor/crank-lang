@@ -2745,20 +2745,163 @@ fn valid_impl_head(source: []u8, tokens: []Token, nodes: []Node, parts: []usize,
     return count == 0
 }
 
+// Zero means that the type needs module, alias or composite type resolution.
+// Local nominal IDs start beyond the scalar codes and are private to this pass.
+fn method_type(source: []u8, tokens: []Token, local: ref map.Map(usize), target: usize,
+    at: usize, code: u8) -> ParserError!usize {
+    if code < 15 { return code as usize }
+    if at == tokens.len { return 0 }
+    let name = tokens[at]
+    let key = source[name.start..name.end]
+    if key == "Self" { return target }
+    if map.contains(local, key) { return (try map.get(local, key)) + 16 }
+    return 0
+}
+
+fn parameter_name_token(tokens: []Token, param: Node) -> usize {
+    if param.type_code != 15 { return tokens.len }
+    mut at = record_next(tokens, record_next(tokens, param.token_index))
+    if param.value_code % 4 != 0 { at = record_next(tokens, at) }
+    if at != param.aux_token_index { return tokens.len }
+    return at
+}
+
+type MethodResult {
+    name: usize
+    code: u8
+    context_at: usize
+}
+
+fn method_result(tokens: []Token, nodes: []Node, edges: []usize, method: Node) -> MethodResult {
+    mut name = tokens.len
+    mut code = method.type_code
+    mut context_at = tokens.len
+    for part in edges[method.first_child + method.value_code..method.first_child + method.child_count] {
+        let item = nodes[part]
+        if item.kind == 29 { context_at = item.aux_token_index; break }
+        if item.kind == 28 or item.kind == 170 { code = 0; continue }
+        if item.kind != 30 { break }
+        if item.token_index == item.aux_token_index { name = item.token_index }
+    }
+    return MethodResult { name, code, context_at }
+}
+
+// An associated name is bound by the first concrete type seen in an impl.
+// Unknowns leave no constraint. Never guess a type from its spelling alone.
+fn same_method_type(source: []u8, tokens: []Token, local: ref map.Map(usize), target: usize,
+    associated: mut map.Map(usize), want: usize, want_code: u8, have: usize, have_code: u8) -> ParserError!bool {
+    let actual = try method_type(source, tokens, local, target, have, have_code)
+    if actual == 0 { return true }
+    if want_code == 15 and want < tokens.len {
+        let name = tokens[want]
+        let key = source[name.start..name.end]
+        if map.contains(associated, key) {
+            let fixed = try map.get(associated, key)
+            if fixed != 0 { return fixed == actual }
+            try map.set(mut associated, key, actual)
+            return true
+        }
+    }
+    let expected = try method_type(source, tokens, local, target, want, want_code)
+    return expected == 0 or actual == expected
+}
+
+fn method_matches(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    local: ref map.Map(usize), target: usize, associated: mut map.Map(usize), want: Node, have: Node) -> ParserError!bool {
+    if want.value_code != have.value_code { return false }
+    for i in 0..want.value_code {
+        let required = nodes[edges[want.first_child + i]]
+        let provided = nodes[edges[have.first_child + i]]
+        if required.value_code != provided.value_code { return false }
+        if !try same_method_type(source, tokens, local, target, mut associated,
+            parameter_name_token(tokens, required), required.type_code,
+            parameter_name_token(tokens, provided), provided.type_code) { return false }
+    }
+    let expected = method_result(tokens, nodes, edges, want)
+    let actual = method_result(tokens, nodes, edges, have)
+    if expected.context_at != actual.context_at {
+        if expected.context_at == tokens.len or actual.context_at == tokens.len { return false }
+        let left = tokens[expected.context_at]
+        let right = tokens[actual.context_at]
+        if source[left.start..left.end] != source[right.start..right.end] { return false }
+    }
+    return try same_method_type(source, tokens, local, target, mut associated,
+        expected.name, expected.code, actual.name, actual.code)
+}
+
+type MethodFault { code: u8, at: usize }
+
+// Check method membership before signatures, including when a later method
+// is missing or repeated. An imported trait has no local requirements.
+fn check_methods(source: []u8, tokens: []Token, nodes: []Node, edges: []usize, local: ref map.Map(usize),
+    contract: usize, impl_node: Node) -> ParserError!MethodFault {
+    mut heap = system_allocator()
+    let parts = edges[impl_node.first_child..impl_node.first_child + impl_node.child_count]
+    mut names = try map.new(bool, mut heap, 0)
+    mut methods = try map.new(usize, mut heap, 0)
+    mut associated = try map.new(usize, mut heap, 0)
+    mut missing: usize = 0
+    if contract < nodes.len {
+        let declaration = nodes[contract]
+        for part in edges[declaration.first_child..declaration.first_child + declaration.child_count] {
+            let item = nodes[part]
+            let name = tokens[item.aux_token_index]
+            let key = source[name.start..name.end]
+            if item.kind == 124 { try map.set(mut associated, key, 0) }
+            if item.kind == 121 { missing += 1 }
+            if item.kind == 121 or item.kind == 122 { try map.set(mut methods, key, part) }
+        }
+    }
+    for i in 0..parts.len {
+        let method = nodes[parts[i]]
+        if method.kind != 2 { continue }
+        let name = tokens[method.aux_token_index]
+        let key = source[name.start..name.end]
+        if !try remember(mut names, key) { return MethodFault { code: 50, at: method.token_index } }
+        if contract == nodes.len { continue }
+        if !map.contains(methods, key) { return MethodFault { code: 50, at: method.token_index } }
+        let index = try map.get(methods, key)
+        if nodes[index].kind == 121 { missing -= 1 }
+    }
+    if contract == nodes.len { return MethodFault { code: 0, at: 0 } }
+    if missing != 0 { return MethodFault { code: 50, at: impl_node.token_index } }
+    mut target: usize = 0
+    if impl_node.value_code == impl_node.aux_token_index {
+        let at = impl_node.value_code
+        mut code = scalar_code(spelling(source, tokens[at]))
+        if code == 0 { code = 15 }
+        target = try method_type(source, tokens, local, 0, at, code)
+    }
+    for i in 0..parts.len {
+        let method = nodes[parts[i]]
+        if method.kind != 2 { continue }
+        let name = tokens[method.aux_token_index]
+        let required = try map.get(methods, source[name.start..name.end])
+        if !try method_matches(source, tokens, nodes, edges, local, target, mut associated, nodes[required], method) {
+            return MethodFault { code: 166, at: method.token_index }
+        }
+    }
+    return MethodFault { code: 0, at: 0 }
+}
+
 // Normalize trivia in the implementation head. A zero separator preserves
 // the boundaries of adjacent identifiers, including the contextual "for".
 fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots: []usize, bad_bound: usize) -> ParserError!void {
     mut heap = system_allocator()
-    mut targets = try map.new(bool, mut heap, 0)
+    mut targets = try map.new(usize, mut heap, 0)
+    mut contracts = try map.new(usize, mut heap, 0)
     mut claimed = try map.new(bool, mut heap, 0)
     let edges = owned_list.as_slice(usize, state.edges)
     let nodes = owned_list.as_slice(Node, state.nodes)
     for root in roots {
         let node = nodes[root]
+        if node.kind == 120 {
+            let name = tokens[node.aux_token_index]
+            try map.set(mut contracts, source[name.start..name.end], root)
+        }
         if node.kind == 14 or node.kind == 19 or node.kind == 80 or node.kind == 220 or node.kind == 221 or node.kind == 230 {
             let name = tokens[node.aux_token_index]
-            let generic = node.child_count > 0 and nodes[edges[node.first_child]].kind == 95
-            try map.set(mut targets, source[name.start..name.end], generic)
+            try map.set(mut targets, source[name.start..name.end], root)
         }
     }
     for root in roots {
@@ -2782,7 +2925,10 @@ fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots:
         }
         if derived {
             // Derivation needs a local declaration of the matching form.
-            if !map.contains(targets, key) or (try map.get(targets, key)) != generic or
+            if !map.contains(targets, key) { mark_error(mut state, 25, node.token_index); return }
+            let target = nodes[try map.get(targets, key)]
+            let has_params = target.child_count > 0 and nodes[edges[target.first_child]].kind == 95
+            if has_params != generic or
             (generic and !is_text(source, tokens, record_next(tokens, name_at), 72057594037927976)) {
                 mark_error(mut state, 25, node.token_index)
                 return
@@ -2809,14 +2955,16 @@ fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots:
             size += 1
         }
         if !try remember(mut claimed, head[0..size]) { mark_error(mut state, 26, node.token_index); return }
-        if node.kind == 241 or node.child_count < 2 { continue }
-        mut names = try map.new(bool, mut heap, 0)
-        for index in 0..parts.len {
-            let method = nodes[parts[index]]
-            if method.kind != 2 { continue }
-            let id = tokens[method.aux_token_index]
-            if !try remember(mut names, source[id.start..id.end]) { mark_error(mut state, 50, method.token_index); return }
+        if derived { continue }
+        mut contract = nodes.len
+        if is_text(source, tokens, record_next(tokens, start), 216172782121283430) {
+            let trait_name = tokens[start]
+            let trait_key = source[trait_name.start..trait_name.end]
+            if map.contains(contracts, trait_key) { contract = try map.get(contracts, trait_key) }
         }
+        if contract == nodes.len and parts.len < 2 { continue }
+        let fault = try check_methods(source, tokens, nodes, edges, targets, contract, node)
+        if fault.code != 0 { mark_error(mut state, fault.code, fault.at); return }
     }
 }
 
