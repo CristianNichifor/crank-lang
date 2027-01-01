@@ -428,6 +428,51 @@ and **Over budget** for graphs discarded on publication. Zero bytes with
 no overflow means the emitter never requested the index. Compare signature
 time and retained memory before attributing a speedup to graph reuse.
 
+### Hosted #565 replay and module request costs
+
+The [#565 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53165887096)
+compared `c7638d653747` with `0d7bd82880f2` on Python 3.14.0. All 240
+requests per isolated arm passed correctness and coverage checks. The module
+worker peaked at 97.3 MiB RSS. On the sustained x64 host, KV store edits
+and reversals through hosted C took a median 147.9 ms (145.1–155.9).
+All 18 met 200 ms and 13 met 150 ms. Retained Python allocations peaked at
+18.89 MB against the 20 MB ceiling. Instruction counts were unavailable.
+
+| Control host | Edit median ms | Undo median ms | ≤200 ms | Paired store change | Cold rounds ≤1% overhead | Cold sensitivity range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 206.04 | 205.36 | 0/36 | −0.02% | 6/6 | −3.53% to +3.71% |
+| ARM64 | 181.05 | 178.54 | 36/36 | −0.96% | 5/6 | −5.99% to +3.34% |
+
+The base also missed all 36 requests on the x64 control. Both paired
+store changes fell within same-revision variation. A separate two-round
+x64 job measured candidate store medians of 163.68 and 158.24 ms. Keep
+the cross-host 200 ms target and the 1% cold overhead limit open.
+
+Every instrumented edit and undo reused the call graph. All ten fit the
+256 KiB budget. Formatter reuse improved from zero of two in #562 to
+two of two here. The earlier run did not record the reason for the misses.
+
+| Request | Graph bytes | Packed hits | Inflate edit / undo ms | Generation edit / undo ms |
+| --- | ---: | ---: | ---: | ---: |
+| KV store | 54,584 | 0 | 0 / 0 | 18.828 / 18.989 |
+| Formatter options | 212,704 | 259 | 6.145 / 6.128 | 52.904 / 54.309 |
+| Build tool messages | 64,696 | 69 | 1.060 / 1.073 | 25.897 / 26.038 |
+
+The paired KV store replay spent 43.195 / 44.169 ms checking on edit /
+undo, with 21.195 / 21.729 ms still charged to the outer module request.
+That remainder exceeded C generation (18.930 / 18.561 ms) in both cases.
+These measurements do not identify a safe additional cache.
+
+The next hosted replay splits this remainder in both compiler trees.
+Read `paired-phases.md` for module setup, source and import resolution,
+dependency validation, rechecking, unit discovery and preparation,
+interface declaration, inference and retention, and final program rules
+and warnings. Times are exclusive. A dependency recheck is charged to
+its own scopes even when reached while validating an importer. The
+[module profile test](../../tests/test_module_c.py) reconciles the totals
+and compares edit and undo with fresh C. These scopes run only during
+the instrumented pass. Use the separate timing controls for elapsed costs.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.

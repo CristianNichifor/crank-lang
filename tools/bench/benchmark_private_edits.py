@@ -33,7 +33,7 @@ other order in every second round. The ratio of times is that of the two medians
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import ctypes
 from functools import partial
 import gc
@@ -246,6 +246,40 @@ def _profile_bodies(project_root, compiler_root, map_checks=None, sort_checks=No
         yield modules
 
 
+@contextmanager
+def _module_scopes(store, profiler):
+    """Split the module request in the isolated pass replay of both trees.
+
+    Install outside the request clock. Nested checks, including dependency
+    visits under _current, are subtracted by CompilerProfiler.
+    """
+    from unittest.mock import patch
+
+    from crank_lang.incremental.module_unit import CheckedModule
+
+    def measured(method, label):
+        def run(*args, **kwargs):
+            with profiler.scope(label):
+                return method(*args, **kwargs)
+        return run
+
+    with ExitStack() as stack:
+        for owner, name, label in (
+            (store, "_start", "module setup"),
+            (store, "_read", "source and import resolution"),
+            (store, "_current", "dependency validation"),
+            (store, "_check", "module recheck"),
+            (store.unit_type, "discover", "unit discovery"),
+            (CheckedModule, "check", "unit preparation"),
+            (CheckedModule, "_declare", "interface declarations"),
+            (CheckedModule, "_infer", "interface inference"),
+            (CheckedModule, "keep", "interface retention"),
+            (store, "finished", "program rules and warnings"),
+        ):
+            stack.enter_context(patch.object(owner, name, measured(getattr(owner, name), label)))
+        yield
+
+
 def _timed_request(request, store, counter):
     """Keep the original elapsed and instruction windows inside the process clock."""
     cpu_start = time.process_time_ns()
@@ -410,7 +444,7 @@ def measure(config):
                 if not collects: gc.disable()
                 try:
                     with CompilerProfiler() as profiler:
-                        with phase("module request"):
+                        with _module_scopes(store, profiler), phase("module request"):
                             found = program_join.check_program(store) if keeping else store.check_modules()
                         result = None
                         if emitting:
