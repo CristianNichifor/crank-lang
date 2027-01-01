@@ -53,6 +53,12 @@ def frozen(store):
 
 
 class JoinedProgramTests(unittest.TestCase):
+    def test_build_tool_replacement_matches_whole_program(self):
+        # The application has Cleanup implementations that core:dir does not import.
+        store = program_join.keep(ModuleStore(ROOT / "applications/build_tool/main.crk"))
+        program_join.check_program(store)
+        program_join.verify(store)
+
     def project(self, sources=SOURCES):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
