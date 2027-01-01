@@ -773,10 +773,15 @@ fn contextual_expr(source: []u8, tokens: []Token, state: mut State, minimum: i32
         // Precedence one reserves a trailing handler for statement_operand.
         // Ordinary value fallbacks stay in the binary expression grammar.
         mut precedence: i32 = -1
+        mut binding = next
         if postfix == 360288418534809955 { // catch
             if minimum > 1 { break }
-            let handler = tokens[record_next(tokens, next)]
-            if handler_start(source, handler) or spelling(source, handler) == 72057594037928060 {
+            let after = record_next(tokens, next)
+            let handler = tokens[after]
+            let bound = spelling(source, handler) == 72057594037928060
+            if bound and !blocked and expression_fallback(source, tokens, after) {
+                binding = record_next(tokens, after)
+            } else if handler_start(source, handler) or bound {
                 if minimum == 1 { break }
                 if blocked { try misplaced_handler(source, tokens, mut state, depth, records) }
                 else { mark_error(mut state, 9, next) }
@@ -797,6 +802,12 @@ fn contextual_expr(source: []u8, tokens: []Token, state: mut State, minimum: i32
         postfix == 72057594037927973 { precedence = 11 } // * / %
         if precedence < minimum { break }
         take(tokens, mut state)
+        if binding != next {
+            take(tokens, mut state)
+            record_identifier(source, tokens, mut state)
+            expect(source, tokens, mut state, 72057594037928060)
+            if state.failed { return 0 }
+        }
         // Short-circuit and fallback operands are conditional. For other
         // operators only a literal or a simple place can precede a handler.
         let later = blocked or precedence <= 3 or (!literal_node(left_kind) and !handler_place(source, tokens, state, left))
@@ -804,8 +815,9 @@ fn contextual_expr(source: []u8, tokens: []Token, state: mut State, minimum: i32
         let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, left, next)
         try append_edge(mut state, right, next)
-        left = try append_node(mut state, 11, next, next, 0, 0, first, 2)
         left_kind = 11
+        if binding != next { left_kind = 161 }
+        left = try append_node(mut state, left_kind, next, binding, 0, 0, first, 2)
     }
     return left
 }
@@ -1207,6 +1219,16 @@ fn handler_start(source: []u8, token: Token) -> bool {
     }
 }
 
+// A bound fallback with a value follows the same precedence as an
+// unbound fallback. Keep blocks and immediate transfers in statement_operand.
+fn expression_fallback(source: []u8, tokens: []Token, open: usize) -> bool {
+    let name = record_next(tokens, open)
+    if tokens[name].kind != 5 { return false }
+    let close = record_next(tokens, name)
+    if !is_text(source, tokens, close, 72057594037928060) { return false }
+    return !handler_start(source, tokens[record_next(tokens, close)])
+}
+
 // Diagnose malformed handler syntax before reporting the placement error.
 // An immediate return can end at a closing delimiter or the next loop body.
 fn misplaced_handler(source: []u8, tokens: []Token, state: mut State, depth: usize, records: bool) -> ParserError!void {
@@ -1586,7 +1608,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         } else {
             let root = owned_list.as_slice(Node, state.nodes)[expression]
             let propagate = root.kind == 10 and is_text(source, tokens, root.token_index, 216172782121742964)
-            let fallback = root.kind == 11 and is_text(source, tokens, root.token_index, 360288418534809955)
+            let fallback = root.kind == 161 or root.kind == 11 and is_text(source, tokens, root.token_index, 360288418534809955)
             // The reference accepts a bare name statement, then rejects a stray block.
             if root.kind == 8 and is_text(source, tokens, next, 72057594037928059) {
                 mark_error(mut state, 2, next)
