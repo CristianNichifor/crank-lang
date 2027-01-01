@@ -134,11 +134,12 @@ def _document(store):
                 modules=[_encode(store, path) for path in store.files])
 
 
-def save(store, folder, *, stop=None):
+def save(store, folder, *, stop=None, stats=None):
     """Atomically publish a complete initial opening. Never persist an overlay."""
     try:
         body = json.dumps(_document(store), allow_nan=False, separators=(",", ":")).encode()
-        _require(len(body) + 65 <= MAX_BYTES)
+        if stats is not None: stats["encoded_bytes"] = len(body) + 65
+        if len(body) + 65 > MAX_BYTES: raise cache.Miss("record byte limit")
         tag = cache.seal(cache.cache_key(), body)
         directory = Path(folder)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -152,7 +153,11 @@ def save(store, folder, *, stop=None):
         finally:
             Path(temporary).unlink(missing_ok=True)
         return True
-    except _ERRORS:
+    except _ERRORS as error:
+        if stats is not None:
+            stats["write_failure"] = type(error).__name__
+            if isinstance(error, cache.Miss) and error.args:
+                stats["write_failure"] = str(error)
         return False
 
 
@@ -273,7 +278,8 @@ def _miss(*args, **kwargs):
 
 def _restore(entry, buffers, folder, stop=None):
     store = OpeningStore(entry, buffers)
-    store.ownership, store.stop = False, stop
+    # Keep the normal shared text facts private until discovery succeeds.
+    store.ownership, store.stop, store.facts = False, stop, {}
     _eligible(store)
     data = _read(folder)
     captures = _prepare(store, data)
@@ -316,7 +322,9 @@ def installed(server, folder, stats, *, publish=True):
         except _ERRORS as error:
             stats["miss"] = type(error).__name__
         else:
-            store.parse_cache, store.facts = stores.parse_cache, stores.facts
+            store.parse_cache = stores.parse_cache
+            stores.facts.update(store.facts)
+            store.facts = stores.facts
             stores.held[entry] = [store, stores.refresh]
             stats.update(status="hit", modules=len(store.modules), rechecked=len(answer.modules))
             return answer, store
@@ -327,7 +335,7 @@ def installed(server, folder, stats, *, publish=True):
         start = perf_counter_ns()
         if result is not None and not result[0].diagnostics and (stop is None or not stop()):
             stats.update(modules=len(result[1].modules), rechecked=len(result[0].modules))
-            if publish and save(result[1], folder, stop=stop): stats["status"] = "saved"
+            if publish and save(result[1], folder, stop=stop, stats=stats): stats["status"] = "saved"
         stats["write_ms"] = (perf_counter_ns() - start) / 1e6
         return result
 

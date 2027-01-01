@@ -32,6 +32,9 @@ class RestartProfileTests(unittest.TestCase):
         with restart.installed(server, self.folder, stats, publish=publish):
             server.handle({"method": "textDocument/didOpen", "params": {
                 "textDocument": {"uri": self.entry.as_uri(), "text": self.entry.read_text()}}})
+        if stats["status"] == "hit":
+            self.assertIn((self.entry, True), server.stores.facts)
+            self.assertIn((self.worker, False), server.stores.facts)
         return stats
 
     def test_seed_and_independent_readers_keep_the_same_record(self):
@@ -50,6 +53,14 @@ class RestartProfileTests(unittest.TestCase):
         self.worker.write_bytes(original)
         self.assertEqual(self.opening()["status"], "hit")
 
+    def test_rejected_record_reports_encoded_size(self):
+        with patch.object(restart, "MAX_BYTES", 512):
+            trial = self.opening(publish=True)
+        self.assertEqual(trial["status"], "miss")
+        self.assertEqual(trial["write_failure"], "record byte limit")
+        self.assertGreater(trial["encoded_bytes"], 512)
+        self.assertFalse((self.folder / "restart.json").exists())
+
     def test_superseded_writer_leaves_no_record(self):
         with patch.object(restart, "_document", return_value={}):
             with self.assertRaises(restart.Superseded):
@@ -60,6 +71,7 @@ class RestartProfileTests(unittest.TestCase):
         def row(status, elapsed):
             return dict.fromkeys((*profile.editor_pairs.STAGES, "through_navigation_ms",
                                   "definition_ms", "references_ms"), elapsed) | {
+                "open_entry_ms": elapsed / 2, "open_import_ms": elapsed / 2,
                 "trial": dict(status=status, rechecked=0, bytes=20, modules=2)}
 
         rounds = [dict(ordinary=row("ordinary", 3), empty=row("saved", 4), restart=row("hit", 1),
@@ -68,6 +80,10 @@ class RestartProfileTests(unittest.TestCase):
         summary = profile.summarize(rounds)["restart"]
         self.assertEqual((summary["hits"], summary["misses"]), (2, 1))
         self.assertEqual(summary["timings"]["open_ms"]["maximum"], 7)
+        rounds[1]["empty"]["trial"]["bytes"] = 10
+        with self.assertRaises(ValueError):
+            profile.summarize(rounds)
+        rounds[1]["empty"]["trial"]["bytes"] = 20
         rounds[0]["control"]["trial"]["rechecked"] = 1
         with self.assertRaises(ValueError):
             profile.summarize(rounds)

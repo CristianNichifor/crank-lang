@@ -2,6 +2,7 @@
 import argparse
 from functools import partial
 import json
+from math import isclose, isfinite
 import os
 from pathlib import Path
 import shutil
@@ -51,6 +52,13 @@ def session(inputs, folder, arm, references_first):
 
 def summarize(rounds):
     # Never discard fallbacks from the user-visible timings or count them as hits.
+    for group in rounds:
+        seed = group["empty"]["trial"]
+        for arm in ("restart", "control"):
+            observed = group[arm]["trial"]
+            if observed["status"] == "hit" and (seed["status"] != "saved" or
+                    (seed["bytes"], seed["modules"]) != (observed["bytes"], observed["modules"])):
+                raise ValueError(f"{arm}: restore does not match the seed")
     result = {}
     for arm in ("empty", *ARMS.values()):
         rows = [group[arm] for group in rounds]
@@ -61,9 +69,15 @@ def summarize(rounds):
                 raise ValueError(f"{arm}: unexpected status {status}")
             if status == "hit" and (trial["rechecked"] != 0 or trial["bytes"] <= 0 or trial["modules"] <= 0):
                 raise ValueError(f"{arm}: inconsistent restore")
+        for row in rows:
+            if not isclose(row["open_entry_ms"] + row["open_import_ms"], row["open_ms"],
+                           rel_tol=0, abs_tol=.0010001):
+                raise ValueError(f"{arm}: inconsistent opening timings")
         timings = {}
         for stage in (*editor_pairs.STAGES, "through_navigation_ms", "definition_ms", "references_ms"):
             values = [row[stage] for row in rows]
+            if any(type(value) not in (int, float) or not isfinite(value) or value < 0 for value in values):
+                raise ValueError(f"{arm}: invalid {stage}")
             timings[stage] = dict(median=median(values), maximum=max(values))
             if stage in editor_pairs.TARGETS:
                 timings[stage]["within_target"] = sum(v <= editor_pairs.TARGETS[stage] for v in values)
@@ -89,7 +103,9 @@ def compare(samples):
                 rounds.append({arm: session(inputs, folder, arm, bool(index % 2)) for arm in arms})
             projects[name] = dict(rounds=rounds, summary=summarize(rounds))
     return dict(format="crank.editor-restart-trial.v1", samples=samples, projects=projects,
-                targets_ms=editor_pairs.TARGETS, compiler=editor_restart._compiler())
+                targets_ms=editor_pairs.TARGETS, compiler=editor_restart._compiler(),
+                limits=dict(bytes=editor_restart.MAX_BYTES, modules=editor_restart.MAX_MODULES,
+                            spans=editor_restart.MAX_SPANS, table=editor_restart.MAX_TABLE))
 
 
 def main():

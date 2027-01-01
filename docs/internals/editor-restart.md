@@ -105,7 +105,14 @@ target counts, retaining raw rounds with RSS, record bytes, adapter time,
 module and recheck counts and miss status. A failed restore still counts
 toward latency. Check the hit and write counts before interpreting the
 results. A successful restart requires zero diagnostic module rechecks.
-These measurements do not establish production eligibility.
+The [#574 opener run](https://github.com/CristianNichifor/crank-lang/actions/runs/53202888414)
+opened 46 modules for formatter, 46 for build tool and 31 for KV.
+These fit the 256-module cap. Their serialized sizes are unknown until
+the hosted trial. The artifact includes the attempted encoded size even
+when it exceeds 16 MiB. Check the per-project write failure before
+interpreting any missing restart data. An empty-cache run always comes
+first in the round, so use it to inspect write cost, and use the rotated
+ordinary and restart arms to compare read performance.
 
 Compare diagnostics and positions against fresh answers after a private
 edit, a moved declaration, a CRLF-only change, an unsaved overlay, a
