@@ -23,10 +23,7 @@ class ContextTests(unittest.TestCase):
     def test_record_initializer_cannot_be_mistaken_for_the_body(self):
         for name in ('Stream', 'io.Stream'):
             source = 'fn f(){ with IO = ' + name + ' // header\n {} {} }'
-            run = self.parse_worker(source)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            _, error = _flat_tree(source, run.stdout)
-            self.assertEqual((error[0], int(error[2])), ('E900', source.index('Stream')))
+            self.assert_matches_frontend(source)
 
     def test_driver_pipeline_keeps_nested_statement_boundaries(self):
         self.assert_matches_frontend(

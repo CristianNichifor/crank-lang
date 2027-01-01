@@ -406,3 +406,25 @@ test "fail preserves its keyword and single operand without synthetic call edges
     assert_equal(failure.child_count, 1)
     assert_equal(nodes[edges[failure.first_child]].kind, 25)
 }
+
+test "record initializers keep names and shorthand value tokens" {
+    let result = try parse("fn f(){return data.Row { x, y: 1 }}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let returned = nodes[edges[function.first_child]]
+    let row = nodes[edges[returned.first_child]]
+    assert_equal(row.kind, 53)
+    assert_equal(row.token_index, 10)
+    assert_equal(row.aux_token_index, 8)
+    assert_equal(row.child_count, 2)
+    let short = nodes[edges[row.first_child]]
+    assert_equal(short.kind, 54)
+    assert_equal(short.token_index, 14)
+    assert_equal(nodes[edges[short.first_child]].kind, 8)
+    assert_equal(nodes[edges[short.first_child]].token_index, 14)
+    let long = nodes[edges[row.first_child + 1]]
+    assert_equal(long.token_index, 17)
+    assert_equal(nodes[edges[long.first_child]].token_index, 20)
+}

@@ -13,7 +13,7 @@ KIND_NAMES = {
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
-    52: 'with', 57: 'fail',
+    52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
 TYPE_CODES = {
@@ -179,6 +179,12 @@ def canonical_tree(root):
                 type_code = TYPE_CODES['bool']
         elif kind in {'name', 'module', 'import'}:
             value = node.value
+        elif kind == 'record':
+            if node.attrs.keys() != {'fields'}:
+                raise AssertionError('Unsupported record literal form')
+            value = node.value
+            children = [('initializer', None, field, 0, (convert(item),))
+                        for field, item in node.attrs['fields'].items()]
         elif kind == 'cast':
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
@@ -292,6 +298,17 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError(f'Invalid {kind} token range')
             value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
                             if t.kind not in trivia)
+        elif kind == 'record':
+            if (token[0] != 'id' or not token[1][:1].isupper() or type_code or value_code
+                    or aux_index > token_index or tokens[aux_index].kind != 'id'
+                    or any(nodes[edge][0] != 54 for edge in edges[first:first + count])):
+                raise AssertionError('Invalid record constructor')
+            value = token[1] if token_index == aux_index else tokens[aux_index].text + '.' + token[1]
+        elif kind == 'initializer':
+            if token[0] != 'id' or count != 1 or aux_index != token_index or type_code or value_code:
+                raise AssertionError('Invalid record initializer')
+            # The frontend retains the field spelling but only the value has a token.
+            value, token = token[1], None
         elif kind_code == 38:
             value = tokens[aux_index].text + '.' + token[1]
             if (value_code or type_code or count or aux_index >= token_index

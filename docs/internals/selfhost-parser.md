@@ -34,8 +34,20 @@ application gives E004. Both point to the first token of the excess type.
 Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
 remain outside this subset, as do the specialized `int`, `time` and `task`
 namespaces. Aliases, generic parameter declarations, explicit alignment,
-scoped visibility and record construction remain unsupported. The parser
-does no field type checking or layout.
+and scoped visibility remain unsupported. The parser does no field
+type checking or layout.
+
+Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
+An unqualified constructor starts with an uppercase letter. Fields keep
+source order, allow a trailing comma and can contain nested expressions.
+Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
+Applied constructors and enum payload literals remain outside this subset.
+
+In `if`, `while`, `for` and `match` headers, a brace after a name starts
+the block. Parentheses, call arguments and subscripts start ordinary
+expressions again, so `if check(Row { x }) {}` accepts the inner literal.
+A `with` initializer may construct a record before the body, as in
+`with IO = io.Writer { fd } { flush() }`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
 set the same visibility flag in the Python frontend. Parameters accept
@@ -258,6 +270,11 @@ A cast (39) points to `as` and its `aux_token_index` marks the final
 token of the target type. The type code identifies a scalar, a named
 type (15) or a slice (16). Its only child is the expression being cast.
 
+A record literal (53) points to the type name and keeps the namespace
+token in `aux_token_index`, repeating the type name for a bare constructor.
+Each child (54) points to the field identifier and has one value child.
+For shorthand the value is a name node using that same identifier token.
+
 A member (25) points to the field identifier and has one child, its base.
 An index (26) points to the opening bracket and contains the base and index.
 A slice (27) uses the same token and contains the base, start and explicit
@@ -267,6 +284,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

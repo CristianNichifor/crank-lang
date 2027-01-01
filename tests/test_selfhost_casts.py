@@ -41,12 +41,3 @@ class CastTests(unittest.TestCase):
                 self.assertEqual(error[0], diagnostic.code)
                 self.assertEqual(tuple(map(int, error[1:])),
                                  (tokens.index(token), token.start, token.end, token.line, token.col))
-
-    def test_record_argument_is_unsupported_at_the_constructor(self):
-        source = 'fn f(){ if Ready { consume(Node, Node { kind: 1 }) } }'
-        run = self.parse_worker(source)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        _, error = _flat_tree(source, run.stdout)
-        self.assertEqual(error[0], 'E900')
-        start = source.index('Node {')
-        self.assertEqual(tuple(map(int, error[2:4])), (start, start + 4))
