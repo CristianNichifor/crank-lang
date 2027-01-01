@@ -70,7 +70,7 @@ def _type_text(tokens, start, end):
     # Ty omits an explicit void result even in a nested function type.
     parts = []
     for index, word in enumerate(words):
-        if word == 'ref' and index and words[index - 1] in {'(', ',', '->', '!', 'ref'}:
+        if word == 'ref' and (not index or words[index - 1] in {'(', ',', '->', '!', 'ref'}):
             parts.append('ref ')
             continue
         if word == 'own' and index + 1 < len(words) and words[index + 1] == 'fn':
@@ -84,14 +84,14 @@ def _type_text(tokens, start, end):
     return ''.join(parts)
 
 
-def _annotation(tokens, token_index, aux_index):
+def _annotation(tokens, token_index, aux_index, *, field=False):
     significant = (i for i in range(token_index + 1, aux_index + 1)
                    if tokens[i].kind not in {'nl', 'space', 'comment'})
     colon = next(significant, None)
     if colon is None or tokens[colon].text != ':':
         raise AssertionError('Missing type annotation')
     first = next(significant, None)
-    if first is not None and tokens[first].text in {'mut', 'ref'}:
+    if first is not None and (tokens[first].text == 'mut' or (not field and tokens[first].text == 'ref')):
         first = next(significant, None)
     if first is None:
         raise AssertionError('Empty type annotation')
@@ -524,7 +524,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
             if type_code in {15, 16, 17, 18}:
-                annotation = _annotation(tokens, token_index, aux_index)
+                annotation = _annotation(tokens, token_index, aux_index, field=kind == 'field')
                 if _type_code(annotation) != type_code:
                     raise AssertionError('Mismatched annotation code')
                 type_code = annotation

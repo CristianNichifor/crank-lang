@@ -789,3 +789,16 @@ test "trait paths, associated types, requirements and empty defaults stay distin
     assert_equal(method.child_count, 2)
     assert_equal(nodes[edges[declaration.first_child + 3]].kind, 122)
 }
+
+test "reference fields retain their type prefix and visibility flags" {
+    let result = try parse("type Pair(comptime T: Type){ private value: ref T }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    let field = nodes[edges[declaration.first_child + 1]]
+    assert_equal(field.kind, 15)
+    assert_equal(field.value_code, 1)
+    assert_equal(field.type_code, 15)
+    assert_equal(field.aux_token_index, field.token_index + 5)
+}

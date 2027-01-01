@@ -1566,7 +1566,17 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
 // Record fields and parameters share scalar codes and nominal token ranges.
 fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, name: usize, flags: usize) -> ParserError!usize {
     let at = current(tokens, mut state)
-    let last = qualified_type(source, tokens, mut state, 0)
+    // A field keeps its reference prefix in the type span. A parameter
+    // has already consumed its mode and stores it in the flags instead.
+    mut depth: usize = 0
+    if kind == 15 {
+        while is_text(source, tokens, current(tokens, mut state), 216172782120494450) {
+            if depth >= 24 { let extra = current(tokens, mut state); mark_error(mut state, 3, extra); return 0 }
+            take(tokens, mut state)
+            depth += 1
+        }
+    }
+    let last = qualified_type(source, tokens, mut state, depth)
     if state.failed { return 0 }
     mut code: u8 = 15
     mut aux = last

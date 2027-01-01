@@ -29,6 +29,10 @@ name. As in Python, each field may be followed by a comma and then a
 semicolon, both optional. Fields use the shared node and edge limits.
 Named field types can be bare, qualified or applied to other types,
 as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Value))`.
+A field can borrow its value, as in `private source: ref Map(V)`.
+The `ref` prefix is part of the type span (code 15), independent of
+the field's `private` and `mut` flags. Each leading `ref` uses one level
+of the type depth budget. A parameter instead stores its mode separately.
 A type has at most one namespace qualifier. Type arguments start at
 depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
