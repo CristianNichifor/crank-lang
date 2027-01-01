@@ -16,8 +16,16 @@ def _state(file, documents):
     # presence independently, including for a newly saved sibling.
     try:
         if str(file) in documents: return "buffer", file.is_file()
+        # These probes run before the compiler checks C input containment,
+        # type and aggregate size. Only the compiler may open those files.
+        if file.name == "c-inputs.toml" or file.suffix in {".o", ".a"}:
+            link = file.lstat()
+            try: info = file.stat()
+            except OSError as error: return "unresolved", link.st_ino, link.st_ctime_ns, error.errno
+            return ("linked input", link.st_ino, link.st_ctime_ns, info.st_dev, info.st_ino,
+                    info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         info = file.stat()
-        if not S_ISREG(info.st_mode) or file.suffix not in {".crk", ".toml", ".lock", ".o", ".a"}:
+        if not S_ISREG(info.st_mode) or file.suffix not in {".crk", ".toml", ".lock"}:
             return "other", info.st_dev, info.st_ino, info.st_mode
         return info.st_dev, info.st_ino, bytes_digest(file.read_bytes())
     except OSError as error:

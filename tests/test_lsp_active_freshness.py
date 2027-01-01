@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from crank_lang.frontend.lockfile import lock_command
 from crank_lang.frontend.target_files import ASKED
@@ -111,6 +111,23 @@ class ActiveFreshness(unittest.TestCase):
                 self.notify(self.server, self.main)
         self.assertIs(ASKED[0], old)
         self.assertFalse(self.server.entry_inputs)
+
+    def test_linked_inputs_are_never_opened_by_the_editor_probe(self):
+        from crank_lang.frontend.c_inputs import _LIMIT, _FILES_LIMIT
+        from crank_lang.tooling.lsp_freshness import _state
+
+        for name, limit in (("c-inputs.toml", _LIMIT), ("lib.a", _FILES_LIMIT), ("lib.o", _FILES_LIMIT)):
+            file = self.main.with_name(name)
+            with self.subTest(name=name), patch.object(Path, "read_bytes", side_effect=AssertionError):
+                file.write_bytes(b"small")
+                before = _state(file, {})
+                info = file.stat()
+                oversized = Mock(st_size=limit + 1, st_mode=info.st_mode, st_ino=info.st_ino,
+                                 st_dev=info.st_dev, st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
+                with patch.object(Path, "stat", return_value=oversized):
+                    self.assertNotEqual(before, _state(file, {}))
+                file.unlink()
+                self.assertNotEqual(before, _state(file, {}))
 
     def test_direct_manifest_remap_lock_and_newline_sensitive_repair(self):
         for name in ("left", "right"):
