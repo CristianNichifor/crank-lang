@@ -583,11 +583,16 @@ If their order, record definitions and name mappings agree, the next
 request can reuse declarations before emitting bodies. A changed or
 shortened sequence rebuilds the prefix. Every request still chooses the
 current linkage, calling conventions and symbols. Only a successful
-publication can replace the snapshot, with 128 KiB budgeted per store.
+publication can replace the snapshot. Its 128 KiB accounting budget per
+store sums Python object sizes once per identity, including type instance
+dictionaries, nested arguments, names and declarations. Unrecognized or
+oversized graphs skip retention. Measure whole-session retained memory
+separately because objects can be shared and allocator overhead varies.
 [Replay tests](../../tests/test_module_signature_types.py) cover nested
 changes, descriptor passing, shorter sequences and unpublished requests.
 
-Check **Reused declarations** in the next hosted `emission.md` report.
+Older profiles without the counter display **n/a**. A recorded count
+must be a nonnegative integer. Check **Reused declarations** in the next hosted `emission.md` report.
 The records and names check moves from body work into signatures, so
 compare total generation time and uninstrumented latency as well.
 

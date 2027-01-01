@@ -236,9 +236,11 @@ class EmissionEvidenceTests(unittest.TestCase):
         counters = kv["passes"]["store.crk"][0]["counters"]
         counters["signature declarations reused"] = 17
         self.assertIn(" | 0 | 0 | 0 | 17 |", evidence.describe_profiles(report))
-        counters["signature declarations reused"] = -1
-        with self.assertRaisesRegex(ValueError, "signature declaration count"):
-            evidence.describe_profiles(report)
+        self.assertIn(" | 0 | 0 | 0 | n/a |", table)
+        for invalid in (-1, "n/a", None, True, 1.0):
+            counters["signature declarations reused"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "signature declaration count"):
+                evidence.describe_profiles(report)
         del counters["signature declarations reused"]
         kv["answers_compared"] -= 1
         with self.assertRaisesRegex(ValueError, "did not verify"):

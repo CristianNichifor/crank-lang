@@ -92,6 +92,21 @@ class SignatureTypeTests(unittest.TestCase):
         self.compare(0, module="lib:two", debug=True)
         self.assertIsNone(self.store.keep_lowered.c.signature_types)
 
+    def test_snapshot_charges_nested_arguments_and_deduplicates_equal_roots(self):
+        def snapshot(ty):
+            return module_c._signature_snapshot((b"facts",), [ty, Ty(ty.name, args=ty.args)], {ty: "T"}, {})
+
+        small = snapshot(Ty("fn", args=(Ty("u8"),)))
+        self.assertIs(small.roots[0], small.roots[1])
+        nested = Ty("fn", args=(Ty("array", Ty("long_name" * 100), 2),))
+        large = snapshot(nested)
+        self.assertGreater(large.size, small.size + 800)
+        with patch.object(module_c, "SIGNATURE_BYTES", large.size - 1):
+            self.assertIsNone(snapshot(nested))
+        with patch.object(module_c, "SIGNATURE_BYTES", large.size):
+            self.assertEqual(snapshot(nested).size, large.size)
+        self.assertIsNone(snapshot(Ty("fn", args=(object(),))))
+
     def test_unpublished_edits_and_reduced_budget(self):
         before = self.compare(0)
         held = self.store.keep_lowered.c

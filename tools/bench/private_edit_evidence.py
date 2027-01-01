@@ -486,9 +486,11 @@ def describe_profiles(report):
                         parts, packed = generation_row(profile)
                         zstd, size = packing_row(profile, packed)
                         stages, reused, cost, over = linkage_row(profile, parts[-2])
-                        declarations = profile["counters"].get("signature declarations reused", "n/a")
-                        if declarations != "n/a" and (type(declarations) is not int or declarations < 0):
-                            raise ValueError("Invalid signature declaration count")
+                        declarations = "n/a"
+                        if "signature declarations reused" in profile["counters"]:
+                            declarations = profile["counters"]["signature declarations reused"]
+                            if type(declarations) is not int or declarations < 0:
+                                raise ValueError("Invalid signature declaration count")
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
                     cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),

@@ -62,6 +62,35 @@ _UNKNOWN = object()  # a content that was not walked yet
 _SignatureTypes = namedtuple("_SignatureTypes", "facts roots spellings declarations size")
 
 
+def _signature_snapshot(facts, roots, spellings, declarations):
+    """Charge the retained object graph once per identity, including nested types."""
+    from crank_lang.frontend.frontend import Ty
+
+    # Keep one representative of an equal type, even if every parameter
+    # arrived with its own Ty. The spelling table already has these keys.
+    keys = {ty: ty for ty in spellings}
+    saved = _SignatureTypes(facts, tuple(keys[ty] for ty in roots), spellings.copy(), declarations.copy(), 0)
+    size = getsizeof(saved) + getsizeof(SIGNATURE_BYTES)
+    pending, seen = list(saved[:-1]), set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen: continue
+        seen.add(id(item))
+        size += getsizeof(item)
+        if size > SIGNATURE_BYTES: return None
+        kind = type(item)
+        if kind is Ty:
+            pending.append(vars(item))
+        elif kind is dict:
+            pending.extend(item)
+            pending.extend(item.values())
+        elif kind is tuple:
+            pending.extend(item)
+        elif kind not in (str, bytes, int, bool, type(None)):
+            return None  # An unfamiliar representation needs its own accounting.
+    return saved._replace(size=size)
+
+
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
     __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "layouts", "emitted", "calls", "signature_types")
@@ -443,16 +472,7 @@ class _Recorder(_FragmentRecorder):
             self.signature_hits = len(prior.declarations)
             self.signature_types = prior
         elif roots:
-            roots = tuple(roots)
-            spellings, types = backend.ctype_spellings, backend.types
-            size = getsizeof(roots) + sum(map(getsizeof, roots)) + getsizeof(spellings) + getsizeof(types)
-            for ty, name in spellings.items():
-                size += getsizeof(ty) + getsizeof(name)
-                if size > SIGNATURE_BYTES: return headers
-            for entry in types.values():
-                size += getsizeof(entry) + getsizeof(entry[1])
-                if size > SIGNATURE_BYTES: return headers
-            self.signature_types = _SignatureTypes(self.signature_facts, roots, spellings.copy(), types.copy(), size)
+            self.signature_types = _signature_snapshot(self.signature_facts, roots, backend.ctype_spellings, backend.types)
         return headers
 
     def reuse_layouts(self, types):
