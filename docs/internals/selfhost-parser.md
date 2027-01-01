@@ -71,7 +71,8 @@ trait names give E220. A trait listing itself as a supertrait gives E230
 (driver code 45). These checks follow syntax diagnostics.
 
 A standalone `impl Equal for Item from fields` can precede or follow its
-local record or enum. After parsing the declarations, the parser checks
+local record, enum or key policy. C records and opaque types also qualify
+at this stage. After parsing the declarations, the parser checks
 that each target exists and is eligible for this syntax (E220) and that
 it has only one equality implementation (E226). A malformed `from fields`
 clause also gives E220. Derivation still requires the unqualified trait
@@ -233,8 +234,10 @@ between supported expressions. Type checking determines whether the target
 is writable and the condition is boolean. Calls, `try` and `catch` fallback
 expressions can stand alone. For example, the driver uses `try outcome` inside
 `with IO = core_host.stdio(host) { ... }`. The parser records the
-capability name, initializer and nested statements. It leaves capability
-checking to the compiler.
+capability name, initializer and nested statements. An `unsafe` block
+(node 240) points to the keyword and contains its statements in order.
+Empty and nested blocks keep their boundaries. The compiler still checks
+capabilities and whether operations require an enclosing `unsafe` block.
 
 A `context` or `pub context` declaration (73) shares the record field
 layout, keyword and name token positions and visibility code. A private

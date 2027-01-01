@@ -335,6 +335,7 @@ and enums, applied constructors, function types, storage types, affine
 array lengths and numeric `where` constraints. It supports trait bounds, closure
 literals and owned and fallible callback types. It also handles trait declarations,
 concrete and generic implementations, package visibility, constants, type aliases,
+distinct types, key policies, C records, field alignment, `unsafe` blocks,
 reference fields, shared and mutable results, repeated array initializers
 and bound error handlers.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
@@ -416,7 +417,7 @@ The [#564 hosted inventory](https://github.com/CristianNichifor/crank-lang/actio
 matched Python on **85 of 85 complete files** for both lexer and parser
 with zero errors.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires **95
+The [inventory](docs/internals/selfhost-inventory.md) now requires **111
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
@@ -431,15 +432,22 @@ additional files are transitive imports. CI resolves the imports and
 checks the file lists before comparing complete token streams and syntax
 trees with Python. Spans use byte offsets and columns count Unicode scalars.
 
-The ten new inputs include [direct errors](examples/direct-errors.crk),
+The expansion to 95 inputs included [direct errors](examples/direct-errors.crk),
 where `strings` combines multibyte characters and an escaped zero byte,
 eight pass cases for UTF-8 and escapes, and [sync](core/sync.crk), where
 handlers accept `Error!void` and `BlockError!void`. The comparison checks
 decoded byte lengths as well as quoted spelling for string expressions.
 
-Next, parse [distinct types](tests/pass/distinct-generic.crk). The prototype
-currently reports E002 at `distinct`. Compare the declaration and its
-`wrap` and `unwrap` uses before adding the whole file to the inventory.
+Sixteen further inputs cover [distinct types](tests/pass/distinct-generic.crk)
+and explicit [operation lists](tests/pass/distinct-types/ids.crk), aligned
+[record fields](tests/pass/field-alignment.crk), [key policies](examples/owning-key-policies.crk)
+and four freestanding examples. The parser compares syntax in `unsafe` blocks.
+The inventory does not execute those blocks or check memory layout.
+
+Next, handle generic equality derived from fields. The prototype stops at
+`impl` on line 10 of [the typed ID trial](tests/pass/checker-tagged-ids.crk)
+with E900. Preserve the generic parameters and applied target in the
+comparison, check duplicate implementations, then compare the entire file.
 The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.
 

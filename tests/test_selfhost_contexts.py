@@ -16,6 +16,15 @@ class ContextTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assert_matches_frontend('fn f(){ ' + body + ' }')
 
+    def test_aligned_c_record_and_distinct_policy(self):
+        self.assert_matches_frontend(
+            'pub distinct type Key = u64 { wrap, unwrap } '
+            'keypolicy ByKey(Key) { hash: h, equal: eq } '
+            'extern "C" type Slots { first: u32 align(64) second: u64 } '
+            'impl Equal for Slots from fields '
+            'fn read(slot:ref Slots) -> Key { unsafe { return Key.wrap(slot.second) } }',
+            steps=500000)
+
     def test_driver_entry_points(self):
         for file in ('driver.crk', 'parser-driver.crk'):
             with self.subTest(file=file):
