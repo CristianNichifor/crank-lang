@@ -161,8 +161,10 @@ interface with borrowed slices and bounded buffers.
    run completed 16 full 512-slot rounds, with 16,384 replies and a
    5.59 MiB peak child working set. Across four 24-round runs in #540,
    the server returned all 98,304 replies. Parallel arrivals shortened
-   the runs from minutes to seconds. Compare private committed memory
-   over equal durations before considering a larger table.
+   the runs from minutes to seconds. In #544 four six-minute trials
+   showed private commit growth of 388–464 KiB with serial arrivals and
+   66–68 KiB with 32 simultaneous arrivals. Match idle time and compare
+   longer runs for a plateau before considering a larger table.
 
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
@@ -349,7 +351,8 @@ parser comparisons matched Python. All four prototype files reached
 the lexer matched Python on all ten inputs and the parser matched the six
 fixtures. All four prototypes reached the declaration after their imports.
 
-The current inventory requires eight matching fixture trees, including
+The [#545 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53060968899)
+matched all 12 lexer inputs and eight complete fixture trees, including
 `error` and `pub error` declarations with included error sets, plus member
 access, indexing and slices. It also checks the complete declarations
 before the first unsupported token in each prototype. Next, compare
