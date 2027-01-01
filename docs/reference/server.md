@@ -130,10 +130,28 @@ Time sums the rounds. Memory change compares the drained quarter medians.
 Client setup took the most time in both modes. Parallel arrivals raised
 first-echo latency on these runners. Client scheduling and server work
 both contribute. Drained memory rose each quarter in both serial repeats.
-The shorter parallel runs leave the effect of elapsed time unresolved.
-Keep the 512-place opt-in limit. Next, pace both modes over equal durations
-and sample private committed bytes alongside the working set to distinguish
-allocation growth from changes in resident memory.
+The parallel runs also finished much sooner.
+
+At `c24de391`, the [paced serial repeats](https://github.com/CristianNichifor/crank-lang/actions/runs/53060809513)
+and [paced 32-client repeats](https://github.com/CristianNichifor/crank-lang/actions/runs/53060816458)
+each ran for six minutes. All four passed 24 rounds with 12,288 connections,
+24,576 exact replies and clean shutdown per repeat. All 96 samples fell
+within 1 ms of their 15-second boundaries. Latencies below use the same
+median of round p99s in milliseconds. Changes in KiB compare first and
+last quarter medians at the scheduled boundaries.
+
+| Arrivals | Repeat | Setup | First echo | Full table | Working set change | Private commit change |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 21.04 | 0.36 | 0.25 | +410 | +388 |
+| 1 | 2 | 21.51 | 0.43 | 0.34 | +484 | +464 |
+| 32 | 1 | 27.61 | 4.47 | 0.33 | +88 | +66 |
+| 32 | 2 | 28.58 | 5.51 | 0.33 | +130 | +68 |
+
+Serial private commit rose every quarter in both repeats. Equal elapsed
+time left a substantial difference in memory growth. Parallel clients
+still spent longer idle after each drain, and each repeat used a different
+runner. These samples cannot distinguish allocator retention from live
+allocations or establish a leak. Keep the 512-place opt-in limit.
 
 ## An echo server
 
