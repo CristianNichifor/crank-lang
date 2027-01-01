@@ -384,3 +384,23 @@ words at offsets zero and four. A focused reproduction using `bytes.read_le`
 showed three redundant checks per iteration, one for each read and one
 for adding four. The loop condition proves the final byte is available.
 The subtraction in the condition must still trap for a start past the end.
+
+## KV paired word reads on #573
+
+The [#573 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53199011494)
+compared `92d502f51` with `00e95f4aa` on an EPYC 9V74. All seven inputs
+matched [#571](https://github.com/CristianNichifor/crank-lang/actions/runs/53188983040).
+Only Direct KV changed, from 60,157 to 60,097 bytes and 2,054,297,110
+to 1,966,913,938 instructions. Paired word reads saved 87,383,172
+instructions, including 8,456,436 trap guards and 5,637,624 loads. The
+median paired Direct / Clang guest-time ratio was 1.286 versus 1.238
+on a different host in #571. These runs cannot establish a timing gain.
+
+KV still executed 465,581,690 more instructions than Clang. Its busiest
+helper, `m26__of`, executed 580,469,804 instructions and 5,220,680 trap
+guards. The emitted loop checks subtraction at entry and again before
+the remaining bytes. A zero start and a single eight-byte step guarded
+by eight remaining bytes prove both checks. Seven table addresses per
+iteration also widen a word to add a constant before immediately
+truncating to 32 bits. The low sum can be computed directly in i32.
+Keep wrapping address arithmetic separate from trapping memory offsets.
