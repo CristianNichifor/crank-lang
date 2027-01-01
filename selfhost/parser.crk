@@ -601,6 +601,19 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         }
         let header = try expr(source, tokens, mut state, 0, depth + 1)
         if state.failed { return 0 }
+        if has_context and is_text(source, tokens, current(tokens, mut state), 72057594037928059) {
+            // In a with initializer, an uppercase name followed by a brace
+            // can start a record literal rather than the body.
+            mut name = state.pos - 1
+            while name > 0 and trivia(tokens[name].kind) { name -= 1 }
+            if tokens[name].kind == 5 {
+                let initial = source[tokens[name].start]
+                if initial >= 'A' and initial <= 'Z' {
+                    mark_error(mut state, 9, name)
+                    return 0
+                }
+            }
+        }
         mut heap = system_allocator()
         mut items = try owned_list.with_capacity(usize, mut heap, 0)
         try parse_block(source, tokens, mut state, depth + 1, mut items)
