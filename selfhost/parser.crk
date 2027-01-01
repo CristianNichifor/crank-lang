@@ -512,6 +512,7 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
             continue
         }
         if postfix == 360288418534809955 { // catch
+            if minimum > 1 { break }
             mark_error(mut state, 9, next)
             return left
         }
@@ -716,6 +717,84 @@ fn for_loop(source: []u8, tokens: []Token, state: mut State, depth: usize) -> Pa
     return try append_node(mut state, kind, anchor, variable, flag, 0, first, count)
 }
 
+// A direct return operand can end in an uncaptured catch block. Keep
+// the operand and handler together at the catch token in the source AST.
+fn return_operand(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
+    let value = try expr(source, tokens, mut state, 2, depth)
+    let keyword = current(tokens, mut state)
+    if state.failed or !is_text(source, tokens, keyword, 360288418534809955) { return value }
+    take(tokens, mut state)
+    if !is_text(source, tokens, current(tokens, mut state), 72057594037928059) {
+        mark_error(mut state, 9, keyword)
+        return 0
+    }
+    mut heap = system_allocator()
+    mut body = try owned_list.with_capacity(usize, mut heap, 0)
+    try parse_block(source, tokens, mut state, depth + 1, mut body)
+    if state.failed { return 0 }
+    let close_line = tokens[state.pos - 1].line
+    let next = current(tokens, mut state)
+    if tokens[next].kind != 8 and tokens[next].line == close_line and
+    !is_text(source, tokens, next, 72057594037928061) and !is_text(source, tokens, next, 72057594037927995) {
+        mark_error(mut state, 9, next)
+        return 0
+    }
+    let first = owned_list.len(usize, state.edges)
+    try append_edge(mut state, value, keyword)
+    for child in owned_list.as_slice(usize, body) { try append_edge(mut state, child, keyword) }
+    let count = owned_list.len(usize, body) + 1
+    return try append_node(mut state, 61, keyword, keyword, 0, 0, first, count)
+}
+
+fn pattern_head(source: []u8, tokens: []Token, index: usize) -> bool {
+    if tokens[index].kind != 5 { return false }
+    mut next = record_next(tokens, index)
+    if is_text(source, tokens, next, 72057594037927982) {
+        let member = record_next(tokens, next)
+        if tokens[member].kind != 5 { return false }
+        next = record_next(tokens, member)
+    }
+    return is_text(source, tokens, next, 72057594037928059) or is_text(source, tokens, next, 72057594037927976)
+}
+
+// Keep the source expression first, then field bindings in declaration order.
+fn destructure(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
+    let head = current(tokens, mut state)
+    let last = qualified_type(source, tokens, mut state, 0)
+    expect(source, tokens, mut state, 72057594037928059)
+    if state.failed { return 0 }
+    mut heap = system_allocator()
+    mut names = try map.new(bool, mut heap, 0)
+    mut fields = try owned_list.with_capacity(usize, mut heap, 0)
+    while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037928061) {
+        let field = record_identifier(source, tokens, mut state)
+        mut local = field
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927994) {
+            take(tokens, mut state)
+            local = record_identifier(source, tokens, mut state)
+        }
+        if state.failed { return 0 }
+        let text = source[tokens[field].start..tokens[field].end]
+        if !try remember(mut names, text) { mark_error(mut state, 15, field); return 0 }
+        if is_text(source, tokens, local, 72057594037928031) { mark_error(mut state, 2, local); return 0 }
+        let first = owned_list.len(usize, state.edges)
+        let child = try append_node(mut state, 63, local, field, 0, 0, first, 0)
+        try owned_list.push(usize, mut fields, child)
+        if !is_text(source, tokens, current(tokens, mut state), 72057594037927980) { break }
+        take(tokens, mut state)
+    }
+    expect(source, tokens, mut state, 72057594037928061)
+    expect(source, tokens, mut state, 72057594037927997)
+    let value = try expr(source, tokens, mut state, 0, depth + 1)
+    if state.failed { return 0 }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    let first = owned_list.len(usize, state.edges)
+    try append_edge(mut state, value, head)
+    for item in owned_list.as_slice(usize, fields) { try append_edge(mut state, item, head) }
+    let count = owned_list.len(usize, fields) + 1
+    return try append_node(mut state, 62, head, last, 0, 0, first, count)
+}
+
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
@@ -724,6 +803,10 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         mut mutable: usize = 0
         if binding == 216172782121416045 { mutable = 1 }
         take(tokens, mut state)
+        if pattern_head(source, tokens, current(tokens, mut state)) {
+            if mutable != 0 { mark_error(mut state, 2, start); return 0 }
+            return try destructure(source, tokens, mut state, depth)
+        }
         let name_index = record_identifier(source, tokens, mut state)
         mut declared: u8 = 0
         let colon = current(tokens, mut state)
@@ -758,7 +841,9 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         mut count: usize = 0
         mut first = owned_list.len(usize, state.edges)
         if !bare {
-            let value = try expr(source, tokens, mut state, 0, depth + 1)
+            mut value: usize = 0
+            if kind == 57 { value = try expr(source, tokens, mut state, 0, depth + 1) }
+            else { value = try return_operand(source, tokens, mut state, depth + 1) }
             if state.failed { return 0 }
             first = owned_list.len(usize, state.edges)
             try append_edge(mut state, value, start)

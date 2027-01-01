@@ -252,6 +252,19 @@ literal. The differential checker recovers these source arms from
 Python's synthetic binding and conditional chain. Python omits the
 wildcard token, so the comparison checks its presence and body only.
 
+A destructuring binding (62) spans the named type after `let`. Its
+initializer comes first, then field bindings (63) in source order.
+In `let State { key: x, y } = move s`, each binding points to its local
+name and keeps the original field in `aux_token_index`. A repeated field
+gives E753 there. A mutable pattern or a local named `_` gives E002.
+
+A direct return such as `return read() catch { return 0 }` carries a
+handler node (61) at `catch`. Its children are the operand followed by
+the block statements. The differential checker reconstructs this form
+from Python's temporary binding, error test and success extraction.
+Captures, expression handlers and other catch placements remain outside
+this subset and give E900.
+
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
@@ -284,6 +297,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail tests.test_selfhost_handlers -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

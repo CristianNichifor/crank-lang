@@ -428,3 +428,26 @@ test "record initializers keep names and shorthand value tokens" {
     assert_equal(long.token_index, 17)
     assert_equal(nodes[edges[long.first_child]].token_index, 20)
 }
+
+test "destructuring preserves aliases and return catch keeps handler statements" {
+    let result = try parse("fn f(){ let State { key: x, y } = move s return read(x) catch { return 0 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let pattern = nodes[edges[function.first_child]]
+    assert_equal(pattern.kind, 62)
+    assert_equal(pattern.child_count, 3)
+    assert_equal(nodes[edges[pattern.first_child]].kind, 10)
+    let alias = nodes[edges[pattern.first_child + 1]]
+    assert_equal(alias.kind, 63)
+    assert_equal(alias.token_index, 16)
+    assert_equal(alias.aux_token_index, 13)
+    let returned = nodes[edges[function.first_child + 1]]
+    let handler = nodes[edges[returned.first_child]]
+    assert_equal(handler.kind, 61)
+    assert_equal(handler.token_index, 36)
+    assert_equal(handler.child_count, 2)
+    assert_equal(nodes[edges[handler.first_child]].kind, 9)
+    assert_equal(nodes[edges[handler.first_child + 1]].kind, 5)
+}
