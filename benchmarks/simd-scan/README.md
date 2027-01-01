@@ -506,3 +506,48 @@ Inspect `search/<arm>.asm` for the actual linked loop and compare executable
 sizes in `builds`. A full application gain over the existing loop warrants
 repeating the comparison on that architecture. A gain shared by grouped
 loads and the private record does not establish a need for a new vector type.
+
+### Search results on #579
+
+The [first full run](https://github.com/CristianNichifor/crank-lang/actions/runs/53214073540)
+at `4bc9a4698` used Clang 22.1.8 on an x64 EPYC 9V74 and an ARM64 part
+0xd49. All ten executables passed all nine input checks on each host.
+The columns give median paired scalar time divided by candidate time
+over 24 passes. Above one favors the candidate. The last column compares
+two runs of the scalar executable.
+
+| Host | Input | Gaps ≥64 bytes / calls | Word | Direct 128 | Direct 256 | Grouped 256 | Logical 64 bytes | Control |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Short | 0 / 2 | 0.984 | 0.992 | 0.999 | 0.993 | 0.978 | 1.018 |
+| x64 | Dense | 0 / 8,192 | 0.998 | 0.997 | 1.004 | 0.999 | 1.004 | 0.998 |
+| x64 | Mixed | 1,536 / 2,048 | 1.013 | 1.070 | 1.086 | 1.083 | 1.087 | 0.991 |
+| x64 | Sparse | 512 / 512 | 1.062 | 1.224 | 1.310 | 1.319 | 1.311 | 0.996 |
+| x64 | Streaming | 128 / 128 | 1.073 | 1.282 | 1.417 | 1.438 | 1.436 | 0.998 |
+| ARM64 | Short | 0 / 2 | 1.005 | 1.014 | 1.009 | 1.002 | 1.005 | 1.008 |
+| ARM64 | Dense | 0 / 8,192 | 0.989 | 0.997 | 0.999 | 0.979 | 0.985 | 0.994 |
+| ARM64 | Mixed | 1,536 / 2,048 | 1.077 | 1.105 | 1.098 | 1.097 | 1.098 | 0.995 |
+| ARM64 | Sparse | 512 / 512 | 1.248 | 1.313 | 1.392 | 1.388 | 1.384 | 0.997 |
+| ARM64 | Streaming | 128 / 128 | 1.335 | 1.433 | 1.522 | 1.550 | 1.542 | 0.997 |
+
+The streaming counter processed 9,162,235 of 9,164,301 input bytes.
+Direct 256 won every streaming pair against scalar on both hosts.
+Explicit mask extraction took 1.036× the direct 256 time on x64 and
+1.069× on ARM64. The table shows streaming medians except for wall p95.
+
+| Host | Counter | Wall ms | Wall p95 ms | CPU ms | Peak KiB | Executable bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| x64 | Scalar | 9.655 | 10.338 | 9.543 | 10,212 | 156,352 |
+| x64 | Direct 256 | 6.798 | 7.256 | 6.704 | 10,212 | 161,112 |
+| x64 | Grouped 256 | 6.712 | 7.143 | 6.619 | 10,212 | 161,784 |
+| ARM64 | Scalar | 10.751 | 11.089 | 10.598 | 9,840 | 168,504 |
+| ARM64 | Direct 256 | 7.041 | 7.308 | 6.895 | 9,824 | 172,344 |
+| ARM64 | Grouped 256 | 6.989 | 7.301 | 6.846 | 9,840 | 174,656 |
+
+**Next trial.** Compare a single direct 32-byte counter with a scalar
+path for short gaps against the original scalar loop and grouped loads.
+Direct 256 divided by grouped time was just 1.013× on x64 and 1.006× on
+ARM64 over streaming pairs. Grouped time divided by the private record
+time was 1.002× and 0.994×. The smaller single-block implementation
+captures most of the benefit. Repeat on independent runners before
+switching. Recheck dense x64 wall p95, which rose from 1.244 to 1.490 ms
+with direct 256 even though no gap filled a block.

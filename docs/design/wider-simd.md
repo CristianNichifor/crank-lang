@@ -162,16 +162,24 @@ and expected reports.
 | Extended | 65,392 / 65,467 | 0.937 | 0.902 | 0.999 | 0.999 |
 
 Eligibility means a full load fits. A short name can still end in the
-first few lanes. Mixed and extended messages have only one hosted run.
-Same-word-binary ratios on these three cases stayed within 0.4% of 1.
+first few lanes. A [second run on #579](../../benchmarks/simd-scan/application.md#repeated-comparison-on-matched-messages)
+confirmed that both hosts favored words over the private record.
+The same-binary control on these three cases stayed within 0.5% of 1 in both runs.
 The record executable added 6,432 bytes on x64 and 8,064 bytes on ARM64
-over words. Keep words for log-summary. Test bulk newline counts in
-[search](../../benchmarks/simd-scan/README.md#counting-newlines-in-search) separately, where matching
-lines can be many complete blocks apart.
+over words. Keep words for log-summary.
 
 ### Application decision
 
-Keep the word scan in log-summary. Reconsider only after independent full
+**Keep 512-bit vectors deferred.** The [first search trial](../../benchmarks/simd-scan/README.md#search-results-on-579)
+found a substantial gain at an existing width. On 9.16 MB of streaming
+input, direct 256-bit newline counts sped up the complete CLI by 1.417×
+on x64 and 1.522× on ARM64. Two independent 256-bit loads per iteration
+reached 1.438× and 1.550×. The private 64-byte record gave no consistent
+advantage over those grouped loads. Repeat the direct 256-bit trial with
+short gaps handled by the scalar path. Retain the scalar baseline and
+check dense-match tail latency before changing the search application.
+
+Reconsider the word scan in log-summary only after independent full
 [application trials](../../benchmarks/simd-scan/application.md) on the same
 revision. Within each architecture and input, compare the 64-byte candidate
 against every ordinary implementation, including the production word scan,
