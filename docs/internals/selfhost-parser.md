@@ -392,14 +392,26 @@ In `let State { key: x, y } = move s`, each binding points to its local
 name and keeps the original field in `aux_token_index`. A repeated field
 gives E753 there. A mutable pattern or a local named `_` gives E002.
 
-A direct return such as `return read() catch { return 0 }` carries a
-handler node (61) at `catch`. Its children are the operand followed by
-the block statements. The differential checker reconstructs this form
-from Python's temporary binding, error test and success extraction.
+A direct handler can follow the value of a binding, a return, a plain
+assignment to a local name, or a standalone expression. For example,
+`read() catch |why| { log(why) }` names the error. A handler can also
+leave immediately with `return`, `fail`, `break` or `continue`. End the
+statement with a newline, semicolon or closing brace. Handler statements
+add one level of depth relative to the operand.
+
+The handler node points to `catch`. An unbound handler (61) repeats that
+token in its auxiliary index. A bound handler (140) stores the name
+between the bars there. Its children are the operand followed by the
+handler statements. The comparison tool reconstructs this form from
+Python's temporary binding, error test, optional error binding and
+success extraction. A single immediate transfer has the same tree as
+a block containing only that transfer.
+
 An expression fallback such as `read() catch -1` uses an ordinary binary
 node (11). It has the lowest precedence, so `a catch b or c` groups as
-`a catch (b or c)`. Bound error handlers, immediate transfers such as `catch return 0`,
-and block handlers outside direct returns give E900.
+`a catch (b or c)`. Bound expression fallbacks, handlers inside nested
+operands (such as a call argument), and handlers on compound assignments
+remain outside this subset.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
@@ -471,7 +483,7 @@ python3 -m unittest -v \
   tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
-  tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
+  tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_bound_catches tests.test_selfhost_comptime \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths tests.test_selfhost_bounds

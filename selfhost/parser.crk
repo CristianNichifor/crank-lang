@@ -701,16 +701,16 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
             left_kind = 39
             continue
         }
-        // A direct return starts at precedence one so return_operand
-        // can take a trailing handler block. Ordinary fallbacks are binary.
+        // Precedence one reserves a trailing handler for statement_operand.
+        // Ordinary value fallbacks stay in the binary expression grammar.
         mut precedence: i32 = -1
         if postfix == 360288418534809955 { // catch
             if minimum > 1 { break }
             let handler = tokens[record_next(tokens, next)]
-            if minimum == 1 and spelling(source, handler) == 72057594037928059 { break }
-            match source[handler.start..handler.end] {
-                "{", "|", "return", "fail", "break", "continue" { mark_error(mut state, 9, next); return left }
-                _ {}
+            if handler_start(source, handler) or spelling(source, handler) == 72057594037928060 {
+                if minimum == 1 { break }
+                mark_error(mut state, 9, next)
+                return left
             }
             precedence = 1
         } else if postfix == 144115188075885167 { precedence = 2 } // or
@@ -1014,22 +1014,46 @@ fn for_loop(source: []u8, tokens: []Token, state: mut State, depth: usize) -> Pa
     return try append_node(mut state, kind, anchor, variable, flag, 0, first, count)
 }
 
-// A direct return operand can end in an uncaptured catch block. Keep
-// the operand and handler together at the catch token in the source AST.
-fn return_operand(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
+fn handler_start(source: []u8, token: Token) -> bool {
+    match source[token.start..token.end] {
+        "{", "return", "fail", "break", "continue" { return true }
+        _ { return false }
+    }
+}
+
+// Store the source operand and handler before the frontend expands them
+// into a hidden binding, a conditional error test and a success extraction.
+fn statement_operand(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let value = try expr(source, tokens, mut state, 1, depth)
     let keyword = current(tokens, mut state)
     if state.failed or !is_text(source, tokens, keyword, 360288418534809955) { return value }
     take(tokens, mut state)
-    if !is_text(source, tokens, current(tokens, mut state), 72057594037928059) {
-        mark_error(mut state, 9, keyword)
-        return 0
+    mut name = keyword
+    mut kind: u8 = 61
+    if is_text(source, tokens, current(tokens, mut state), 72057594037928060) { // |
+        take(tokens, mut state)
+        name = record_identifier(source, tokens, mut state)
+        expect(source, tokens, mut state, 72057594037928060)
+        if state.failed { return 0 }
+        kind = 140
     }
+    let start = current(tokens, mut state)
+    if !handler_start(source, tokens[start]) { mark_error(mut state, 9, keyword); return 0 }
     mut heap = system_allocator()
     mut body = try owned_list.with_capacity(usize, mut heap, 0)
-    try parse_block(source, tokens, mut state, depth + 1, mut body)
+    if is_text(source, tokens, start, 72057594037928059) {
+        try parse_block(source, tokens, mut state, depth + 1, mut body)
+    } else {
+        let leave = try statement(source, tokens, mut state, depth + 1)
+        if state.failed { return 0 }
+        try owned_list.push(usize, mut body, leave)
+        // The semicolon belongs to the surrounding statement.
+        if is_text(source, tokens, state.pos - 1, 72057594037927995) { state.pos -= 1 }
+    }
     if state.failed { return 0 }
-    let close_line = tokens[state.pos - 1].line
+    mut end = state.pos - 1
+    while end > 0 and trivia(tokens[end].kind) { end -= 1 }
+    let close_line = tokens[end].line
     let next = current(tokens, mut state)
     if tokens[next].kind != 8 and tokens[next].line == close_line and
     !is_text(source, tokens, next, 72057594037928061) and !is_text(source, tokens, next, 72057594037927995) {
@@ -1040,7 +1064,7 @@ fn return_operand(source: []u8, tokens: []Token, state: mut State, depth: usize)
     try append_edge(mut state, value, keyword)
     for child in owned_list.as_slice(usize, body) { try append_edge(mut state, child, keyword) }
     let count = owned_list.len(usize, body) + 1
-    return try append_node(mut state, 61, keyword, keyword, 0, 0, first, count)
+    return try append_node(mut state, kind, keyword, name, 0, 0, first, count)
 }
 
 fn pattern_head(source: []u8, tokens: []Token, index: usize) -> bool {
@@ -1126,7 +1150,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
             }
         }
         expect(source, tokens, mut state, 72057594037927997)
-        let value = try expr(source, tokens, mut state, 0, depth + 1)
+        let value = try statement_operand(source, tokens, mut state, depth + 1)
         let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, value, start)
         let node = try append_node(mut state, 4, name_index, aux, mutable, declared, first, 1)
@@ -1152,7 +1176,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if !bare {
             mut value: usize = 0
             if kind == 57 { value = try expr(source, tokens, mut state, 0, depth + 1) }
-            else { value = try return_operand(source, tokens, mut state, depth + 1) }
+            else { value = try statement_operand(source, tokens, mut state, depth + 1) }
             if state.failed { return 0 }
             first = owned_list.len(usize, state.edges)
             try append_edge(mut state, value, start)
@@ -1235,7 +1259,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
     is_text(source, tokens, start, 72057594037927976) or is_text(source, tokens, start, 72057594037927979) or
     is_text(source, tokens, start, 72057594037927981) or is_text(source, tokens, start, 72057594037927969)
     if expression_start {
-        let expression = try expr(source, tokens, mut state, 0, depth + 1)
+        let expression = try statement_operand(source, tokens, mut state, depth + 1)
         if state.failed { return 0 }
         mut kind: u8 = 36
         mut anchor = start
@@ -1244,13 +1268,19 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if assignment_operator(spelling(source, tokens[next])) {
             kind = 35
             anchor = take(tokens, mut state)
-            rhs = try expr(source, tokens, mut state, 0, depth + 1)
+            let target = owned_list.as_slice(Node, state.nodes)[expression]
+            if target.kind == 8 and !is_text(source, tokens, target.token_index, 537186632704356195) and
+            is_text(source, tokens, anchor, 72057594037927997) {
+                rhs = try statement_operand(source, tokens, mut state, depth + 1)
+            } else {
+                rhs = try expr(source, tokens, mut state, 0, depth + 1)
+            }
             if state.failed { return 0 }
         } else {
             let root = owned_list.as_slice(Node, state.nodes)[expression]
             let propagate = root.kind == 10 and is_text(source, tokens, root.token_index, 216172782121742964)
             let fallback = root.kind == 11 and is_text(source, tokens, root.token_index, 360288418534809955)
-            if root.kind != 9 and !propagate and !fallback {
+            if root.kind != 9 and root.kind != 61 and root.kind != 140 and !propagate and !fallback {
                 mark_error(mut state, 9, start)
                 return 0
             }

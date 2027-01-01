@@ -21,7 +21,7 @@ KIND_NAMES = {
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
-    61: 'return_catch', 62: 'destructure', 63: 'destructure_field', 64: 'array',
+    61: 'catch_handler', 140: 'catch_handler', 62: 'destructure', 63: 'destructure_field', 64: 'array',
     73: 'context', 74: 'defer',
     89: 'match', 90: 'variant_arm', 91: 'variant_wildcard',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
@@ -130,7 +130,7 @@ def _python_tree(source):
 
 
 def _source_statements(items):
-    """Undo Python's synthetic hold, error test and success extraction for a direct return."""
+    """Undo the frontend's synthetic hold, error test and success extraction."""
     result = []
     remaining = iter(items)
     for held in remaining:
@@ -138,17 +138,30 @@ def _source_statements(items):
             result.append(held)
             continue
         handler = next(remaining, None)
-        returned = next(remaining, None)
-        if (handler is None or returned is None or handler.kind != 'if'
+        statement = next(remaining, None)
+        if (handler is None or statement is None or handler.kind != 'if'
                 or handler.attrs.get('catch_handler') != held.value
                 or handler.children[0].kind != 'enum_is' or handler.children[0].attrs['tag'] != 'error'
                 or handler.children[0].children[0].value != held.value
-                or returned.kind != 'return' or len(returned.children) != 1
-                or returned.children[0].kind != 'enum_take' or returned.children[0].attrs['tag'] != 'value'
-                or returned.children[0].children[0].value != held.value):
+                or statement.kind not in {'return', 'bind', 'expr', 'assign'}
+                or len(statement.children) != (2 if statement.kind == 'assign' else 1)):
             raise AssertionError('Unsupported catch placement')
-        caught = Node('return_catch', held.token, children=held.children, attrs={'body': handler.attrs['body']})
-        result.append(Node('return', returned.token, children=[caught]))
+        success = statement.children[-1]
+        if (success.kind != 'enum_take' or success.attrs['tag'] != 'value'
+                or success.children[0].value != held.value):
+            raise AssertionError('Missing catch success extraction')
+        body = handler.attrs['body']
+        binding = None
+        if body and body[0].attrs.get('caught'):
+            local, *body = body
+            error = local.children[0]
+            if (local.kind != 'bind' or error.kind != 'enum_take' or error.attrs['tag'] != 'error'
+                    or error.children[0].value != held.value or local.value != local.attrs['caught']):
+                raise AssertionError('Invalid catch binding')
+            binding = (local.value, _token_key(local.token))
+        caught = Node('catch_handler', held.token, binding, held.children, {'body': body})
+        children = [*statement.children[:-1], caught]
+        result.append(Node(statement.kind, statement.token, statement.value, children, statement.attrs))
     return result
 
 
@@ -325,7 +338,7 @@ def canonical_tree(root):
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in body)
             children.extend(convert(child) for child in _source_statements(node.attrs.get('else', ())))
-        elif kind in {'with', 'return_catch'}:
+        elif kind in {'with', 'catch_handler'}:
             value = node.value
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in _source_statements(node.attrs['body']))
@@ -579,9 +592,15 @@ def _flat_tree(source, stdout, *, tokens=None):
             if count or value_code or type_code or aux_index > token_index or token[0] != 'id' or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid destructuring field')
             value = (tokens[aux_index].text, token[1])
-        elif kind == 'return_catch':
-            if token[1] != 'catch' or aux_index != token_index or value_code or type_code or count < 1:
-                raise AssertionError('Invalid return handler')
+        elif kind == 'catch_handler':
+            if token[1] != 'catch' or value_code or type_code or count < 1:
+                raise AssertionError('Invalid catch handler')
+            if kind_code == 140:
+                if aux_index <= token_index or tokens[aux_index].kind != 'id':
+                    raise AssertionError('Invalid catch binding')
+                value = (tokens[aux_index].text, _token_key(tokens[aux_index]))
+            elif aux_index != token_index:
+                raise AssertionError('Unexpected catch binding')
         elif kind_code == 38:
             value = tokens[aux_index].text + '.' + token[1]
             if (value_code or type_code or count or aux_index >= token_index
@@ -622,7 +641,7 @@ def _flat_tree(source, stdout, *, tokens=None):
                 if count != 1:
                     raise AssertionError('Invalid expression statement')
                 child_kind, child_token = nodes[edges[first]][:2]
-                if child_kind != 9 and (child_kind, tokens[child_token].text) not in {(10, 'try'), (11, 'catch')}:
+                if child_kind not in {9, 61, 140} and (child_kind, tokens[child_token].text) not in {(10, 'try'), (11, 'catch')}:
                     raise AssertionError('Expected a call, try or catch statement')
         elif kind == 'with':
             if (token[1] != 'with' or aux_index <= token_index or tokens[aux_index].kind != 'id'

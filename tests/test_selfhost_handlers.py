@@ -72,9 +72,9 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual((error[0], int(error[2]), int(error[3])),
                          (diagnostic.code, diagnostic.token.start, diagnostic.token.end))
 
-    def test_non_return_handlers_and_captures_are_outside_slice(self):
-        for body in ('let x = read() catch { return }', 'return read() catch |e| { return 0 }',
-                     'return read() catch return 0', 'return get(read() catch { return 0 })'):
+    def test_nested_handlers_and_bound_expression_fallbacks_remain_unsupported(self):
+        for body in ('let x = read() catch |e| recover(e)', 'return get(read() catch { return 0 })',
+                     'items[i] = read() catch |why| {fail why}', 'defer read() catch {return}'):
             with self.subTest(body=body):
                 source = 'fn f(){ ' + body + ' }'
                 run = self.parse_worker(source)
