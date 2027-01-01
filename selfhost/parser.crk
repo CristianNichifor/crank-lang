@@ -1549,6 +1549,9 @@ fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: us
 // and the constant without allocating a symbolic polynomial. Cancellation may
 // make a rejected expression valid, so uncertain cases stay outside the subset.
 type LengthShape {
+    // A single unscaled symbol cannot cancel against a literal term.
+    unscaled: bool
+    invalid: usize
     weight: u64
     names: usize
     nodes: usize
@@ -1577,7 +1580,7 @@ fn length_integer(source: []u8, tokens: []Token, state: mut State, at: usize) ->
 }
 
 fn length_shape(source: []u8, tokens: []Token, state: mut State, depth: usize, minimum: usize) -> LengthShape {
-    mut shape = LengthShape { weight: 1, names: 0, nodes: 1 }
+    mut shape = LengthShape { unscaled: false, invalid: tokens.len, weight: 1, names: 0, nodes: 1 }
     let at = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, at); return shape }
     let tag = spelling(source, tokens[at])
@@ -1596,6 +1599,7 @@ fn length_shape(source: []u8, tokens: []Token, state: mut State, depth: usize, m
     } else if tokens[at].kind == 5 and tag != 288230377853907572 and tag != 360288405917819238 {
         take(tokens, mut state)
         shape.names = 1
+        shape.unscaled = true
     } else {
         if tokens[at].kind == 8 or tag == 72057594037927977 or tag == 72057594037928061 or
         tag == 72057594037927980 or tag == 72057594037928029 { mark_error(mut state, 2, at) }
@@ -1607,7 +1611,8 @@ fn length_shape(source: []u8, tokens: []Token, state: mut State, depth: usize, m
         let next = current(tokens, mut state)
         let op = spelling(source, tokens[next])
         mut precedence: usize = 0
-        if op == 72057594037927978 { precedence = 2 } // *
+        let division = op == 72057594037927983 or op == 72057594037927973 // / %
+        if op == 72057594037927978 or division { precedence = 2 } // * / %
         else if op == 72057594037927979 or op == 72057594037927981 { precedence = 1 } // + -
         else { break }
         if precedence < minimum { break }
@@ -1618,15 +1623,26 @@ fn length_shape(source: []u8, tokens: []Token, state: mut State, depth: usize, m
         shape.nodes += right.nodes + 1
         shape.names += right.names
         if shape.nodes > 128 or shape.names > 32 { mark_error(mut state, 9, next); return shape }
+        // Preserve syntax diagnostics before checking affinity. Division and
+        // remainder fail at the outer operator before visiting either operand.
+        if division { shape.invalid = next }
+        if shape.invalid == tokens.len { shape.invalid = right.invalid }
+        if shape.invalid != tokens.len { continue }
         if precedence == 2 {
-            if (left_names != 0 and right.names != 0) or
-            (right.weight != 0 and shape.weight > limit / right.weight) {
+            if left_names != 0 and right.names != 0 {
+                if shape.unscaled and right.unscaled { shape.invalid = next; continue }
+                mark_error(mut state, 9, next)
+                return shape
+            }
+            shape.unscaled = false
+            if right.weight != 0 and shape.weight > limit / right.weight {
                 mark_error(mut state, 9, next)
                 return shape
             }
             shape.weight *= right.weight
         } else {
             if shape.weight > limit - right.weight { mark_error(mut state, 9, next); return shape }
+            shape.unscaled = shape.names == 1 and (shape.unscaled or right.unscaled)
             shape.weight += right.weight
         }
     }
@@ -1651,12 +1667,15 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
     if head == 72057594037928027 { // [
         take(tokens, mut state)
         if !is_text(source, tokens, current(tokens, mut state), 72057594037928029) {
-            length_shape(source, tokens, mut state, depth, 0)
+            let shape = length_shape(source, tokens, mut state, depth, 0)
             if state.failed { return at }
             let suffix = current(tokens, mut state)
             let op = spelling(source, tokens[suffix])
-            if op == 72057594037927983 or op == 72057594037927973 or // / %
-            op == 72057594037927982 or op == 72057594037927976 { // . (
+            if op == 72057594037928029 and shape.invalid != tokens.len {
+                mark_error(mut state, 36, shape.invalid)
+                return at
+            }
+            if op == 72057594037927982 or op == 72057594037927976 { // . (
                 mark_error(mut state, 9, suffix)
                 return at
             }
@@ -2849,17 +2868,42 @@ fn keypolicy_decl(source: []u8, tokens: []Token, state: mut State, visibility: u
     return try append_node(mut state, 230, keyword, name, visibility, 0, first, 3)
 }
 
-fn constant_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
+// Inspect only explicit scalar declarations. An application on an aggregate
+// can construct a variant, and aliases and imported names need resolution.
+fn invalid_initializer(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    start: usize, last: usize, value: usize) -> usize {
+    let code = scalar_code(spelling(source, tokens[last]))
+    let text = (start == last and code == 10) or (code == 3 and is_text(source, tokens, start, 72057594037928027)
+        and is_text(source, tokens, record_next(tokens, start), 72057594037928029)
+        and record_next(tokens, record_next(tokens, start)) == last)
+    if start != last and !text { return tokens.len }
+    if code == 0 or code == 7 or code == 8 or code == 11 { return tokens.len }
+    let node = nodes[value]
+    if node.kind == 9 { return node.token_index }
+    if node.kind == 10 and is_text(source, tokens, node.token_index, 72057594037927981) {
+        let operand = nodes[edges[node.first_child]]
+        if (text and operand.kind == 37) or (code == 9 and operand.kind == 7) { return node.token_index }
+    }
+    return tokens.len
+}
+
+fn constant_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize,
+    bad_constant: mut usize) -> ParserError!usize {
     take(tokens, mut state) // const
     let name = record_identifier(source, tokens, mut state)
     expect(source, tokens, mut state, 72057594037927994)
     if state.failed { return 0 }
+    let start = current(tokens, mut state)
     let last = qualified_type(source, tokens, mut state, 0)
     expect(source, tokens, mut state, 72057594037927997)
     if state.failed { return 0 }
     let value = try expr(source, tokens, mut state, 0, 0)
     if state.failed { return 0 }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    if bad_constant == tokens.len {
+        bad_constant = invalid_initializer(source, tokens, owned_list.as_slice(Node, state.nodes),
+            owned_list.as_slice(usize, state.edges), start, last, value)
+    }
     let first = owned_list.len(usize, state.edges)
     try append_edge(mut state, value, name)
     return try append_node(mut state, 160, name, last, visibility, 0, first, 1)
@@ -2873,6 +2917,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     mut has_impl = false
     mut has_traits = false
     mut private_list = tokens.len
+    mut bad_constant = tokens.len
     mut bad_bound = tokens.len
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
@@ -2937,7 +2982,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             continue
         }
         if declaration_tag == 360288470342463331 { // const
-            let declaration = try constant_decl(source, tokens, mut state, visibility)
+            let declaration = try constant_decl(source, tokens, mut state, visibility, mut bad_constant)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             count += 1
@@ -3004,6 +3049,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     if state.failed { return 0 }
     // Visibility checks follow all syntax diagnostics, as in Parser.program.
     if private_list != tokens.len { mark_error(mut state, 92, private_list); return 0 }
+    if bad_constant != tokens.len { mark_error(mut state, 130, bad_constant); return 0 }
     if has_traits {
         try check_traits(source, tokens, mut state, owned_list.as_slice(usize, roots))
         if state.failed { return 0 }
