@@ -5,7 +5,7 @@ TIMED = ("short", "dense", "mixed", "sparse", "streaming")
 
 def oracle(data: bytes) -> tuple[bytes, dict[str, int]]:
     """Model the default search CLI on UTF-8 text with LF-delimited lines."""
-    coverage = dict(calls=0, eligible_64=0, bytes_counted=0)
+    coverage = dict(calls=0, eligible_32=0, eligible_64=0, bytes_counted=0)
     if b"\0" in data:
         return b"", coverage
     output = bytearray()
@@ -18,6 +18,7 @@ def oracle(data: bytes) -> tuple[bytes, dict[str, int]]:
         # The application counts only complete nonmatching lines between
         # reports. The matching line's prefix contributes to the column.
         coverage["calls"] += 1
+        coverage["eligible_32"] += int(gap >= 32)
         coverage["eligible_64"] += int(gap >= 64)
         coverage["bytes_counted"] += gap
         gap = 0
