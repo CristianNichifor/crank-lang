@@ -171,7 +171,7 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 47 fixtures against Python and saves
+The hosted workflow checks 66 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -181,11 +181,21 @@ revision.
 python3 -m tools.checks.selfhost_semantics --checker out/selfhost-checker/program
 ```
 
-The [Crank checker](../../selfhost/checker.crk) collects function names
-from the flat tree, then checks each function in a separate local scope.
+The [Crank checker](../../selfhost/checker.crk) collects function signatures
+from the flat tree before checking any function body.
 It resolves a `let` initializer before introducing the name. The subset
 covers plain functions with `i32` or `bool` parameters and results,
-immutable local bindings, conditionals and returns.
+immutable local bindings, conditionals, direct calls and returns.
+
+Calls resolve against scalar functions declared in the same source file.
+Forward calls, recursion and mutual recursion all use the same signature
+lookup. A call never triggers another check of its target's body.
+A local scalar can shadow a function but cannot be called. E101 points
+to the opening parenthesis for an unknown or shadowed target. E108
+at the same position reports a wrong argument count before checking
+argument types. For a wrong argument type, E103 points to the root token
+of that argument. Qualified calls, intrinsics and function values remain
+outside the subset.
 
 The parameter list, function body and each branch have separate scopes.
 An initializer can read the outer name before shadowing it. A duplicate
@@ -200,7 +210,7 @@ does not remove the need to cover the other path. Statements after a
 return still undergo checking.
 
 Expressions can use names, nonnegative decimal literals, booleans,
-parentheses and these binary operators.
+parentheses, scalar calls and these binary operators.
 
 | Operands | Operators | Result |
 | --- | --- | --- |
@@ -219,8 +229,9 @@ runtime behavior.
 
 The checker driver reads one source file on stdin. All spans are zero-based,
 half-open UTF-8 byte ranges. Successful output starts with
-`OK use_count expression_count flow_count`, followed by the rows below.
-The JSON report uses format `crank.selfhost.semantics.v3`.
+`OK use_count expression_count flow_count signature_count call_count`,
+followed by the rows below. The JSON report uses format
+`crank.selfhost.semantics.v4`.
 
 | Row | Fields |
 | --- | --- |
@@ -228,14 +239,24 @@ The JSON report uses format `crank.selfhost.semantics.v3`.
 | Literal | `start end type` |
 | Binary expression | `operator_start operator_end left_start left_end right_start right_end type` |
 | Condition or return | `kind keyword_start keyword_end expression_start expression_end type` |
+| Signature | `name_start name_end result_type parameter_count` |
+| Parameter | `name_start name_end type` |
+| Call | `open_start open_end callee_start callee_end declaration_start declaration_end result_type argument_count` |
+| Argument | `root_start root_end type` |
 
 Name uses come first. Literal and operator rows follow in postorder.
 The two operand spans identify the immediate child tokens. In `x + y * z`
 the right operand of `+` points to `*`, so a different grouping fails
-even when every type matches. Flow rows come last in source order. Each
+even when every type matches. Flow rows follow in source order. Each
 records `if` or `return`, the keyword span, the root token of the condition
-or returned expression, and its type. The comparison requires all three
-counts and all facts in order.
+or returned expression, and its type.
+
+Signatures appear in declaration order. Calls appear in postorder.
+Each signature is immediately followed by its parameter rows and each
+call by its argument rows. For example, `pick(f(x), g(y))` reports
+`f`, then `g`, then `pick`. The two argument rows for `pick` point to
+the opening parentheses of `f(x)` and `g(y)`. The comparison requires
+all counts and all facts in order.
 
 A failure returns a single `ERR code start end` or
 `UNSUPPORTED start end` line. The driver never reports partial facts.
@@ -244,13 +265,14 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 
 | Expected outcome | Files | Required evidence |
 | --- | ---: | --- |
-| Match | 16 | Types, bindings, literal locations, operator operands, conditions and returns |
-| E101 | 8 | First unresolved name and exact byte span |
-| E103 | 10 | First type mismatch, missing return value or out-of-range literal and exact span |
+| Match | 24 | Types, bindings, literals, operands, conditions, returns, signatures and calls |
+| E101 | 10 | First unresolved name or call target and exact byte span |
+| E103 | 14 | First type mismatch, missing return value or out-of-range literal and exact span |
 | E104 | 3 | Duplicate parameter or local binding at the second name |
 | E105 | 3 | Missing return path at the function keyword |
+| E108 | 3 | Too few or too many arguments at the opening parenthesis |
 | E382 | 2 | Overflow or division by zero at the same operator |
-| Unsupported | 5 | Python accepts bitwise operations, a call, a `u32` signature, a mutable binding or a loop and Crank identifies a source token |
+| Unsupported | 7 | Python accepts bitwise operations, indirect or intrinsic calls, unsigned functions, mutable bindings and loops. Crank identifies a source token |
 
 Only explicitly pinned unsupported cases pass this last check. They count
 separately from semantic matches. Keep the fixture set in

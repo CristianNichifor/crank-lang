@@ -505,17 +505,21 @@ explicitly unsupported in that run.
 
 The [bounded semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
 now covers integer arithmetic, ordering, scalar equality, boolean logic
-and conditionals. It checks which binding a name refers to, including a
-shadowing initializer that reads the outer binding. It compares operand
-locations, condition types and return types across nested branches.
-The 47 fixtures require **16 complete matches, 26 first diagnostics and
-five explicit unsupported results**. Diagnostics include duplicate names
-and functions that can finish without returning. A successful syntax
-comparison alone gives no credit for semantic coverage.
+and conditionals. Direct calls resolve against scalar function signatures
+in the same file, including forward references and mutual recursion.
+The comparison checks which binding a name refers to and verifies the
+ordered parameter and argument types, operand sources and result types.
 
-Next, compare local function calls and argument types, then mutable
-bindings and loops. Keep unhandled forms separate from matches and
-establish local call resolution before adding imported names.
+The 66 fixtures require **24 complete matches, 35 first diagnostics and
+seven explicit unsupported results**. Diagnostics include duplicate names,
+missing returns, unknown call targets and incorrect argument counts.
+The unsupported controls include indirect calls, intrinsics and unsigned
+functions. A successful syntax comparison alone gives no credit for
+semantic coverage.
+
+Next, compare mutable bindings and loops. Keep unhandled forms separate
+from matches and verify resolution across files before adding imported
+names to the supported subset.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.
