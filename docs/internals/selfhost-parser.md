@@ -3,7 +3,7 @@
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
 lines, error declarations, records and functions with scalar, named or slice
 results. Function bodies support `let` and `mut` bindings with inferred
-or scalar types, assignments, call statements, `return`, branches and loops.
+or scalar types, assignments, `with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
@@ -58,8 +58,11 @@ Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
 may be empty. The parser accepts all plain and compound assignment operators
 between supported expressions. Type checking determines whether the target
-is writable and the condition is boolean. Only calls can stand alone as
-expression statements.
+is writable and the condition is boolean. Calls and `try` expressions
+can stand alone. For example, the driver uses `try outcome` inside
+`with IO = core_host.stdio(host) { ... }`. The parser records the
+capability name, initializer and nested statements. It leaves capability
+checking to the compiler.
 
 Collection loops accept `for item in items` and `for mut item in items`.
 Range loops accept `for i in lo..hi` and `for i in lo..=hi`. A mutable
@@ -166,7 +169,7 @@ number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
 using=29, named or slice success type=30, exported function=31, assignment=35,
-call statement=36, string literal=37, intrinsic name=38 and cast=39. Type codes are
+expression statement=36, string literal=37, intrinsic name=38 and cast=39. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters, optional
@@ -201,8 +204,13 @@ identifier for a default message.
 
 Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
 `let`. An assignment points to its operator and stores the left expression
-before the right expression. A call statement points to its first token
-and has one child, the call. A string literal has type code 10.
+before the right expression. An expression statement points to its first
+token and has one child, a call or a `try` prefix. A string literal has
+type code 10.
+
+A capability block (52) points to `with` and stores the capability name in
+`aux_token_index`. Its initializer is the first child, followed by
+`value_code` statements in source order.
 
 A collection loop (42) points to `for` and uses the variable name as its
 auxiliary token. Its first child is the iterable. A range loop (43) uses

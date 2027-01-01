@@ -20,6 +20,25 @@ class ContextTests(unittest.TestCase):
             'fn f(){ with IO = stream { with Net = open() { try write() } '
             'try result; } with Clock = clock() {} }')
 
+    def test_record_initializer_cannot_be_mistaken_for_the_body(self):
+        for name in ('Stream', 'io.Stream'):
+            source = 'fn f(){ with IO = ' + name + ' // header\n {} {} }'
+            run = self.parse_worker(source)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            _, error = _flat_tree(source, run.stdout)
+            self.assertEqual((error[0], int(error[2])), ('E900', source.index('Stream')))
+
+    def test_driver_pipeline_keeps_nested_statement_boundaries(self):
+        self.assert_matches_frontend(
+            'module sample\nimport "core:io"\nimport "core:host" as core_host\n'
+            'fn drive(host: core_host.Host) -> io.Error!u32 { '
+            'mut total: u32 = 0 with IO = core_host.stdio(host) { '
+            'mut heap = system_allocator() let data = try io.read_all(mut heap) '
+            'for byte in view(data) { match byte { '
+            "'0', '1' { total += (byte - '0') as u32 } "
+            '_ { total += byte as u32 & 1 } } } print(total) } return total }',
+            steps=500000)
+
     def test_context_diagnostic_spans(self):
         for body in ('with = 0 {}', 'with error = value {}', 'with IO stream {}',
                      'with IO = stream() return', 'with IO = get() { try }'):

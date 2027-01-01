@@ -326,8 +326,9 @@ source. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
 subset includes qualified generic and slice types, exported functions
 with `ref` and `mut` parameters, typed error returns and `using` clauses.
-It parses mutable bindings, assignments, branches, `while` loops, member
-access, indexing and slices. It also handles calls such as
+It parses mutable bindings, assignments, branches, `while` and `for` loops,
+literal `match` arms, member access, indexing, slices, scalar casts and
+bitwise operations. It handles `with` blocks and calls such as
 `try io.read_all(mut heap)`. Neither prototype accepts the full language. Use the
 existing differential tests to measure the gap while the compiler stays
 in Python. The [original checklist](docs/status/completeness.md) and
@@ -369,10 +370,11 @@ imports. Both drivers stopped at the first `mut` binding in `drive`. The lexer
 stopped at the `[]u8` parameter in `has` and the parser at `[]Token` in
 `prepare`.
 
-The next inventory checks 14 complete fixture trees and four prototype
-prefixes covering 24 declarations after imports. Compare `for` loops in
-both drivers, `match` in the lexer's `valid_byte` and `as` casts in the
-parser's `spelling` next. Keep module resolution and type checking in
+The current inventory requires 17 complete fixture trees and both complete
+driver trees to match Python. It also checks 33 declarations after
+imports across the two remaining prototype prefixes. Next, compare
+`fail` statements in the lexer's `lex` function and record construction in
+the parser's `append_node`. Keep module resolution and type checking in
 Python while comparing syntax and diagnostic spans.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
