@@ -46,6 +46,7 @@ A fault in the entry's own crank.toml raises as named_collections does
 """
 from collections import deque
 from collections.abc import Mapping
+import os
 from pathlib import Path
 from typing import NamedTuple
 
@@ -143,7 +144,7 @@ def _directories(config, document, previous):
     return directories
 
 
-def _table(config, document=None, *, previous=None):
+def _table(config, document=None, *, previous=None, siblings=None):
     """Resolve declarations relative to this owner even when their bytes repeat."""
     directories = _directories(config, document, previous)
     parent = config.parent
@@ -154,7 +155,23 @@ def _table(config, document=None, *, previous=None):
         gone.add(name)
         return True
 
-    roots = modules._checked_collection_table(table, pending_cache=record_missing)
+    resolve = None
+    if siblings is not None and len(directories) == 1:
+        # Only dependencies are read through an already resolved, existing
+        # directory. On POSIX one leading ".." there reaches its real parent.
+        # Never cancel ".." after a possibly linked path component.
+        directory = directories[0][1]
+        if len(directory.parts) == 2 and directory.parts[0] == ".." and directory.name != "..":
+            key = parent.parent, directory.name
+
+            def resolve(path):
+                if key not in siblings:
+                    root = path.resolve()
+                    siblings.clear()
+                    siblings[key] = root
+                return siblings[key]
+
+    roots = modules._checked_collection_table(table, pending_cache=record_missing, resolve=resolve)
     return roots, gone
 
 
@@ -176,10 +193,15 @@ def walk(top, project, entry_document=None):
     origins = _Origins(bound)
     followed, clashes = {project}, set()
     previous = {}
+    siblings = {} if os.name == "posix" else None
     queue = deque([(top, PROJECT_COLLECTION)] if top is not None else [])
     while queue:
         config, owner = queue.popleft()
-        try: roots, gone = _table(config, entry_document if owner == PROJECT_COLLECTION else None, previous=previous)
+        try:
+            if owner == PROJECT_COLLECTION:
+                roots, gone = _table(config, entry_document, previous=previous)
+            else:
+                roots, gone = _table(config, previous=previous, siblings=siblings)
         except ValueError as error:
             if owner == PROJECT_COLLECTION: raise
             invalid.append(Invalid(config, origins[owner], str(error)))

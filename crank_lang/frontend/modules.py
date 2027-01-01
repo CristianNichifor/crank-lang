@@ -334,7 +334,7 @@ class CollectionDirectoryError(ValueError):
         self.root = root
 
 
-def _checked_collection_table(table, *, pending_cache=None):
+def _checked_collection_table(table, *, pending_cache=None, resolve=None):
     roots, owners = {}, {}
     for name in sorted(table):
         if name in RESERVED_COLLECTIONS or name == PROJECT_COLLECTION:
@@ -342,7 +342,7 @@ def _checked_collection_table(table, *, pending_cache=None):
         if not re.fullmatch(_COLLECTION_NAME, name):
             raise ValueError(f"Collection name {name!r} is not an identifier")
         asked(table[name])
-        try: root = table[name].resolve()
+        try: root = table[name].resolve() if resolve is None else resolve(table[name])
         except (OSError, RuntimeError) as error:
             raise ValueError(f"Cannot resolve collection {name} directory {table[name]}: {error}") from None
         if not root.is_dir() and not (pending_cache and pending_cache(name, root)):
