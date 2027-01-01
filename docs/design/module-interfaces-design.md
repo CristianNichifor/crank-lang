@@ -335,6 +335,10 @@ in one process. Slice E puts it on disk and behind `crank check`.
   reads the clock.
 - These programs are still checked whole: C declarations and `own fn`. They are the rest of slice D.
 
+The [editor restart proposal](../internals/editor-restart.md) describes
+which navigation data a future language server trial would need alongside
+these interfaces and how to measure the cost of restoring both.
+
 **What slice E found.** `crank check --cache on` keeps the checked modules of a program in
 `.crank-cache/` beside its entry file (`crank_lang/incremental/module_cache.py`).
 
