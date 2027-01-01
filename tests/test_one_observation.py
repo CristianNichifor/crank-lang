@@ -1,4 +1,5 @@
 """One observation of the file system asks once for each file and folder, and keeps nothing for the next."""
+from dataclasses import replace
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import tempfile
@@ -102,12 +103,45 @@ class ObservationTests(unittest.TestCase):
         def resolving(path, *args, **options):
             resolved.append(path.name)
             return real(path, *args, **options)
-        with patch.object(Path, "resolve", resolving): self.assertEqual(len(self.manifest(loader).imports), len(loader.import_edges))
-        self.assertEqual(resolved.count("low.crk"), 1)
+        with patch.object(Path, "resolve", resolving):
+            manifest = self.manifest(loader)
+            self.assertEqual(len(manifest.imports), len(loader.import_edges))
+            self.assertEqual(resolved.count("low.crk"), 1)
+            resolved.clear()
+            self.assertTrue(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(resolved.count("low.crk"), 1)
+        conflict = replace(manifest.imports[0], resolved_path=str(self.entry))
+        self.assertFalse(dep.manifest_still_holds(
+            replace(manifest, imports=(*manifest.imports, conflict)), str(self.entry)))
         # Equal bytes at another place: only the resolution tells.
         os.remove(self.root / "app/low.crk")
         os.symlink("second.crk", self.root / "app/low.crk")
+        self.assertFalse(dep.manifest_still_holds(manifest, str(self.entry)))
         with self.assertRaisesRegex(dep.DependencyChanged, "Import path changed"): self.manifest(loader)
+
+    def test_duplicate_negative_probes_are_observed_once_per_check(self):
+        loader = self.load()
+        path = self.entry.parent / "missing.crk"
+        absent = dep.ResolutionProbe(str(path), False)
+        loader.resolution_probes.extend([absent] * 64)
+        real, observed = Path.is_file, []
+
+        def observe(candidate):
+            if candidate == path:
+                observed.append(candidate)
+            return real(candidate)
+
+        with patch.object(Path, "is_file", observe):
+            manifest = self.manifest(loader)
+            self.assertEqual(manifest.resolution_probes.count(absent), 64)
+            self.assertEqual(len(observed), 1)
+            self.assertTrue(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(len(observed), 2)
+        conflict = replace(absent, is_file=True)
+        self.assertFalse(dep.manifest_still_holds(
+            replace(manifest, resolution_probes=(absent, conflict)), str(self.entry)))
+        path.touch()
+        self.assertFalse(dep.manifest_still_holds(manifest, str(self.entry)))
 
 
 if __name__ == "__main__":

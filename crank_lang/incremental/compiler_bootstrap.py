@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import sys
 import threading
+from types import MappingProxyType
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NAME = 'crank_lang.incremental.compiler_bootstrap'
@@ -54,8 +55,12 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
             from crank_lang.incremental import semantic_dependencies
             self.dependencies = semantic_dependencies
             self.identity = semantic_dependencies._compiler_identity()
-            expected = tuple((path.relative_to(_ROOT).as_posix(), hashlib.sha256(source).hexdigest())
-                             for path, source in self.sources.values())
+            # Reuse the loader's immutable bytes, without a second source copy.
+            self._source_pins = MappingProxyType({
+                path.relative_to(_ROOT).as_posix(): (source, hashlib.sha256(source).hexdigest())
+                for path, source in self.sources.values()
+            })
+            expected = tuple((name, digest) for name, (_, digest) in self._source_pins.items())
             if self.identity.sources != expected:
                 raise CompilerDrift('Compiler changed during bootstrap')
             self.validate()
@@ -80,7 +85,8 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
                          and sys.modules.get(_NAME) is self.bootstrap
                          and (not _check_compiler or
                               self.dependencies._compiler_identity(
-                                  verify_executable_hash=verify_executable_hash) == self.identity)
+                                  verify_executable_hash=verify_executable_hash,
+                                  source_pins=self._source_pins) == self.identity)
                          and all(sys.modules.get(name) is module and
                                  isinstance(module.__loader__, _PinnedLoader) and
                                  module.__loader__.runtime is self

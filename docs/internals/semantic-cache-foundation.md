@@ -145,8 +145,9 @@ python -I -S crank_lang/incremental/compiler_bootstrap.py /tmp/semantic-client.p
 This runs the client in the same interpreter as the compiler and session. The
 first successful request runs full checking and lowering; an unchanged second
 request reuses their complete result. By default an unchanged request skips
-discovery too: the session re-hashes every recorded source and re-runs every
-recorded resolution probe, falling back to fresh discovery on any difference.
+discovery too: the session re-hashes every recorded Crank source and re-runs each
+distinct resolution probe and import path check once per observation. Any
+difference triggers fresh discovery.
 Pass `reuse_verified_discovery=False` to discover on every request. Session counters count successful hits and
 misses only. No timing or CLI speedup is implied: discovery, copying, hashing and
 backend emission still cost work. This helps repeated unchanged requests in a
@@ -160,8 +161,11 @@ bytecode cannot supply compiler code. Executing the source bootstrap directly wi
 `-I -S` is the explicit trust root; its own later source pin does not attest the
 bootstrap code already executing. Ordinary imported construction is rejected.
 Around each `compile` operation, disk/interpreter identity, the source loader and
-loaded compiler module identities must still match. The `size`, `clear` and
-`close` operations do not perform identity checks. Drift clears the cache and permanently
+loaded compiler module identities must still match. Each identity check still lists
+and reads all Python compiler sources. A file matching its pinned bytes exactly
+reuses the digest computed at bootstrap, regardless of filesystem timestamps.
+The `size`, `clear` and `close` operations do not perform identity checks.
+Drift clears the cache and permanently
 invalidates the session; clearing or restoring files cannot repin it. Restart the
 interpreter to change compiler implementation. The loader remains installed for
 that interpreter's lifetime.
