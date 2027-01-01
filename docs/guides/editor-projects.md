@@ -34,6 +34,29 @@ it, the task fails and says so. Leave the prompt empty to run every test.
 Copy the template's `inputs` entry along with the task: the prompt is
 defined there.
 
+## Show syntax diagnostics while the project loads
+
+Clients can set `capabilities.experimental.crankSyntaxDiagnostics` to
+`true` in the `initialize` request. Check that the response also sets
+`capabilities.experimental.crankSyntaxDiagnostics` to `true`. Otherwise
+continue with standard LSP notifications alone.
+
+For each Crank source opened with `textDocument/didOpen`, the server can
+send a `crank/syntaxDiagnostics` notification before checking imports. Its
+`params` contain the opening document's `uri`, `version` and a list of
+`diagnostics` using the negotiated position encoding. An empty list means
+the buffer parsed. Names, types, ownership and project permissions still
+need checking. The parser can skip the preview if it reaches a recursion
+limit. Clients should always accept the full result without a preview.
+
+Display the preview separately from project diagnostics, only for the
+currently open URI and matching document version. Discard it on edit,
+close or receipt of `textDocument/publishDiagnostics` for that URI. Use the
+standard notification for the complete result and for code actions.
+An immediate edit or save can replace the pending opening check with a
+check of the latest text. A request between them still sees the text
+current at that request.
+
 ## Projects and live diagnostics
 
 The editor treats each open

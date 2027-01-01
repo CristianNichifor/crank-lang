@@ -961,6 +961,8 @@ class Server:
         self.encoding = "utf-16"
         self.check_item_docs = False
         self.related_information = False
+        self.syntax_diagnostics = False  # opt-in, separate from published project diagnostics
+        self.open_followup = lambda uri: None
         self.shutdown_requested = False
         self.workspace_roots = []    # resolved folders the client opened, from initialize
         self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
@@ -1347,6 +1349,22 @@ class Server:
         else:
             analysis = self.analyse(path, check_ownership=True) if saved else self.analyse(path)
         self._remember_diagnostics(path, analysis, targets)
+
+    def _preview_open(self, path, document):
+        """Report only the current buffer's syntax. Never replace an entry's diagnostics."""
+        diagnostics = []
+        try:
+            self.parse_cache.preflight(Path(path), document["text"])
+        except Fault as fault:
+            lines = LineIndex(document["text"])
+            diagnostics = [self._diagnostic(lines, d) for d in fault.diagnostics]
+        except RecursionError:
+            # Leave unusually deep inputs to the ordinary check. An empty
+            # preview would incorrectly claim the parse succeeded.
+            return
+        self.send({"jsonrpc": "2.0", "method": "crank/syntaxDiagnostics",
+                   "params": {"uri": document["uri"], "version": document.get("version"),
+                              "diagnostics": diagnostics}})
 
     def _parses(self, path):
         """Whether the buffer of path has no fault that its own text shows. The tree stays in the cache for the analysis."""
@@ -2332,6 +2350,8 @@ class Server:
         self.encoding = "utf-32" if "utf-32" in offered else "utf-16"
         document = (params.get("capabilities") or {}).get("textDocument") or {}
         self.related_information = (document.get("publishDiagnostics") or {}).get("relatedInformation") is True
+        experimental = (params.get("capabilities") or {}).get("experimental")
+        self.syntax_diagnostics = isinstance(experimental, dict) and experimental.get("crankSyntaxDiagnostics") is True
         options = params.get("initializationOptions")
         self.check_item_docs = isinstance(options, dict) and options.get("checkItemDocs") is True
         folders = [folder.get("uri") for folder in params.get("workspaceFolders") or []] or [params.get("rootUri")]
@@ -2354,6 +2374,8 @@ class Server:
             "inlayHintProvider": True,
             "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
             "documentSymbolProvider": True}
+        if self.syntax_diagnostics:
+            capabilities["experimental"] = {"crankSyntaxDiagnostics": True}
         if _formatter() is not None:
             capabilities["documentFormattingProvider"] = True
         return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
@@ -2643,8 +2665,16 @@ class Server:
                 self.documents[path] = document["text"]
             elif method == "textDocument/didChange":
                 old = self.text_of(path)
-                changes = params["contentChanges"]
-                self.documents[path] = self.apply_changes(old, changes)
+                try:
+                    changes = params["contentChanges"]
+                    updated = self.apply_changes(old, changes)
+                    if not isinstance(updated, str): raise TypeError("expected document text")
+                except (KeyError, TypeError, ValueError, IndexError):
+                    # An invalid follow-up must not strand the previous version
+                    # after a preview or a burst of coalesced edits.
+                    if path in self.unchecked: self._check_edits()
+                    raise
+                self.documents[path] = updated
                 if (not self.unchecked and not self.young_at and not self.deferred_young
                         and len(changes) == 1 and "range" not in changes[0]):
                     # One full-buffer replacement might immediately be undone.
@@ -2665,6 +2695,18 @@ class Server:
                 self.stores.facts.clear()
             # A missing import has no source dependency until its buffer opens.
             created = method == "textDocument/didOpen" and not Path(path).is_file()
+            if self.syntax_diagnostics and method == "textDocument/didOpen":
+                self._preview_open(path, document)
+                # The next edit/save already checks this buffer and its
+                # importers. Never look beyond a request or lose the graph
+                # rediscovery required for a newly created file.
+                if not created:
+                    followup = self.open_followup(document["uri"])
+                    if followup == "textDocument/didChange":
+                        self.unchecked[path] = None
+                        return None
+                    if followup in ("textDocument/didSave", "textDocument/didClose"):
+                        return None
             self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave",
                                   opening=method == "textDocument/didOpen" and not created)
         elif method == "workspace/didChangeWatchedFiles":
@@ -2748,6 +2790,16 @@ class Inbox:
         except IndexError: return False
         return not isinstance(first, dict) or first.get("method") in _CHANGES
 
+    def open_followup(self, uri):
+        """Only the immediately following notification may supersede this open."""
+        with self.arrived:
+            message = self.messages[0] if self.messages else None
+            if not isinstance(message, dict) or "id" in message: return None
+            params = message.get("params")
+            document = params.get("textDocument") if isinstance(params, dict) else None
+            if isinstance(document, dict) and document.get("uri") == uri:
+                return message.get("method")
+
     def edit_waiting(self):
         with self.arrived:
             return any(isinstance(message, dict) and message.get("method") in {"textDocument/didChange", "textDocument/didSave"}
@@ -2776,6 +2828,7 @@ def run(server, inbox):
     hard bound on analyses between full collections."""
     from crank_lang.incremental.program_join import session_request
     server.edit_waiting, server.superseded = inbox.edit_waiting, inbox.superseded
+    server.open_followup = inbox.open_followup
     with session_request():
         try: return _run(server, inbox)
         finally:
