@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Node, Token, Ty, clone_ast
-from crank_lang.tooling.lsp_index import FAULTY, GENERIC, PLAIN, IndexStore, _Sink
+from crank_lang.tooling.lsp_index import FAULTY, GENERIC, PLAIN, IndexStore, _Sink, _detach_headers
 from crank_lang.tooling.lsp_server import Server
 
 
@@ -18,6 +18,45 @@ class OpenProjections(unittest.TestCase):
     def part(self, forms):
         capture = self.sink, forms, False, ()
         return IndexStore._part("main", None, {"dep": object()}, None, capture)
+
+    def test_detach_keeps_projections_and_copies_mutable_links_as_one_graph(self):
+        constraints = [self.token]
+        self.fn.attrs["constraints"] = constraints
+        self.param.attrs["dyn_trait"] = constraints
+        self.sink.declared(self.program)
+        self.fn.attrs["return"] = Ty("bool")
+        forms = self.sink.forms(self.program, False)
+        expected = clone_ast(forms)
+        early, plain = forms[FAULTY][0], forms[PLAIN][0]
+        self.assertIsNot(early, plain)
+        actual = _detach_headers(forms)
+        self.assertIs(actual[FAULTY][0], early)
+        self.assertIs(actual[GENERIC][0], early)
+        self.assertIs(actual[PLAIN][0], plain)
+        self.assertIs(early.attrs["constraints"], plain.attrs["params"][0].attrs["dyn_trait"])
+        self.assertIs(early.token, plain.attrs["constraints"][0])
+        self.assertIs(early.token, plain.attrs["params"][0].token)
+        constraints.clear()
+        self.token.start = 100
+        self.param.attrs.clear()
+        self.assertEqual(actual, expected)
+
+    def test_wide_record_needs_no_second_set_of_nodes(self):
+        fields = [Node("field", self.token, f"v{i}", attrs={"type": Ty("i32")}) for i in range(128)]
+        self.program.children = [Node("type", self.token, "Row", fields)]
+        self.sink.declared(self.program)
+        forms = self.sink.forms(self.program, False)
+
+        def identities(headers):
+            return {id(n) for form in headers for h in form for n in (h, *h.children)}
+
+        original = identities(forms)
+        copied = clone_ast(forms)
+        self.assertEqual(len(identities(copied) - original), 129)
+        captured = _detach_headers(forms)
+        self.assertEqual(identities(captured), original)
+        self.assertEqual(captured, copied)
+        self.assertIsNot(captured[PLAIN][0].children[0].token, self.token)
 
     def test_one_independent_snapshot_and_one_index_for_unchanged_views(self):
         self.sink.declared(self.program)

@@ -49,6 +49,37 @@ def _outside(node):
     return header
 
 
+_IMMUTABLE = frozenset((str, int, bool, type(None), Ty))
+
+
+def _detach_headers(forms):
+    """Keep the editor's projections, detaching only borrowed compiler data.
+
+    _outside constructs private nodes, child and parameter lists, and attribute
+    dictionaries. The same projection can appear in several forms. Copy its
+    tokens and mutable payloads once in a single graph so a shared token or a
+    link into a constraint stays shared inside the capture.
+    """
+    nodes, seen = [], set()
+    for form in forms:
+        for header in form:
+            if id(header) in seen: continue
+            seen.add(id(header))
+            nodes.append(header)
+            nodes.extend(header.children)
+            nodes.extend(header.attrs.get("params", ()))
+    borrowed = [(node.attrs, key) for node in nodes for key, value in node.attrs.items()
+                if key != "params" and type(value) not in _IMMUTABLE]
+    tokens, values, metadata = clone_ast([[node.token for node in nodes],
+                                          [node.value for node in nodes],
+                                          [attrs[key] for attrs, key in borrowed]])
+    for node, token, value in zip(nodes, tokens, values):
+        node.token, node.value = token, value
+    for (attrs, key), value in zip(borrowed, metadata):
+        attrs[key] = value
+    return forms
+
+
 def _checked_header(node, early):
     """Reuse a projection only within the same check of the same declaration."""
     current = _outside(node)
@@ -317,7 +348,7 @@ class _ReferenceUnit(ModuleUnit):
             # Lowering can consume the AST. Keep only independent declaration
             # forms and resolved spans, never the checker or its function bodies.
             generic = checker.program is not program
-            forms = clone_ast(sink.forms(program, generic))
+            forms = _detach_headers(sink.forms(program, generic))
             del sink.nodes, sink.early
             self.store.captured[self.path] = sink, forms, generic, tuple(self.adopted)
         return checker, found
