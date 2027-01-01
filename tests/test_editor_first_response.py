@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.frontend.frontend import Parser
 from crank_lang.tooling.lsp_server import Inbox, Server, read_message, run
 
 
@@ -31,26 +32,31 @@ class FirstResponseTests(unittest.TestCase):
         return {"method": "textDocument/definition", "id": number, "params": {
             "textDocument": {"uri": self.uri}, "position": {"line": line, "character": 20}}}
 
-    def session(self, source, *arrivals, experimental=None):
+    def session(self, source, *arrivals, experimental=None, prior=()):
         """Queue arrivals when the client receives syntax, before the next unit of server work."""
         output, inbox = io.BytesIO(), Inbox()
         server = Server(output)
         caps = {} if experimental is None else {"experimental": experimental}
         inbox.put({"method": "initialize", "id": 0, "params": {"capabilities": caps}})
+        for message in prior:
+            inbox.put(message)
         inbox.put({"method": "textDocument/didOpen", "params": {"textDocument": {
             "uri": self.uri, "version": 17, "text": source, "languageId": "crank"}}})
         events = []
         send, update = server.send, server._update_diagnostics
+        pending = iter(arrivals)
 
         def deliver(message):
             send(message)
             events.append(message.get("method", message.get("id")))
-            if message.get("method") == SYNTAX and events.count(SYNTAX) == 1:
-                for arrival in arrivals:
+            if message.get("method") == SYNTAX and message["params"]["uri"] == self.uri:
+                for arrival in pending:
                     inbox.put(arrival)
 
         def check(path, *args, **kwargs):
             events.append(("check", server.documents[path]))
+            if kwargs.get("saved"):
+                events.append("saved")
             return update(path, *args, **kwargs)
 
         def finish(enough):
@@ -67,8 +73,8 @@ class FirstResponseTests(unittest.TestCase):
         self.assertIs(advertised.get("crankSyntaxDiagnostics", False), expected)
         return messages, events
 
-    def enabled(self, source, *arrivals):
-        return self.session(source, *arrivals, experimental={"crankSyntaxDiagnostics": True})
+    def enabled(self, source, *arrivals, prior=()):
+        return self.session(source, *arrivals, experimental={"crankSyntaxDiagnostics": True}, prior=prior)
 
     def test_only_explicit_boolean_opt_in_gets_extra_messages(self):
         for experimental in (None, "other-extension", {"crankSyntaxDiagnostics": False},
@@ -128,3 +134,40 @@ class FirstResponseTests(unittest.TestCase):
         self.assertEqual(answer["result"][0]["range"]["start"], {"line": 0, "character": 3})
         self.assertLess(events.index(2), events.index("idle"))
         self.assertEqual([changed], self.session(UNKNOWN)[0])
+
+    def test_save_after_preview_checks_only_once_and_preserves_semantic_fault(self):
+        save = {"method": "textDocument/didSave", "params": {"textDocument": {"uri": self.uri}}}
+        (early, final), events = self.enabled(UNKNOWN, save)
+        self.assertEqual(early["method"], SYNTAX)
+        self.assertEqual(events.count(("check", UNKNOWN)), 1)
+        self.assertIn("saved", events)
+        self.assertEqual([final], self.session(UNKNOWN)[0])
+
+    def test_close_after_preview_does_not_publish_stale_diagnostics(self):
+        close = {"method": "textDocument/didClose", "params": {"textDocument": {"uri": self.uri}}}
+        (early,), events = self.enabled(UNKNOWN, close)
+        self.assertEqual(early["method"], SYNTAX)
+        self.assertNotIn(("check", UNKNOWN), events)
+
+    def test_unsaved_module_immediately_edited_still_repairs_missing_import(self):
+        importer = self.uri
+        source = "import worker.{value}\nfn main() { print(value()) }\n"
+        opened = {"method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": importer, "version": 1, "text": source, "languageId": "crank"}}}
+        lookup = self.definition(1, 1)
+        self.uri = self.entry.with_name("worker.crk").as_uri()
+        module = "pub fn value() -> i32 { return 7 }\n"
+        messages, _ = self.enabled(module, self.change("// edited\n" + module, 18), lookup, prior=[opened])
+        diagnostics = [m["params"]["diagnostics"] for m in messages
+                       if m.get("method") == FULL and m["params"]["uri"] == importer]
+        self.assertTrue(diagnostics[0])
+        self.assertEqual(diagnostics[-1], [])
+        target = messages[-1]["result"][0]
+        self.assertEqual((target["uri"], target["range"]["start"]["line"]), (self.uri, 1))
+
+    def test_preview_parse_is_reused_by_full_check(self):
+        with patch.object(Parser, "program", autospec=True, side_effect=Parser.program) as parse:
+            (early, final), _ = self.enabled(GOOD)
+        self.assertEqual([early["method"], final["method"]], [SYNTAX, FULL])
+        self.assertEqual(final["params"]["diagnostics"], [])
+        self.assertEqual(parse.call_count, 1)
