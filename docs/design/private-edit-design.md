@@ -337,6 +337,50 @@ the cost of invoking the external linker. The latter also covers the
 ordinary quoted Clang trace parser. Mixed or escaped arguments still use
 the full parser. Graph reuse alone does not establish a latency gain.
 
+### Hosted #559 replay and the cost of packed C bodies
+
+The [#559 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53151766224)
+compared `31213cfe00f3` with `9b0baa07b402` on Python 3.14.0. All 240
+requests per isolated arm passed the correctness and coverage checks.
+Module worker peak RSS was 97.2 MiB. On the sustained x64 host all 18 KV
+store edits and reversals through hosted C took 138.6–149.0 ms (median
+142.0 ms). Peak retained KV allocations were 18.95 MB against the 20 MB
+limit. Instruction counters were unavailable.
+
+| Control host | Edit median ms | Undo median ms | ≤200 ms | Paired store change | Same-revision range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 | 148.26 | 147.90 | 36/36 | −3.30% | −0.78% to +11.25% |
+| ARM64 | 176.83 | 173.52 | 36/36 | −3.37% | −1.49% to +1.75% |
+
+The six paired rounds spanned −4.83% to −1.45% on x64 and −4.58% to
++2.25% on ARM64. Both cold overhead checks remain unresolved after
+allowing for same-revision variation. A separate two-round x64 job
+measured store medians of 201.00 and 201.06 ms, so the 200 ms target
+still depends on the runner.
+
+The separate instrumented replay recorded these edit times in milliseconds.
+Generation includes the columns to its right except the final hit count.
+Setup runs before generation. Native units measures C assembly before Clang.
+
+| Edit | Body hits | Setup | Generation | Signatures | Validation | Inflate | Native units | Packed hits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| KV store | 178/180 | 12.650 | 17.730 | 3.719 | 1.880 | 0.000 | 1.383 | 0 |
+| Formatter options | 423/425 | 7.223 | 52.819 | 10.214 | 4.559 | 9.895 | 5.643 | 259 |
+| Build tool messages | 236/238 | 7.370 | 25.380 | 6.051 | 3.112 | 1.462 | 2.390 | 69 |
+
+The linkage graph was reused for every KV and build tool edit and undo.
+Both formatter requests rebuilt it. Inflating cached bodies took 9.926 ms
+on formatter undo as well. KV has no such cost in this replay.
+
+The next trial keeps the 1 MiB per-store plain text allowance. On first
+reuse beyond it, the emitter tries Python 3.14's optional standard library
+Zstandard codec with frame checksums and falls back to zlib when unavailable.
+Only the process-local cache changes. The [edit and undo tests](../../tests/test_module_c.py)
+compare the C bundles against fresh emission. In the next `emission.md`,
+compare Zstd hits with compressed hits and use packed hit bytes to track
+compressed input volume. Check elapsed time in matched runs without the
+fragment clocks and recheck retained memory. #559 predates this trial.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
