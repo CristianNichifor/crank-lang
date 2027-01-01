@@ -171,3 +171,14 @@ class FirstResponseTests(unittest.TestCase):
         self.assertEqual([early["method"], final["method"]], [SYNTAX, FULL])
         self.assertEqual(final["params"]["diagnostics"], [])
         self.assertEqual(parse.call_count, 1)
+
+    def test_following_manifest_edit_cannot_strand_source_diagnostics_at_idle(self):
+        manifest = self.entry.with_name("crank.toml")
+        manifest.write_text("", encoding="utf-8")
+        edit = {"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": manifest.as_uri(), "version": 1},
+            "contentChanges": [{"text": "[permissions]\n"}]}}
+        (early, final), events = self.enabled(GOOD, self.change(UNKNOWN, 18), edit)
+        self.assertEqual(early["method"], SYNTAX)
+        self.assertNotIn(("check", GOOD), events)
+        self.assertEqual([final], self.session(UNKNOWN)[0])
