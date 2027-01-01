@@ -592,9 +592,17 @@ a block containing only that transfer.
 
 An expression fallback such as `read() catch -1` uses an ordinary binary
 node (11). It has the lowest precedence, so `a catch b or c` groups as
-`a catch (b or c)`. Bound expression fallbacks, handlers inside nested
-operands (such as a call argument), and handlers on compound assignments
-remain outside this subset.
+`a catch (b or c)`. Ordinary fallbacks remain valid in conditions.
+The parser reports E314 (driver code 120) at a misplaced handler's
+`catch` in a `while` condition, a deferred expression, the end of a
+range with a nonliteral start or an assignment through an index. It
+also recognizes handlers on a conditional right operand or after an
+earlier computed operand such as a function call. A literal or a simple
+field access before a handler does not by itself establish an error.
+
+Bound expression fallbacks and nested handlers that may be valid still
+give E900. Checking aliases and writes to earlier operands and lifting
+handlers out of nested expressions remain outside this subset.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
