@@ -18,7 +18,9 @@ from tools.connected_stream import _listen
 ROOT = Path(__file__).resolve().parents[2]
 SLOTS = 512
 WINDOWS = 16
-ROUNDS = (16, 24)
+LONG_RUN = 48
+ROUNDS = (16, 24, LONG_RUN)
+DRAIN_SECONDS = 3
 ARRIVALS = (1, 8, 32)
 ROUND_SECONDS = (0, 15)
 MAX_LAG_MS = 250
@@ -36,7 +38,8 @@ def memory(child):
                     ("peak", ctypes.c_size_t), ("current", ctypes.c_size_t),
                     ("quota_and_pagefile", ctypes.c_size_t * 6), ("private_usage", ctypes.c_size_t)]
 
-    info = ctypes.WinDLL("kernel32", use_last_error=True).K32GetProcessMemoryInfo
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    info = kernel.K32GetProcessMemoryInfo
     info.argtypes = (ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32)
     info.restype = ctypes.c_int
     counters = Counters()
@@ -47,7 +50,13 @@ def memory(child):
         raise RuntimeError("invalid server working set")
     if counters.private_usage == 0:
         raise RuntimeError("missing server private committed memory")
-    return {"working_set_bytes": counters.current, "peak_working_set_bytes": counters.peak,
+    handles = ctypes.c_uint32()
+    count = kernel.GetProcessHandleCount
+    count.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+    count.restype = ctypes.c_int
+    if not count(int(child._handle), ctypes.byref(handles)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return {"handles": handles.value, "working_set_bytes": counters.current, "peak_working_set_bytes": counters.peak,
             "private_committed_bytes": counters.private_usage}
 
 
@@ -80,7 +89,14 @@ def arrive(owner, port, number, index, gate):
     return peer, connected - then, done - connected
 
 
-def window(child, port, number, arrivals=1):
+def wait_until(target):
+    left = target - time.monotonic()
+    if left > 0:
+        time.sleep(left)
+    return (time.monotonic() - target) * 1000
+
+
+def window(child, port, number, arrivals=1, drain_at=None):
     setup, first, fresh, resident = [], [], [], []
     start = time.perf_counter_ns()
     with ExitStack() as stack:
@@ -108,13 +124,18 @@ def window(child, port, number, arrivals=1):
             then = time.perf_counter_ns()
             echo(peer, payload)
             resident.append(time.perf_counter_ns() - then)
+        timing = {}
+        if drain_at is not None:
+            # Keep all sockets open until the same point in both modes.
+            timing["hold_ms"] = max(0, (drain_at - time.monotonic()) * 1000)
+            timing["drain_lag_ms"] = wait_until(drain_at)
         full = memory(child)
         for peer in peers:
             peer.shutdown(socket.SHUT_WR)
         for peer in peers:
             if peer.recv(1):
                 raise RuntimeError("unexpected data before EOF")
-    return {"window": number, "connections": len(fresh), "replies": len(fresh) + len(resident),
+    return {**timing, "window": number, "connections": len(fresh), "replies": len(fresh) + len(resident),
             "connect_us": latency(setup), "first_echo_us": latency(first),
             "connect_and_echo_us": latency(fresh), "full_table_echo_us": latency(resident),
             "full": full, "drained": memory(child), "elapsed_ms": (time.perf_counter_ns() - start) / 1e6}
@@ -131,27 +152,52 @@ def quarter_medians(rows, phase, metric):
 def sample_boundary(child, row, start, period):
     # Anchor every sample to the same clock, including the final round.
     target = row["window"] * period
-    remaining = start + target - time.monotonic()
+    drained = time.monotonic() - start
+    remaining = target - drained
     if remaining > 0:
         time.sleep(remaining)
     elapsed = time.monotonic() - start
+    if "drain_lag_ms" in row:
+        row["idle_ms"] = (elapsed - drained) * 1000
     row.update(boundary=memory(child), boundary_elapsed_ms=elapsed * 1000,
                boundary_lag_ms=(elapsed - target) * 1000,
                work_overrun_ms=max(0, -remaining * 1000))
+
+
+def stability_summary(rows):
+    # A sequence of medians keeps the startup and late changes separate.
+    blocks = []
+    for offset in range(0, len(rows), 6):
+        group = rows[offset:offset + 6]
+        medians = {key: statistics.median(row["boundary"][key] for row in group)
+                   for key in ("private_committed_bytes", "working_set_bytes", "handles")}
+        blocks.append({"first_round": offset + 1, "last_round": offset + len(group), **medians})
+    return blocks
 
 
 def exercise(child, port, report):
     try:
         rounds = report["requested_windows"]
         period = report["round_seconds"]
+        long_run = rounds == LONG_RUN
+        if long_run:
+            time.sleep(period)
+            report["before_traffic"] = memory(child)
         start = time.monotonic()
         for number in range(1, rounds + 1):
-            row = window(child, port, number, report["arrivals"])
+            drain_at = start + number * period - DRAIN_SECONDS if long_run else None
+            row = window(child, port, number, report["arrivals"], drain_at)
             if period:
                 sample_boundary(child, row, start, period)
             report["windows"].append(row)
             print(json.dumps(row), flush=True)
         report["trial_elapsed_ms"] = (time.monotonic() - start) * 1000
+        if long_run:
+            report["boundary_six_round_medians"] = stability_summary(report["windows"])
+            report["idle_tail"] = []
+            for n in range(1, 5):
+                lag = wait_until(start + (rounds + n) * period)
+                report["idle_tail"].append({"seconds": n * period, "lag_ms": lag, **memory(child)})
         if child.poll() is not None or not getattr(child, "_crank_server_event", None):
             raise RuntimeError("server exited early or has no stop event")
         then = time.perf_counter_ns()
@@ -176,10 +222,16 @@ def exercise(child, port, report):
         report["boundary_private_quarter_medians_bytes"] = quarter_medians(rows, "boundary", "private_committed_bytes")
         if any(row["work_overrun_ms"] or abs(row["boundary_lag_ms"]) > MAX_LAG_MS for row in rows):
             raise RuntimeError("churn trial missed its requested schedule")
+    if long_run:
+        if (any(abs(row["drain_lag_ms"]) > MAX_LAG_MS or
+                abs(row["idle_ms"] - DRAIN_SECONDS * 1000) > MAX_LAG_MS for row in rows)
+                or any(abs(sample["lag_ms"]) > MAX_LAG_MS for sample in report["idle_tail"])):
+            raise RuntimeError("churn trial missed its matched idle schedule")
+    final = report["idle_tail"][-1] if long_run else rows[-1].get("boundary", rows[-1]["drained"])
     report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
                   drained_private_quarter_medians_bytes=quarter_medians(rows, "drained", "private_committed_bytes"),
                   connections=connections, replies=replies, reused_slots=connections - SLOTS,
-                  peak_working_set_bytes=rows[-1].get("boundary", rows[-1]["drained"])["peak_working_set_bytes"],
+                  peak_working_set_bytes=final["peak_working_set_bytes"],
                   passed=True)
 
 
@@ -188,6 +240,8 @@ def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0):
         raise RuntimeError("requires native Windows")
     if rounds not in ROUNDS or arrivals not in ARRIVALS or SLOTS % arrivals:
         raise ValueError("unsupported round or arrival count")
+    if rounds == LONG_RUN and round_seconds != 15:
+        raise ValueError("48 rounds require 15 seconds per round")
     if round_seconds not in ROUND_SECONDS:
         raise ValueError("unsupported round duration")
     _listen.allow_descriptors(SLOTS, experimental_windows_server=True)

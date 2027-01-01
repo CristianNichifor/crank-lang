@@ -79,12 +79,18 @@ class WindowsChurn(unittest.TestCase):
             fields[0], fields[1], fields[8] = 8192, 4096, private
             return 1
 
+        def handles(handle, pointer):
+            self.assertEqual(handle, 81)
+            pointer._obj.value = 516
+            return 1
+
         self.child._handle = 81
         kernel = Mock()
         kernel.K32GetProcessMemoryInfo.side_effect = counters
+        kernel.GetProcessHandleCount.side_effect = handles
         with patch.object(ctypes, "WinDLL", return_value=kernel, create=True):
             private = 32768
-            self.assertEqual(self.read_memory(self.child), {"working_set_bytes": 4096,
+            self.assertEqual(self.read_memory(self.child), {"handles": 516, "working_set_bytes": 4096,
                                                            "peak_working_set_bytes": 8192,
                                                            "private_committed_bytes": private})
             private = 0
@@ -120,6 +126,59 @@ class WindowsChurn(unittest.TestCase):
             self.paced([100, 115.125, 115.125, 117, 130, 130])
         self.assertEqual(self.report["windows"][0]["work_overrun_ms"], 125)
         self.assertFalse(self.report["passed"])
+
+    def long_run(self, slow_drain=False):
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def sample(child):
+            self.assertIs(child, self.child)
+            # Growth during the first minute, followed by a flat trace.
+            return {"private_committed_bytes": min(now, 75), "working_set_bytes": 32,
+                    "peak_working_set_bytes": 64, "handles": 8}
+
+        self.memory.side_effect = sample
+        self.report.update(requested_windows=48, round_seconds=15)
+        self.connect.side_effect = lambda *args, **kwargs: client()
+        if slow_drain:
+            first = client()
+            first.shutdown.side_effect = lambda *_: sleep(1)
+            self.connect.side_effect = [first] + [client() for _ in range(95)]
+        with patch.object(churn.time, "monotonic", side_effect=lambda: now), patch.object(churn.time, "sleep", sleep):
+            churn.exercise(self.child, 1234, self.report)
+        return now
+
+    def test_long_run_controls_idle_time_and_summarizes_sustained_activity(self):
+        self.assertEqual(self.long_run(), 15 + 720 + 60)
+        self.assertEqual(self.report["before_traffic"]["private_committed_bytes"], 15)
+        self.assertEqual(self.report["trial_elapsed_ms"], 720000)
+        self.assertEqual([row["seconds"] for row in self.report["idle_tail"]], [15, 30, 45, 60])
+        blocks = self.report["boundary_six_round_medians"]
+        self.assertEqual([b["last_round"] for b in blocks], list(range(6, 49, 6)))
+        self.assertEqual([b["private_committed_bytes"] for b in blocks], [67.5] + [75] * 7)
+        self.assertTrue(all(b["handles"] == 8 for b in blocks))
+        self.assertEqual(self.report["connections"], 96)
+        for row in self.report["windows"]:
+            self.assertEqual(row["hold_ms"], 12000)
+            self.assertEqual(row["idle_ms"], 3000)
+        self.assertTrue(self.report["passed"])
+
+    def test_slow_drain_invalidates_idle_comparison_despite_ontime_boundary(self):
+        with self.assertRaisesRegex(RuntimeError, "idle schedule"):
+            self.long_run(slow_drain=True)
+        self.assertEqual(self.report["windows"][0]["idle_ms"], 2000)
+        self.assertEqual(self.report["windows"][0]["boundary_lag_ms"], 0)
+        self.assertFalse(self.report["passed"])
+        self.close.assert_called_once_with(self.child)
+
+    def test_no_unpaced_long_run(self):
+        with patch.object(churn.sys, "platform", "win32"), patch.object(churn, "ROUNDS", (48,)):
+            with self.assertRaisesRegex(ValueError, "48 rounds require"):
+                churn.run(None, rounds=48)
+        self.connect.assert_not_called()
 
     def test_arrival_clock_separates_setup_and_echo(self):
         ticks = [0, 1000, 4000, 11000, 12000, 17000, 26000, 27000, 30000, 31000, 36000, 40000]
@@ -236,6 +295,8 @@ class WindowsChurn(unittest.TestCase):
         self.assertIn("--rounds $env:ROUNDS --arrivals $env:ARRIVALS", workflow)
         self.assertIn("--round-seconds $env:ROUND_SECONDS", workflow)
         self.assertIn("options: ['0', '15']", workflow)
+        self.assertIn("options: ['16', '24', '48']", workflow)
+        self.assertIn("inputs.rounds == '48' && 20", workflow)
         self.assertIn("runs-on: windows-latest", workflow)
         self.assertIn("python -m tools.bench.server_windows_churn --output windows-churn.json", workflow)
         with patch.object(churn.sys, "platform", "linux"), self.assertRaisesRegex(RuntimeError, "native Windows"):

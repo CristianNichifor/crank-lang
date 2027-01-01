@@ -45,7 +45,10 @@ static __attribute__((unused)) void uni_serve_start(void) {
         !uni_listen_number(&text, uni_serve_most, &places) || !places || *text++ != ',' ||
         !uni_listen_number(&text, places, &each) || !each || *text++ != ',' ||
         !uni_listen_endpoint(door, text)) {
-        if (door != INVALID_SOCKET) uni_listen_shut(door);
+        if (door != INVALID_SOCKET) {
+            uni_listen_shut(door);
+            uni_listen_cleanup();
+        }
         CloseHandle(stop);
         return;
     }
@@ -71,6 +74,7 @@ static void uni_serve_stop(void) {
 
 static void uni_serve_release(void) {
     uni_serve_stop();
+    uni_listen_cleanup();
     if (uni_serve_handler) SetConsoleCtrlHandler(uni_serve_handler, FALSE);
     CloseHandle(uni_serve_event);
     uni_serve_event = NULL;

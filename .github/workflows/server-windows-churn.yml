@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: Full table refills per process
+        description: Full table refills per process (48 requires 15 seconds per round)
         type: choice
-        options: ['16', '24']
+        options: ['16', '24', '48']
         default: '16'
       arrivals:
         description: Simultaneous clients per batch during refill
@@ -34,7 +34,7 @@ jobs:
       matrix:
         trial: ${{ fromJSON(inputs.repeats == '3' && '[1,2,3]' || inputs.repeats == '2' && '[1,2]' || '[1]') }}
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: ${{ inputs.rounds == '48' && 20 || 12 }}
     env:
       PYTHONUTF8: '1'
     steps:
