@@ -132,11 +132,21 @@ or slice directly. The comparison tool preserves these spellings even
 if the alias follows its first use. Alias substitution, name collisions
 and cycle checks (E709) remain with the reference compiler.
 
+A distinct type retains its name, base and optional operation list, as
+in `pub distinct type UserId = u64 { wrap, unwrap }`. The word `distinct`
+introduces a declaration only when followed by `type`. A parameter list
+gives E402 (driver code 91). Only `wrap`, `unwrap` and `base` may be
+listed, in any order and at most once each. An unknown or repeated name
+gives E403 (driver code 92) at that operation. A list on a private type,
+even an empty one, gives E403 at the type name after syntax checks.
+The reference compiler checks base eligibility, cycles, conversions and
+operation access. Distinct types cannot derive equality from fields.
+
 Module constants such as `const WORKING: i32 = -1` preserve the declared
 type and initializer expression. The checker compares source declarations
 before Python substitutes constant names, including forward references.
 Constant evaluation and validity checks remain with the reference compiler.
-Records, aliases, contexts, enums, errors, traits and constants accept `pub(package)`.
+Records, aliases, distinct types, contexts, enums, errors, traits and constants accept `pub(package)`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
 set the same visibility flag in the Python frontend. A `pub(package) fn`
@@ -439,6 +449,13 @@ The comparison tool retains source declarations before Python's trait
 expansion generates dispatch functions and rewrites implementation
 methods. Python still runs all expansion diagnostics.
 
+A distinct declaration (210) points to `distinct` and the type name.
+The low two bits of `value_code` record visibility and bit 2 records
+whether the source includes braces. Its first child (211) spans the base
+type. The remaining children (212) preserve each operation identifier in
+source order. The comparison tool reads the base from Python's hidden
+field without exposing that field as a source declaration.
+
 A derived equality declaration (85) points to `impl` and uses the target
 type name as its auxiliary token. It has no children. For an already expanded
 tree the comparison tool can also use pending implementation metadata
@@ -599,5 +616,5 @@ python3 -m unittest -v \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_keypolicy tests.test_selfhost_impls \
   tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds \
-  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_aliases
+  tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_aliases tests.test_selfhost_distinct
 ```

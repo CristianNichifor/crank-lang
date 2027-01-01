@@ -926,3 +926,23 @@ test "key policies keep the key type and operation paths in source order" {
     assert(!duplicate.ok)
     assert_equal(duplicate.error_code, 101)
 }
+
+test "distinct types retain exported operations and explicitly empty lists" {
+    let result = try parse("pub distinct type Tag = Buffer(u8) { base, wrap, } pub distinct type Key = u64 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let tag = nodes[edges[root.first_child]]
+    assert_equal(tag.kind, 210)
+    assert_equal(tag.value_code, 5)
+    assert_equal(tag.child_count, 3)
+    let base = nodes[edges[tag.first_child]]
+    assert_equal(base.kind, 211)
+    assert_equal(base.aux_token_index, base.token_index + 3)
+    assert_equal(nodes[edges[tag.first_child + 1]].kind, 212)
+    assert_equal(nodes[edges[tag.first_child + 2]].kind, 212)
+    let key = nodes[edges[root.first_child + 1]]
+    assert_equal(key.value_code, 5)
+    assert_equal(key.child_count, 1)
+}
