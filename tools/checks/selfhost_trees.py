@@ -69,8 +69,8 @@ def canonical_tree(root):
             while result.name == 'error':
                 children.append(('result_error', None, str(result.size), 0, ()))
                 result = result.elem
-            type_code = TYPE_CODES.get(str(result), 15)
-            if type_code == 15:
+            type_code = 16 if result.name == 'slice' else TYPE_CODES.get(str(result), 15)
+            if type_code in {15, 16}:
                 children.append(('result_type', None, str(result), 0, ()))
             if node.attrs['using'] is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
@@ -98,9 +98,9 @@ def canonical_tree(root):
                 raise AssertionError('Unsupported variant payload')
             value = (node.value, node.attrs['message'])
         elif kind == 'param':
-            if node.attrs.get('mutable') or node.attrs.get('comptime'):
+            if node.attrs.get('comptime') or node.attrs.get('dyn_trait'):
                 raise AssertionError('Unsupported parameter mode')
-            value = (node.value, int(node.attrs.get('readonly', False)))
+            value = (node.value, 2 if node.attrs['mutable'] else int(node.attrs.get('readonly', False)))
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'bind':
@@ -186,8 +186,11 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = (tokens[aux_index].text, value_code)
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
-            if type_code == 15:
-                type_code = _annotation(tokens, token_index, aux_index)
+            if type_code in {15, 16}:
+                annotation = _annotation(tokens, token_index, aux_index)
+                if annotation.startswith('[]') != (type_code == 16):
+                    raise AssertionError('Mismatched slice annotation code')
+                type_code = annotation
             elif aux_index != token_index:
                 raise AssertionError('Invalid scalar annotation token range')
         elif kind == 'enum':
@@ -210,7 +213,8 @@ def _flat_tree(source, stdout, *, tokens=None):
                 message = Parser.string(tokens[aux_index]).value
             value = (token[1], message)
         elif kind in {'result_error', 'using', 'result_type'}:
-            if value_code or type_code or count or tokens[token_index].kind != 'id':
+            slice_result = kind == 'result_type' and token[1] == '['
+            if value_code or type_code or count or (token[0] != 'id' and not slice_result):
                 raise AssertionError('Invalid signature metadata')
             if kind == 'using':
                 if token[1] != 'using' or aux_index <= token_index or tokens[aux_index].kind != 'id':

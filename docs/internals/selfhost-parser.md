@@ -1,7 +1,7 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, records and functions with scalar or named
+lines, error declarations, records and functions with scalar, named or slice
 results. Function bodies support immutable `let` bindings with inferred
 or scalar types, `return`,
 branches and loops. Expressions include numeric and boolean literals,
@@ -38,11 +38,13 @@ scoped visibility and record construction remain unsupported. The parser
 does no field type checking or layout.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
-set the same visibility flag in the Python frontend. Value and read-only
-`ref` parameters share the scalar and named type grammar of record fields.
-This covers the lexer's `export fn kind_code(token: ref Token) -> u8`.
-Mutable and compile-time parameters, slice types, scoped visibility
-and external linkage remain outside the subset.
+set the same visibility flag in the Python frontend. Parameters accept
+value, `ref` and `mut` modes. For example, the parser's own `prepare`
+takes `tokens: []Token` and `state: mut State`. Fields, parameters and
+results support slices of scalar, named, applied or other slice types.
+Each `[]` uses one level of type depth. The parser records the spelling
+and mode without checking borrowing rules. Compile-time parameters,
+fixed-size arrays, scoped visibility and external linkage remain unsupported.
 
 Function results accept named error types such as `Error!void` and
 `io.Error!u32`, including an applied success type as in
@@ -93,7 +95,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-slice types and compile-time parameters. Malformed supported syntax
+fixed-size arrays and compile-time parameters. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -122,7 +124,7 @@ Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
-using=29, named success type=30 and exported function=31. Type codes are
+using=29, named or slice success type=30 and exported function=31. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters, optional
@@ -136,15 +138,15 @@ has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
-type uses type code 15 and stores the last significant type token in
-`aux_token_index`. Its spelling follows the colon and any `mut`, so nested
-applications need no separate nodes or edges. Parameters follow the same
-index convention, with a `value_code` of 1 for `ref` and 0 for value parameters.
-Other nodes
-set both indices to their primary token.
+type uses code 15 and a slice uses code 16. Both store the last significant
+type token in `aux_token_index`. The spelling follows the colon and any
+modifier, so nested applications and slices need no extra nodes. Parameters
+follow the same index convention, with a `value_code` of 0 for value
+parameters, 1 for `ref` and 2 for `mut`. Other nodes set both indices to
+their primary token.
 
 The function type code identifies the success type. Error type nodes
-(28) precede the named success type (30, only for code 15). Each spans
+(28) precede the success type node (30, for codes 15 and 16). Each spans
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters.
@@ -171,6 +173,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

@@ -263,3 +263,26 @@ test "exported lexer accessors preserve reference parameters" {
     assert_equal(parameter.value_code, 1)
     assert_equal(parameter.type_code, 15)
 }
+
+test "slice spans preserve parameter modes and result boundaries" {
+    let source = view("fn f(tokens:[]Token,state:mut State)->[]Token {return tokens}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.type_code, 16)
+    assert_equal(function.value_code, 2)
+    let first = function.first_child
+    let tokens = nodes[edges[first]]
+    assert_equal(tokens.type_code, 16)
+    assert_equal(tokens.aux_token_index, 8)
+    assert_equal(tokens.value_code, 0)
+    let state = nodes[edges[first + 1]]
+    assert_equal(state.type_code, 15)
+    assert_equal(state.value_code, 2)
+    let result_type = nodes[edges[first + 2]]
+    assert_equal(result_type.kind, 30)
+    assert_equal(result_type.token_index, 17)
+    assert_equal(result_type.aux_token_index, 19)
+}

@@ -158,8 +158,8 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
-            ('fn borrowed(x:ref []u8)->void { return }', '['),
-            ('fn mutable(x:mut i32)->void { return }', 'mut'),
+            ('fn borrowed(x:ref []Buffer(u8))->void { return }', 'Buffer'),
+            ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
             ('fn call()->i32 { work() return 1 }', 'work'),
             ('fn call_then_let()->i32 { work() let value = 1 return value }', 'work'),
         )

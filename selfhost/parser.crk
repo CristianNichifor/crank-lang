@@ -512,16 +512,33 @@ fn record_identifier(source: []u8, tokens: []Token, state: mut State) -> usize {
     return name
 }
 
-// A named type is a single identifier or namespace.Name with optional
-// type arguments. Return the last significant token, leaving any ! for
+// Each slice prefix and nested type argument uses one level of type depth.
+// Return the last significant token of the complete type, leaving any ! for
 // the enclosing production. The lossless token range owns no extra nodes.
 fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
     let at = current(tokens, mut state)
     if state.failed { return at }
     if depth >= 24 { mark_error(mut state, 3, at); return at }
     let head = spelling(source, tokens[at])
-    if is_unsupported_type_start(source, tokens, at) or
-    head == 216172782120494450 or head == 144115188075884134 or // ref, fn
+    if head == 72057594037928027 { // [
+        let close = record_next(tokens, at)
+        if !is_text(source, tokens, close, 72057594037928029) {
+            // Fixed-size arrays are outside the subset. A missing element
+            // expression at EOF or a closing delimiter is a syntax error.
+            let tag = spelling(source, tokens[close])
+            if tokens[close].kind == 8 or tag == 72057594037927977 or tag == 72057594037928061 or tag == 72057594037927980 {
+                mark_error(mut state, 2, close)
+            } else { mark_error(mut state, 9, at) }
+            return at
+        }
+        state.pos = close + 1
+        let last = qualified_type(source, tokens, mut state, depth + 1)
+        let next = current(tokens, mut state)
+        if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next) }
+        return last
+    }
+    if head == 72057594037927969 { mark_error(mut state, 11, at); return at } // bare !
+    if head == 216172782120494450 or head == 144115188075884134 or // ref, fn
     head == 216172782121023343 or head == 216172782121416045 or head == 216172782121023844 or // own, mut, dyn
     head == 432471344062821698 or head == 288230377802263635 or head == 144115188075881545 { // Buffer, Slab, Id
         mark_error(mut state, 9, at)
@@ -567,7 +584,8 @@ fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, nam
     if state.failed { return 0 }
     mut code: u8 = 15
     mut aux = last
-    if last == at {
+    if is_text(source, tokens, at, 72057594037928027) { code = 16 }
+    else if last == at {
         let scalar = scalar_code(spelling(source, tokens[at]))
         if scalar == 11 { mark_error(mut state, 9, at); return 0 }
         if scalar != 0 { code = scalar; aux = name }
@@ -791,6 +809,7 @@ fn function_result(source: []u8, tokens: []Token, state: mut State,
             code = scalar_code(tag)
             if code == 0 or start != last {
                 code = 15
+                if tag == 72057594037928027 { code = 16 }
                 try signature_part(mut state, mut parts, 30, start, last)
             }
             break
@@ -874,12 +893,12 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             }
             let param_name = record_identifier(source, tokens, mut state)
             expect(source, tokens, mut state, 72057594037927994)
-            mut readonly: usize = 0
-            if is_text(source, tokens, current(tokens, mut state), 216172782120494450) { // ref
-                take(tokens, mut state)
-                readonly = 1
-            }
-            let node = try annotated_node(source, tokens, mut state, 3, param_name, readonly)
+            mut mode: usize = 0
+            let modifier = spelling(source, tokens[current(tokens, mut state)])
+            if modifier == 216172782120494450 { mode = 1 } // ref
+            else if modifier == 216172782121416045 { mode = 2 } // mut
+            if mode != 0 { take(tokens, mut state) }
+            let node = try annotated_node(source, tokens, mut state, 3, param_name, mode)
             if state.failed { break }
             try owned_list.push(usize, mut param_nodes, node)
             params += 1
