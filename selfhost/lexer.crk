@@ -7,7 +7,7 @@ import "core:utf8"
 pub error LexerError {
     include mem.Error,
     SelfhostLexerSourceExceeds1MiB = "selfhost lexer source exceeds 1 MiB",
-    SelfhostLexerInvalidEncoding = "selfhost lexer requires ASCII outside comments and valid UTF-8 inside comments",
+    SelfhostLexerInvalidEncoding = "selfhost lexer requires valid UTF-8 and ASCII outside comments and literals",
 }
 
 // Kinds match frontend.lex's lossless token categories. Spelling remains in the
@@ -57,6 +57,14 @@ fn valid_byte(body: []u8) -> bool {
     return body.len == 4 and body[1] == 'x' and hex_digit(body[2]) and hex_digit(body[3])
 }
 
+fn scalar_width(source: []u8, at: usize, fault: mut usize) -> LexerError!usize {
+    let scalar = utf8.decode(source, at) catch {
+        fault = at
+        fail LexerError.SelfhostLexerInvalidEncoding
+    }
+    return scalar.size
+}
+
 export fn lex(source: []u8) -> LexerError!owned_list.List(Token) {
     mut fault = source.len
     return try lex_at(source, mut fault)
@@ -94,12 +102,9 @@ pub fn lex_at(source: []u8, fault: mut usize) -> LexerError!owned_list.List(Toke
             pos += 2
             while pos < source.len and source[pos] != 10 {
                 if source[pos] < 128 { pos += 1; continue }
-                let scalar = utf8.decode(source, pos) catch {
-                    fault = pos
-                    fail LexerError.SelfhostLexerInvalidEncoding
-                }
-                extra_bytes += scalar.size - 1
-                pos += scalar.size
+                let width = try scalar_width(source, pos, mut fault)
+                extra_bytes += width - 1
+                pos += width
             }
         } else if byte == '0' and pos + 1 < source.len and number_prefix(source[pos + 1]) {
             // Keep malformed candidates whole for the parser's integer check.
@@ -127,28 +132,30 @@ pub fn lex_at(source: []u8, fault: mut usize) -> LexerError!owned_list.List(Toke
             mut cursor = pos + 1
             mut closed = false
             while cursor < source.len and source[cursor] != 10 {
-                if source[cursor] == 92 {
-                    if cursor + 1 < source.len and source[cursor + 1] != 10 { cursor += 2 }
-                    else { break }
-                } else if source[cursor] == byte {
+                if source[cursor] == byte {
                     cursor += 1
                     closed = true
                     break
-                } else { cursor += 1 }
+                }
+                if source[cursor] == 92 {
+                    cursor += 1
+                    if cursor >= source.len or source[cursor] == 10 { break }
+                }
+                // A backslash escapes one scalar, which may span several bytes.
+                if source[cursor] < 128 { cursor += 1; continue }
+                let width = try scalar_width(source, cursor, mut fault)
+                extra_bytes += width - 1
+                cursor += width
             }
             if closed {
-                // A failed quote match consumes only the opener. In that case
-                // a later double slash may still start a real comment.
-                for at in begin + 1..cursor - 1 {
-                    if source[at] >= 128 {
-                        fault = at
-                        fail LexerError.SelfhostLexerInvalidEncoding
-                    }
-                }
                 if byte == '"' { kind = 4 }
                 else if valid_byte(source[begin + 1..cursor - 1]) { kind = 3 }
                 pos = cursor
-            } else { pos += 1 }
+            } else {
+                // A later double slash may still start a real comment.
+                extra_bytes = 0
+                pos += 1
+            }
         } else if ident_start(byte) {
             kind = 5
             while pos < source.len and ident_continue(source[pos]) { pos += 1 }

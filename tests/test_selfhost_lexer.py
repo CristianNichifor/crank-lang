@@ -54,8 +54,12 @@ class SelfhostLexerTests(unittest.TestCase):
                     spelling = "<eof>" if token.kind == "eof" else source[start:end]
                     self.assertEqual(spelling, token.text)
 
-    def test_utf8_comment_byte_ranges_and_scalar_columns(self):
-        for source in ("x // é–💡\r\n/// e\u0301\nnext // 終", '"unfinished // €\nfoo'):
+    def test_utf8_byte_ranges_and_scalar_columns(self):
+        for source in (
+            "x // é–💡\r\n/// e\u0301\nnext // 終", '"unfinished // €\nfoo',
+            r'"hé\u0000🙂" == "hé" // 😀', '"// é" x "\\\\💡" "e\u0301" tail',
+            r'"escaped \"💡" "\é" "😄"x', "'é' '💡' 'a' '\\é' next",
+        ):
             with self.subTest(source=source):
                 expected, _ = lex(source)
                 data = source.encode()
@@ -73,18 +77,18 @@ class SelfhostLexerTests(unittest.TestCase):
                     if token.kind != "eof":
                         self.assertEqual(data[start:end].decode(), token.text)
 
-    def test_invalid_utf8_and_non_ascii_outside_comments(self):
-        for source in (b"name \xc3\xa9", b'"// \xc3\xa9"', b"//\x80",
+    def test_invalid_utf8_and_non_ascii_outside_comments_and_literals(self):
+        for source in (b"name \xc3\xa9", b'"// \xc3"', b"//\x80",
                        b"//\xc0\xaf", b"//\xed\xa0\x80", b"//\xf4\x90\x80\x80",
-                       b"//\xe2\x82\n", b"//\xe2\x82", b'"\xc3\xa9"',
-                       b'"escape \\\xc3"'):
+                       b"//\xe2\x82\n", b"//\xe2\x82", b'"\xf4\x90\x80\x80"',
+                       b'"escape \\\xc3"', b"'\xed\xa0\x80'", b'"\xc3\xa9"\xc3\xa9'):
             with self.subTest(source=source):
                 run = subprocess.run(
                     [sys.executable, str(ROOT / "crank"), "run", str(DRIVER)],
                     input=source, capture_output=True, cwd=ROOT, timeout=10,
                 )
                 self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b"ASCII outside comments and valid UTF-8 inside comments", run.stdout)
+                self.assertIn(b"valid UTF-8 and ASCII outside comments and literals", run.stdout)
 
     def test_source_limit_is_enforced(self):
         run = subprocess.run(

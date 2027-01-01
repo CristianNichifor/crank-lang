@@ -276,7 +276,8 @@ class SelfhostParserTests(unittest.TestCase):
         for prefix, suffix, line, col in (
             ('// é–💡 ', b'\xe2\x82', 1, 8),
             ('// café\nfn ', b'\xc3\xa9', 2, 4),
-            ('// café\n"// ', b'\xc3\xa9"', 2, 5),
+            ('// café\n"// é ', b'\xc3"', 2, 7),
+            ('"é🙂" ', b'\xc3\xa9', 1, 6),
         ):
             with self.subTest(prefix=prefix):
                 start = len(prefix.encode())
