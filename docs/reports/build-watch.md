@@ -746,3 +746,14 @@ counts. `idle_collect_ms`, `idle_finish_analyses_ms` and `idle_quiet_ms`
 are inclusive parts of `idle_ms`. Inspect the two following navigation
 requests and shutdown for displaced work. Reopening an import still uses
 a live server and does not measure restoration across processes.
+
+The same entry profiles charged 31.4 ms, 33.5 ms and 50.2 ms respectively
+to function blocks in those three modules. Subsequent checker changes keep
+the resolved declaration through storage classification. The nested
+`Box(Pair)` fixture in `tests/test_checker_storage_work.py` has three
+distinct records, including a repeated leaf. Ten queries now require one
+storage traversal and three declaration resolutions, down from nine
+resolutions on the first traversal. The tests also exercise generic binder
+changes and repeat diagnostics after a capability lookup. These counts
+establish less work on the fixture. The effect on opening times still
+needs a hosted comparison.
