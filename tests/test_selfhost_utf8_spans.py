@@ -35,6 +35,23 @@ class CommentSpansTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(actual[1][2:4], (source.encode().index(b'fn'), source.encode().index(b'fn') + 2))
 
+    def test_alias_ranges_survive_interleaved_comments_and_forward_uses(self):
+        source = ('// π\r\nfn copy(x: Row) -> Row { let y: Row = x return y }\n'
+                  'pub(package) type Row = // 2–4 bytes\n[SIZE]u8\n'
+                  'const SIZE: usize = 4 // 🌱')
+        data = source.encode()
+        expected, diagnostic = _python_tree(source)
+        self.assertIsNone(diagnostic)
+        run = self.parse_worker(data, steps=500000)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        actual, error = _flat_tree(source, run.stdout)
+        self.assertIsNone(error)
+        self.assertEqual(actual, expected)
+        alias = actual[-1][1]
+        self.assertEqual(alias[0], 'type_alias')
+        self.assertEqual(alias[2], ('Row', 2, '[SIZE]u8'))
+        self.assertEqual(alias[1][2:4], (data.index(b'type'), data.index(b'type') + 4))
+
     def test_syntax_diagnostic_uses_bytes_and_scalar_column_at_eof(self):
         for source in ('// é\r\nfn f() { let x = }', 'fn f() { // π–🌱'):
             with self.subTest(source=source):
