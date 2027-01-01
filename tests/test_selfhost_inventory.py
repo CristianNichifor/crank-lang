@@ -69,25 +69,26 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["parser"]["status"], "match")
 
     @patch.object(scan.subprocess, "run")
-    def test_utf8_quotes_preserve_bad_byte_literal_diagnostics(self, run):
+    def test_utf8_quotes_and_digits_preserve_diagnostic_spans(self, run):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "quoted.crk"
             for text, tokens, error in (
+                ("1٣", b"3 0 1 1 1\n7 1 3 1 2\n8 3 3 1 3\n", b"ERR E001 1 1 3 1 2"),
                 ('"🙂"', b"4 0 6 1 1\n8 6 6 1 4\n", b"ERR E002 0 0 6 1 1"),
                 ("'é'", b"7 0 4 1 1\n8 4 4 1 4\n", b"ERR E001 0 0 4 1 1"),
             ):
                 run.side_effect = [subprocess.CompletedProcess([], 0, stdout=data) for data in (tokens, error)]
                 path.write_bytes(text.encode("utf-8"))
                 row = scan.inspect(path, "lexer", "parser")
-                self.assertEqual(row["lexer"], dict(status="match", tokens=2))
+                self.assertEqual(row["lexer"], dict(status="match", tokens=len(tokens.splitlines())))
                 self.assertEqual(row["parser"]["status"], "diagnostic_match")
                 self.assertEqual(run.call_args.kwargs["input"], text.encode("utf-8"))
 
     @patch.object(scan.subprocess, "run")
-    def test_non_ascii_outside_closed_literals_and_comments_stays_excluded(self, run):
+    def test_non_ascii_in_prefixed_numbers_stays_excluded(self, run):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "code.crk"
-            for text in ('fn f(){ print("//é") } é', '// ok\nfn café(){}', '// é\n"🙂', "'é"):
+            for text in ('0x٣', '0B１', '0x1é', '0b_५'):
                 path.write_bytes(text.encode("utf-8"))
                 row = scan.inspect(path, "lexer", "parser")
                 for stage in ("lexer", "parser"):

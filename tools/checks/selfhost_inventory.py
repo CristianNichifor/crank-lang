@@ -181,11 +181,9 @@ def compare(executable, data, check):
 
 
 def supported_spelling(token):
-    if token.text.isascii() or token.kind in {"comment", "string"}:
-        return True
-    # The reference lexer emits one bad token for a closed invalid byte
-    # literal. Compare its E001 span even when the contents are multibyte.
-    return token.kind == "bad" and token.text.startswith("'") and token.text.endswith("'")
+    # Bad tokens include a single Unicode scalar or a closed bad byte
+    # literal. Python alone absorbs Unicode word characters after 0x/0b.
+    return token.text.isascii() or token.kind in {"comment", "string", "bad"}
 
 
 def inspect(path, lexer, parser):

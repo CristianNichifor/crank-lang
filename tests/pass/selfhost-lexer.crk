@@ -97,3 +97,18 @@ test "quoted UTF-8 distinguishes strings from bad byte literals" {
     assert_equal(items[1].col, 5)
     assert_equal(items[2].col, 8)
 }
+
+test "non-ASCII digits are one bad token per scalar after an ASCII number" {
+    let source = [7]u8 { '1', 217, 163, 239, 188, 145, 'x' }
+    let tokens = try lex(source)
+    let items = owned_list.as_slice(tokens)
+    assert_equal(items.len, 5)
+    assert_equal(items[0].kind, 3)
+    assert_equal(items[1].kind, 7)
+    assert_equal(items[1].start, 1)
+    assert_equal(items[1].end, 3)
+    assert_equal(items[2].kind, 7)
+    assert_equal(items[2].start, 3)
+    assert_equal(items[2].end, 6)
+    assert_equal(items[3].col, 4)
+}
