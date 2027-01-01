@@ -219,9 +219,10 @@ def canonical_tree(root):
             value = int(node.attrs.get('borrowed', False))
             children = [convert(node.children[0])]
             for arm in node.attrs['arms']:
-                if arm.attrs.keys() != {'enum', 'payload_name'}:
+                if arm.attrs.keys() - {'enum', 'payload_name', 'enum_type'}:
                     raise AssertionError('Unsupported variant pattern')
-                pattern = (arm.attrs['enum'], arm.value, arm.attrs['payload_name'])
+                owner = str(arm.attrs.get('enum_type', arm.attrs['enum']))
+                pattern = (owner, arm.value, arm.attrs['payload_name'])
                 body = tuple(convert(child) for child in _source_statements(arm.children))
                 children.append(('variant_arm', _token_key(arm.token), pattern, 0, body))
             if node.attrs.get('wildcard'):
@@ -458,10 +459,11 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'bind':
             if value_code not in (0, 1) or count != 1:
                 raise AssertionError('Invalid binding')
-            if type_code == 17:
-                type_code = _annotation(tokens, token_index, aux_index)
-                if _type_code(type_code) != 17:
-                    raise AssertionError('Invalid array annotation')
+            if type_code in {15, 17}:
+                annotation = _annotation(tokens, token_index, aux_index)
+                if _type_code(annotation) != type_code:
+                    raise AssertionError('Invalid binding annotation')
+                type_code = annotation
             elif aux_index != token_index:
                 raise AssertionError('Invalid binding token range')
             value = (tokens[token_index].text, value_code)
@@ -515,12 +517,15 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'variant_arm':
             if token[0] != 'id' or aux_index >= token_index or type_code:
                 raise AssertionError('Invalid variant arm')
-            path = [t for t in tokens[aux_index:token_index] if t.kind not in {'nl', 'space', 'comment'}]
-            if len(path) not in (2, 4) or any(t.kind != 'id' for t in path[::2]) or any(t.text != '.' for t in path[1::2]):
+            path = [i for i in range(aux_index, token_index) if tokens[i].kind not in {'nl', 'space', 'comment'}]
+            if len(path) < 2 or tokens[path[-1]].text != '.' or tokens[path[0]].kind != 'id':
                 raise AssertionError('Invalid enum path')
+            if tokens[path[-2]].text != ')' and not (
+                    len(path) == 2 or len(path) == 4 and tokens[path[1]].text == '.' and tokens[path[2]].kind == 'id'):
+                raise AssertionError('Invalid enum qualifier')
             if value_code and not (token_index < value_code < len(tokens) and tokens[value_code].kind == 'id'):
                 raise AssertionError('Invalid variant binding')
-            value = ('.'.join(t.text for t in path[::2]), token[1], tokens[value_code].text if value_code else None)
+            value = (_type_text(tokens, aux_index, path[-2]), token[1], tokens[value_code].text if value_code else None)
         elif kind == 'variant_wildcard':
             if token[1] != '_' or aux_index != token_index or value_code or type_code:
                 raise AssertionError('Invalid variant wildcard')

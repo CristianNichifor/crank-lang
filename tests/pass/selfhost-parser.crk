@@ -588,3 +588,19 @@ test "derived equality retains only the original declaration and target" {
     assert_equal(declaration.aux_token_index, 13)
     assert_equal(declaration.child_count, 0)
 }
+
+test "storage annotations and applied variant owners keep the full type span" {
+    let source = view("fn f(x: Buffer(u8)) { match x { m.E(Buffer(u8)).Some(v) { return v } } }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let parameter = nodes[edges[function.first_child]]
+    assert_equal(parameter.type_code, 15)
+    assert_equal(parameter.aux_token_index, 10)
+    let branch = nodes[edges[function.first_child + 1]]
+    let arm = nodes[edges[branch.first_child + 1]]
+    assert_equal(arm.kind, 90)
+    assert(arm.token_index > arm.aux_token_index + 4)
+}

@@ -67,7 +67,7 @@ class MatchTests(unittest.TestCase):
                 self.assert_diagnostic('fn f(){ match x { ' + arms + ' } }')
 
     def test_unsupported_variant_patterns(self):
-        for arms in ('E.A(F.B(x)) {}', 'E.A, E.B {}', 'E.A { x: y } {}', 'E(T).A {}'):
+        for arms in ('E.A(F.B(x)) {}', 'E.A, E.B {}', 'E.A { x: y } {}', 'E(T).A, E(T).B {}'):
             with self.subTest(arms=arms):
                 source = 'fn f(){ match x { ' + arms + ' } }'
                 run = self.parse_worker(source)

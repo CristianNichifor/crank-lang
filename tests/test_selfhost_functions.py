@@ -38,7 +38,7 @@ class FunctionTests(unittest.TestCase):
         for source, token in (('export extern "C" fn f();', ';'),
                               ('pub fn f(x: mut [2+1]Token) {}', '+'),
                               ('export fn f(x: ref [2+1]u8) {}', '+'),
-                              ('fn f(x: ref Buffer(u8)) {}', 'Buffer'),
+                              ('fn f(x: ref Buffer(own u8)) {}', 'own'),
                               ('fn f(x: Error!u8) {}', '!')):
             with self.subTest(source=source):
                 run = self.parse_worker(source)
