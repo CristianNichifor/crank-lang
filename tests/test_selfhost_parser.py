@@ -49,6 +49,17 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_driver_calls_and_slice_parameters_share_one_tree(self):
+        self.assert_matches_frontend(
+            'module sample\nimport "core:io"\n'
+            'error Read { include io.Error }\n'
+            'fn count(data: []u8) -> usize { mut n: usize = 0 '
+            'while n < data.len and data[n] != 0 { n += 1 } return n }\n'
+            'fn drive() -> Read!void using IO { mut heap = system_allocator() '
+            'let input = try io.read_all(mut heap) '
+            'mut total: usize = 0 total = count(view(input)) '
+            'print("bytes", total) return }')
+
     def test_module_lines_match_frontend_even_for_malformed_names(self):
         for source in (
             'module one',
