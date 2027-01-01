@@ -28,6 +28,10 @@ CASES = {
     "string-escape-cut-character": "E001",
     "string-escape-not-utf8": "E001",
     "string-escape-one-digit": "E001",
+    "number-other-digits-after": "E001",
+    "number-other-digits-exponent": "E001",
+    "number-other-digits-fraction": "E001",
+    "number-other-digits": "E001",
     "array-repeat-two-values": "E002",
     "array-repeat-variable-name": "E002",
     "closure-short-mixed": "E002",
@@ -43,6 +47,7 @@ CASES = {
     "range-loop-inclusive-mut-index": "E002",
     "range-loop-mut-index": "E002",
     "typed-error-reserved-word": "E002",
+    "constant-type-named-array": "E102",
     "catch-leave-name-as-label": "E109",
     "labelled-loop-not-loop": "E114",
     "closure-in-buffer-element": "E130",
@@ -56,10 +61,21 @@ CASES = {
     "c-variadic": "E210",
     "distinct-equal-from-fields": "E220",
     "trait-generic-impl-head": "E220",
+    "traits-derived-describe-trait": "E220",
+    "traits-from-fields-not-derivable": "E220",
+    "trait-receiver-mode-mismatch": "E221",
+    "trait-signature-mismatch": "E221",
+    "trait-default-missing-required": "E222",
+    "trait-extra-method": "E222",
+    "trait-missing-method": "E222",
     "trait-conflicting-impls": "E226",
     "trait-generic-impl-conflict": "E226",
     "traits-derived-order-duplicate": "E226",
     "closure-env-pointer-type": "E236",
+    "traits-derived-generic-equal-concrete": "E237",
+    "traits-derived-mixed-fields": "E237",
+    "traits-from-fields-field-without-equal": "E237",
+    "traits-from-fields-variant-without-equal": "E237",
     "time-unknown-type": "E309",
     "typed-error-no-variants": "E310",
     "typed-error-duplicate-message": "E310",
@@ -92,6 +108,20 @@ CASES = {
     "match-text-borrow": "E704",
     "const-call-initialiser": "E705",
     "const-negated-text": "E705",
+    "const-table-scalar": "E705",
+    "const-below-lowest": "E706",
+    "const-divide-by-zero": "E706",
+    "const-negated-lowest": "E706",
+    "const-overflow": "E706",
+    "small-integer-constant": "E706",
+    "const-cycle": "E707",
+    "const-capability-type": "E708",
+    "const-reads-refused-type": "E708",
+    "token-cancel-constant": "E708",
+    "token-clock-constant-array": "E708",
+    "token-clock-constant": "E708",
+    "token-executor-constant": "E708",
+    "type-alias-cycle": "E709",
     "test-trap-unknown": "E717",
     "test-trap-interpreter-limit": "E717",
     "test-trap-missing": "E717",
@@ -128,6 +158,14 @@ def errors(report):
             expected = CASES.get(Path(path).stem)
             if expected and parser["python"]["code"] != expected:
                 yield f"{path}: expected {expected}, got {parser['python']['code']}"
+
+
+def remaining_report(lexer, parser):
+    """Check only unpinned rejects in CI, keeping the pinned report separate."""
+    remaining = (path for path in paths(True) if path.stem not in CASES)
+    report = inventory(remaining, lexer, parser, allow_empty=True)
+    report["diagnostic_errors"] = list(errors(report))
+    return report
 
 
 def main(argv=None):

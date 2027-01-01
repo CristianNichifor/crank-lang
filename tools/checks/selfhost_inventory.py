@@ -216,14 +216,14 @@ def inspect(path, lexer, parser):
     return row
 
 
-def inventory(paths, lexer, parser):
+def inventory(paths, lexer, parser, *, allow_empty=False):
     files = set()
     for path in paths:
         if path.is_dir():
             files.update(p for p in path.rglob("*.crk") if p.is_file())
         else:
             files.add(path)
-    if not files:
+    if not files and not allow_empty:
         raise ValueError("empty corpus")
     rows = [inspect(path, lexer, parser) for path in sorted(files)]
     identity = [[row["path"], row["sha256"]] for row in rows]

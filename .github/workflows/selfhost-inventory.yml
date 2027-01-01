@@ -99,22 +99,22 @@ jobs:
         run: |
           python -m tools.checks.selfhost_diagnostics --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" > selfhost-diagnostics.json
-      - name: Inventory remaining parser diagnostics outside the pinned comparison
+      - name: Require parity for any additional Python parser rejections
+        if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: |
           python - <<'PYTHON'
           import json
           import os
           from pathlib import Path
-          from tools.checks.selfhost_diagnostics import errors, paths
-          from tools.checks.selfhost_inventory import inventory
+          from tools.checks.selfhost_diagnostics import remaining_report
 
           root = Path(os.environ["RUNNER_TEMP"])
-          pinned = set(paths(False))
-          remaining = (path for path in paths(True) if path not in pinned)
-          report = inventory(remaining, root / "lexer/program", root / "parser/program")
-          report["diagnostic_errors"] = list(errors(report))
+          report = remaining_report(root / "lexer/program", root / "parser/program")
           Path("selfhost-survey.json").write_text(json.dumps(report, indent=2, sort_keys=True))
           print(report["corpus_sha256"], report["counts"])
+          for error in report["diagnostic_errors"]:
+              print(error)
+          raise SystemExit(bool(report["diagnostic_errors"]))
           PYTHON
       - name: Show diagnostic matches and regressions
         if: always() && hashFiles('selfhost-diagnostics.json') != ''
