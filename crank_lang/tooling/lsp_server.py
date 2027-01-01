@@ -974,6 +974,7 @@ class Server:
         self.young_at = 0            # last generation-zero pass, in checks since that same collection
         self.deferred_young = False  # one same-document follow-up before the first young pass
         self.navigation_peer = None  # after an edit, at most one lookup of each kind
+        self.reopen_due = False  # collect after one resident import open and its first navigation pair
         self.collection_due = False  # one queued lookup may answer first if it needs no further analysis
         self.encoding = "utf-16"
         self.check_item_docs = False
@@ -1005,6 +1006,7 @@ class Server:
     def collect(self):
         self.collection_due, self.uncollected, self.young_at, self.navigation_peer = False, 0, 0, None
         self.deferred_young = False
+        self.reopen_due = False
         self.before_edit = None
         gc.collect()
 
@@ -2873,7 +2875,7 @@ def run(server, inbox):
     with session_request():
         try: return _run(server, inbox)
         finally:
-            if server.young_at or server.deferred_young: server.collect()
+            if server.young_at or server.deferred_young or server.reopen_due: server.collect()
 
 
 def _can_defer_for_change(server, message):
@@ -2900,6 +2902,23 @@ def _can_defer_for_change(server, message):
     return isinstance(text, str) and len(text) == length and hash(text) == fingerprint
 
 
+def _resident_open(server, message):
+    """Scheduling hint only. The handler still validates the entire project."""
+    if (server.unchecked or server.uncollected + _COLLECT_AFTER >= _COLLECT_LATEST
+            or not isinstance(message, dict) or message.get("method") != "textDocument/didOpen"
+            or "cancelled" in message):
+        return False
+    params = message.get("params")
+    document = params.get("textDocument") if isinstance(params, dict) else None
+    if not isinstance(document, dict) or not isinstance(document.get("text"), str):
+        return False
+    uri = document.get("uri")
+    if not isinstance(uri, str): return False
+    return any(source == document["text"] and str(file) not in server.documents and file.as_uri() == uri
+               for store, _ in server.stores.held.values() if store.modules_checked
+               for file, source in store.sources.items())
+
+
 def _idle(server, inbox):
     """Finish what the next request may need, until a message arrives that makes it useless."""
     previous = inbox.current
@@ -2909,7 +2928,7 @@ def _idle(server, inbox):
     if server.unchecked and not inbox.messages:
         try: server._check_edits()
         except Exception: pass  # same failure policy as a didChange notification
-    if (server.collection_due or server.uncollected >= _COLLECT_LATEST
+    if (server.uncollected >= _COLLECT_LATEST
             or (server.young_at and isinstance(previous, dict) and previous.get("method") == "textDocument/didClose")):
         server.collect()
     # A client may be waiting for diagnostics before asking for a single
@@ -2917,7 +2936,8 @@ def _idle(server, inbox):
     # before starting a full index. Incoming messages wake quiet immediately.
     if not inbox.messages and inbox.quiet(_REST):
         server.before_edit = None
-        if server.young_at or server.deferred_young or (server.navigation_peer and server.uncollected >= _COLLECT_AFTER):
+        if (server.collection_due or server.reopen_due or server.young_at or server.deferred_young
+                or (server.navigation_peer and server.uncollected >= _COLLECT_AFTER)):
             server.collect()
         server.finish_analyses(lambda: bool(inbox.messages))
     # A private edit can use up the soft budget just before the client
@@ -2925,15 +2945,26 @@ def _idle(server, inbox):
     # order, without collecting between the diagnostics and the answers.
     # count_garbage still enforces the hard limit during a workspace scan.
     message = inbox.messages[0] if inbox.messages else None
+    if server.collection_due:
+        # A definition can answer from a workspace scan without collecting.
+        # Let an immediate reopen of a checked source share that idle pass.
+        # Never renew it, even when navigation needs no further analysis.
+        if _resident_open(server, message):
+            server.collection_due, server.reopen_due = False, True
+            return
+        server.collect()
     if (server.uncollected < _COLLECT_LATEST and not server.unchecked
             and isinstance(message, dict) and "cancelled" not in message and "id" in message
             and isinstance(previous, dict) and "cancelled" not in previous):
         method = message.get("method")
         before = previous.get("method")
         if server.navigation_peer and method == server.navigation_peer and before != method: return
-        if before == "textDocument/didChange" and isinstance(method, str) and method in _NAVIGATION_PEER:
+        if ((before == "textDocument/didChange" or (server.reopen_due and before == "textDocument/didOpen"))
+                and isinstance(method, str) and method in _NAVIGATION_PEER):
             server.navigation_peer = _NAVIGATION_PEER[method]
             return
+    if server.reopen_due:
+        server.collect()
     if server.navigation_peer:
         server.navigation_peer = None
         if server.uncollected - server.young_at >= _COLLECT_AFTER:
