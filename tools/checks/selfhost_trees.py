@@ -9,6 +9,7 @@ KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
+    80: 'enum', 81: 'variant_decl',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 68: 'fn',
@@ -173,16 +174,19 @@ def canonical_tree(root):
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
-            if not node.attrs.get('error_enum') or node.attrs.keys() - {'error_enum', 'export'}:
-                raise AssertionError('Expected an error enum')
+            if node.attrs.keys() - {'error_enum', 'export'}:
+                raise AssertionError('Unsupported enum declaration attributes')
             value = (node.value, int(node.attrs.get('export', False)))
             children = [convert(child) for child in node.children]
         elif kind == 'include':
             value = str(node.attrs['type'])
         elif kind == 'variant_decl':
-            if str(node.attrs['type']) != 'void':
-                raise AssertionError('Unsupported variant payload')
-            value = (node.value, node.attrs['message'])
+            if node.attrs.keys() == {'type'}:
+                value = (node.value, str(node.attrs['type']))
+            else:
+                if str(node.attrs['type']) != 'void' or 'message' not in node.attrs:
+                    raise AssertionError('Unsupported variant payload')
+                value = (node.value, node.attrs['message'])
         elif kind == 'param':
             if node.attrs.get('dyn_trait'):
                 raise AssertionError('Unsupported parameter mode')
@@ -327,14 +331,29 @@ def _flat_tree(source, stdout, *, tokens=None):
             elif aux_index != token_index:
                 raise AssertionError('Invalid scalar annotation token range')
         elif kind == 'enum':
-            if token[1] != 'error' or value_code not in (0, 1) or not count:
-                raise AssertionError('Invalid error declaration')
+            keyword = 'error' if kind_code == 19 else 'enum'
+            if (token[1] != keyword or value_code not in (0, 1) or type_code
+                    or (kind_code == 19 and not count) or tokens[aux_index].kind != 'id'):
+                raise AssertionError('Invalid enum declaration')
             value = (tokens[aux_index].text, value_code)
         elif kind == 'include':
             if token[1] != 'include' or aux_index <= token_index or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid include token range')
             value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
                             if t.kind not in {'space', 'nl', 'comment'})
+        elif kind_code == 81:
+            if owner is None or token[0] != 'id' or aux_index < token_index or count or type_code or value_code:
+                raise AssertionError('Invalid enum variant')
+            payload = 'void'
+            if aux_index != token_index:
+                span = (i for i in range(token_index + 1, aux_index + 1)
+                        if tokens[i].kind not in {'nl', 'space', 'comment'})
+                opening = next(span, None)
+                start = next(span, None)
+                if opening is None or start is None or tokens[opening].text != '(':
+                    raise AssertionError('Missing positional payload')
+                payload = _type_text(tokens, start, aux_index)
+            value = (token[1], payload)
         elif kind == 'variant_decl':
             if owner is None or aux_index < token_index:
                 raise AssertionError('Invalid error variant')

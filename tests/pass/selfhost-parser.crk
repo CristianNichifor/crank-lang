@@ -536,3 +536,20 @@ test "catch fallback binds after arithmetic and before the next statement" {
     assert_equal(nodes[edges[fallback.first_child]].kind, 9)
     assert_equal(nodes[edges[fallback.first_child + 1]].kind, 11)
 }
+
+test "ordinary enum variants retain unit and positional payload spans" {
+    let result = try parse("pub enum Choice { None, Number(i32), Item(Item) }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 80)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 3)
+    let unit = nodes[edges[declaration.first_child]]
+    assert_equal(unit.kind, 81)
+    assert_equal(unit.token_index, unit.aux_token_index)
+    let positional = nodes[edges[declaration.first_child + 1]]
+    assert_equal(positional.kind, 81)
+    assert_equal(positional.aux_token_index, positional.token_index + 2)
+}

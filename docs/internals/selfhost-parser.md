@@ -41,7 +41,7 @@ Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
 source order, allow a trailing comma and can contain nested expressions.
 Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
-Applied constructors and enum payload literals remain outside this subset.
+Applied constructors and named-field enum payload literals remain outside this subset.
 
 In `if`, `while`, `for` and `match` headers, a brace after a name starts
 the block. Parentheses, call arguments and subscripts start ordinary
@@ -126,6 +126,15 @@ and edge limits.
 String literals use the same JSON escape validation as error messages.
 The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
 escape gives E001 at the literal. The tree preserves the quoted spelling.
+
+Plain and `pub enum` declarations accept unit and positional variants,
+such as `enum Choice { None, Number(i32), Item(Item) }`. Positional
+payloads use the same type grammar and depth limit as parameters.
+`Choice.None` and `Choice.Number(7)` use ordinary member and call nodes.
+The parser leaves constructor resolution and duplicate checks to later
+stages. Private variants give E206 and an explicit `(void)` gives E190
+(driver code 21) at the variant name. Generic enum declarations and
+named-field payloads remain outside this subset.
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
@@ -236,6 +245,11 @@ The function type code identifies the success type. Error type nodes
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters.
+
+An ordinary enum (80) points to `enum` and the declaration name. Its
+visibility bit follows the record convention. It has one child (81)
+per variant, in source order. The variant points to its name and the
+last token of its payload type, or twice to its name for a unit case.
 
 An error enum points to the `error` keyword and its name. Its visibility
 bit follows the record convention. Children preserve declaration order.

@@ -1299,6 +1299,65 @@ fn error_item(source: []u8, tokens: []Token, state: mut State, names: mut ErrorN
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
 }
 
+// A positional variant retains its full payload type span. Unit variants
+// point both indices at the name, so neither form needs a payload node.
+fn enum_variant(source: []u8, tokens: []Token, state: mut State) -> ParserError!void {
+    let name = record_identifier(source, tokens, mut state)
+    if state.failed { return }
+    let next = current(tokens, mut state)
+    if is_text(source, tokens, name, 532960092860543600) and tokens[next].kind == 5 {
+        mark_error(mut state, 20, name)
+        return
+    }
+    mut last = name
+    if is_text(source, tokens, next, 72057594037927976) {
+        take(tokens, mut state)
+        let at = current(tokens, mut state)
+        last = qualified_type(source, tokens, mut state, 0)
+        if state.failed { return }
+        let suffix = current(tokens, mut state)
+        if is_text(source, tokens, suffix, 72057594037927969) { mark_error(mut state, 9, suffix); return }
+        expect(source, tokens, mut state, 72057594037927977)
+        if state.failed { return }
+        if at == last and scalar_code(spelling(source, tokens[at])) == 11 {
+            mark_error(mut state, 21, name)
+            return
+        }
+    } else if is_text(source, tokens, next, 72057594037928059) {
+        mark_error(mut state, 9, next)
+        return
+    }
+    let first = owned_list.len(usize, state.edges)
+    let variant = try append_node(mut state, 81, name, last, 0, 0, first, 0)
+    try append_edge(mut state, variant, name)
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+}
+
+fn enum_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
+    mut visibility: usize = 0
+    if is_text(source, tokens, current(tokens, mut state), 216172782120236400) {
+        take(tokens, mut state)
+        visibility = 1
+    }
+    let keyword = take(tokens, mut state)
+    let name = record_identifier(source, tokens, mut state)
+    let next = current(tokens, mut state)
+    if is_text(source, tokens, next, 72057594037927976) { mark_error(mut state, 9, next); return 0 }
+    expect(source, tokens, mut state, 72057594037928059)
+    if state.failed { return 0 }
+    let first = owned_list.len(usize, state.edges)
+    while !state.failed {
+        let at = current(tokens, mut state)
+        if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
+        try enum_variant(source, tokens, mut state)
+    }
+    expect(source, tokens, mut state, 72057594037928061)
+    if state.failed { return 0 }
+    let count = owned_list.len(usize, state.edges) - first
+    return try append_node(mut state, 80, keyword, name, visibility, 0, first, count)
+}
+
 fn error_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut visibility: usize = 0
     if is_text(source, tokens, current(tokens, mut state), 216172782120236400) {
@@ -1464,6 +1523,14 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             count += 1
             continue
         }
+        if tag == 288230377988124261 or (tag == 216172782120236400 and
+            is_text(source, tokens, record_next(tokens, start), 288230377988124261)) { // enum or pub enum
+            let declaration = try enum_decl(source, tokens, mut state)
+            if state.failed { break }
+            try owned_list.push(usize, mut roots, declaration)
+            count += 1
+            continue
+        }
         mut fn_kind: u8 = 2
         if (tag == 432473599072303205 or tag == 216172782120236400) and
         is_text(source, tokens, record_next(tokens, start), 144115188075884134) { // export fn or pub fn
@@ -1475,7 +1542,6 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             fn_kind = 68
         } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
-            tag == 288230377988124261 or // enum
             tag == 216172782120236400 or // pub
             is_keypolicy(source, tokens, start)
             if unsupported { mark_error(mut state, 9, start) }
