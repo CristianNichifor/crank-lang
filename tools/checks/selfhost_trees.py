@@ -7,7 +7,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
-    130: 'impl', 151: 'impl',
+    130: 'impl', 151: 'impl', 160: 'const',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode',
     110: 'closure', 111: 'capture',
@@ -103,10 +103,12 @@ class SourceParser(Parser):
     """Keep declarations for comparison before trait expansion rewrites methods."""
 
     def program(self, **kwargs):
+        # Constant substitution rewrites uses even in earlier declarations.
+        self._constants = any(token.text == 'const' for token in self.tokens)
         self._source_items = []
         self._inside_item = False
         root = super().program(**kwargs)
-        if any(item.kind in {'trait', 'impl'} for item in self._source_items):
+        if self._constants or any(item.kind in {'trait', 'impl'} for item in self._source_items):
             root.attrs['source_items'] = self._source_items
         return root
 
@@ -117,7 +119,7 @@ class SourceParser(Parser):
         try:
             item = super().decl()
             # expand() mutates impl methods in place and synthesizes dispatchers.
-            self._source_items.append(deepcopy(item) if item.kind == 'impl' else item)
+            self._source_items.append(deepcopy(item) if self._constants or item.kind == 'impl' else item)
             return item
         finally:
             self._inside_item = False
@@ -227,6 +229,9 @@ def canonical_tree(root):
         if trait == 'Equal' and len(methods) == 1 and methods[0].attrs.get('from_fields'):
             derived[id(methods[0])] = ('derived_equal', _token_key(keyword), str(target), 0, ())
 
+    def visibility_code(node):
+        return 2 if node.attrs.get('export_core') else int(node.attrs.get('export', False))
+
     def data_children(node):
         parameters = [('data_parameter', _token_key(p.token), (p.value, str(p.attrs['type'])), 0, ())
                       for p in node.attrs.get('type_params', ())]
@@ -256,8 +261,11 @@ def canonical_tree(root):
             if 'traps' in node.attrs:
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'const':
+            value = (node.value, visibility_code(node), str(node.attrs['type']))
+            children = [convert(child) for child in node.children]
         elif kind == 'trait':
-            value = (node.value, int(node.attrs.get('export', False)),
+            value = (node.value, visibility_code(node),
                      tuple(node.attrs['supers']), node.attrs['types'])
             children = [convert(method) for method in node.children]
         elif kind == 'capture':
@@ -303,9 +311,9 @@ def canonical_tree(root):
                 children.append(('where', None, None, 0, tuple(conditions)))
             children.extend(convert(child) for child in _source_statements(node.children))
         elif kind in {'type', 'context'}:
-            if node.attrs.keys() - {'export', 'type_params', 'bounds'}:
+            if node.attrs.keys() - {'export', 'export_core', 'type_params', 'bounds'}:
                 raise AssertionError('Unsupported record attributes')
-            value = (node.value, int(node.attrs.get('export', False)))
+            value = (node.value, visibility_code(node))
             children = data_children(node)
         elif kind == 'field':
             if node.attrs.keys() - {'type', 'private', 'mutable'}:
@@ -314,9 +322,9 @@ def canonical_tree(root):
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
-            if node.attrs.keys() - {'error_enum', 'export', 'type_params', 'bounds'}:
+            if node.attrs.keys() - {'error_enum', 'export', 'export_core', 'type_params', 'bounds'}:
                 raise AssertionError('Unsupported enum declaration attributes')
-            value = (node.value, int(node.attrs.get('export', False)))
+            value = (node.value, visibility_code(node))
             children = data_children(node)
         elif kind == 'include':
             value = str(node.attrs['type'])
@@ -510,7 +518,7 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError('Invalid derived equality declaration')
             value = tokens[aux_index].text
         elif kind == 'trait':
-            if (token[1] != 'trait' or value_code not in (0, 1) or type_code
+            if (token[1] != 'trait' or value_code not in (0, 1, 2) or type_code
                     or tokens[aux_index].kind != 'id'
                     or any(nodes[edge][0] not in {121, 122, 123, 124} for edge in edges[first:first + count])):
                 raise AssertionError('Invalid trait declaration')
@@ -538,9 +546,13 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError('Invalid function keyword')
             value = (tokens[aux_index].text, value_code, {31: 1, 68: 2, 122: 3, 150: 4}.get(kind_code, 0))
         elif kind in {'type', 'context'}:
-            if token[1] != kind or value_code not in (0, 1) or type_code or tokens[aux_index].kind != 'id':
+            if token[1] != kind or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')
             value = (tokens[aux_index].text, value_code)
+        elif kind == 'const':
+            if token[0] != 'id' or value_code not in (0, 1, 2) or type_code or count != 1:
+                raise AssertionError('Invalid constant declaration')
+            value = (token[1], value_code, _annotation(tokens, token_index, aux_index))
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
             if type_code in {15, 16, 17, 18}:
@@ -552,7 +564,7 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError('Invalid scalar annotation token range')
         elif kind == 'enum':
             keyword = 'error' if kind_code == 19 else 'enum'
-            if (token[1] != keyword or value_code not in (0, 1) or type_code
+            if (token[1] != keyword or value_code not in (0, 1, 2) or type_code
                     or (kind_code == 19 and not count) or tokens[aux_index].kind != 'id'):
                 raise AssertionError('Invalid enum declaration')
             value = (tokens[aux_index].text, value_code)

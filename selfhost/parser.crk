@@ -1714,12 +1714,7 @@ fn data_parameters(source: []u8, tokens: []Token, state: mut State) -> ParserErr
     }
 }
 
-fn record_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
-    mut visibility: usize = 0
-    if is_text(source, tokens, current(tokens, mut state), 216172782120236400) { // pub
-        take(tokens, mut state)
-        visibility = 1
-    }
+fn record_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     let is_context = is_text(source, tokens, keyword, 537186632704356195)
     mut kind: u8 = 14
@@ -1879,12 +1874,7 @@ fn enum_variant(source: []u8, tokens: []Token, state: mut State) -> ParserError!
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
 }
 
-fn enum_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
-    mut visibility: usize = 0
-    if is_text(source, tokens, current(tokens, mut state), 216172782120236400) {
-        take(tokens, mut state)
-        visibility = 1
-    }
+fn enum_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     let name = record_identifier(source, tokens, mut state)
     let first = owned_list.len(usize, state.edges)
@@ -1902,12 +1892,7 @@ fn enum_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usi
     return try append_node(mut state, 80, keyword, name, visibility, 0, first, count)
 }
 
-fn error_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
-    mut visibility: usize = 0
-    if is_text(source, tokens, current(tokens, mut state), 216172782120236400) {
-        take(tokens, mut state)
-        visibility = 1
-    }
+fn error_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     let name = record_identifier(source, tokens, mut state)
     expect(source, tokens, mut state, 72057594037928059)
@@ -2381,12 +2366,7 @@ fn function_decl(source: []u8, tokens: []Token, state: mut State, fn_kind: u8,
         params_first, params + body_count)
 }
 
-fn trait_decl(source: []u8, tokens: []Token, state: mut State, bad_bound: mut usize) -> ParserError!usize {
-    mut visibility: usize = 0
-    if is_text(source, tokens, current(tokens, mut state), 216172782120236400) {
-        take(tokens, mut state)
-        visibility = 1
-    }
+fn trait_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize, bad_bound: mut usize) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     let name = record_identifier(source, tokens, mut state)
     if state.failed { return 0 }
@@ -2467,6 +2447,22 @@ fn check_traits(source: []u8, tokens: []Token, state: mut State, roots: []usize)
     }
 }
 
+fn constant_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
+    take(tokens, mut state) // const
+    let name = record_identifier(source, tokens, mut state)
+    expect(source, tokens, mut state, 72057594037927994)
+    if state.failed { return 0 }
+    let last = qualified_type(source, tokens, mut state, 0)
+    expect(source, tokens, mut state, 72057594037927997)
+    if state.failed { return 0 }
+    let value = try expr(source, tokens, mut state, 0, 0)
+    if state.failed { return 0 }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    let first = owned_list.len(usize, state.edges)
+    try append_edge(mut state, value, name)
+    return try append_node(mut state, 160, name, last, visibility, 0, first, 1)
+}
+
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut heap = system_allocator()
     let first_token = current(tokens, mut state)
@@ -2501,10 +2497,33 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             count += 1
             continue
         }
-        mut declaration_tag = tag
-        if tag == 216172782120236400 { declaration_tag = spelling(source, tokens[record_next(tokens, start)]) }
+        mut visibility: usize = 0
+        if tag == 216172782120236400 { // pub or pub(package)
+            take(tokens, mut state)
+            visibility = 1
+            if is_text(source, tokens, current(tokens, mut state), 72057594037927976) {
+                take(tokens, mut state)
+                let scope = record_identifier(source, tokens, mut state)
+                if state.failed { break }
+                if source[tokens[scope].start..tokens[scope].end] != "package" {
+                    mark_error(mut state, 2, scope)
+                    break
+                }
+                expect(source, tokens, mut state, 72057594037927977)
+                if state.failed { break }
+                visibility = 2
+            }
+        }
+        let declaration_tag = spelling(source, tokens[current(tokens, mut state)])
+        if declaration_tag == 360288470342463331 { // const
+            let declaration = try constant_decl(source, tokens, mut state, visibility)
+            if state.failed { break }
+            try owned_list.push(usize, mut roots, declaration)
+            count += 1
+            continue
+        }
         if declaration_tag == 360288470173839988 { // trait
-            let declaration = try trait_decl(source, tokens, mut state, mut bad_bound)
+            let declaration = try trait_decl(source, tokens, mut state, visibility, mut bad_bound)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             has_traits = true
@@ -2512,47 +2531,32 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             continue
         }
         if declaration_tag == 288230377853581684 or declaration_tag == 537186632704356195 { // type or context
-            let declaration = try record_decl(source, tokens, mut state)
+            let declaration = try record_decl(source, tokens, mut state, visibility)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             count += 1
             continue
         }
-        if tag == 360288461685682789 or (tag == 216172782120236400 and
-            is_text(source, tokens, record_next(tokens, start), 360288461685682789)) { // error or pub error
-            let declaration = try error_decl(source, tokens, mut state)
+        if declaration_tag == 360288461685682789 { // error
+            let declaration = try error_decl(source, tokens, mut state, visibility)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             count += 1
             continue
         }
-        if tag == 288230377988124261 or (tag == 216172782120236400 and
-            is_text(source, tokens, record_next(tokens, start), 288230377988124261)) { // enum or pub enum
-            let declaration = try enum_decl(source, tokens, mut state)
+        if declaration_tag == 288230377988124261 { // enum
+            let declaration = try enum_decl(source, tokens, mut state, visibility)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             count += 1
             continue
         }
         mut fn_kind: u8 = 2
-        if tag == 216172782120236400 and declaration_tag == 72057594037927976 { // pub(package) fn
-            take(tokens, mut state)
-            take(tokens, mut state)
-            let scope = record_identifier(source, tokens, mut state)
-            if state.failed { break }
-            if source[tokens[scope].start..tokens[scope].end] != "package" {
-                mark_error(mut state, 2, scope)
-                break
-            }
-            expect(source, tokens, mut state, 72057594037927977)
-            if state.failed { break }
-            if !is_text(source, tokens, current(tokens, mut state), 144115188075884134) {
-                mark_error(mut state, 9, start)
-                break
-            }
-            fn_kind = 150
-        } else if (tag == 432473599072303205 or tag == 216172782120236400) and
-        is_text(source, tokens, record_next(tokens, start), 144115188075884134) { // export fn or pub fn
+        if visibility != 0 and declaration_tag == 144115188075884134 {
+            fn_kind = 31
+            if visibility == 2 { fn_kind = 150 }
+        } else if tag == 432473599072303205 and
+        is_text(source, tokens, record_next(tokens, start), 144115188075884134) { // export fn
             take(tokens, mut state)
             fn_kind = 31
         } else if tag == 432473599072303205 and
@@ -2562,7 +2566,6 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
             tag == 216172782120236400 or // pub
-            source[tokens[start].start..tokens[start].end] == "const" or
             is_keypolicy(source, tokens, start)
             if unsupported { mark_error(mut state, 9, start) }
             else { mark_error(mut state, 2, start) }
