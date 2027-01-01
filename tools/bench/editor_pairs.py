@@ -4,7 +4,7 @@
 
 Run in the candidate checkout. All three arms use a shared temporary copy
 of its application sources and the same fresh whole-analysis oracle. Six
-rounds cover every ordering once, with 18 new servers per project. Opening
+rounds cover every ordering once, with 18 new servers per project and mode. Opening
 starts after initialization and ends at the imported file's diagnostics.
 Inspect open plus edit plus navigation together for displaced latency.
 The control range describes these observations only. Repeat a comparison
@@ -13,7 +13,7 @@ that overlaps this range before crediting an improvement.
 import argparse
 from functools import partial
 import json
-from math import isclose, isfinite
+from math import ceil, isclose, isfinite
 from pathlib import Path
 import shutil
 from statistics import median
@@ -41,10 +41,12 @@ def orders(samples):
     return [sequence[i % 6] for i in range(samples)]
 
 
-def session(tree, inputs):
-    factory = partial(bench.Client, cwd=tree, command=[sys.executable, str(tree / "crank"), "lsp"])
+def session(tree, inputs, preview=True, *, command=None):
+    command = command or [sys.executable, str(tree / "crank"), "lsp"]
+    factory = partial(bench.Client, cwd=tree, command=command)
     return bench.edit_before_navigation(*inputs, timeout=60, client_factory=factory,
-                                        references_first=True, undo=True, opening_detail=True)
+                                        references_first=True, undo=True, opening_detail=True,
+                                        request_preview=preview)
 
 
 def oracle(root):
@@ -63,7 +65,7 @@ def oracle(root):
     return initialize, entry, imported, changed, navigation, expected
 
 
-def summarize(rounds):
+def summarize(rounds, *, ordinary=False):
     schedule = orders(len(rounds))
     previews = {}
     for order, group in zip(schedule, rounds, strict=True):
@@ -73,7 +75,7 @@ def summarize(rounds):
             bench._cold_timings(arm, row, "paired", split=True, order=bench.NAVIGATION[::-1])
             preview = row.get("syntax_preview")
             if (type(preview) is not bool or previews.setdefault(arm, preview) != preview
-                    or (arm != "base" and not preview)):
+                    or (preview if ordinary else arm != "base" and not preview)):
                 raise ValueError(f"{arm}: missing or inconsistent syntax preview negotiation")
             if (any(type(row.get(key)) not in (int, float) or not isfinite(row[key]) or row[key] <= 0
                     for key in STAGES)
@@ -95,6 +97,8 @@ def summarize(rounds):
         ratios = [c / b for c, b in zip(columns["candidate"], columns["base"])]
         noise = [a / c for a, c in zip(columns["control"], columns["candidate"])]
         row = summary[key] = {"median_ms": {arm: median(values) for arm, values in columns.items()},
+                              "p95_ms": {arm: sorted(values)[ceil(.95 * len(values)) - 1]
+                                         for arm, values in columns.items()},
                               "candidate_over_base": median(ratios),
                               "control_over_candidate_range": [min(noise), max(noise)]}
         if key in TARGETS:
@@ -103,7 +107,43 @@ def summarize(rounds):
     return summary
 
 
-def compare(base, candidate, samples):
+def paired_sessions(trees, inputs, schedule):
+    # Keep the two modes adjacent for each revision. Reverse their order each
+    # round so each arm experiences both positions equally over six rounds.
+    requested, ordinary, sequence = [], [], []
+    for index, order in enumerate(schedule):
+        rows = {True: {}, False: {}}
+        modes = (True, False) if index % 2 == 0 else (False, True)
+        sequence.append(["requested" if preview else "ordinary" for preview in modes])
+        for arm in order:
+            for preview in modes:
+                rows[preview][arm] = session(trees[arm], inputs, preview)
+        requested.append(rows[True])
+        ordinary.append(rows[False])
+    summary = summarize(requested)
+    baseline = summarize(ordinary, ordinary=True)
+    costs = {}
+    for key in ("open_entry_ms", "open_import_ms", "open_ms", "reopen_ms", "reopen_navigation_ms"):
+        costs[key] = {}
+        for arm in ARMS:
+            pairs = [(on[arm][key], off[arm][key]) for on, off in zip(requested, ordinary, strict=True)]
+            costs[key][arm] = {"median_delta_ms": median(a - b for a, b in pairs),
+                               "median_ratio": median(a / b for a, b in pairs)}
+    return {"rounds": requested, "summary": summary, "ordinary_rounds": ordinary,
+            "ordinary_summary": baseline, "mode_order": sequence, "requested_over_ordinary": costs}
+
+
+def profile(tree, root, inputs, preview, output):
+    command = [sys.executable, str(Path(__file__).resolve().with_name("profile_lsp_open.py")), str(root), str(output)]
+    row = session(tree, inputs, preview, command=command)
+    trace = json.loads(output.read_text())
+    openings = [event for event in trace["inputs"] if event["method"] == "textDocument/didOpen"]
+    if len(trace["opens"]) != 3 or len(openings) != 3:
+        raise ValueError("expected entry, import and reopened import profiles")
+    return {"syntax_preview": row["syntax_preview"], **trace}
+
+
+def compare(base, candidate, samples, *, profile_open=False):
     schedule = orders(samples)
     trees = {"base": base, "candidate": candidate, "control": candidate}
     commits = {arm: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
@@ -114,15 +154,20 @@ def compare(base, candidate, samples):
             root = Path(directory).resolve() / name
             shutil.copytree(candidate / "applications" / name, root)
             inputs = oracle(root)
-            rounds = [{arm: session(trees[arm], inputs) for arm in order} for order in schedule]
-            projects[name] = {"rounds": rounds, "summary": summarize(rounds)}
-    return {"format": "crank.editor-pairs.v2", "commits": commits, "samples": samples,
+            projects[name] = paired_sessions(trees, inputs, schedule)
+            if profile_open:
+                projects[name]["profiles"] = {
+                    arm: {mode: profile(trees[arm], root, inputs, mode == "requested",
+                                        root.parent / f"{name}-{arm}-{mode}.json")
+                          for mode in ("ordinary", "requested")}
+                    for arm in ("base", "candidate")}
+    return {"format": "crank.editor-pairs.v3", "commits": commits, "samples": samples,
             "targets_ms": TARGETS, "projects": projects}
 
 
 def report(result):
     print("### Interleaved editor sessions")
-    print(f"Each arm uses {result['samples']} fresh servers per project. The control repeats the candidate.")
+    print(f"Each arm uses {result['samples']} fresh servers per project per mode. The control repeats the candidate.")
     print("Times are medians in ms. Ratios pair sessions before taking the median. Targets are advisory.")
     print("First entry, import and reopen end at syntax feedback when negotiated, otherwise full diagnostics.")
     print("Reopen keeps the entry open and excludes close and its navigation barrier.")
@@ -146,14 +191,55 @@ def report(result):
             stage = key.removesuffix("_ms").replace("_", " ")
             print(f"| {project} | {stage} | {times} | {row['candidate_over_base']:.3f} | {lo:.3f}–{hi:.3f} | {target} |")
 
+    print()
+    print("### Ordinary diagnostics and cost of requesting preview")
+    print("With six samples, nearest-rank p95 is the maximum. Deltas and ratios pair adjacent sessions.")
+    print("A base without preview measures the cost of an ignored request.")
+    print()
+    print("| Project | Stage | Ordinary median base/candidate/control | Ordinary candidate/base | Ordinary control/candidate range | Candidate p95 ordinary/requested | Requested minus ordinary ms base/candidate/control | Requested/ordinary base/candidate/control |")
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for project, data in result["projects"].items():
+        for key, costs in data["requested_over_ordinary"].items():
+            ordinary = data["ordinary_summary"][key]
+            values = "/".join(f"{ordinary['median_ms'][arm]:.2f}" for arm in ARMS)
+            low, high = ordinary["control_over_candidate_range"]
+            tails = "/".join(f"{data[name][key]['p95_ms']['candidate']:.2f}"
+                             for name in ("ordinary_summary", "summary"))
+            delta = "/".join(f"{costs[arm]['median_delta_ms']:+.2f}" for arm in ARMS)
+            ratios = "/".join(f"{costs[arm]['median_ratio']:.3f}" for arm in ARMS)
+            print(f"| {project} | {key} | {values} | {ordinary['candidate_over_base']:.3f} | "
+                  f"{low:.3f}–{high:.3f} | {tails} | {delta} | {ratios} |")
+
+    if any("profiles" in data for data in result["projects"].values()):
+        print()
+        print("### Separate instrumented openings")
+        print("Counts cover each didOpen handler. Disk counts cover freshness probes only.")
+        print()
+        print("| Project | Arm | Client | Stage | Syntax ms | Freshness reads/stats | Parses | Rechecked/reused |")
+        print("| --- | --- | --- | --- | ---: | ---: | ---: | ---: |")
+        for project, data in result["projects"].items():
+            for arm, modes in data["profiles"].items():
+                for mode, trace in modes.items():
+                    openings = [event for event in trace["inputs"] if event["method"] == "textDocument/didOpen"]
+                    for stage, event in zip(("entry", "import", "reopen"), openings, strict=True):
+                        preview = event["timings"].get("_preview_open", {}).get("ms", 0)
+                        reads, stats, parses = (sum(file.get(field, {}).get("calls", 0)
+                                                    for file in event["files"].values())
+                                                for field in ("read_bytes", "stat", "program"))
+                        checks, reuse = (sum(len(store[key]) for store in event["stores"])
+                                         for key in ("rechecked", "reused"))
+                        print(f"| {project} | {arm} | {mode} | {stage} | {preview:.2f} | "
+                              f"{reads}/{stats} | {parses} | {checks}/{reuse} |")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile-open", action="store_true", help="trace each revision and mode separately")
     args = parser.parse_args()
-    result = compare(args.base.resolve(), bench.ROOT, args.samples)
+    result = compare(args.base.resolve(), bench.ROOT, args.samples, profile_open=args.profile_open)
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     report(result)
 

@@ -315,7 +315,7 @@ def time_project_open(client, entry, imported, *, syntax=None):
     return timings
 
 
-def start_project(client, initialize, entry, imported, *, preview=False):
+def start_project(client, initialize, entry, imported, *, preview=None):
     if preview:
         initialize = {**initialize, "capabilities": {**initialize["capabilities"],
                       "experimental": {"crankSyntaxDiagnostics": True}}}
@@ -323,9 +323,11 @@ def start_project(client, initialize, entry, imported, *, preview=False):
     if "error" in initialized:
         raise AssertionError(initialized["error"])
     syntax = None
-    if preview:
+    if preview is not None:
         capabilities = initialized["result"]["capabilities"]
         syntax = (capabilities.get("experimental") or {}).get("crankSyntaxDiagnostics") is True
+        if not preview and syntax:
+            raise AssertionError("ordinary client was opted into syntax diagnostics")
     client.notify("initialized", {})
     return time_project_open(client, entry, imported, syntax=syntax)
 
@@ -356,11 +358,12 @@ def time_change(client, uri, version, text):
 
 
 def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout, *,
-                           client_factory=None, references_first=False, undo=False, opening_detail=False):
+                           client_factory=None, references_first=False, undo=False, opening_detail=False,
+                           request_preview=True):
     """Use a fresh server once, with no request to warm the importer after opening."""
     client = (client_factory or Client)(timeout=timeout)
     try:
-        opened = start_project(client, initialize, entry, imported, preview=opening_detail)
+        opened = start_project(client, initialize, entry, imported, preview=request_preview if opening_detail else None)
         uri = imported["textDocument"]["uri"]
         edit = time_change(client, uri, 2, moved)
         requests_ms = {}

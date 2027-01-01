@@ -636,9 +636,10 @@ Compare a stage across revisions without adding it to its parent.
 
 ## First editor feedback and warm reopening
 
-The hosted `editor-pairs.json` artifact (`crank.editor-pairs.v2`) rotates
+The hosted `editor-pairs.json` artifact (`crank.editor-pairs.v3`) rotates
 base, candidate and an independent candidate control on one runner. Each
-arm starts six fresh servers per project. The client asks every revision
+arm starts six fresh servers per project for each of two modes. In the
+requested mode the client asks every revision
 for `experimental.crankSyntaxDiagnostics`. Candidate and control must
 negotiate it. If the base lacks the capability, its first response is
 the full publication. Each session records `syntax_preview`, and the
@@ -663,3 +664,34 @@ navigation checks. `reopen_navigation_ms` measures references and definition
 after full publication. Diagnostics and both answers must match fresh
 analysis after reopening. Compare the warm import with the initial import
 within the same session, keeping in mind that the entry remains loaded.
+
+### Isolating preview cost
+
+Each revision and its control run adjacent ordinary and preview-requesting
+sessions using the same workspace and fresh oracle. The first mode reverses
+every round. The ordinary client omits the experimental capability. Both
+modes check full diagnostics, edits, undo, close, reopen and navigation.
+`rounds` and `summary` retain the requested-mode results. Compare them with
+`ordinary_rounds` and `ordinary_summary`. The two sides of each pair share
+a round number and arm. `mode_order` records which ran first.
+
+`requested_over_ordinary` takes the median of within-pair differences in
+milliseconds and ratios. Check ordinary candidate/base and both control
+ranges for unrelated changes. A revision ignoring the capability supplies
+no preview. Nearest-rank p95 with six samples is the slowest observation.
+
+The workflow also passes `--profile-open` to `tools/bench/editor_pairs.py`.
+Separate instrumented sessions run each mode on the base and candidate
+for all three projects. In `profiles`, each trace has three `opens` rows
+with discovery, indexing and per-module check and lowering costs. The
+`inputs` rows cover individual message handlers, including the navigation
+requests that validate disk state. Each handler records these observations.
+
+- `files` counts parser runs and freshness probes per file. Disk reads and
+  stats count attempts inside freshness probes, excluding loader reads.
+- `stores` lists rechecked and reused modules after each store checks its graph.
+- `timings` includes the server preview and freshness operations. These
+  inclusive times can overlap each other and the per-module trace.
+
+Use the instrumented sessions for attribution only. The paired wall times
+come from independent processes with all profiling hooks disabled.
