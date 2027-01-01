@@ -30,7 +30,7 @@ KIND_NAMES = {
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
     61: 'catch_handler', 140: 'catch_handler', 62: 'destructure', 63: 'destructure_field', 64: 'array',
     73: 'context', 74: 'defer',
-    247: 'named_arm',
+    247: 'named_arm', 248: 'shared_arm', 249: 'alternative',
     89: 'match', 90: 'variant_arm', 91: 'variant_wildcard',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
@@ -425,12 +425,21 @@ def canonical_tree(root, *, spans=None):
             value = int(node.attrs.get('borrowed', False))
             children = [convert(node.children[0])]
             for arm in node.attrs['arms']:
-                if arm.attrs.keys() - {'enum', 'payload_name', 'enum_type', 'pattern'}:
+                if arm.attrs.keys() - {'enum', 'payload_name', 'enum_type', 'pattern', 'alternatives'}:
                     raise AssertionError('Unsupported variant pattern')
                 owner = str(arm.attrs.get('enum_type', arm.attrs['enum']))
                 pattern = (owner, arm.value, arm.attrs['payload_name'])
                 body = tuple(convert(child) for child in _source_statements(arm.children))
-                if 'pattern' in arm.attrs:
+                if 'alternatives' in arm.attrs:
+                    alternatives = arm.attrs['alternatives']
+                    if ('pattern' in arm.attrs or arm.attrs['payload_name'] is not None
+                            or any(item.attrs != {'payload_name': None} for item in alternatives)):
+                        raise AssertionError('Unsupported shared payload pattern')
+                    extra = tuple(('alternative', token_key(item.token), (owner, item.value, None), 0, ())
+                                  for item in alternatives)
+                    children.append(('shared_arm', token_key(arm.token), (owner, arm.value, len(extra)),
+                                     0, extra + body))
+                elif 'pattern' in arm.attrs:
                     fields = tuple(('destructure_field', token_key(local.token), (field, local.value), 0, ())
                                    for field, local in arm.attrs['pattern'].items())
                     children.append(('named_arm', token_key(arm.token), (owner, arm.value, len(fields)),
@@ -917,7 +926,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if token[1] != 'match' or count < 1 or aux_index != token_index or value_code not in (0, 1) or type_code:
                 raise AssertionError('Invalid variant match')
             value = value_code
-        elif kind in {'variant_arm', 'named_arm'}:
+        elif kind in {'variant_arm', 'named_arm', 'shared_arm', 'alternative'}:
             if token[0] != 'id' or aux_index >= token_index or type_code:
                 raise AssertionError('Invalid variant arm')
             path = [i for i in range(aux_index, token_index) if tokens[i].kind not in {'nl', 'space', 'comment'}]
@@ -926,7 +935,17 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if tokens[path[-2]].text != ')' and not (
                     len(path) == 2 or len(path) == 4 and tokens[path[1]].text == '.' and tokens[path[2]].kind == 'id'):
                 raise AssertionError('Invalid enum qualifier')
-            if kind == 'named_arm':
+            if kind == 'alternative':
+                if count or value_code:
+                    raise AssertionError('Invalid variant alternative')
+                payload = None
+            elif kind == 'shared_arm':
+                if not 1 <= value_code <= count or any(
+                        (nodes[edge][0] == 249) != (i < value_code)
+                        for i, edge in enumerate(edges[first:first + count])):
+                    raise AssertionError('Invalid shared arm')
+                payload = value_code
+            elif kind == 'named_arm':
                 if not 0 <= value_code <= count or any(
                         (nodes[edge][0] == 63) != (i < value_code)
                         for i, edge in enumerate(edges[first:first + count])):

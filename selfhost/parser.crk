@@ -852,6 +852,42 @@ fn field_pattern_follows(source: []u8, tokens: []Token, body: usize) -> bool {
     return tag == 72057594037927982 or tag == 72057594037927976
 }
 
+// A shared unit arm repeats the same enum path for each variant.
+// Compare the identifiers and dots independently of comments and spacing.
+fn unit_alternatives(source: []u8, tokens: []Token, state: mut State, owner: usize, variant: usize,
+    items: mut owned_list.List(usize)) -> ParserError!void {
+    while !state.failed and is_text(source, tokens, current(tokens, mut state), 72057594037927980) {
+        take(tokens, mut state)
+        let at = current(tokens, mut state)
+        if is_text(source, tokens, at, 72057594037928031) { mark_error(mut state, 12, at); return }
+        if applied_variant_owner(source, tokens, at) { mark_error(mut state, 9, at); return }
+        mut expected = owner
+        while expected < variant {
+            let position = current(tokens, mut state)
+            let left = tokens[expected]
+            let right = tokens[position]
+            if left.kind == 5 { record_identifier(source, tokens, mut state) }
+            else { expect(source, tokens, mut state, 72057594037927982) }
+            if state.failed { return }
+            if source[left.start..left.end] != source[right.start..right.end] { mark_error(mut state, 21, at); return }
+            expected = record_next(tokens, expected)
+        }
+        let name = record_identifier(source, tokens, mut state)
+        if state.failed { return }
+        let next = current(tokens, mut state)
+        if is_text(source, tokens, next, 72057594037927982) { mark_error(mut state, 21, at); return }
+        if is_text(source, tokens, next, 72057594037927976) or
+        (is_text(source, tokens, next, 72057594037928059) and field_pattern_follows(source, tokens, next)) {
+            mark_error(mut state, 9, next)
+            return
+        }
+        let first = owned_list.len(usize, state.edges)
+        let item = try append_node(mut state, 249, name, at, 0, 0, first, 0)
+        if state.failed { return }
+        try owned_list.push(usize, mut items, item)
+    }
+}
+
 // A variant arm points to its variant and the first identifier of its owner.
 // Token zero cannot be a payload binding because the match precedes it.
 fn variant_arm(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
@@ -882,14 +918,19 @@ fn variant_arm(source: []u8, tokens: []Token, state: mut State, depth: usize) ->
     if state.failed { return 0 }
     let body = current(tokens, mut state)
     let tag = spelling(source, tokens[body])
-    if tag == 72057594037927980 or tag == 72057594037927982 {
+    if (tag == 72057594037927980 and (payload != 0 or applied)) or tag == 72057594037927982 {
         mark_error(mut state, 9, body)
         return 0
     }
     mut heap = system_allocator()
     mut items = try owned_list.with_capacity(usize, mut heap, 0)
     mut kind: u8 = 90
-    if tag == 72057594037928059 and payload == 0 and field_pattern_follows(source, tokens, body) {
+    if tag == 72057594037927980 {
+        try unit_alternatives(source, tokens, mut state, start, variant, mut items)
+        if state.failed { return 0 }
+        kind = 248
+        payload = owned_list.len(usize, items)
+    } else if tag == 72057594037928059 and payload == 0 and field_pattern_follows(source, tokens, body) {
         try field_pattern(source, tokens, mut state, true, mut items)
         if state.failed { return 0 }
         let next = current(tokens, mut state)
