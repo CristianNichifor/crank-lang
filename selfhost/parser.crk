@@ -1967,10 +1967,21 @@ fn result_type(source: []u8, tokens: []Token, state: mut State,
     mut code = omitted
     if is_text(source, tokens, current(tokens, mut state), 144115188075871789) { // ->
         take(tokens, mut state)
+        // A declared function permits mut directly after the arrow or
+        // after its outermost error type. Closures use ordinary type syntax.
+        mut allow_mut = omitted != 0
         mut depth: usize = 0
         while !state.failed {
             let start = current(tokens, mut state)
             let tag = spelling(source, tokens[start])
+            if depth >= 24 { mark_error(mut state, 3, start); return 0 }
+            if tag == 216172782120494450 or (allow_mut and tag == 216172782121416045) { // ref, mut
+                take(tokens, mut state)
+                try signature_part(mut state, mut parts, 170, start, start)
+                allow_mut = false
+                depth += 1
+                continue
+            }
             if tag == 72057594037927969 { mark_error(mut state, 11, start); return 0 } // bare !
             let last = qualified_type(source, tokens, mut state, depth)
             if state.failed { return 0 }
@@ -1979,6 +1990,7 @@ fn result_type(source: []u8, tokens: []Token, state: mut State,
                 if tokens[last].kind != 5 { mark_error(mut state, 2, next); return 0 }
                 try signature_part(mut state, mut parts, 28, start, last)
                 take(tokens, mut state)
+                allow_mut = allow_mut and depth == 0
                 depth += 1
                 continue
             }

@@ -802,3 +802,24 @@ test "reference fields retain their type prefix and visibility flags" {
     assert_equal(field.type_code, 15)
     assert_equal(field.aux_token_index, field.token_index + 5)
 }
+
+test "borrowed and mutable result modes preserve their signature positions" {
+    let result = try parse("fn get() -> Error!ref Item {} fn edit() -> mut i32 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let get = nodes[edges[program.first_child]]
+    assert_equal(get.child_count, 3)
+    assert_equal(nodes[edges[get.first_child]].kind, 28)
+    let mode = nodes[edges[get.first_child + 1]]
+    assert_equal(mode.kind, 170)
+    assert_equal(mode.token_index, mode.aux_token_index)
+    let item = nodes[edges[get.first_child + 2]]
+    assert_equal(item.kind, 30)
+    assert(mode.token_index < item.token_index)
+    let edit = nodes[edges[program.first_child + 1]]
+    assert_equal(edit.type_code, 1)
+    assert_equal(edit.child_count, 1)
+    assert_equal(nodes[edges[edit.first_child]].kind, 170)
+}

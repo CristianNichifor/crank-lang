@@ -154,7 +154,14 @@ traits separated by `+`. The 33rd entry or trait gives E004. A function
 bound needs a `comptime` parameter of type `Type`. An invalid target gives
 E220 on the function keyword after parsing, so syntax errors take priority.
 The checker determines whether each expression is a valid affine
-comparison. Mutable results remain outside the subset.
+comparison.
+
+A function can return a shared or mutable borrow, as in `-> ref Entry(V)`
+and `-> mut V`. A fallible function can return `Error!ref V` or
+`Error!mut V`. The latter accepts `mut` immediately after the outermost
+error prefix. A closure result uses ordinary type syntax without this
+special mutable mode. Each mode consumes one level of type depth. Checking
+which parameter supplies the returned place belongs to the compiler.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -344,9 +351,11 @@ an inferred result from an explicit `void`, and also marks an untyped
 parameter (3). Each capture (111) points to the local name and stores the
 mode token as its auxiliary index.
 
-The function declaration's type code identifies the success type. Error type nodes
-(28) precede the success type node (30, for codes 15 through 18). Each spans
-the first to last token of its type. A `using` node (29) follows these
+The function declaration's type code identifies the underlying success
+type. Error nodes (28) and result modes (170) appear in source order
+before the success type node (30, for codes 15 through 18). A mode
+points both token indices to `ref` or `mut`. A type spans the first
+to last token of its spelling. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters. A `where` clause (100) follows any result and
 `using` nodes before the body, points to its keyword and stores its

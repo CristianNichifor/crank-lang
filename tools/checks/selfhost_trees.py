@@ -9,6 +9,7 @@ from crank_lang.integer_types import fixed_width
 KIND_NAMES = {
     130: 'impl',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
+    170: 'result_mode',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -276,8 +277,17 @@ def canonical_tree(root):
             children.extend(convert(param) for param in node.attrs['params'])
             # The frontend records these as attributes without source tokens.
             result = node.attrs['return']
-            while result is not None and result.name == 'error':
-                children.append(('result_error', None, str(result.size), 0, ()))
+            if node.attrs.get('mut_return'):
+                children.append(('result_mode', None, 'mut', 0, ()))
+            # The frontend records E!mut T as E!ref T plus a flag. Keep the
+            # flag local to the outermost success position.
+            mutable = node.attrs.get('mut_result', False)
+            while result is not None and result.name in {'error', 'ref'}:
+                if result.name == 'error':
+                    children.append(('result_error', None, str(result.size), 0, ()))
+                else:
+                    children.append(('result_mode', None, 'mut' if mutable else 'ref', 0, ()))
+                    mutable = False
                 result = result.elem
             type_code = 0 if result is None else _type_code(str(result))
             if type_code in {15, 16, 17, 18}:
@@ -576,6 +586,11 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'where':
             if token[1] != 'where' or aux_index != token_index or type_code or value_code or not 1 <= count <= 32:
                 raise AssertionError('Invalid where clause')
+            token = None
+        elif kind == 'result_mode':
+            if token[1] not in {'ref', 'mut'} or aux_index != token_index or value_code or type_code or count:
+                raise AssertionError('Invalid result mode')
+            value = token[1]
             token = None
         elif kind in {'result_error', 'using', 'result_type'}:
             slice_result = kind == 'result_type' and token[1] == '['
