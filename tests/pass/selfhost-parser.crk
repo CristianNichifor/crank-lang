@@ -219,3 +219,27 @@ test "qualified type ranges end at the closing parenthesis" {
     assert_equal(field.aux_token_index, 14)
     assert_equal(field.child_count, 0)
 }
+
+test "typed result and using nodes follow parameters before the body" {
+    let source = view("fn f(n:i8)->io.Error!Thing using IO {return n}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.value_code, 1)
+    assert_equal(function.type_code, 15)
+    assert_equal(function.child_count, 5)
+    let first = function.first_child
+    assert_equal(nodes[edges[first]].kind, 3)
+    let failure = nodes[edges[first + 1]]
+    assert_equal(failure.kind, 28)
+    assert_equal(failure.token_index, 9)
+    assert_equal(failure.aux_token_index, 11)
+    assert_equal(nodes[edges[first + 2]].kind, 30)
+    let clause = nodes[edges[first + 3]]
+    assert_equal(clause.kind, 29)
+    assert_equal(clause.token_index, 15)
+    assert_equal(clause.aux_token_index, 17)
+    assert_equal(nodes[edges[first + 4]].kind, 5)
+}

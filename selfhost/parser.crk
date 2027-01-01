@@ -753,6 +753,55 @@ fn error_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     return try append_node(mut state, 19, keyword, name, visibility, 0, first, count)
 }
 
+// Retain the scalar return code on the function. Error names, named success
+// types and the context go between the parameter list and body statements.
+fn signature_part(state: mut State, parts: mut owned_list.List(usize), kind: u8,
+    first: usize, last: usize) -> ParserError!void {
+    let edge_pos = owned_list.len(usize, state.edges)
+    let node = try append_node(mut state, kind, first, last, 0, 0, edge_pos, 0)
+    if !state.failed { try owned_list.push(usize, mut parts, node) }
+}
+
+fn function_result(source: []u8, tokens: []Token, state: mut State,
+    parts: mut owned_list.List(usize)) -> ParserError!u8 {
+    mut code: u8 = 11
+    if is_text(source, tokens, current(tokens, mut state), 144115188075871789) { // ->
+        take(tokens, mut state)
+        mut depth: usize = 0
+        while !state.failed {
+            let start = current(tokens, mut state)
+            let tag = spelling(source, tokens[start])
+            if tag == 72057594037927969 { mark_error(mut state, 11, start); return 0 } // bare !
+            let last = qualified_type(source, tokens, mut state, depth)
+            if state.failed { return 0 }
+            let next = current(tokens, mut state)
+            if is_text(source, tokens, next, 72057594037927969) { // !
+                if tokens[last].kind != 5 { mark_error(mut state, 2, next); return 0 }
+                try signature_part(mut state, mut parts, 28, start, last)
+                take(tokens, mut state)
+                depth += 1
+                continue
+            }
+            code = scalar_code(tag)
+            if code == 0 or start != last {
+                code = 15
+                try signature_part(mut state, mut parts, 30, start, last)
+            }
+            break
+        }
+    }
+    let clause = current(tokens, mut state)
+    if is_text(source, tokens, clause, 360288414423675765) { // using
+        take(tokens, mut state)
+        let context_name = record_identifier(source, tokens, mut state)
+        if state.failed { return 0 }
+        try signature_part(mut state, mut parts, 29, clause, context_name)
+    }
+    let next = current(tokens, mut state)
+    if is_text(source, tokens, next, 360288405900585079) { mark_error(mut state, 9, next) } // where
+    return code
+}
+
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut heap = system_allocator()
     let first_token = current(tokens, mut state)
@@ -827,15 +876,9 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             } else { break }
         }
         expect(source, tokens, mut state, 72057594037927977)
-        mut return_code: u8 = 11
-        if is_text(source, tokens, current(tokens, mut state), 144115188075871789) {
-            take(tokens, mut state)
-            let return_type = current(tokens, mut state)
-            return_code = type_code(source, tokens, return_type, true, mut state)
-            take(tokens, mut state)
-        }
-        let body_start = current(tokens, mut state)
-        if is_text(source, tokens, body_start, 360288414423675765) { mark_error(mut state, 9, body_start) }
+        if state.failed { break }
+        let return_code = try function_result(source, tokens, mut state, mut body_nodes)
+        if state.failed { break }
         try parse_block(source, tokens, mut state, 0, mut body_nodes)
         let body_count = owned_list.len(usize, body_nodes)
         let params_first = owned_list.len(usize, state.edges)

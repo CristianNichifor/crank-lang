@@ -1,8 +1,8 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, scalar records and functions with scalar parameters and
-returns. Function bodies support immutable `let` declarations, `return`,
+lines, error declarations, records and functions with scalar or named
+results. Function bodies support immutable `let` declarations, `return`,
 branches and loops. Expressions include numeric and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
@@ -35,6 +35,14 @@ remain outside this subset, as do the specialized `int`, `time` and `task`
 namespaces. Aliases, generic parameter declarations, explicit alignment,
 scoped visibility and record construction remain unsupported. The parser
 does no field type checking or layout.
+
+Function results accept named error types such as `Error!void` and
+`io.Error!u32`, including an applied success type as in
+`LexerError!owned_list.List(Token)`. Each error prefix adds one level
+to the shared type depth limit. A bare `!T` gives E316 at the bang.
+A function may specify one `using` identifier after its return type or
+directly after its parameters. The parser records the context without
+checking capabilities. Mutable results and `where` clauses give E900.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -104,11 +112,12 @@ the result and are released when the caller leaves scope.
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
-error variant=21, member=25, index=26 and slice=27. Type codes are
+error variant=21, member=25, index=26, slice=27, result error=28,
+using=29 and named success type=30. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
-and 14 for `u16`. A function's children are its parameters followed by body
-statements. Its `value_code` is the parameter count. Calls contain callee then arguments, binary expressions
+and 14 for `u16`. A function's children are its parameters, optional
+signature nodes and body statements. Its `value_code` is the parameter count. Calls contain callee then arguments, binary expressions
 contain left then right, and each other expression edge follows source AST
 child order. `token_index` points to the source token for the node; for
 functions it points to `fn`, while `aux_token_index` points to the function
@@ -122,6 +131,12 @@ type uses type code 15 and stores the last significant type token in
 `aux_token_index`. Its spelling follows the colon and any `mut`, so nested
 applications need no separate nodes or edges. Other nodes
 set both indices to their primary token.
+
+The function type code identifies the success type. Error type nodes
+(28) precede the named success type (30, only for code 15). Each spans
+the first to last token of its type. A `using` node (29) follows these
+and spans the keyword and identifier. Signature nodes are leaves and
+do not count as parameters.
 
 An error enum points to the `error` keyword and its name. Its visibility
 bit follows the record convention. Children preserve declaration order.
@@ -145,6 +160,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

@@ -9,6 +9,7 @@ KIND_NAMES = {
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
+    28: 'result_error', 29: 'using', 30: 'result_type',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -62,8 +63,17 @@ def canonical_tree(root):
         children = []
         if kind == 'fn':
             value = (node.value, len(node.attrs['params']))
-            type_code = TYPE_CODES[str(node.attrs['return'])]
             children = [convert(param) for param in node.attrs['params']]
+            # The frontend records these as attributes without source tokens.
+            result = node.attrs['return']
+            while result.name == 'error':
+                children.append(('result_error', None, str(result.size), 0, ()))
+                result = result.elem
+            type_code = TYPE_CODES.get(str(result), 15)
+            if type_code == 15:
+                children.append(('result_type', None, str(result), 0, ()))
+            if node.attrs['using'] is not None:
+                children.append(('using', None, node.attrs['using'], 0, ()))
             children.extend(convert(child) for child in node.children)
         elif kind == 'type':
             if node.attrs.keys() - {'export'}:
@@ -196,6 +206,16 @@ def _flat_tree(source, stdout, *, tokens=None):
                     raise AssertionError('Expected a string token for the error message')
                 message = Parser.string(tokens[aux_index]).value
             value = (token[1], message)
+        elif kind in {'result_error', 'using', 'result_type'}:
+            if value_code or type_code or count or tokens[token_index].kind != 'id':
+                raise AssertionError('Invalid signature metadata')
+            if kind == 'using':
+                if token[1] != 'using' or aux_index <= token_index or tokens[aux_index].kind != 'id':
+                    raise AssertionError('Invalid context token range')
+                value = tokens[aux_index].text
+            else:
+                value = _type_text(tokens, token_index, aux_index)
+            token = None
         elif kind in {'module', 'import'}:
             trivia = {'space', 'nl', 'comment'}
             if (aux_index < token_index or tokens[aux_index].kind in trivia | {'eof'}
