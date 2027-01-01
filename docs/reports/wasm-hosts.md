@@ -304,3 +304,32 @@ first word and complete words thereafter, avoiding the scalar tail for
 views of at least eight bytes. Measure short inputs and both host
 architectures, including the cost of the additional setup on aligned
 lengths. Keep the sort byte-count loop as a control.
+
+## Split-once checksum tails on #563
+
+The [#563 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53161414368)
+compared `b5bf8f0a7` with `d5f8d04b9`. All seven inputs and Direct base
+module hashes matched the [#561 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53156428061).
+Only the Direct split-once module changed. All Clang hashes matched.
+
+| Split-once, large | Base | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Module bytes | 2,957 | 2,980 | +23 |
+| Executed instructions | 15,051,227 | 14,801,187 | −250,040 |
+| Loads | 921,703 | 861,462 | −60,241 |
+| Instructions in `checksum` | 4,579,404 | 4,329,364 | −250,040 |
+| Loads in `checksum` | 297,179 | 236,938 | −60,241 |
+
+The word path removed 5.5% of checksum instructions and 20.3% of its
+loads across 54,612 calls. On a Xeon 6975P-C running Node 24.11.1 with
+`--no-wasm-lazy-compilation`, the median paired Direct / Clang guest-time
+ratio was 1.034 for split-once and 1.015 for log-summary over four pairs.
+The #561 host was an EPYC 7763. The profiles establish a reduction in
+work, but a timing comparison needs both revisions on the same host.
+
+Cursor advance now accounts for the most instructions (4,465,448).
+The separate `split_once` helper ran 32,768 times and executed 2,935,098
+instructions. Its successful path still checked the right slice against
+the same length that had already established a valid separator position.
+Check the emitted code after all passes and retain the trap for missing
+or invalidated bounds evidence.

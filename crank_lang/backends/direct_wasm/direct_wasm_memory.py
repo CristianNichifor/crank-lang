@@ -2276,6 +2276,30 @@ class MemoryEmitter(FunctionEmitter):
         return (self.data(address, ty) + indexed_offset(index64, self.layout(ty.elem).size)
                 + OP["i32.add"])
 
+    def guarded_suffix_start(self, n):
+        """For s[i + 1..s.len], a live i < s.len proves both checks.
+
+        Restrict the end to this exact captured length. A separate end may
+        be smaller or have effects, and i <= s.len cannot justify the step.
+        """
+        source, start, stop = n.children
+        if not n.attrs.get("base_first") and not (
+                stop.kind == "member" and stop.value == "len" and stop.children[0].kind == "name"
+                and stop.children[0].attrs.get("binding") == source.attrs["binding"]):
+            return None
+        if start.kind != "binary" or start.value != "+" or start.attrs["resolved"] != Ty("usize"):
+            return None
+        index, step = start.children
+        if (index.kind != "name" or index.attrs["resolved"] != Ty("usize")
+                or step.kind != "literal" or step.value != 1 or step.attrs["resolved"] != Ty("usize")):
+            return None
+        if self.backend.audit_ir:
+            from . import index_audit
+            raw = index_audit.proven(self, source, index)
+        else:
+            raw = self.proven_index(source, index)
+        return None if raw is None else raw + const(1, "i64") + OP["i64.add"]
+
     def subslice(self, n, into=None):
         """Check the range once and materialize its descriptor at a fresh address.
 
@@ -2293,8 +2317,9 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code, length = b"", local_get(fields[1])
         prefix = start.kind == "literal" and start.value == 0
+        suffix = self.guarded_suffix_start(n) if fields is not None and self.proven and not prefix else None
         if not prefix:
-            part, first = self.capture(self.index_value(start), Ty("i64"))
+            part, first = self.capture(suffix if suffix is not None else self.index_value(start), Ty("i64"))
             code += part
         end = length if n.attrs.get("base_first") else self.index_value(stop)
         part, last = self.capture(end, Ty("i64"))
@@ -2302,7 +2327,7 @@ class MemoryEmitter(FunctionEmitter):
         # A zero start is at most every unsigned end. A cached length read
         # from the same Wasm local cannot be above itself.
         check_end = fields is None or end != length
-        if not prefix or check_end:
+        if suffix is None and (not prefix or check_end):
             failed = self.range_trap(n)
             if not prefix:
                 code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
