@@ -243,3 +243,23 @@ test "typed result and using nodes follow parameters before the body" {
     assert_equal(clause.aux_token_index, 17)
     assert_equal(nodes[edges[first + 4]].kind, 5)
 }
+
+test "exported lexer accessors preserve reference parameters" {
+    let source = view("export fn kind_code(token: ref Token) -> u8 { return token.kind }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.kind, 31)
+    assert_equal(function.token_index, 2)
+    assert_equal(function.aux_token_index, 4)
+    assert_equal(function.value_code, 1)
+    assert_equal(function.type_code, 3)
+    let parameter = nodes[edges[function.first_child]]
+    assert_equal(parameter.kind, 3)
+    assert_equal(parameter.token_index, 6)
+    assert_equal(parameter.aux_token_index, 11)
+    assert_equal(parameter.value_code, 1)
+    assert_equal(parameter.type_code, 15)
+}

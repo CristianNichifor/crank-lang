@@ -139,7 +139,7 @@ class SelfhostParserTests(unittest.TestCase):
         cases = (
             ('pub error Parse { Bad { at:u8 } }', '{'),
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
-            ('error Parse { Bad }\npub fn f() {}', 'pub'),
+            ('error Parse { Bad }\npub(package) fn f() {}', 'pub'),
             ('type Pair {left:Other!u8}', '!'),
             ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
@@ -148,7 +148,7 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
-            ('fn borrowed(x:ref i32)->void { return }', 'ref'),
+            ('fn borrowed(x:ref []u8)->void { return }', '['),
             ('fn mutable(x:mut i32)->void { return }', 'mut'),
             ('fn call()->i32 { work() return 1 }', 'work'),
             ('fn call_then_let()->i32 { work() let value = 1 return value }', 'work'),

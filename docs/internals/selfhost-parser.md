@@ -36,6 +36,13 @@ namespaces. Aliases, generic parameter declarations, explicit alignment,
 scoped visibility and record construction remain unsupported. The parser
 does no field type checking or layout.
 
+Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
+set the same visibility flag in the Python frontend. Value and read-only
+`ref` parameters share the scalar and named type grammar of record fields.
+This covers the lexer's `export fn kind_code(token: ref Token) -> u8`.
+Mutable and compile-time parameters, slice types, scoped visibility
+and external linkage remain outside the subset.
+
 Function results accept named error types such as `Error!void` and
 `io.Error!u32`, including an applied success type as in
 `LexerError!owned_list.List(Token)`. Each error prefix adds one level
@@ -113,7 +120,7 @@ Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
-using=29 and named success type=30. Type codes are
+using=29, named success type=30 and exported function=31. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters, optional
@@ -129,7 +136,9 @@ are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
 type uses type code 15 and stores the last significant type token in
 `aux_token_index`. Its spelling follows the colon and any `mut`, so nested
-applications need no separate nodes or edges. Other nodes
+applications need no separate nodes or edges. Parameters follow the same
+index convention, with a `value_code` of 1 for `ref` and 0 for value parameters.
+Other nodes
 set both indices to their primary token.
 
 The function type code identifies the success type. Error type nodes
@@ -160,6 +169,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

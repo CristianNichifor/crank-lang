@@ -9,7 +9,7 @@ KIND_NAMES = {
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
-    28: 'result_error', 29: 'using', 30: 'result_type',
+    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -62,7 +62,7 @@ def canonical_tree(root):
         type_code = 0
         children = []
         if kind == 'fn':
-            value = (node.value, len(node.attrs['params']))
+            value = (node.value, len(node.attrs['params']), int(node.attrs.get('export', False)))
             children = [convert(param) for param in node.attrs['params']]
             # The frontend records these as attributes without source tokens.
             result = node.attrs['return']
@@ -98,8 +98,11 @@ def canonical_tree(root):
                 raise AssertionError('Unsupported variant payload')
             value = (node.value, node.attrs['message'])
         elif kind == 'param':
-            value = node.value
-            type_code = TYPE_CODES[str(node.attrs['type'])]
+            if node.attrs.get('mutable') or node.attrs.get('comptime'):
+                raise AssertionError('Unsupported parameter mode')
+            value = (node.value, int(node.attrs.get('readonly', False)))
+            annotation = str(node.attrs['type'])
+            type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'bind':
             value = node.value
             if node.attrs.get('type') is not None:
@@ -178,15 +181,15 @@ def _flat_tree(source, stdout, *, tokens=None):
         token = _token_key(tokens[token_index])
         value, children = None, []
         if kind == 'fn':
-            value = (tokens[aux_index].text, value_code)
+            value = (tokens[aux_index].text, value_code, int(kind_code == 31))
         elif kind == 'type':
             value = (tokens[aux_index].text, value_code)
-        elif kind == 'field':
+        elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
             if type_code == 15:
                 type_code = _annotation(tokens, token_index, aux_index)
             elif aux_index != token_index:
-                raise AssertionError('Invalid scalar field token range')
+                raise AssertionError('Invalid scalar annotation token range')
         elif kind == 'enum':
             if token[1] != 'error' or value_code not in (0, 1) or not count:
                 raise AssertionError('Invalid error declaration')
@@ -223,7 +226,7 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError(f'Invalid {kind} token range')
             value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
                             if t.kind not in trivia)
-        elif kind in {'param', 'bind', 'name'}:
+        elif kind in {'bind', 'name'}:
             value = tokens[token_index].text
         elif kind == 'literal':
             value = tokens[token_index].text
