@@ -1,8 +1,8 @@
 """Nominal, statically bound key policies; no runtime function values."""
 from crank_lang.frontend.builtin_registry import having
-from crank_lang.frontend.frontend import BOOL, Fault, Node, Ty, expression_children, type_operand
+from crank_lang.frontend.frontend import BOOL, Fault, KEY_POLICY_INTRINSICS, Node, Ty, expression_children, type_operand
 
-INTRINSICS = frozenset({'key_hash', 'key_equal', 'key_policy_check'})
+INTRINSICS = KEY_POLICY_INTRINSICS
 PURE_INTRINSICS = having("key_policy_pure")
 
 
@@ -29,9 +29,9 @@ def parse_declaration(parser, token):
                  'key_policy_hash': functions['hash'], 'key_policy_equal': functions['equal']})
 
 
-def validate_declarations(checker):
+def validate_declarations(checker, policies):
     """Called after module resolution and concrete generic-data elaboration."""
-    for policy in checker.records.values():
+    for policy in policies:
         key = policy.attrs.get('key_policy_type')
         if key is None:
             continue
