@@ -1,6 +1,6 @@
 module selfhost.parser
 
-import lexer.{Token, lex, LexerError, hex_digit}
+import lexer.{Token, lex_at, LexerError, hex_digit}
 import "core:owned_list"
 import "base:mem"
 import "core:map"
@@ -2615,19 +2615,25 @@ fn direct_error(code: u8, start: usize, end: usize, line_no: usize, column: usiz
         nodes: try owned_list.with_capacity(Node, mut heap, 0), edges: try owned_list.with_capacity(usize, mut heap, 0), root: 0 }
 }
 
-export fn parse(source: []u8) -> ParserError!ParseResult {
-    mut heap = system_allocator()
-    mut input_check: usize = 0
+fn source_error(source: []u8, code: u8, at: usize, end: usize) -> ParserError!ParseResult {
     mut line_no: usize = 1
     mut column: usize = 1
-    while input_check < source.len {
-        if input_check >= 1048576 { return try direct_error(4, input_check, source.len, line_no, column) }
-        if source[input_check] >= 128 { return try direct_error(1, input_check, input_check + 1, line_no, column) }
-        if source[input_check] == 10 { line_no += 1; column = 1 }
-        else { column += 1 }
-        input_check += 1
+    for i in 0..at {
+        let byte = source[i]
+        if byte == 10 { line_no += 1; column = 1 }
+        else if byte < 128 or byte >= 192 { column += 1 }
     }
-    let scanned = try lex(source)
+    return try direct_error(code, at, end, line_no, column)
+}
+
+export fn parse(source: []u8) -> ParserError!ParseResult {
+    mut heap = system_allocator()
+    if source.len > 1048576 { return try source_error(source, 4, 1048576, source.len) }
+    mut fault = source.len
+    let scanned = lex_at(source, mut fault) catch |e| {
+        if fault < source.len { return try source_error(source, 1, fault, fault + 1) }
+        fail e
+    }
     let token_view = owned_list.as_slice(Token, scanned)
     mut state = State { pos: 0, failed: false, error_code: 0, error_token: 0,
         nodes: try owned_list.with_capacity(Node, mut heap, 32), edges: try owned_list.with_capacity(usize, mut heap, 64) }
