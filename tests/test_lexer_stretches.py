@@ -71,6 +71,23 @@ class StretchBoundaryTests(unittest.TestCase):
                     self.assertEqual(run(lex, source, lossless), expected[lossless], (chars, lossless, source[:40]))
         return expected[True]
 
+    def test_significant_view_shares_only_symbol_lookups_within_a_stretch(self):
+        source = 'name / name /= name // name\r\nname "name" 0 0 @ @\n'
+        for extra in (None, "other"):
+            symbols = new_symbol_table()
+            if extra: symbols.intern(extra)
+            symbols.find = mock.Mock(wraps=symbols.find)
+            view = ([], array("I"))
+            with mock.patch.object(frontend, "_SCAN_CHARS", 1):
+                _, diagnostics = lex(source, symbols=symbols, _view=view, _lossless=False)
+            self.assertEqual([call.args[0] for call in symbols.find.call_args_list], ["name", "/", "/=", "name"])
+            self.assertEqual([d.token.start for d in diagnostics], [source.index("@"), source.rindex("@")])
+            names = [token for token in view[0] if token.text == "name"]
+            self.assertEqual(len({id(t) for t in names}), 4)
+            self.assertTrue(all(t.text is symbols.text(view[1][0]) for t in names))
+            self.assertEqual(view[1][0], frontend.FIXED_SYMBOL_COUNT + int(extra is not None))
+            self.assertEqual(list(view[1][-6:]), [NO_SYMBOL] * 6)
+
     def test_the_stretch_length_is_a_positive_count_of_characters(self):
         self.assertIsInstance(frontend._SCAN_CHARS, int)
         self.assertGreater(frontend._SCAN_CHARS, 0)

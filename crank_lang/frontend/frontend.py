@@ -1353,20 +1353,36 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
                     if kind == "bad": diagnostics.append(_unexpected(t))
                 start = end
         else:
+            # One classification and symbol lookup per distinct identifier
+            # or operator in this stretch. Keep the table local to the scan
+            # so separate parsers and symbol tables never exchange ids.
+            classified = {}
+            lookup = classified.get
             for text in scan(source, start, cut):
+                if text == " ":
+                    start += 1
+                    continue
                 end = start + len(text)
-                kind = kind_by_first(text[0]) or _kind_of(text)
-                if kind == "id" or kind == "op":
-                    symbol = find(text)
-                    if symbol is None: symbol = intern(text)
-                    add_significant(Token(kind, texts[symbol], start, end, line, start - line_base, file))
-                    add_symbol(symbol)
-                elif kind == "nl":
-                    line += 1; line_base = start
-                elif kind != "space" and kind != "comment":
-                    t = Token(kind, text, start, end, line, start - line_base, file)
-                    add_significant(t); add_symbol(NO_SYMBOL)
-                    if kind == "bad": diagnostics.append(_unexpected(t))
+                known = lookup(text)
+                if known is None:
+                    kind = kind_by_first(text[0]) or _kind_of(text)
+                    if kind == "id" or kind == "op":
+                        symbol = find(text)
+                        if symbol is None: symbol = intern(text)
+                        classified[texts[symbol]] = kind, symbol
+                    else:
+                        if kind == "nl":
+                            line += 1; line_base = start
+                        elif kind != "space" and kind != "comment":
+                            t = Token(kind, text, start, end, line, start - line_base, file)
+                            add_significant(t); add_symbol(NO_SYMBOL)
+                            if kind == "bad": diagnostics.append(_unexpected(t))
+                        start = end
+                        continue
+                else:
+                    kind, symbol = known
+                add_significant(Token(kind, texts[symbol], start, end, line, start - line_base, file))
+                add_symbol(symbol)
                 start = end
     start = len(source)
     t = Token("eof", "<eof>", start, start, line, start - line_base, file)
@@ -3006,8 +3022,17 @@ class Parser:
                 self.pos = pos = pos + 1
                 children = [n]
                 while tokens[pos].text != ")":
-                    children.append(self.expr())
-                    pos = self.pos
+                    # A delimiter directly after a plain name rules out
+                    # every continuation, including task and record forms.
+                    # Subclasses can observe recursive expression entries.
+                    arg = tokens[pos]
+                    if (arg.kind == "id" and tokens[pos + 1].text in {",", ")"}
+                            and arg.text not in _EXPRESSION_WORDS and type(self) is Parser):
+                        children.append(Node("name", arg, arg.text))
+                        self.pos = pos = pos + 1
+                    else:
+                        children.append(self.expr())
+                        pos = self.pos
                     if tokens[pos].text != ",": break
                     self.pos = pos = pos + 1
                 if tokens[pos].text == ")": self.pos = pos + 1
@@ -3020,10 +3045,10 @@ class Parser:
                 continue
             if text == "." and 14 >= minimum:
                 self.pos = pos + 1; name = self.ident()
-                qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
-                if ((qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS or qualified in BYTE_BUILDER_INTRINSICS)
-                        and tokens[self.pos].text == "("):
-                    n = Node("name", name, qualified); continue
+                if tokens[self.pos].text == "(" and n.kind == "name":
+                    qualified = f"{n.value}.{name.text}"
+                    if qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS or qualified in BYTE_BUILDER_INTRINSICS:
+                        n = Node("name", name, qualified); continue
                 if tokens[self.pos].text == "{" and record and name.text[:1].isupper() and enum_path(n):
                     # Enum.Variant { ... }: a constructor call on the variant's record,
                     # whose type the checker reads from the enum.

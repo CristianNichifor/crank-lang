@@ -1222,7 +1222,7 @@ class ModuleLoader:
                 check_local(node)
             for c in node.children:
                 if c.children or c.attrs or c.kind not in _PLAIN_LEAVES: verify_local(c)
-            if attrs:
+            if attrs and not _WALKED_ATTRIBUTES.isdisjoint(attrs):
                 for key in ("params", "body", "else", "arms"):
                     for c in attrs.get(key, ()): verify_local(c)
         def verify_declaration(n):
@@ -1287,7 +1287,7 @@ class ModuleLoader:
             for c in n.children:
                 # A name or literal with neither children nor attributes binds and declares nothing.
                 if c.children or c.attrs or c.kind not in _PLAIN_LEAVES: bind_namespace_members(c, verify)
-            if attrs:
+            if attrs and not _WALKED_ATTRIBUTES.isdisjoint(attrs):
                 # verify_local reads neither record fields nor the type parameters of a nested node.
                 for c in attrs.get("params", ()): bind_namespace_members(c, verify)
                 for c in attrs.get("type_params", ()): bind_namespace_members(c, top)
