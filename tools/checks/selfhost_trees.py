@@ -13,7 +13,7 @@ KIND_NAMES = {
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode', 220: 'type', 221: 'type',
-    240: 'unsafe', 241: 'generic_derived_equal',
+    240: 'unsafe', 241: 'generic_derived_equal', 255: 'derived_ordered',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -258,6 +258,8 @@ def canonical_tree(root, *, spans=None):
     for trait, target, keyword, methods in root.attrs.get('pending_impls', ()):
         if trait == 'Equal' and len(methods) == 1 and methods[0].attrs.get('from_fields'):
             derived[id(methods[0])] = ('derived_equal', token_key(keyword), str(target), 0, ())
+        elif len(methods) == 1 and methods[0].attrs.get('derived_trait') == 'Ordered':
+            derived[id(methods[0])] = ('derived_ordered', token_key(keyword), (trait, str(target)), 0, ())
 
     def visibility_code(node):
         return 2 if node.attrs.get('export_core') else int(node.attrs.get('export', False))
@@ -276,6 +278,8 @@ def canonical_tree(root, *, spans=None):
         children = []
         if kind == 'impl':
             if node.attrs.get('from_fields'):
+                if node.value.rsplit('.', 1)[-1] == 'Ordered' and not node.attrs['generics']:
+                    return ('derived_ordered', token, (node.value, str(node.attrs['self_type'])), 0, ())
                 if node.value != 'Equal':
                     raise AssertionError('Unsupported implementation')
                 if not node.attrs['generics']:
@@ -559,7 +563,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                     or len(path) == 4 and (path[2].text != '.' or path[3].kind != 'id')):
                 raise AssertionError('Invalid key policy member')
             value = (token[1], ''.join(t.text for t in path[1:]))
-        elif kind in {'impl', 'generic_derived_equal'}:
+        elif kind in {'impl', 'generic_derived_equal', 'derived_ordered'}:
             if token[1] != 'impl' or not token_index < value_code <= aux_index or type_code:
                 raise AssertionError('Invalid implementation metadata')
             trivia = {'space', 'nl', 'comment'}
@@ -579,6 +583,8 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                         or len(path) == 3 and path[1].text != '.'):
                     raise AssertionError('Invalid implementation path')
             value = (''.join(t.text for t in trait), _type_text(tokens, value_code, aux_index))
+            if kind_code == 255 and (trait[-1].text != 'Ordered' or value_code != aux_index or count):
+                raise AssertionError('Invalid derived ordering declaration')
             if kind_code == 241 and (value[0] != 'Equal' or any(
                     nodes[child][0] not in {95, 105} for child in edges[first:first + count])):
                 raise AssertionError('Invalid generic derived equality declaration')

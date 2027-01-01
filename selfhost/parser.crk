@@ -2261,8 +2261,9 @@ fn implementation(source: []u8, tokens: []Token, state: mut State) -> ParserErro
     let next = current(tokens, mut state)
     let tag = spelling(source, tokens[next])
     if tag == 288230377987732070 { // from
-        if trait_at != trait_end or !is_text(source, tokens, trait_at, 360288435681194309) or
-        (kind == 130 and target_at != target) {
+        let equality = trait_at == trait_end and is_text(source, tokens, trait_at, 360288435681194309)
+        let ordering = kind == 130 and source[tokens[trait_end].start..tokens[trait_end].end] == "Ordered"
+        if (!equality and !ordering) or (kind == 130 and target_at != target) {
             mark_error(mut state, 9, keyword)
             return 0
         }
@@ -2273,6 +2274,7 @@ fn implementation(source: []u8, tokens: []Token, state: mut State) -> ParserErro
         if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
         if kind == 130 {
             let first = owned_list.len(usize, state.edges)
+            if ordering { return try append_node(mut state, 255, keyword, target, target_at, 0, first, 0) }
             return try append_node(mut state, 85, keyword, target, 0, 0, first, 0)
         }
         // Keep the generic head and bounds, with no synthetic method.
@@ -2371,7 +2373,8 @@ fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots:
         let node = nodes[root]
         if node.token_index >= bad_bound { break }
         let generic = node.kind == 151 or node.kind == 241
-        if node.kind != 85 and node.kind != 130 and !generic { continue }
+        let derived = node.kind == 85 or node.kind == 241 or node.kind == 255
+        if !derived and node.kind != 130 and !generic { continue }
         let parts = edges[node.first_child..node.first_child + node.child_count]
         if generic and !try valid_impl_head(source, tokens, nodes, parts, node.value_code, node.aux_token_index) {
             mark_error(mut state, 25, node.token_index)
@@ -2385,7 +2388,7 @@ fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots:
             mark_error(mut state, 25, node.token_index)
             return
         }
-        if node.kind == 85 or node.kind == 241 {
+        if derived {
             // Derivation needs a local declaration of the matching form.
             if !map.contains(targets, key) or (try map.get(targets, key)) != generic or
             (generic and !is_text(source, tokens, record_next(tokens, name_at), 72057594037927976)) {

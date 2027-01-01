@@ -1,4 +1,4 @@
-"""Source projection of Equal implementations after Python trait expansion."""
+"""Source projection of derived comparisons after Python trait expansion."""
 import unittest
 
 from crank_lang.frontend.frontend import Parser
@@ -19,6 +19,20 @@ class DerivedEqualTests(unittest.TestCase):
         self.assert_matches_frontend('impl // comment\r\n Equal for Row from fields; pub type Row { id:i32 } '
                                      'error Code { Bad } impl Equal for Code from fields')
 
+    def test_checker_report_ordering_keeps_the_trait_path(self):
+        source = (parser.ROOT / 'applications/type_checker/checker/report.crk').read_text()
+        self.assert_matches_frontend(source[:source.index('fn add(')])
+        source = ('impl Ord // qualifier\n .Ordered for Rank from fields; '
+                  'type Rank { start:u32 } impl Ordered for Rank from fields')
+        self.assert_matches_frontend(source)
+        frontend = Parser(source)
+        root = frontend.program()
+        self.assertFalse(frontend.diagnostics)
+        for _, _, _, methods in root.attrs['pending_impls']:
+            methods[0].children[:] = [object()]
+        self.assertEqual([item[2] for item in canonical_tree(root)[-1] if item[0] == 'derived_ordered'],
+                         [('Ord.Ordered', 'Rank'), ('Ordered', 'Rank')])
+
     def test_projection_never_traverses_the_generated_method_body(self):
         frontend = Parser('type Item { id:i32 } impl Equal for Item from fields')
         root = frontend.program()
@@ -31,7 +45,10 @@ class DerivedEqualTests(unittest.TestCase):
         self.assertEqual((node[0], node[1][1], node[2:]), ('derived_equal', 'impl', ('Item', 0, ())))
 
     def test_invalid_declarations_match_python_diagnostics(self):
-        for source in ('impl Equal for Missing from fields', 'impl Equal for A', 'impl Equal for A from',
+        for source in ('impl sort.Ordered for Missing from fields',
+                       'type A {} impl sort.Ordered for A from fields impl sort.Ordered for A {}',
+                       'distinct type A = u8 impl sort.Ordered for A from fields',
+                       'impl Equal for Missing from fields', 'impl Equal for A', 'impl Equal for A from',
                        'type A {} impl Equal for A from field', 'impl Equal A from fields',
                        'impl Equal for fail from fields', 'context C {} impl Equal for C from fields',
                        'type A {} impl Equal for A from fields impl Equal for A from fields'):

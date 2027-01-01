@@ -75,8 +75,12 @@ local record, enum or key policy. C records and opaque types also qualify
 at this stage. After parsing the declarations, the parser checks
 that each target exists and is eligible for this syntax (E220) and that
 it has only one equality implementation (E226). A malformed `from fields`
-clause also gives E220. Derivation still requires the unqualified trait
-and target names.
+clause also gives E220. Equality derivation requires an unqualified
+trait and target name. A concrete `Ordered` implementation can include
+a trait qualifier, as in `impl sort.Ordered for Rank from fields`.
+Node 255 records the `impl` token, the local target name and its index
+in `value_code`. Comparison checks the full trait path and target without
+traversing the compiler-generated ordering method.
 
 Concrete implementation blocks accept a named trait and target with an
 optional namespace on each, as in `impl io.Read for host.Stream { ... }`.
@@ -102,7 +106,7 @@ must be a local generic record or enum. A concrete derivation targeting
 a generic declaration, or the reverse, gives E220. The parser preserves
 parameter order and optional bounds. The reference compiler checks field
 comparability, expands the method and handles trait conformance. Other
-traits with `from fields` remain unsupported.
+generic traits with `from fields` remain unsupported.
 
 A generic implementation (151) uses the same token span and target index
 as a concrete implementation. Its children are data parameters (95),
