@@ -46,6 +46,15 @@ names or decoded messages, empty error enums, positional payloads and
 non-string scalar messages. The driver checks syntax only and does not
 expand included enums.
 
+Field access, indexing and slices bind as tightly as calls. For example,
+`rows[i + 1].count`, `read()[k]`, `items[lo..hi]` and `items[lo..].len`
+parse in source order. The parser does no field lookup or bounds checking.
+An omitted end needs a base that Python's `open_slice_base` permits,
+such as a name or field. A call such as `read()[lo..]` gives E002 at the
+bracket. Calls through fields or indexes remain unsupported and give E900
+at the opening parenthesis. Postfix chains use the node and edge budgets.
+Each nested index or slice bound consumes a level of expression depth.
+
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
 and binary integers such as `0b101`. The [lexer](selfhost-lexer.md) checks
@@ -116,8 +125,15 @@ nested `if` there. As in Python, an absent and an empty alternative both
 contribute zero children. A top-level function statement has depth zero.
 Each condition, nested statement and recursive expression adds one level.
 
+A member (25) points to the field identifier and has one child, its base.
+An index (26) points to the opening bracket and contains the base and index.
+A slice (27) uses the same token and contains the base, start and explicit
+end. For an omitted end, `value_code` is 1 and the node holds only the
+base and start. The differential checker reconstructs Python's implicit
+`base.len` from the existing base tuple without duplicating arena nodes.
+
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

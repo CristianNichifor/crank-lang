@@ -8,6 +8,7 @@ KIND_NAMES = {
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
+    25: 'member', 26: 'index', 27: 'slice',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -84,10 +85,10 @@ def canonical_tree(root):
                 type_code = TYPE_CODES['bool']
         elif kind in {'name', 'module', 'import'}:
             value = node.value
-        elif kind in {'prefix', 'binary'}:
+        elif kind in {'prefix', 'binary', 'member'}:
             value = node.value
             children = [convert(child) for child in node.children]
-        elif kind == 'call':
+        elif kind in {'call', 'index', 'slice'}:
             children = [convert(child) for child in node.children]
         elif kind == 'program':
             children = [convert(child) for child in node.children]
@@ -185,6 +186,16 @@ def _flat_tree(source, stdout, *, tokens=None):
                     raise AssertionError('Boolean literal value code disagrees with source spelling')
         elif kind in {'prefix', 'binary'}:
             value = tokens[token_index].text
+        elif kind in {'member', 'index', 'slice'}:
+            if (aux_index != token_index or type_code != 0
+                    or (kind == 'member' and (tokens[token_index].kind != 'id' or count != 1))
+                    or (kind != 'member' and tokens[token_index].text != '[')
+                    or (kind != 'slice' and value_code != 0)
+                    or (kind == 'index' and count != 2)
+                    or (kind == 'slice' and (value_code not in (0, 1) or count != 3 - value_code))):
+                raise AssertionError('Invalid postfix node')
+            if kind == 'member':
+                value = tokens[token_index].text
         elif kind in {'if', 'while'}:
             if (tokens[token_index].text != kind or aux_index != token_index or type_code != 0
                     or not 0 <= value_code < count or kind == 'while' and count != value_code + 1):
@@ -192,6 +203,10 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = value_code
         for child in edges[first:first + count]:
             children.append(convert(child, value[0] if kind == 'enum' else None))
+        if kind == 'slice' and value_code:
+            # Python synthesizes base.len at the opening bracket. Reuse the
+            # canonical tuple, leaving the worker's edges a strict tree.
+            children.append(('member', token, 'len', 0, (children[0],)))
         return (kind, token, value, type_code, tuple(children))
 
     tree = convert(root)
