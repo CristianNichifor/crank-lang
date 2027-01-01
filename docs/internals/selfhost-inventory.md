@@ -161,10 +161,10 @@ syntax and resource limits all fail this check. CI saves the results in
 
 Append `--survey` to include every top-level rejection fixture that Python
 rejects during parsing. The command exits unsuccessfully on any mismatch
-in that expanded set. CI checks the pins once, then checks any additional
-parser rejections under the same token and diagnostic requirements. New
-mismatches fail CI. The second report, `selfhost-survey.json`, contains
-only unpinned cases. Its file list and counts are empty when every Python
+in that expanded set. CI requires parity on all pinned cases. It reports
+additional parser rejections separately in `selfhost-survey.json` so
+new mismatches can be investigated before pinning them. This survey is
+informational in CI. Its file list and counts are empty when every Python
 parser rejection has a pin. Files that fail only in type checking or
 lowering are outside the survey.
 
