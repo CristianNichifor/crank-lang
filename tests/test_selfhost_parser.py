@@ -49,6 +49,18 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_record_handoff_and_recovery_share_one_tree(self):
+        self.assert_matches_frontend(
+            'error Read { Empty }\n'
+            'type Entry { value: u8 }\n'
+            'fn first(data: []u8) -> Read!u8 { '
+            'if data.len == 0 { fail Read.Empty } '
+            'let item = Entry { value: data[0] } '
+            'let Entry { value: byte } = move item '
+            'return byte }\n'
+            'fn fallback(data: []u8) -> u8 { '
+            'return first(data) catch { return 0 } }')
+
     def test_driver_calls_and_slice_parameters_share_one_tree(self):
         self.assert_matches_frontend(
             'module sample\nimport "core:io"\n'
