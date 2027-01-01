@@ -40,20 +40,38 @@ write exactly the expected stdout and leave stderr empty. All six executables
 first check every input, including empty input and a malformed corpus
 covering the line-length limit, recovery and an unterminated final line.
 
-Timed inputs are `small` (16 rows), `cache` (1,024 rows), `streaming`
-(800,000 rows) and `boundaries` (shuffled valid, oversized and invalid
-names at varying offsets). The first three use ordinary log data. The
-boundary fixture adds message padding so a full 64-byte load can be legal
-even when the first service-name byte stops the scan. Use it to explain
-behavior at lane boundaries. Evaluate application benefit on ordinary logs.
-The sizes describe working sets. Cache residency and sustained memory
-bandwidth are unmeasured.
+The [line reader](../../core/lines.crk) hands the [parser](../../applications/log_summary/entry.crk)
+one line at a time, excluding LF and retaining CR. Only the bytes from the
+service start through that line's end are available to the first load.
+For each input, `eligibility` records calls reaching the service scan, calls
+with at least 64 bytes remaining and the longest remaining suffix. These
+counts come from the input before timing. A short name followed by a long
+message can qualify even when the first stop is in lane four.
+
+| Timed input | Full run | Expected 64-byte coverage |
+| --- | ---: | --- |
+| `small`, `cache`, `streaming` | 16, 1,024 and 800,000 rows | None. These retain the original fallback controls. |
+| `short` | 65,536 rows | None. Original messages. |
+| `mixed` | 65,536 rows | Some. About two thirds of valid messages include request details. |
+| `extended` | 65,536 rows | At least 99%. All valid messages include request details. |
+| `boundaries` | 16,512 rows | All. Shuffled valid, oversized and invalid names with message padding. |
+
+The three matched inputs start from the same prefix of `streaming`. They
+keep service names, timing fields, malformed lines and ordering fixed and
+omit the last LF. Only message contents change. Request IDs, routes, status
+codes, response sizes and occasional retry details give different tail
+lengths. The oracle must produce identical output for all three inputs.
+The driver rejects unexpected coverage before timing. Compare scanners
+within each input, since message length also changes the bytes read and
+line framing work. The sizes describe working sets. Cache residency and
+sustained memory bandwidth are unmeasured.
 
 ## Reading the results
 
 A full run uses 24 passes per input, balancing all eight labels across
 positions and adjacent pairs within a pass. Smoke mode uses eight passes,
-a shorter boundary fixture and 16,384 streaming rows. Each invocation gets
+a shorter boundary fixture, 1,024 rows per matched input and 16,384 streaming
+rows. Each invocation gets
 a fresh process and reads an input file through stdin. Wall time includes
 launch, parsing, aggregation and output, ending when the child is reaped.
 The driver checks stdout after timing. Linux `wait4` reports per-child
@@ -80,3 +98,22 @@ Repeat on independent hosts. Require gains beyond control variation over
 the fastest existing approach, inspect small-input and p95 costs and check
 binary size before changing application dispatch. A boundary-only win
 cannot justify a language or dispatch change.
+
+## What the first trial measured
+
+The [first #576 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53207024670)
+at `97514dd41` predates the three matched inputs. In its original streaming
+corpus the service suffix fits in at most 59 bytes. That upper bound includes
+a 13-byte name, two separators, four duration digits and a 40-byte message.
+The two 64-byte implementations therefore always used their fallback paths.
+The table gives median wall times over 24 passes and median paired ratios.
+
+| Host | Word ms | Logical64 ms | Word / logical64 | Grouped256 / logical64 | Word control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x64 EPYC 9V74 | 32.341 | 36.006 | 0.898× | 1.000× | 1.001× |
+| ARM64 part 0xd84 | 36.598 | 40.743 | 0.910× | 0.990× | 0.999× |
+
+The word implementation won every streaming pair on both hosts. On padded
+boundaries, where the full block was always available, grouped256 / logical64
+measured 1.002× on x64 and 0.999× on ARM64. Keep the existing word scanner
+while evaluating mixed and extended messages.

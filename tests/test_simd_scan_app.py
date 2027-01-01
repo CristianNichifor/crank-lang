@@ -109,8 +109,22 @@ class ServiceScanApplicationTests(unittest.TestCase):
                 app.capture({"word": path}, builds, Path(work))
             dump.assert_not_called()
 
+    def test_unrepresentative_cases_fail_before_timing(self):
+        short = app.simd_scan_logs.PREFIX + b"api 1 ok"
+        long = short + b"x" * 64
+        for name, wire in (("mixed", long), ("extended", short), ("short", long), ("boundaries", short)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as work, \
+                    patch.object(app.simd_scan_logs, "cases", return_value={name: (wire, b"stdout")}), \
+                    patch.object(app, "execute") as execute, self.assertRaisesRegex(ValueError, "coverage"):
+                app.measure(dict.fromkeys(app.ARMS, "mock"), Path(work), True)
+            execute.assert_not_called()
+
     def test_paired_application_report_and_same_binary_controls(self):
         inputs = {name: (name.encode(), b"stdout") for name in (*app.TIMED, "malformed", "empty")}
+        short = app.simd_scan_logs.PREFIX + b"api 1 ok"
+        long = short + b"x" * 64
+        inputs["mixed"] = (short + b"\n" + long, b"stdout")
+        inputs["extended"] = inputs["boundaries"] = (long, b"stdout")
         host = {"architecture": "mock", "cpu_model": "test", "revision": "head"}
         runs = []
 
@@ -140,6 +154,8 @@ class ServiceScanApplicationTests(unittest.TestCase):
                 app.main(["--output", str(output), "--summary", str(summary)] + (["--smoke"] if smoke else []))
                 data = json.loads((output / "log-summary.json").read_text())
                 self.assertEqual("Smoke only" in summary.read_text(), smoke)
+                self.assertIn("64-byte block available for 1 of 2 service scans", summary.read_text())
+                self.assertEqual(data["inputs"]["mixed"]["eligibility"]["eligible_64"], 1)
                 self.assertEqual(dump.call_count, len(app.ARMS))
                 for arm in app.ARMS:
                     assembly = (output / f"{arm}.asm").read_bytes()

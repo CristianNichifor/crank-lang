@@ -21,7 +21,7 @@ CALLS = {
     "logical64": "scanner.wide_end(line, from) catch fail Error.BadService",
 }
 ARMS = ("word", *CALLS)
-TIMED = ("small", "cache", "streaming", "boundaries")
+TIMED = ("small", "cache", "streaming", *simd_scan_logs.MESSAGE_CASES, "boundaries")
 
 
 def entry_for(source, arm):
@@ -120,7 +120,14 @@ def measure(paths, root, smoke):
     for name, (wire, expected) in cases.items():
         stdin = root / f"{name}.log"
         stdin.write_bytes(wire)
-        inputs[name] = {"bytes": len(wire), "input_sha256": log.programs.digest(wire),
+        coverage = simd_scan_logs.eligibility(wire)
+        eligible, calls = coverage["eligible_64"], coverage["calls"]
+        if ((name in ("small", "cache", "streaming", "short") and eligible)
+                or (name == "mixed" and not 0 < eligible < calls)
+                or (name == "extended" and (not calls or eligible / calls < 0.99))
+                or (name == "boundaries" and not eligible == calls > 0)):
+            raise ValueError(f"{name}: unexpected 64-byte scan coverage {coverage}")
+        inputs[name] = {"bytes": len(wire), "eligibility": coverage, "input_sha256": log.programs.digest(wire),
                         "stdout_sha256": log.programs.digest(expected)}
         for path in paths.values():
             execute(path, stdin, expected)
@@ -169,7 +176,10 @@ def summary(report):
     if report["smoke"]:
         lines += ["", "Smoke only. Repeat with the full streaming input before comparing timings."]
     for name, data in report["cases"].items():
+        coverage = report["inputs"][name]["eligibility"]
         lines += ["", f"### {name} · {report['inputs'][name]['bytes']:,} input bytes",
+                  f"64-byte block available for {coverage['eligible_64']:,} of {coverage['calls']:,} service scans. "
+                  f"Longest suffix {coverage['max_remaining']:,} bytes.",
                   f"Same-executable paired ratio {data['control']['paired_speedup']:.3f}×.", "",
                   "| Arm | Binary bytes | Wall ms | P95 ms | CPU ms | Peak KiB | Arm vs word | logical64 vs arm | Wide wins |",
                   "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
