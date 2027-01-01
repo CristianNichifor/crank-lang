@@ -18,7 +18,8 @@ def i32(value):
 
 
 COPY = local_get(0) + local_set(1)
-WORK = local_get(1) + OP["i64.extend_i32_u"] + const(0x0101010101010101, "i64") + OP["i64.mul"]
+SPLAT = OP["i64.extend_i32_u"] + const(0x0101010101010101, "i64") + OP["i64.mul"]
+WORK = local_get(1) + SPLAT
 LOOP = OP["loop"] + b"\x40"
 END = OP["end"]
 DROP = OP["drop"]
@@ -37,6 +38,50 @@ class ByteSplats(unittest.TestCase):
         self.assertEqual(functions[1].code, caller)
         self.assertEqual(list(functions[0].decoded), decode(functions[0].code))
         return functions[0].code
+
+    def test_byte_before_a_search_offset_needs_an_unambiguous_call_suffix(self):
+        body = LOOP + local_get(0) + SPLAT + DROP + END
+
+        def specialize(*sites):
+            functions = {0: Function(("i32", "i64"), None, (), body),
+                         1: Function(("i64",), None, (), b"".join(site + call(0) for site in sites))}
+            inline_calls(functions, {1}, shift_bounds={})
+            self.assertEqual(list(functions[0].decoded), decode(functions[0].code))
+            return functions[0].code
+
+        dynamic = i32(10) + local_get(0)
+        fixed = i32(10) + const(7, "i64")
+        self.assertEqual(specialize(dynamic, fixed), LOOP + const(0x0a0a0a0a0a0a0a0a, "i64") + DROP + END)
+        for unknown in (i32(13) + local_get(0), fixed + local_get(0) + OP["i64.add"],
+                        i32(13) + i32(10) + OP["i64.extend_i32_u"]):
+            self.assertEqual(specialize(dynamic, unknown), body)
+
+    def test_newline_with_a_variable_start(self):
+        from test_wasm_search_descriptor import emit
+        source = """
+import "core:bytes"
+import "core:option"
+
+export extern "C" fn entry(at: usize) -> usize {
+    match bytes.index_of_from("ab\\ncdefghijk\\nl", 10, at) {
+        option.Option.Some(end) { return end }
+        option.Option.None { return 99 }
+    }
+}
+"""
+        with patch.object(wasm_inline, "_specialize_splat", return_value=None):
+            original = emit(source).encode()
+        candidate = emit(source)
+        self.assertIn(SPLAT, original)
+        self.assertNotIn(SPLAT, candidate.encode())
+        self.assertLess(len(candidate.encode()), len(original))
+        if shutil.which("node"):
+            test_wasm_binary.EngineTests().run_module(candidate, """
+assert.equal(e.entry(0n), 2n);
+assert.equal(e.entry(3n), 12n);
+assert.equal(e.entry(12n), 12n);
+assert.equal(e.entry(-1n), 99n);
+""")
 
     def test_literal_word_and_scalar_tail_share_one_value(self):
         for byte in (0, 61, 127, 128, 255):

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_code import decode
+from crank_lang.backends.direct_wasm.wasm_code import MEMORY_COPY, decode
 from crank_lang.backends.shared.wasm_binary import Module, OP, memory_op
 from crank_lang.frontend.frontend import compile_source
 from crank_lang.ir import pass_verify
@@ -76,6 +76,52 @@ def emit(source, *, trap_reports=False):
 
 
 class SearchDescriptor(unittest.TestCase):
+    def test_split_search_captures_member_without_a_frame_copy(self):
+        def baseline(emitter, args):
+            return super(memory.MemoryEmitter, emitter).find_byte(args, fields=emitter.view_fields(args[0]))
+
+        def measure():
+            copies = []
+            define = Module.define_function
+
+            def record(module, index, slots, code, *args, **kwargs):
+                ops = [op for op, _, _ in decode(code)]
+                if OP["i64.ctz"][0] in ops:
+                    copies.append(ops.count(MEMORY_COPY))
+                return define(module, index, slots, code, *args, **kwargs)
+
+            with patch.object(Module, "define_function", record):
+                return len(emit(SPLIT).encode()), sum(copies)
+
+        with patch.object(memory.MemoryEmitter, "find_byte", baseline):
+            size, copies = measure()
+        actual, kept = measure()
+        self.assertLess(actual, size)
+        self.assertLess(kept, copies)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_member_snapshot_precedes_later_arguments_and_their_traps(self):
+        source = """
+type Row { tag: u64, data: []u8 }
+fn separator(row: mut Row) -> u8 {
+    row = Row { tag: 1, data: "x" }
+    return '/'
+}
+fn start(row: mut Row, index: usize) -> usize {
+    return (row.tag as usize) + index
+}
+export extern "C" fn entry(index: usize) -> usize {
+    mut row = Row { tag: 0, data: "/abcdefgh/xyz" }
+    return bytes_find(row.data, separator(mut row), start(mut row, index))
+}
+"""
+        test_wasm_binary.EngineTests().run_module(emit(source), """
+assert.equal(e.entry(0n), 9n);
+assert.equal(e.entry(8n), 9n);
+assert.equal(e.entry(9n), 13n);
+assert.throws(() => e.entry(-1n), WebAssembly.RuntimeError);
+""")
+
     def test_split_reuses_snapshot_across_both_views(self):
         chunks = []
         define = Module.define_function

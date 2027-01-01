@@ -2114,12 +2114,16 @@ class MemoryEmitter(FunctionEmitter):
             return code + evaluated + result
         self.backend.fail(n, "expression has no addressable storage")
 
+    def snapshot_descriptor(self, ty, address):
+        """Read a descriptor from a repeatable address into two scalar locals."""
+        pointer, data = self.capture(self.data(address, ty), Ty("u32"))
+        size, length = self.capture(self.length(address, ty), Ty("usize"))
+        return pointer + size, (data, length)
+
     def cache_slice(self, binding, ty, address):
-        data, length = self.local(Ty("u32")), self.local(Ty("usize"))
-        code = address + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
-        code += address + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
+        code, slots = self.snapshot_descriptor(ty, address)
         fields = self.buffer_fields if ty.name == "buffer" else self.slice_fields
-        fields[binding.attrs["binding"]] = (data, length)
+        fields[binding.attrs["binding"]] = slots
         return code
 
     def slice_setup(self, binding, ty, address):
@@ -2140,7 +2144,15 @@ class MemoryEmitter(FunctionEmitter):
         return fields
 
     def find_byte(self, args):
-        return super().find_byte(args, fields=self.view_fields(args[0]))
+        source = args[0]
+        ty = source.attrs["resolved"]
+        if source.kind == "member" and source.children[0].kind == "name" and ty.name == "slice":
+            # A splitter stores its input view in a record. Snapshot both
+            # fields before the separator or start can change that record,
+            # without copying the descriptor into a temporary stack frame.
+            setup, fields = self.snapshot_descriptor(ty, self.place(source))
+            return setup + super().find_byte(args, fields=fields)
+        return super().find_byte(args, fields=self.view_fields(source))
 
     def cached_descriptor(self, node, ty):
         if ty.name == "buffer" and node.kind == "name":

@@ -299,14 +299,13 @@ _SPLAT = (OP["i64.extend_i32_u"], const(_REPEAT_BYTE, "i64"), OP["i64.mul"])
 _SPLAT_BYTES = b"".join(_SPLAT)
 
 
-def _specialize_splat(fn, instructions, byte):
+def _specialize_splat(fn, instructions, param, byte):
     """Fold a private byte parameter replicated across a search word.
 
     bytes_find evaluates its operands into locals. Accept a copy only when
     its sole assignment is at function depth, before the use. Thus even a
     loop back edge can only observe the same byte.
     """
-    param = len(fn.params) - 1
     copies, written = {}, set()
     depth = 0
     for at, (op, slot, _) in enumerate(instructions):
@@ -343,10 +342,10 @@ def _specialize_splat(fn, instructions, byte):
 def _literal_arguments(functions, alive, keep, body):
     """Find bounded shifts and constant byte splats in private loops.
 
-    Only the final argument can be read directly off the end of the operand
-    sequence. A literal immediately before a call is its top operand on every
-    path reaching the call. A branch to this point would need an intervening
-    end or loop header. One unknown caller invalidates the entire proof.
+    Accept a literal immediately before the call or before a single
+    local.get or constant supplying the final i64 search offset. A branch
+    into this suffix would need an intervening end or loop header.
+    One unknown caller invalidates the entire proof.
     """
     candidates, splats = {}, {}
     for index in alive:
@@ -360,8 +359,10 @@ def _literal_arguments(functions, alive, keep, body):
         if (guard and last not in decoded.written and guard[1] in fn.code
                 and any(op in guard[2] for op, _, _ in decoded.instructions)):
             candidates[index] = last, guard[0]
-        if fn.params[last] == "i32" and last not in decoded.written and _SPLAT_BYTES in fn.code:
-            splats[index] = None
+        if _SPLAT_BYTES in fn.code:
+            param = last - 1 if fn.params[last] == "i64" else last
+            if param >= 0 and fn.params[param] == "i32" and param not in decoded.written:
+                splats[index] = param, None
     if not candidates and not splats:
         return {}
     seen = set()
@@ -369,7 +370,7 @@ def _literal_arguments(functions, alive, keep, body):
         caller = body(index)
         if not any(target in candidates or target in splats for target in caller.calls):
             continue
-        previous = None
+        before = previous = None
         for item in caller.instructions:
             op, target, _ = item
             if op == CALL and target in candidates:
@@ -380,15 +381,19 @@ def _literal_arguments(functions, alive, keep, body):
                 else:
                     seen.add(target)
             if op == CALL and target in splats:
-                value = _signed_leb(previous[2]) if previous and previous[0] == 0x41 else -1
-                if 0 <= value <= 255 and splats[target] in (None, value):
-                    splats[target] = value
+                param, known = splats[target]
+                literal = previous
+                if param + 1 < len(functions[target].params):
+                    literal = before if previous and previous[0] in (LOCAL_GET, 0x42) else None
+                value = _signed_leb(literal[2]) if literal and literal[0] == 0x41 else -1
+                if 0 <= value <= 255 and known in (None, value):
+                    splats[target] = param, value
                 else:
                     del splats[target]
-            previous = item
-    for index, value in splats.items():
+            before, previous = previous, item
+    for index, (param, value) in splats.items():
         if value is not None:
-            _specialize_splat(functions[index], body(index).instructions, value)
+            _specialize_splat(functions[index], body(index).instructions, param, value)
     return {index: bound for index, bound in candidates.items() if index in seen}
 
 
