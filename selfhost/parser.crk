@@ -126,7 +126,7 @@ fn identifier(tokens: []Token, state: mut State) -> usize {
     return take(tokens, mut state)
 }
 
-fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state: mut State) -> u8 {
+fn binding_type_code(source: []u8, tokens: []Token, index: usize, state: mut State) -> u8 {
     let token = tokens[index]
     if is_unsupported_type_start(source, tokens, index) {
         mark_error(mut state, 9, index)
@@ -137,7 +137,7 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
         return 0
     }
     let code = scalar_code(spelling(source, token))
-    if code == 0 or (code == 11 and !is_return) { mark_error(mut state, 9, index); return 0 }
+    if code == 0 or code == 11 { mark_error(mut state, 9, index); return 0 }
     return code
 }
 
@@ -404,7 +404,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, colon, 72057594037927994) {
             take(tokens, mut state)
             let typ = current(tokens, mut state)
-            declared = type_code(source, tokens, typ, false, mut state)
+            declared = binding_type_code(source, tokens, typ, mut state)
             take(tokens, mut state)
         }
         expect(source, tokens, mut state, 72057594037927997)

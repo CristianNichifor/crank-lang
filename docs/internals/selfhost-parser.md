@@ -2,7 +2,8 @@
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
 lines, error declarations, records and functions with scalar or named
-results. Function bodies support immutable `let` declarations, `return`,
+results. Function bodies support immutable `let` bindings with inferred
+or scalar types, `return`,
 branches and loops. Expressions include numeric and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
@@ -92,15 +93,16 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-type constructors and compile-time parameters. Malformed supported syntax
-generally returns E002 at the frontend’s first error token. Error declarations
-also have the E310 diagnostics described above. E001 marks bad or non-ASCII
-input, E003 marks statement or expression recursion reaching depth 24 and E004 marks
-input, node, edge, parameter or argument limits. The 257th parameter or
-call argument triggers E004 at its first token.
+slice types and compile-time parameters. Malformed supported syntax
+generally returns E002 at the frontend’s first error token. The exceptions
+above include E310 for invalid error cases and E316 for a bare `!T`.
+E001 marks bad or non-ASCII input. E003 marks statement, expression or
+type recursion reaching depth 24. E004 marks input, node, edge, parameter
+or argument limits. The 257th parameter, call argument or type argument
+triggers E004 at its first token.
 
 Input is limited to 1 MiB, AST storage to 65,536 nodes and 65,536 child edges,
-and parameter and call argument lists to 256 items. The stdin driver reads the full
+and parameter, call argument and type argument lists to 256 items. The stdin driver reads the full
 input before the parser applies its source limit. Raising `crank run --steps`
 may be necessary for large inputs because interpreter fuel is a separate limit.
 The parser stops at its first error and does not implement the frontend

@@ -87,6 +87,16 @@ class SelfhostParserTests(unittest.TestCase):
             'return data[0..0].len }\r\n'
             'error Other { include Input, Missing }')
 
+    def test_exported_ref_signature_keeps_error_and_capability_with_the_right_function(self):
+        self.assert_matches_frontend(
+            'module sample\r\nimport "core:io"\r\nimport "core:owned_list"\r\n'
+            'pub type Item { size: usize }\r\n'
+            'pub type Records { items: owned_list.List(Item) }\r\n'
+            'error Read { include io.Error, Missing }\r\n'
+            'export fn get(rows: ref Records, i: usize) -> Read!Item using IO { '
+            'return rows.items[i] }\r\n'
+            'fn size(item: ref Item) -> usize { return item.size }')
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
