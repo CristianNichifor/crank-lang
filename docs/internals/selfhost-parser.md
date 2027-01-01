@@ -96,12 +96,19 @@ A target must apply one constructor to each declared parameter exactly
 once. Parameter order may differ, as in `Pair(B, A)`. An invalid parameter
 type, head or bound target gives E220. Duplicate implementations (E226)
 are keyed by trait and target constructor, even when parameter names,
-order or bounds differ. Generic `from fields` and trait conformance
-checking remain outside this syntax experiment.
+order or bounds differ. Generic equality can be derived with
+`impl(comptime Tag: Type) Equal for Place(Tag) from fields`. The target
+must be a local generic record or enum. A concrete derivation targeting
+a generic declaration, or the reverse, gives E220. The parser preserves
+parameter order and optional bounds. The reference compiler checks field
+comparability, expands the method and handles trait conformance. Other
+traits with `from fields` remain unsupported.
 
 A generic implementation (151) uses the same token span and target index
 as a concrete implementation. Its children are data parameters (95),
 optional trait bounds (105) and method declarations in source order.
+Generic derived equality (241) uses this same layout, ending after the
+parameters and optional bounds. It has no generated method children.
 
 Records and enums accept up to 256 explicit data parameters, as in
 `type Box(comptime T: Type) { value: T }` and

@@ -960,3 +960,16 @@ test "aligned fields retain visibility and mutability, including explicit align 
     assert_equal(nodes[edges[ordinary.first_child]].value_code, 259)
     assert_equal(nodes[edges[foreign.first_child]].value_code, 4)
 }
+
+test "generic equality keeps the target application and bounds without generated methods" {
+    let result = try parse("type Box(comptime T:Type) { value:T } impl(comptime A:Type) Equal for Box(A) where A: Equal from fields")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child + 1]]
+    assert_equal(declaration.kind, 241)
+    assert_equal(declaration.child_count, 2)
+    assert_equal(declaration.aux_token_index, declaration.value_code + 3)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
+}
