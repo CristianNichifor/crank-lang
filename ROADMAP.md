@@ -331,7 +331,8 @@ exported C functions with bodies and named test blocks. It also handles
 ordinary enums with positional payloads, variant matches, derived
 equality and `catch` fallback expressions. It recognizes generic records
 and enums, applied constructors, function types, storage types, affine
-array lengths and numeric `where` constraints.
+array lengths and numeric `where` constraints. It supports trait bounds, closure
+literals and owned and fallible callback types.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
 literal `match` arms, member access, indexing, slices, scalar casts and
 bitwise operations. It handles `with` blocks, record literals,
@@ -400,10 +401,19 @@ The additional examples exercise [buffers](examples/buffers.crk),
 [owned storage](examples/owning-buffer.crk) and [UTF-8 echo](examples/utf8-echo.crk).
 The echo program itself is ASCII source.
 
-Next, compare fallible function types and closure syntax with Python.
-The interpreter probe for [closure values](examples/closures-values.crk)
-stops at the `!` in `ref fn(Point) -> Error!i64`. Keep non-ASCII inputs
-outside these counts until the lexer supports them.
+The current [inventory](docs/internals/selfhost-inventory.md) requires
+**55 complete file matches** at each stage. The new cases include
+[generic functions](examples/generic-functions.crk), [typed errors](examples/errors.crk),
+eleven closure programs, the [generic bounds test](tests/pass/generic-data-bounds.crk)
+and three more core modules. They exercise borrowed, fallible and owned
+function types, typed and inferred closure parameters, explicit captures,
+and trait bounds on functions, records and enums.
+
+Next, compare statement handlers with a bound error and trait declarations.
+Interpreter probes reach `catch |why|` in [error context](examples/error-context.crk)
+and `pub trait Integer` in [number](core/number.crk). Verify complete trees
+and malformed examples against Python. Keep non-ASCII inputs outside these
+counts until the lexer supports them.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
