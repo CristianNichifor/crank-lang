@@ -168,10 +168,41 @@ class SettledPassTests(unittest.TestCase):
 
 
 class StateVersionTests(unittest.TestCase):
+    def test_parameter_roots_are_relative_and_stores_do_not_change_templates(self):
+        from crank_lang.frontend.frontend import Ty
+        from crank_lang.semantics.arena_provenance import Atom, Place, SLAB, Value
+        analysis = ArenaProvenance(SimpleNamespace(records={}, functions={}, binding_info={}))
+        def param(ty, **mode):
+            return SimpleNamespace(attrs={'type': ty, **mode})
+
+        scalar = Ty('u8')
+        self.assertIs(analysis.parameter_value(0, param(scalar)), analysis.empty)
+        lent = analysis.parameter_value(0, param(scalar, readonly=True))
+        self.assertEqual(lent.backing, {Atom('backing', 0)})
+        self.assertEqual(analysis.parameter_value(1, param(scalar, mutable=True)).backing,
+                         {Atom('backing', 1)})
+        owner = Ty('buffer', scalar)
+        initial = analysis.parameter_value(0, param(owner))
+        self.assertEqual(initial.pv, {SLAB: {Atom('input', 0, SLAB)}})
+        analysis.values, analysis.nodes = {1: initial}, {1: None}
+        analysis.read, analysis.parameter_index = {}, {}
+        analysis.value_growth = analysis.stale = 0
+        with patch.object(arena_provenance, 'Value', wraps=Value) as made:
+            for _ in range(10):
+                self.assertIs(analysis.parameter_value(0, param(owner)), initial)
+                analysis.bind(2, analysis.empty, None)
+            made.assert_not_called()
+        root = Atom('local', 2)
+        analysis.store(Place(1), {SLAB: frozenset({root})}, None)
+        self.assertIn(root, analysis.values[1].pv[SLAB])
+        self.assertNotIn(root, analysis.parameter_value(0, param(owner)).pv[SLAB])
+
+
     def test_domain_growth_roots_and_aliases_follow_snapshot_equality(self):
         from crank_lang.semantics.arena_provenance import Atom, Place, Value
         analysis = ArenaProvenance.__new__(ArenaProvenance)
         analysis.values, analysis.aliases = {}, {}
+        analysis.empty = Value()
         analysis.value_growth = analysis.epoch = analysis.stale = 0
         analysis.read, analysis.operands, analysis.parameter_index = {}, {}, {}
         analysis.enforce, analysis.nodes = False, {1: None, 2: None}
