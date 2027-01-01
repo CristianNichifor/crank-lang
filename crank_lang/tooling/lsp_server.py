@@ -815,6 +815,10 @@ _NAVIGATION_PEER = {"textDocument/definition": "textDocument/references",
 
 
 class OverlayLoader(ModuleLoader):
+    # Watcher-free freshness needs the bytes actually read, even for
+    # local selective imports or a source that fails decoding.
+    _digest_all_sources = True
+
     def __init__(self, overlay, parse_cache, *, item_docs=False, digests=None, stop=None):
         super().__init__(parse_cache=parse_cache, item_docs=item_docs)
         self.overlay, self.digests, self.stop = overlay, digests, stop
@@ -837,7 +841,15 @@ class OverlayLoader(ModuleLoader):
         if self.stop is not None and self.stop(): raise Superseded
         text = self.overlay.get(str(path))
         if text is None:
-            return super().read_source(path)
+            try:
+                return super().read_source(path)
+            except UnicodeDecodeError as error:
+                from crank_lang.frontend.frontend import Parser
+                at = next((token for _, _, target, token in reversed(self.imports)
+                           if target == path), None)
+                if at is None: at = Parser("", file=str(self._entry or path)).t
+                encoding = error.encoding.upper()
+                raise Fault("E001", f"Cannot decode {path.name} as {encoding}", at) from None
         if self.digests is not None:
             self.byte_digests[str(path)] = self.digests[str(path)]
             return text

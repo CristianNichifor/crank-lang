@@ -30,31 +30,33 @@ def _state(file, documents, *, pending=None):
         if pending is not None and file.suffix == ".crk":
             # Record the identity at discovery. Use the bytes actually parsed
             # to finish this stamp once the loader or store has checked them.
-            pending.append(file)
+            pending.append((file, info))
             return info.st_dev, info.st_ino
         return info.st_dev, info.st_ino, bytes_digest(file.read_bytes())
     except OSError as error:
         return "missing", error.errno
 
 
+def _source_identity(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _finish_sources(files, pending, analysis):
     digests = analysis.digests or {}
-    for file in pending:
-        name = str(file)
-        digest = digests.get(name)
-        if digest is None:
-            # ModuleLoader keeps raw digests for every translated newline.
-            # Only ordinary untranslated ASCII can safely supply its bytes
-            # here without knowing the process's default source encoding.
-            text = analysis.sources.get(name)
-            if analysis.digests is not None and text is not None and text.isascii():
-                digest = bytes_digest(text.encode("ascii"))
-            else:
-                # A rejected sibling or an unresolved spelling may have no
-                # corresponding source. Recheck the file type before reading.
-                files[file] = _state(file, {})
-                continue
-        files[file] = (*files[file], digest)
+    for file, before in pending:
+        digest = digests.get(str(file))
+        if digest is not None:
+            files[file] = (*files[file], digest)
+            continue
+        # A conflicting sibling may have been probed but never parsed.
+        # Only trust a later read if the discovery identity still holds.
+        # Otherwise force the next request to repeat module selection.
+        current = _state(file, {})
+        try:
+            unchanged = _source_identity(before) == _source_identity(file.stat())
+        except OSError:
+            unchanged = False
+        files[file] = current if unchanged else None
 
 
 def _project(path, seen, checked=None):

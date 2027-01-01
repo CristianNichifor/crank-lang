@@ -675,6 +675,8 @@ def _validate_vector_alias(loader, target, token):
 
 
 class ModuleLoader:
+    _digest_all_sources = False
+
     def __init__(self, parse_cache=None, *, stable_identities=False,
                  _certify_source_node=None, _certify_source_call=None, target=None, platform=None, item_docs=False):
         if type(stable_identities) is not bool:
@@ -771,7 +773,7 @@ class ModuleLoader:
         raw = path.read_bytes()
         # Hash the same bytes we parse. Universal newline translation loses the
         # exact CR/CRLF layout needed by foreign publication and crank.lock.
-        if self._named_collections is not None or b"\r" in raw:
+        if self._digest_all_sources or self._named_collections is not None or b"\r" in raw:
             from crank_lang.frontend.lockfile import bytes_digest
             self.byte_digests[str(path)] = bytes_digest(raw)
         with io.TextIOWrapper(io.BytesIO(raw), encoding=encoding) as stream: return stream.read()
