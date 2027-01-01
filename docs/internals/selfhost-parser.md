@@ -94,6 +94,20 @@ implementation. Local bindings support qualified annotations such as
 A non-method item in an implementation gives E220. Duplicate methods
 give E222 at the repeated method. Conflicting implementations give E226
 at the second declaration, including conflicts with derived equality.
+
+For an unqualified trait declared in the same source, an extra method
+gives E222 at its `fn`. A missing required method gives E222 at `impl`.
+A default method can be omitted. Membership checks precede signature
+checks, independent of declaration order. E221 points to the implementation
+method whose parameter count, modes, resolved types or `using` clause
+disagree. Parameter names can differ.
+
+The comparison recognizes scalars, local nominal types and concrete
+`Self` targets. A bare associated type binds to the first recognized
+type in each implementation. Aliases, applied types, wrapped results and
+external names require further resolution. The reference compiler checks
+these and resolves imported traits. Derived methods are checked separately.
+
 Generic blocks such as `impl(comptime T: Type) Iterable for Buffer(T) {}`
 accept up to 256 type parameters and 32 comma-separated trait bounds.
 A target must apply one constructor to each declared parameter exactly
