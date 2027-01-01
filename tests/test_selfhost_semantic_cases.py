@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 16, "E101": 8, "E103": 10, "E104": 3, "E105": 3,
-                          "E382": 2, "unsupported": 5})
+                         {"match": 24, "E101": 10, "E103": 14, "E104": 3, "E105": 3,
+                          "E108": 3, "E382": 2, "unsupported": 7})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -65,3 +65,22 @@ class SemanticCaseTests(unittest.TestCase):
         self.assertEqual([(site["kind"], data[slice(*site["expression"])], site["type"]) for site in flow],
                          [("if", b"<", "bool"), ("return", b"-", "i32"), ("if", b"==", "bool"),
                           ("return", b"0", "i32"), ("return", b"1", "i32")])
+
+    def test_call_arguments_match_the_declared_order_and_types(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-call-arguments.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        signature = facts["signatures"][0]
+        call, = facts["calls"]
+        self.assertEqual(call["declaration"], signature["declaration"])
+        self.assertEqual(call["type"], "i32")
+        self.assertEqual([(data[slice(*item["span"])], item["type"]) for item in signature["parameters"]],
+                         [(b"left", "i32"), (b"gate", "bool"), (b"right", "i32")])
+        self.assertEqual([(data[slice(*item["span"])], item["type"]) for item in call["arguments"]],
+                         [(b"+", "i32"), (b"<", "bool"), (b"limit", "i32")])
+
+    def test_nested_calls_link_the_outer_argument_to_the_inner_call(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-call-nested.crk").read_bytes()
+        inner, outer = reference(data.decode("utf-8"))["calls"]
+        self.assertEqual(inner["declaration"], outer["declaration"])
+        self.assertGreater(inner["callee"][0], outer["callee"][0])
+        self.assertEqual(outer["arguments"], [{"span": inner["call"], "type": "i32"}])

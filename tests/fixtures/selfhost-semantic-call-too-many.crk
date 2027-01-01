@@ -1,0 +1,3 @@
+fn one() -> i32 { return 1 }
+
+fn invalid() -> i32 { return one(2) }

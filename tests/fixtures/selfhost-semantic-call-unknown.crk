@@ -1,0 +1,1 @@
+fn missing(n: i32) -> i32 { return absent(n) }

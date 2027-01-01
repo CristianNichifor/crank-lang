@@ -1,0 +1,3 @@
+fn identity(n: i32) -> i32 { return n }
+
+fn invalid() -> i32 { return identity(missing, 1) }

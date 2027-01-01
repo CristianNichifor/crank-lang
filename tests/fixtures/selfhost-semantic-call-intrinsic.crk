@@ -1,0 +1,1 @@
+fn wrap(n: i32) -> i32 { return int.wrapping_add(n, 1) }

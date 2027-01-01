@@ -1,0 +1,6 @@
+fn identity(n: i32) -> i32 { return n }
+
+fn relay(value: i32) -> i32 {
+    let f = identity
+    return f(value)
+}

@@ -1,0 +1,6 @@
+fn number() -> i32 { return 1 }
+
+fn invalid() -> i32 {
+    if number() { return 1 }
+    return 0
+}

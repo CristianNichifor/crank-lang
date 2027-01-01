@@ -1,0 +1,3 @@
+fn ready() -> bool { return true }
+
+fn invalid() -> i32 { return ready() }

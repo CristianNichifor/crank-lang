@@ -1,0 +1,3 @@
+fn pick(n: i32, gate: bool) -> i32 { return n }
+
+fn invalid(n: i32) -> i32 { return pick(n, n) }
