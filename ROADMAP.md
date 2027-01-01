@@ -321,9 +321,11 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 **Current decision.** Keep Python authoritative. The
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
 source. The [parser](docs/internals/selfhost-parser.md) handles module and
-import lines, records with scalar fields, error declarations and scalar
-functions. It parses branches, loops, member access, indexing and slices.
-Neither prototype accepts the full language. Use the
+import lines, records, error declarations and functions. Its supported
+subset includes qualified generic field types, exported functions with
+`ref` parameters, typed error returns and `using` clauses. It parses
+branches, loops, member access, indexing and slices. Neither prototype
+accepts the full language. Use the
 existing differential tests to measure the gap while the compiler stays
 in Python. The [original checklist](docs/status/completeness.md) and
 [#290 qualification](docs/status/qualification-290.md) describe an earlier
@@ -354,12 +356,17 @@ fixtures. All four prototypes reached the declaration after their imports.
 The [#545 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53060968899)
 matched all 12 lexer inputs and eight complete fixture trees, including
 `error` and `pub error` declarations with included error sets, plus member
-access, indexing and slices. It also checks the complete declarations
-before the first unsupported token in each prototype. Next, compare
-typed error returns in both drivers, qualified generic field types in
-the parser and exported functions with `ref` parameters in the lexer.
-Keep module resolution and type checking in Python while comparing
-syntax and diagnostic spans.
+access, indexing and slices. It also checked the complete declarations
+before the first unsupported token in each prototype.
+
+The current inventory requires 11 matching fixture trees and four
+matching prototype prefixes. The prefixes cover 18 declarations after
+imports. Both drivers reach the first `mut` binding in `drive`. The lexer
+reaches the `[]u8` parameter in `has` and the parser reaches `[]Token`
+in `prepare`. Next, compare slice types, mutable parameters, bindings
+and assignments with Python. The drivers also need `try` and qualified
+calls. Keep module resolution and type checking in Python while
+comparing syntax and diagnostic spans.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 

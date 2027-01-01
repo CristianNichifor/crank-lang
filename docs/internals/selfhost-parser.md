@@ -1,8 +1,9 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, scalar records and functions with scalar parameters and
-returns. Function bodies support immutable `let` declarations, `return`,
+lines, error declarations, records and functions with scalar or named
+results. Function bodies support immutable `let` bindings with inferred
+or scalar types, `return`,
 branches and loops. Expressions include numeric and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
@@ -20,14 +21,36 @@ character such as `@` still gives E001. Imports preserve project selections such
 The parser also accepts incomplete imports such as `import a.{` on a line
 by itself. It does no path validation, file loading or symbol resolution.
 
-A `type` or `pub type` declaration accepts zero or more scalar fields.
+A `type` or `pub type` declaration accepts scalar and named fields.
 For example, `pub type Item { private id: mut u16, ok: bool }` preserves
 both field modifiers. A colon after `private` or `align` makes it a field
 name. As in Python, each field may be followed by a comma and then a
 semicolon, both optional. Fields use the shared node and edge limits.
-Aliases, generic parameters, explicit alignment, scoped visibility,
-record construction and references to record types remain outside this
-slice. The parser does no field type checking or layout.
+Named field types can be bare, qualified or applied to other types,
+as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Value))`.
+A type has at most one namespace qualifier. Type arguments start at
+depth one. Reaching depth 24 gives E003, and a 257th argument in one
+application gives E004. Both point to the first token of the excess type.
+Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
+remain outside this subset, as do the specialized `int`, `time` and `task`
+namespaces. Aliases, generic parameter declarations, explicit alignment,
+scoped visibility and record construction remain unsupported. The parser
+does no field type checking or layout.
+
+Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
+set the same visibility flag in the Python frontend. Value and read-only
+`ref` parameters share the scalar and named type grammar of record fields.
+This covers the lexer's `export fn kind_code(token: ref Token) -> u8`.
+Mutable and compile-time parameters, slice types, scoped visibility
+and external linkage remain outside the subset.
+
+Function results accept named error types such as `Error!void` and
+`io.Error!u32`, including an applied success type as in
+`LexerError!owned_list.List(Token)`. Each error prefix adds one level
+to the shared type depth limit. A bare `!T` gives E316 at the bang.
+A function may specify one `using` identifier after its return type or
+directly after its parameters. The parser records the context without
+checking capabilities. Mutable results and `where` clauses give E900.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -70,15 +93,16 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-type constructors and compile-time parameters. Malformed supported syntax
-generally returns E002 at the frontend’s first error token. Error declarations
-also have the E310 diagnostics described above. E001 marks bad or non-ASCII
-input, E003 marks statement or expression recursion reaching depth 24 and E004 marks
-input, node, edge, parameter or argument limits. The 257th parameter or
-call argument triggers E004 at its first token.
+slice types and compile-time parameters. Malformed supported syntax
+generally returns E002 at the frontend’s first error token. The exceptions
+above include E310 for invalid error cases and E316 for a bare `!T`.
+E001 marks bad or non-ASCII input. E003 marks statement, expression or
+type recursion reaching depth 24. E004 marks input, node, edge, parameter
+or argument limits. The 257th parameter, call argument or type argument
+triggers E004 at its first token.
 
 Input is limited to 1 MiB, AST storage to 65,536 nodes and 65,536 child edges,
-and parameter and call argument lists to 256 items. The stdin driver reads the full
+and parameter, call argument and type argument lists to 256 items. The stdin driver reads the full
 input before the parser applies its source limit. Raising `crank run --steps`
 may be necessary for large inputs because interpreter fuel is a separate limit.
 The parser stops at its first error and does not implement the frontend
@@ -97,11 +121,12 @@ the result and are released when the caller leaves scope.
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
-error variant=21, member=25, index=26 and slice=27. Type codes are
+error variant=21, member=25, index=26, slice=27, result error=28,
+using=29, named success type=30 and exported function=31. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
-and 14 for `u16`. A function's children are its parameters followed by body
-statements. Its `value_code` is the parameter count. Calls contain callee then arguments, binary expressions
+and 14 for `u16`. A function's children are its parameters, optional
+signature nodes and body statements. Its `value_code` is the parameter count. Calls contain callee then arguments, binary expressions
 contain left then right, and each other expression edge follows source AST
 child order. `token_index` points to the source token for the node; for
 functions it points to `fn`, while `aux_token_index` points to the function
@@ -110,8 +135,19 @@ token of the line, both pointing to the keyword for an empty name. Each
 has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
-uses bit 0 for `private` and bit 1 for `mut` in `value_code`. Other nodes
+uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
+type uses type code 15 and stores the last significant type token in
+`aux_token_index`. Its spelling follows the colon and any `mut`, so nested
+applications need no separate nodes or edges. Parameters follow the same
+index convention, with a `value_code` of 1 for `ref` and 0 for value parameters.
+Other nodes
 set both indices to their primary token.
+
+The function type code identifies the success type. Error type nodes
+(28) precede the named success type (30, only for code 15). Each spans
+the first to last token of its type. A `using` node (29) follows these
+and spans the keyword and identifier. Signature nodes are leaves and
+do not count as parameters.
 
 An error enum points to the `error` keyword and its name. Its visibility
 bit follows the record convention. Children preserve declaration order.
@@ -135,6 +171,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

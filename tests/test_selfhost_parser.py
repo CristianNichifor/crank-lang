@@ -87,6 +87,16 @@ class SelfhostParserTests(unittest.TestCase):
             'return data[0..0].len }\r\n'
             'error Other { include Input, Missing }')
 
+    def test_exported_ref_signature_keeps_error_and_capability_with_the_right_function(self):
+        self.assert_matches_frontend(
+            'module sample\r\nimport "core:io"\r\nimport "core:owned_list"\r\n'
+            'pub type Item { size: usize }\r\n'
+            'pub type Records { items: owned_list.List(Item) }\r\n'
+            'error Read { include io.Error, Missing }\r\n'
+            'export fn get(rows: ref Records, i: usize) -> Read!Item using IO { '
+            'return rows.items[i] }\r\n'
+            'fn size(item: ref Item) -> usize { return item.size }')
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
@@ -139,16 +149,16 @@ class SelfhostParserTests(unittest.TestCase):
         cases = (
             ('pub error Parse { Bad { at:u8 } }', '{'),
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
-            ('error Parse { Bad }\npub fn f() {}', 'pub'),
-            ('type Pair {left:Other}', 'Other'),
+            ('error Parse { Bad }\npub(package) fn f() {}', 'pub'),
+            ('type Pair {left:Other!u8}', '!'),
             ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
-            ('fn needs()->void using IO { return }', 'using'),
+            ('fn needs()->void using IO { mut n = 1 }', 'mut'),
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
-            ('fn error()->Error!i32 { return 0 }', 'Error'),
-            ('fn borrowed(x:ref i32)->void { return }', 'ref'),
+            ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
+            ('fn borrowed(x:ref []u8)->void { return }', '['),
             ('fn mutable(x:mut i32)->void { return }', 'mut'),
             ('fn call()->i32 { work() return 1 }', 'work'),
             ('fn call_then_let()->i32 { work() let value = 1 return value }', 'work'),

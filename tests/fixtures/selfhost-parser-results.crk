@@ -1,0 +1,9 @@
+module inventory.results
+
+import "core:io"
+
+error Error { include io.Error, Missing }
+
+fn drive() -> Error!void using IO {}
+
+fn size() -> io.Error!u32 { return 1 }

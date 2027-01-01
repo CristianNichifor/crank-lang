@@ -19,13 +19,15 @@ python3 -m tools.checks.selfhost_inventory \
   --baseline
 ```
 
-The hosted baseline requires matching tokens and trees for eight fixtures.
+The hosted baseline requires matching tokens and trees for eleven fixtures.
 Three exercise scalar functions with no module header, a simple header and
 a dotted header with leading trivia. The others cover project selections,
 bundled imports and aliases, private and public scalar records, nested
 `if`, `else if` and `while` statements, error declarations with messages
-and includes, and chained field, index and slice expressions. The parser
-does not resolve imports or names.
+and includes, and chained field, index and slice expressions. Three more
+fixtures cover typed error returns with `using IO`, qualified generic record
+fields and exported functions with `ref` parameters. The parser does not
+resolve imports or names.
 
 All four prototypes must have matching tokens and parse in Python without
 diagnostics. The bounded parser still reports E900 on each full file.
@@ -35,14 +37,19 @@ up to that declaration and compares the resulting tree with Python.
 
 | Prototype | Checked prefix after module and imports | Blocked declaration | E900 token |
 | --- | --- | --- | --- |
-| `driver.crk` | `Error` | `drive` | `Error` |
-| `parser-driver.crk` | `Error` | `drive` | `Error` |
-| `lexer.crk` | `LexerError`, `Token` | `kind_code` | `export` |
-| `parser.crk` | `ParserError`, `Node` | `ParseResult` | `owned_list` |
+| `driver.crk` | `Error` | `drive` | `mut` |
+| `parser-driver.crk` | `Error` | `drive` | `mut` |
+| `lexer.crk` | `LexerError`, `Token`, five exported accessors and four predicates through `horizontal` | `has` | `[` |
+| `parser.crk` | `ParserError`, `Node`, `ParseResult`, `State`, `trivia` | `prepare` | `[` |
 
 Python supplies the declaration starts, including visibility modifiers.
 The separate `prefix` result includes the byte length, count of complete
-declarations including headers, and parser comparison. Prefix matches
+declarations including headers, and parser comparison.
+`prefix.verified_after_imports` counts only complete declarations after the
+imports when the prefix AST matches. It is zero on a prefix failure.
+For example, the two drivers now reach the first `mut` in the function body.
+The prefix excludes the entire `drive` function, including its signature.
+The typed return fixture checks that signature separately. Prefix matches
 never increase the full-file match count. A change to the expected gap
 or a prefix mismatch fails the baseline. The workflow logs both results
 and saves the report on failure.
@@ -65,8 +72,10 @@ Record the compiler revision separately. Counts are per file and per stage.
   source declaration at that token, or null when no declaration starts
   there. `header_imports` counts consecutive imports after a leading module.
   `unsupported_tokens` counts first gaps across files.
-  E003 and E004 count separately as depth and storage/list limits. Input over
-  1 MiB or containing non-ASCII bytes is counted and skipped before dispatch.
+  E003 and E004 count separately as depth and storage/list limits.
+  The report includes a named type nesting limit of 24 levels and a limit
+  of 256 arguments per type application. Input over 1 MiB or containing
+  non-ASCII bytes is counted and skipped before dispatch.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
   per-call timeout), a comparison failure or a nonempty `baseline_errors`
   list. In exploratory runs, exclusions and limits alone leave the exit

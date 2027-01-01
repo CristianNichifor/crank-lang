@@ -126,7 +126,7 @@ fn identifier(tokens: []Token, state: mut State) -> usize {
     return take(tokens, mut state)
 }
 
-fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state: mut State) -> u8 {
+fn binding_type_code(source: []u8, tokens: []Token, index: usize, state: mut State) -> u8 {
     let token = tokens[index]
     if is_unsupported_type_start(source, tokens, index) {
         mark_error(mut state, 9, index)
@@ -136,7 +136,12 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
         mark_error(mut state, 2, index)
         return 0
     }
-    let name = spelling(source, token)
+    let code = scalar_code(spelling(source, token))
+    if code == 0 or code == 11 { mark_error(mut state, 9, index); return 0 }
+    return code
+}
+
+fn scalar_code(name: u64) -> u8 {
     if name == 216172782117073769 { return 1 } // i32
     if name == 216172782117205609 { return 2 } // i64
     if name == 144115188075870325 { return 3 } // u8
@@ -147,11 +152,10 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
     if name == 216172782117205606 { return 8 } // f64
     if name == 288230377970954082 { return 9 } // bool
     if name == 216172782121284723 { return 10 } // str
-    if is_return and name == 288230377836343158 { return 11 } // void
+    if name == 288230377836343158 { return 11 } // void
     if name == 144115188075870313 { return 12 } // i8
     if name == 216172782117335401 { return 13 } // i16
     if name == 216172782117335413 { return 14 } // u16
-    mark_error(mut state, 9, index)
     return 0
 }
 
@@ -400,7 +404,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, colon, 72057594037927994) {
             take(tokens, mut state)
             let typ = current(tokens, mut state)
-            declared = type_code(source, tokens, typ, false, mut state)
+            declared = binding_type_code(source, tokens, typ, mut state)
             take(tokens, mut state)
         }
         expect(source, tokens, mut state, 72057594037927997)
@@ -508,6 +512,76 @@ fn record_identifier(source: []u8, tokens: []Token, state: mut State) -> usize {
     return name
 }
 
+// A named type is a single identifier or namespace.Name with optional
+// type arguments. Return the last significant token, leaving any ! for
+// the enclosing production. The lossless token range owns no extra nodes.
+fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
+    let at = current(tokens, mut state)
+    if state.failed { return at }
+    if depth >= 24 { mark_error(mut state, 3, at); return at }
+    let head = spelling(source, tokens[at])
+    if is_unsupported_type_start(source, tokens, at) or
+    head == 216172782120494450 or head == 144115188075884134 or // ref, fn
+    head == 216172782121023343 or head == 216172782121416045 or head == 216172782121023844 or // own, mut, dyn
+    head == 432471344062821698 or head == 288230377802263635 or head == 144115188075881545 { // Buffer, Slab, Id
+        mark_error(mut state, 9, at)
+        return at
+    }
+    mut last = record_identifier(source, tokens, mut state)
+    if state.failed { return at }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927982) { // .
+        // The frontend has special grammar for these namespaces.
+        if head == 288230377954435444 or head == 216172782121414249 or head == 288230377853380980 { // task, int, time
+            mark_error(mut state, 9, at)
+            return at
+        }
+        take(tokens, mut state)
+        last = record_identifier(source, tokens, mut state)
+        if state.failed { return at }
+        if is_text(source, tokens, last, 432471387247174998) { // Vector can take a count expression
+            mark_error(mut state, 9, last)
+            return last
+        }
+    }
+    if !is_text(source, tokens, current(tokens, mut state), 72057594037927976) { return last }
+    take(tokens, mut state)
+    mut count: usize = 0
+    while !state.failed {
+        let start = current(tokens, mut state)
+        if count >= 256 { mark_error(mut state, 4, start); return start }
+        qualified_type(source, tokens, mut state, depth + 1)
+        if state.failed { return start }
+        count += 1
+        let next = current(tokens, mut state)
+        if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next); return next }
+        if !is_text(source, tokens, next, 72057594037927980) { break }
+        take(tokens, mut state)
+    }
+    return expect(source, tokens, mut state, 72057594037927977)
+}
+
+// Record fields and parameters share scalar codes and nominal token ranges.
+fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, name: usize, flags: usize) -> ParserError!usize {
+    let at = current(tokens, mut state)
+    let last = qualified_type(source, tokens, mut state, 0)
+    if state.failed { return 0 }
+    mut code: u8 = 15
+    mut aux = last
+    if last == at {
+        let scalar = scalar_code(spelling(source, tokens[at]))
+        if scalar == 11 { mark_error(mut state, 9, at); return 0 }
+        if scalar != 0 { code = scalar; aux = name }
+    }
+    let next = current(tokens, mut state)
+    let suffix = spelling(source, tokens[next])
+    if suffix == 72057594037927969 { // !
+        mark_error(mut state, 9, next)
+        return 0
+    }
+    let first = owned_list.len(usize, state.edges)
+    return try append_node(mut state, kind, name, aux, flags, code, first, 0)
+}
+
 fn record_field(source: []u8, tokens: []Token, state: mut State) -> ParserError!void {
     mut flags: usize = 0
     let start = current(tokens, mut state)
@@ -528,21 +602,10 @@ fn record_field(source: []u8, tokens: []Token, state: mut State) -> ParserError!
         take(tokens, mut state)
         flags += 2
     }
-    let at = current(tokens, mut state)
-    if is_unsupported_type_start(source, tokens, at) { mark_error(mut state, 9, at); return }
-    let annotation = record_identifier(source, tokens, mut state)
-    let code = type_code(source, tokens, annotation, false, mut state)
+    let field = try annotated_node(source, tokens, mut state, 15, name, flags)
     if state.failed { return }
-    let next = current(tokens, mut state)
-    let suffix = spelling(source, tokens[next])
-    if suffix == 72057594037927976 or suffix == 72057594037927982 or suffix == 72057594037927969 { // ( . !
-        mark_error(mut state, 9, next)
-        return
-    }
-    let first = owned_list.len(usize, state.edges)
-    let field = try append_node(mut state, 15, name, name, flags, code, first, 0)
     try append_edge(mut state, field, name)
-    if suffix == 72057594037927980 { take(tokens, mut state) }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
 }
 
@@ -696,6 +759,55 @@ fn error_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     return try append_node(mut state, 19, keyword, name, visibility, 0, first, count)
 }
 
+// Retain the scalar return code on the function. Error names, named success
+// types and the context go between the parameter list and body statements.
+fn signature_part(state: mut State, parts: mut owned_list.List(usize), kind: u8,
+    first: usize, last: usize) -> ParserError!void {
+    let edge_pos = owned_list.len(usize, state.edges)
+    let node = try append_node(mut state, kind, first, last, 0, 0, edge_pos, 0)
+    if !state.failed { try owned_list.push(usize, mut parts, node) }
+}
+
+fn function_result(source: []u8, tokens: []Token, state: mut State,
+    parts: mut owned_list.List(usize)) -> ParserError!u8 {
+    mut code: u8 = 11
+    if is_text(source, tokens, current(tokens, mut state), 144115188075871789) { // ->
+        take(tokens, mut state)
+        mut depth: usize = 0
+        while !state.failed {
+            let start = current(tokens, mut state)
+            let tag = spelling(source, tokens[start])
+            if tag == 72057594037927969 { mark_error(mut state, 11, start); return 0 } // bare !
+            let last = qualified_type(source, tokens, mut state, depth)
+            if state.failed { return 0 }
+            let next = current(tokens, mut state)
+            if is_text(source, tokens, next, 72057594037927969) { // !
+                if tokens[last].kind != 5 { mark_error(mut state, 2, next); return 0 }
+                try signature_part(mut state, mut parts, 28, start, last)
+                take(tokens, mut state)
+                depth += 1
+                continue
+            }
+            code = scalar_code(tag)
+            if code == 0 or start != last {
+                code = 15
+                try signature_part(mut state, mut parts, 30, start, last)
+            }
+            break
+        }
+    }
+    let clause = current(tokens, mut state)
+    if is_text(source, tokens, clause, 360288414423675765) { // using
+        take(tokens, mut state)
+        let context_name = record_identifier(source, tokens, mut state)
+        if state.failed { return 0 }
+        try signature_part(mut state, mut parts, 29, clause, context_name)
+    }
+    let next = current(tokens, mut state)
+    if is_text(source, tokens, next, 360288405900585079) { mark_error(mut state, 9, next) } // where
+    return code
+}
+
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut heap = system_allocator()
     let first_token = current(tokens, mut state)
@@ -728,7 +840,12 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             count += 1
             continue
         }
-        if tokens[start].kind != 5 or tag != 144115188075884134 {
+        mut fn_kind: u8 = 2
+        if (tag == 432473599072303205 or tag == 216172782120236400) and
+        is_text(source, tokens, record_next(tokens, start), 144115188075884134) { // export fn or pub fn
+            take(tokens, mut state)
+            fn_kind = 31
+        } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
             tag == 288230377988124261 or // enum
             tag == 288230378105431412 or tag == 537186632704356195 or // test, context
@@ -739,7 +856,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             break
         }
         let keyword = take(tokens, mut state)
-        let name = identifier(tokens, mut state)
+        let name = record_identifier(source, tokens, mut state)
         expect(source, tokens, mut state, 72057594037927976)
         mut param_nodes = try owned_list.with_capacity(usize, mut heap, 0)
         mut body_nodes = try owned_list.with_capacity(usize, mut heap, 0)
@@ -755,13 +872,15 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
                 mark_error(mut state, 9, param_start)
                 break
             }
-            let param_name = identifier(tokens, mut state)
+            let param_name = record_identifier(source, tokens, mut state)
             expect(source, tokens, mut state, 72057594037927994)
-            let type_index = current(tokens, mut state)
-            let code = type_code(source, tokens, type_index, false, mut state)
-            take(tokens, mut state)
-            let edge_pos = owned_list.len(usize, state.edges)
-            let node = try append_node(mut state, 3, param_name, param_name, 0, code, edge_pos, 0)
+            mut readonly: usize = 0
+            if is_text(source, tokens, current(tokens, mut state), 216172782120494450) { // ref
+                take(tokens, mut state)
+                readonly = 1
+            }
+            let node = try annotated_node(source, tokens, mut state, 3, param_name, readonly)
+            if state.failed { break }
             try owned_list.push(usize, mut param_nodes, node)
             params += 1
             if is_text(source, tokens, current(tokens, mut state), 72057594037927980) {
@@ -770,21 +889,15 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             } else { break }
         }
         expect(source, tokens, mut state, 72057594037927977)
-        mut return_code: u8 = 11
-        if is_text(source, tokens, current(tokens, mut state), 144115188075871789) {
-            take(tokens, mut state)
-            let return_type = current(tokens, mut state)
-            return_code = type_code(source, tokens, return_type, true, mut state)
-            take(tokens, mut state)
-        }
-        let body_start = current(tokens, mut state)
-        if is_text(source, tokens, body_start, 360288414423675765) { mark_error(mut state, 9, body_start) }
+        if state.failed { break }
+        let return_code = try function_result(source, tokens, mut state, mut body_nodes)
+        if state.failed { break }
         try parse_block(source, tokens, mut state, 0, mut body_nodes)
         let body_count = owned_list.len(usize, body_nodes)
         let params_first = owned_list.len(usize, state.edges)
         for param in owned_list.as_slice(usize, param_nodes) { try append_edge(mut state, param, keyword) }
         for body_node in owned_list.as_slice(usize, body_nodes) { try append_edge(mut state, body_node, keyword) }
-        let fn_node = try append_node(mut state, 2, keyword, name, params, return_code,
+        let fn_node = try append_node(mut state, fn_kind, keyword, name, params, return_code,
             params_first, params + body_count)
         try owned_list.push(usize, mut roots, fn_node)
         count += 1
