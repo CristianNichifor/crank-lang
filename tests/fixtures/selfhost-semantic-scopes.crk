@@ -1,0 +1,9 @@
+fn one(value: i32) -> i32 {
+    let result = value
+    return result
+}
+
+fn two(value: i32) -> i32 {
+    let result: i32 = 0
+    return result
+}

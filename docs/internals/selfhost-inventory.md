@@ -22,7 +22,7 @@ python3 -m tools.checks.selfhost_inventory \
 ## Hosted baseline
 
 The baseline requires **complete token and syntax tree matches** for
-all `.crk` files under `selfhost/`, including both prototypes and their
+all `.crk` files under `selfhost/`, including three prototypes and their
 stdin drivers, twenty-two syntax fixtures and every top-level
 `examples/*.crk` file. The workflow compares this directory with
 `TOP_LEVEL_EXAMPLES` before building. Keep that list sorted when adding,
@@ -64,6 +64,7 @@ implementations for local and qualified types. `core/watch.crk` combines
 callback types with fallible operations. The pass cases `trait-call-on-ref`,
 `traits-concrete-associated` and `catch-owned-values` check trait calls,
 associated type projections and early exits from handlers.
+`tests/pass/task-error-void.crk` covers bound catch expressions.
 `tests/pass/const-alias.crk` combines scalar aliases with an array alias
 whose length comes from a named constant. `core/sync.crk` uses error
 unions as function parameters alongside type aliases and generic channels.
@@ -97,9 +98,9 @@ renaming or removing a source in either directory.
 
 ### Explicit imports
 
-The four prototypes and drivers import seven bundled modules directly.
+The six prototype and driver files import seven bundled modules directly.
 Their imports reach eleven additional modules. The baseline pins each file
-once, even when several modules import it. Both drivers compare each file
+once, even when several modules import it. The lexer and parser compare each file
 independently against Python.
 
 | Import path | Files |
@@ -167,6 +168,27 @@ new mismatches can be investigated before pinning them. This survey is
 informational in CI. Its file list and counts are empty when every Python
 parser rejection has a pin. Files that fail only in type checking or
 lowering are outside the survey.
+
+## Bounded semantic comparisons
+
+The hosted workflow checks nine separate fixtures against the Python
+frontend and saves `selfhost-semantics.json` alongside the syntax reports.
+Reproduce this check from the same revision.
+
+```sh
+./crank build selfhost/checker-driver.crk --target native -o out/selfhost-checker
+python3 -m tools.checks.selfhost_semantics --checker out/selfhost-checker/program
+```
+
+Four programs require matching use and declaration byte spans and an
+`i32` type for each use. They cover typed and inferred lets, repeated uses,
+separate functions with the same local names and a literal with zero uses.
+Three require E101 at the same byte span for a missing name, a forward use
+and a reference across functions. UTF-8 comments exercise byte offsets.
+Two valid programs pin the unsupported boundary for addition and boolean
+signatures. Neither counts as semantic parity. Keep the fixture set in
+`tools/checks/selfhost_semantic_cases.py` synchronized with
+`tests/fixtures/selfhost-semantic-*.crk`.
 
 ## Exploratory runs
 

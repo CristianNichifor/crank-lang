@@ -1,0 +1,6 @@
+// café
+fn chain(input: i32) -> i32 {
+    let first: i32 = input
+    let second = first
+    return second
+}

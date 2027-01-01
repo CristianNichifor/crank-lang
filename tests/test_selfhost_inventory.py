@@ -240,7 +240,7 @@ class InventoryTests(unittest.TestCase):
                     self.assertIn(row["path"], failures[0])
                     row[stage] = dict(status="match")
         report["files"] = [row for row in report["files"] if row["path"] not in scan.PROTOTYPES]
-        self.assertEqual(len(list(scan.baseline_errors(report))), 4)
+        self.assertEqual(len(list(scan.baseline_errors(report))), len(scan.PROTOTYPES))
 
     def test_explicit_imports_match_the_pinned_native_dependency_sets(self):
         root = FIXTURE.parents[2]
@@ -269,12 +269,13 @@ class InventoryTests(unittest.TestCase):
 
     def test_hosted_paths_trigger_inventory_checks(self):
         from tools.checks.selfhost_diagnostics import paths
+        from tools.checks.selfhost_semantic_cases import CASES
 
         workflow = (FIXTURE.parents[2] / ".github/workflows/selfhost-inventory.yml").read_text()
         filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
         patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
         rejects = [path.as_posix() for path in paths(False)]
-        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, *rejects):
+        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, *rejects, *CASES):
             self.assertTrue(any(PurePosixPath(path).match(pattern) for pattern in patterns), path)
 
     def test_top_level_examples_match_the_pinned_inventory(self):
@@ -299,7 +300,7 @@ class InventoryTests(unittest.TestCase):
                      "number", "io_source", "io_sink", "watch", "sync", "path"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
         for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated",
-                     "catch-owned-values", "const-alias", "text-str-bytes", "str-bytes-view", "byte-escapes",
+                     "catch-owned-values", "task-error-void", "const-alias", "text-str-bytes", "str-bytes-view", "byte-escapes",
                      "string-literal-bytes", "path", "grapheme", "unicode", "config-detail",
                      "distinct-generic", "new-value-before-mut", "distinct-types/ids", "distinct-types/main",
                      "field-alignment", "field-alignment-heap", "key-policy", "key-policy-qualified",

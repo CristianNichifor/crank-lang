@@ -61,6 +61,10 @@ on:
       - tests/pass/trait-call-on-ref.crk
       - tests/pass/traits-concrete-associated.crk
       - tests/pass/catch-owned-values.crk
+      - tests/pass/task-error-void.crk
+      - tests/fixtures/selfhost-semantic-*.crk
+      - tests/test_selfhost_semantics.py
+      - tests/test_selfhost_semantic_cases.py
       - tests/reject/*.crk
       - tests/test_selfhost_diagnostics.py
       - tools/checks/selfhost_*.py
@@ -85,7 +89,8 @@ jobs:
             tests.test_selfhost_inventory.InventoryTests.test_top_level_examples_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_compiler_applications_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
-      - name: Build both drivers with the reference compiler
+          python -m unittest tests.test_selfhost_semantic_cases
+      - name: Build lexer and parser drivers with the reference compiler
         id: drivers
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
@@ -115,6 +120,22 @@ jobs:
           for error in report["diagnostic_errors"]:
               print(error)
           PYTHON
+      - name: Compare bounded name resolution and i32 use types with Python
+        if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
+        run: |
+          ./crank build selfhost/checker-driver.crk --target native -o "$RUNNER_TEMP/checker"
+          python -m tools.checks.selfhost_semantics --checker "$RUNNER_TEMP/checker/program" > selfhost-semantics.json
+      - name: Show semantic matches, unsupported cases and regressions
+        if: always() && hashFiles('selfhost-semantics.json') != ''
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("selfhost-semantics.json").read_text())
+          print(report["counts"])
+          for error in report["errors"]:
+              print(error)
+          PY
       - name: Show diagnostic matches and regressions
         if: always() && hashFiles('selfhost-diagnostics.json') != ''
         run: |
@@ -152,5 +173,6 @@ jobs:
             inventory.json
             selfhost-diagnostics.json
             selfhost-survey.json
+            selfhost-semantics.json
           if-no-files-found: error
           retention-days: 30

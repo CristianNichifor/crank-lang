@@ -1,0 +1,3 @@
+fn one(value: i32) -> i32 { return value }
+
+fn two() -> i32 { return value }

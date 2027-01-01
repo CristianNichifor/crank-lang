@@ -1,0 +1,5 @@
+fn pick(left: i32, right: i32) -> i32 {
+    let first = right
+    let second = left
+    return right
+}

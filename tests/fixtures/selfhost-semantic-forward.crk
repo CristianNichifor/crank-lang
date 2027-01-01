@@ -1,0 +1,5 @@
+fn first() -> i32 {
+    let early = later
+    let later = 1
+    return early
+}
