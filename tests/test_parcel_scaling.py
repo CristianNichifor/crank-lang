@@ -8,7 +8,7 @@ import unittest
 
 from crank_lang.frontend.collection_graph import collection_graph
 from crank_lang.frontend.permissions import Permissions
-from tools.bench import parcel_workspace as parcel
+from tools.bench import parcel_profile, parcel_workspace as parcel
 from tools.bench.edit_support import canonical_ir_sha256
 
 
@@ -40,8 +40,27 @@ class ParcelScalingTests(unittest.TestCase):
                              ["zone0", "zone1", "zone0"])
             self.assertEqual(prices, {"zone0": 175, "zone1": 151})
 
-    def test_untimed_session_agrees_with_fresh_compilation(self):
+    def test_phase_totals_split_nested_work_without_double_counting(self):
+        def event(i, parent, label, inclusive, exclusive):
+            return dict(id=i, parent_id=parent, phase=label, inclusive_ns=inclusive,
+                        exclusive_ns=exclusive)
+
+        events = [
+            event(3, 2, "resolve roots", 4, 4),
+            event(2, 1, "semantic session collection graph", 6, 2),
+            event(1, 0, "semantic session manifest verification", 9, 3),
+            event(4, 0, "semantic session hit return copy", 8, 8),
+            event(0, None, parcel_profile.ROOT, 20, 3),
+        ]
+        report = parcel_profile.attribute(events)
+        self.assertEqual(report["total_ns"], 20)
+        self.assertEqual({k: v for k, v in report["phases_ns"].items() if v},
+                         {"other": 3, "graph": 6, "verify": 3, "return_copy": 8})
+        with self.assertRaisesRegex(ValueError, "reconcile"):
+            parcel_profile.attribute(events[1:])
+
+    def test_profiled_session_agrees_with_fresh_compilation(self):
         command = [sys.executable, "-I", "-S", ROOT / "crank_lang/incremental/compiler_bootstrap.py",
-                   ROOT / "tools/bench/parcel_workspace.py", "--verify-only"]
+                   ROOT / "tools/bench/parcel_workspace.py", "--verify-only", "--scale", "tariff", "--profile"]
         result = subprocess.run(command, capture_output=True, text=True, timeout=180)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
