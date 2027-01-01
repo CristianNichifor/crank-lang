@@ -42,6 +42,29 @@ _POINTER_WORDS = tuple(sorted(RAW_POINTER_TYPES | {"CFn", "NativeAllocator"}))
 _POINTER_MODULES = frozenset({"base:ptr", "base:c"})
 
 
+def source_words(source):
+    """Refine the native-only filter once per text, before importers inherit it."""
+    words = frozenset(word for word in WORDS if word in source)
+    if words.isdisjoint(_NATIVE_ONLY_SPELLINGS): return words
+    # Formatter sources name the language inside strings. A single such
+    # module would trigger an evidence walk in every importer. The lexer
+    # keeps quotes and comment markers, including quotes around "base:c".
+    # No token crosses a newline, so scan just the lines with candidates.
+    from crank_lang.frontend.frontend import _SPELLINGS
+    native = words.intersection(_NATIVE_ONLY_SPELLINGS)
+    for word in native:
+        start = 0
+        while (hit := source.find(word, start)) >= 0:
+            left = source.rfind("\n", 0, hit) + 1
+            right = source.find("\n", hit)
+            if right == -1: right = len(source)
+            # Bound extra token storage on a very long generated line.
+            if right - left > 65536: return words
+            if not native.isdisjoint(_SPELLINGS.findall(source, left, right)): return words
+            start = right + 1
+    return words - native
+
+
 def _value_interface(node, *, importing, slices=False, records=None):
     """Check admissibility before adaptation, and again on the kept IR.
 
@@ -433,7 +456,7 @@ class ModuleStore:
             # A change in line endings affects pins but not parsed text.
             return digest, held[1], held[2], held[3]
         text_digest = digest if unchanged else sha256(source.encode()).hexdigest()
-        return digest, source, text_digest, frozenset(word for word in WORDS if word in source)
+        return digest, source, text_digest, source_words(source)
 
     def _file(self, path):
         """path.resolve(), with one search for links per folder and request, as the object that stands for it here."""

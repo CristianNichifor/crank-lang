@@ -544,7 +544,7 @@ class ModuleUnit(ModuleLoader):
         return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
 
     def _spells(self, words):
-        """Whether the text of this module or of one below it has one of words, also in a comment or a string."""
+        """Whether this module or a dependency could contain one of these spellings."""
         return any(not self.store.held[path][3].isdisjoint(words) for path in (self.path, *self.adopted))
 
     @contextmanager
