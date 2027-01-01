@@ -66,12 +66,26 @@ class _Snapshot:
             if type(value) is str:
                 return paths.get(value)
             return shared_id(value)
-        try:
+
+        def write(compact):
             stream = io.BytesIO()
             pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
             pickler.persistent_id = shared_or_path_id if paths else shared_id
+            if compact:
+                from crank_lang.incremental.record_pickle import record_reducers
+                pickler.dispatch_table = record_reducers()
             pickler.dump(result)
-            self._seal(data=stream.getvalue(), shared=tuple(shared), tree=None)
+            return stream.getvalue()
+
+        try:
+            try: data = write(True)
+            except RecursionError:
+                # A cycle through constructor arguments alone needs a record
+                # memoized before its fields. Retry with ordinary named state.
+                shared.clear()
+                index.clear()
+                data = write(False)
+            self._seal(data=data, shared=tuple(shared), tree=None)
             self.thaw()  # Publish bytes only when they are known to load.
         except (RecursionError, pickle.PickleError, TypeError, AttributeError,
                 ValueError, ImportError):
@@ -143,10 +157,12 @@ class _RelocatableSnapshot(_Snapshot):
     def thaw_at(self, roots):
         if self.data is None:
             return copy.deepcopy(self.tree)
-        shared, table = self.shared, dict(roots)
-        paths = [table[name] + os.sep + inner for name, inner in self.located]
+        # Paths use IDs -1, -2, ... . Put them at the end in reverse
+        # order so one tuple lookup serves path and immutable record IDs.
+        table = dict(roots)
+        paths = tuple(table[name] + os.sep + inner for name, inner in reversed(self.located))
         unpickler = pickle.Unpickler(io.BytesIO(self.data))
-        unpickler.persistent_load = lambda item: shared[item] if item >= 0 else paths[-1 - item]
+        unpickler.persistent_load = (self.shared + paths).__getitem__
         return unpickler.load()
 
 

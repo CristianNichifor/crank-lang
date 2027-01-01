@@ -23,6 +23,7 @@ from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_fe
 from crank_lang.frontend.modules import ParseCache, _NotRestored
 from crank_lang.ir.immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
+from crank_lang.incremental.record_pickle import positional, record_reducers
 from crank_lang.incremental.liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
 from crank_lang.incremental.generic_compact_replay import (_GenericBody, _capture_generic_body,
                                     _match_generic_body, _lower_generic_calls,
@@ -891,19 +892,12 @@ class _ProgramParseCache(ParseCache):
         self.max_entries = max(self.max_entries, len(self._request_paths))
         return super()._parse(path, source, item_docs=item_docs)
 
-    @staticmethod
-    def _positional(record):
-        """The field names of a dataclass that record(*values) rebuilds exactly, or None."""
-        from dataclasses import fields
-        if hasattr(record, '__post_init__') or '__slots__' in vars(record):
-            return None
-        names = tuple(field.name for field in fields(record) if field.init)
-        return names if len(names) == len(fields(record)) else None
+    _positional = staticmethod(positional)
 
     @classmethod
     def _freeze(cls, tree):
         """tree as a _FrozenTree with positional Token and Node records, or None."""
-        from crank_lang.frontend.frontend import StaticTable, Token
+        from crank_lang.frontend.frontend import StaticTable
         from crank_lang.semantics.affine import Affine
         shared = []
 
@@ -911,24 +905,8 @@ class _ProgramParseCache(ParseCache):
             shared.append(value)
             return _shared_record, (len(shared) - 1,)
 
-        def record(plain, names):
-            names = list(names)
-
-            def reduce(value):
-                # Exact type by dispatch, so the class is plain itself. Any other
-                # set or order of attributes is written with its names, as the
-                # default reduction writes it. This runs once per record of a
-                # miss: the state is read and compared without a call.
-                state = value.__dict__
-                if [*state] == names:
-                    return plain, tuple(state.values())
-                return value.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
-            return reduce
         table = {Ty: position, Affine: position, StaticTable: position}
-        for plain in (Token, Node):
-            names = cls._positional(plain)
-            if names is not None:
-                table[plain] = record(plain, names)
+        table.update(record_reducers())
         try:
             stream = io.BytesIO()
             pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
