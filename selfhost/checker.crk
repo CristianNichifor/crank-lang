@@ -30,12 +30,25 @@ pub type Flow {
     condition: bool
 }
 
+pub type Argument { token_index: usize, type_code: u8 }
+
+pub type Call {
+    token_index: usize
+    callee_token: usize
+    declaration_token: usize
+    argument_start: usize
+    argument_count: usize
+    type_code: u8
+}
+
 pub type CheckResult {
     error_code: u8
     error_token: usize
     uses: owned_list.List(Use)
     expressions: owned_list.List(Expression)
     flow: owned_list.List(Flow)
+    calls: owned_list.List(Call)
+    arguments: owned_list.List(Argument)
 }
 
 // Type spellings in expression position have their own diagnostics.
@@ -165,13 +178,70 @@ fn binary(op: []u8, at: usize, left_token: usize, right_token: usize,
     return dynamic_value(1)
 }
 
+// Look up a signature, never the callee's body. Recursive calls consume
+// the same expression depth as any other call with the same arguments.
+fn direct_call(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    node: Node, functions: ref map.Map(usize), scopes: []map.Map(Local),
+    result: mut CheckResult, depth: usize) -> CheckError!Checked {
+    let callee = nodes[edges[node.first_child]]
+    let token = tokens[callee.token_index]
+    let name = source[token.start..token.end]
+    if callee.kind != 8 or !ordinary_function(name) {
+        unsupported(mut result, callee.token_index)
+        return dynamic_value(0)
+    }
+    let at = node.token_index
+    let args = edges[node.first_child + 1..node.first_child + node.child_count]
+    mut known = map.contains(functions, name)
+    for scope in scopes {
+        if map.contains(scope, name) { known = false; break }
+    }
+    mut target = nodes.len
+    if !known { diagnostic(mut result, 101, at) }
+    else {
+        target = try map.get(functions, name)
+        if args.len != nodes[target].value_code { diagnostic(mut result, 108, at) }
+    }
+    // Even after a signature mismatch, an unsupported argument still puts
+    // the whole input outside the checker. Never index a missing parameter.
+    for i in 0..args.len {
+        let arg = nodes[args[i]]
+        mut expected: u8 = 0
+        if known and i < nodes[target].value_code {
+            expected = nodes[edges[nodes[target].first_child + i]].type_code
+        }
+        let actual = try expression(source, tokens, nodes, edges, arg, functions, scopes, mut result,
+            depth + 1, expected == 1)
+        if result.error_code == 9 { return dynamic_value(0) }
+        if actual.type_code != expected { diagnostic(mut result, 103, arg.token_index) }
+    }
+    if result.error_code != 0 { return dynamic_value(0) }
+    // Nested calls have already published their own arguments. Successful
+    // arguments match the parameter types, so emit one contiguous range
+    // from the original edges without a temporary list per call.
+    let function = nodes[target]
+    let start = owned_list.len(Argument, result.arguments)
+    for i in 0..args.len {
+        let param = nodes[edges[function.first_child + i]]
+        try owned_list.push(Argument, mut result.arguments,
+            Argument { token_index: nodes[args[i]].token_index, type_code: param.type_code })
+    }
+    try owned_list.push(Call, mut result.calls, Call { token_index: at, callee_token: callee.token_index,
+            declaration_token: function.aux_token_index, argument_start: start, argument_count: args.len,
+            type_code: function.type_code })
+    return dynamic_value(function.type_code)
+}
+
 fn expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    node: Node, functions: ref map.Map(bool), scopes: []map.Map(Local),
+    node: Node, functions: ref map.Map(usize), scopes: []map.Map(Local),
     result: mut CheckResult, depth: usize, typed: bool) -> CheckError!Checked {
     let at = node.token_index
     if depth >= 24 { unsupported(mut result, at); return dynamic_value(0) }
     let token = tokens[at]
     let name = source[token.start..token.end]
+    if node.kind == 9 {
+        return try direct_call(source, tokens, nodes, edges, node, functions, scopes, mut result, depth)
+    }
     if node.kind == 8 {
         if type_word(name) { unsupported(mut result, at); return dynamic_value(0) }
         mut remaining = scopes.len
@@ -239,7 +309,7 @@ fn declare(source: []u8, tokens: []Token, locals: mut map.Map(Local), item: Node
 }
 
 fn check_site(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    item: Node, expected: u8, functions: ref map.Map(bool), scopes: []map.Map(Local),
+    item: Node, expected: u8, functions: ref map.Map(usize), scopes: []map.Map(Local),
     result: mut CheckResult) -> CheckError!u8 {
     if item.child_count == 0 {
         diagnostic(mut result, 103, item.token_index)
@@ -258,7 +328,7 @@ fn check_site(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 // Each branch sees its enclosing scopes, never the declarations of a
 // sibling. Walk the parser's nested else-if tail without another stack frame.
 fn check_conditional(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    first: Node, expected: u8, functions: ref map.Map(bool), scopes: mut Buffer(map.Map(Local)),
+    first: Node, expected: u8, functions: ref map.Map(usize), scopes: mut Buffer(map.Map(Local)),
     result: mut CheckResult) -> CheckError!bool {
     mut arm = first
     mut complete = true
@@ -281,7 +351,7 @@ fn check_conditional(source: []u8, tokens: []Token, nodes: []Node, edges: []usiz
 }
 
 fn check_block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    body: []usize, expected: u8, functions: ref map.Map(bool), scopes: mut Buffer(map.Map(Local)),
+    body: []usize, expected: u8, functions: ref map.Map(usize), scopes: mut Buffer(map.Map(Local)),
     result: mut CheckResult) -> CheckError!bool {
     if body.len == 0 { return false }
     let here = scopes.len
@@ -321,16 +391,12 @@ fn check_block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 }
 
 fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    function: Node, functions: ref map.Map(bool), result: mut CheckResult) -> CheckError!void {
+    function: Node, functions: ref map.Map(usize), result: mut CheckResult) -> CheckError!void {
     mut heap = system_allocator()
     mut parameters = try map.new(Local, mut heap, function.value_code)
     let children = edges[function.first_child..function.first_child + function.child_count]
     for index in children[0..function.value_code] {
         let item = nodes[index]
-        if item.kind != 3 or item.value_code != 0 or !scalar(item.type_code) {
-            unsupported(mut result, item.token_index)
-            return
-        }
         try declare(source, tokens, mut parameters, item, item.type_code, mut result)
         if result.error_code == 9 { return }
     }
@@ -350,13 +416,16 @@ pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError
     mut result = CheckResult { error_code: 0, error_token: 0,
         uses: try owned_list.with_capacity(Use, mut heap, 0),
         expressions: try owned_list.with_capacity(Expression, mut heap, 0),
-        flow: try owned_list.with_capacity(Flow, mut heap, 0) }
+        flow: try owned_list.with_capacity(Flow, mut heap, 0),
+        calls: try owned_list.with_capacity(Call, mut heap, 0),
+        arguments: try owned_list.with_capacity(Argument, mut heap, 0) }
     if !tree.ok { unsupported(mut result, 0); return move result }
     let nodes = owned_list.as_slice(Node, tree.nodes)
     let edges = owned_list.as_slice(usize, tree.edges)
     let program = nodes[tree.root]
     let roots = edges[program.first_child..program.first_child + program.child_count]
-    mut functions = try map.new(bool, mut heap, roots.len)
+    // Index every supported signature before checking the first body.
+    mut functions = try map.new(usize, mut heap, roots.len)
     for root in roots {
         let item = nodes[root]
         if item.kind != 2 or !scalar(item.type_code) {
@@ -369,7 +438,14 @@ pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError
             unsupported(mut result, item.aux_token_index)
             return move result
         }
-        try map.set(mut functions, name, true)
+        for child in edges[item.first_child..item.first_child + item.value_code] {
+            let param = nodes[child]
+            if param.kind != 3 or param.value_code != 0 or !scalar(param.type_code) {
+                unsupported(mut result, param.token_index)
+                return move result
+            }
+        }
+        try map.set(mut functions, name, root)
     }
     for root in roots {
         try check_function(source, tokens, nodes, edges, nodes[root], functions, mut result)

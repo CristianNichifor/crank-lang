@@ -75,6 +75,30 @@ class SemanticDriverTests(unittest.TestCase):
         self.assertEqual(reply.split()[0], b"UNSUPPORTED")
         self.assertEqual(len(reply.splitlines()), 1)
 
+    def test_calls_resolve_before_shadowing_and_after_scope_exit(self):
+        source = ("fn run(x:i32, flag:bool) -> i32 { "
+                  "if flag { let next = next(x) return next } return next(x) }\n"
+                  "fn // π\n next(n:i32) -> i32 { return n + 1 }")
+        data = source.encode()
+        report = semantics.compare(source, self.reply(data))
+        self.assertEqual(report["status"], "match", report)
+        declaration = data.rindex(b"next")
+        self.assertEqual([call["declaration"] for call in report["worker"]["calls"]],
+                         [[declaration, declaration + 4]] * 2)
+        local = data.index(b"next")
+        self.assertIn([local, local + 4], [use["declaration"] for use in report["worker"]["uses"]])
+
+    def test_nested_calls_do_not_mix_sibling_arguments(self):
+        source = ("fn f(x:i32) -> i32 { return choose(next(x), valid(next(x))) } "
+                  "fn choose(n:i32,b:bool) -> i32 { if b {return n} return 0 } "
+                  "fn next(n:i32) -> i32 {return n + 1} fn valid(n:i32) -> bool {return n > 0}")
+        report = semantics.compare(source, self.reply(source.encode()))
+        self.assertEqual(report["status"], "match", report)
+        first, second, valid, choose = report["worker"]["calls"]
+        self.assertEqual(valid["arguments"], [dict(span=second["call"], type="i32")])
+        self.assertEqual(choose["arguments"], [dict(span=first["call"], type="i32"),
+                                                dict(span=valid["call"], type="bool")])
+
     def test_integer_type_names_are_never_unresolved_locals(self):
         for name in INTEGER_TYPES:
             with self.subTest(name=name):
