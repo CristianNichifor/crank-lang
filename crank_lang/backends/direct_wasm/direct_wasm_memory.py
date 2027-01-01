@@ -624,6 +624,47 @@ def cacheable_buffer_parameter(fn, binding, index, *, read_iteration=False):
     return descriptor_untouched(fn, binding, read_iteration=read_iteration)
 
 
+def matched_byte_search(ir, source):
+    """Recognize the complete checked bytes.index_of_from wrapper in typed IR."""
+    if source.kind != "call" or "bytes_find" in ir.functions:
+        return None
+    name, args = ir.call_parts(source)
+    if (not name.endswith("__index_of_from") or len(args) != 3 or args[0].kind != "slice"
+            or args[1].kind != "literal" or args[2].kind != "name"):
+        return None
+    from crank_lang.frontend.frontend import core_module_path
+    fn = ir.functions.get(name)
+    if (not fn or not fn.attrs.get("core_module") or core_module_path(fn.token) != "bytes"
+            or fn.attrs.get("using") or len(fn.children) != 3):
+        return None
+    params = fn.attrs["params"]
+    types = [Ty("slice", Ty("u8")), Ty("u8"), Ty("usize")]
+    if ([a.attrs["resolved"] for a in args] != types or [p.attrs["type"] for p in params] != types
+            or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
+        return None
+    result = ir.records.get(source.attrs["resolved"].name)
+    if (not result or result.kind != "enum" or
+            [(v.value, v.attrs["type"]) for v in result.children] != [("None", VOID), ("Some", Ty("usize"))]):
+        return None
+    # Match bindings, including the argument order, rather than trusting a
+    # library name. Any extra statement or different test keeps the call.
+    bind, guard, found = fn.children
+    def shape(n):
+        if n.attrs.get("else"):
+            return None
+        value = n.attrs.get("binding", n.value) if n.kind == "name" else n.attrs.get("tag", n.value)
+        return (n.kind, value, *map(shape, n.children), *map(shape, n.attrs.get("body", ())))
+
+    data, byte, start = [("name", p.attrs["binding"]) for p in params]
+    at = ("name", bind.attrs.get("binding"))
+    if (shape(bind) != ("bind", bind.value, ("call", None, ("name", "bytes_find"), data, byte, start))
+            or shape(guard) != ("if", None, ("binary", ">=", at, ("member", "len", data)),
+                                ("return", None, ("variant", 1)))
+            or shape(found) != ("return", None, ("variant", 2, at))):
+        return None
+    return args
+
+
 def searched_slices(fn, index, shared):
     """Immutable slice parameters used by both bytes_find and subslicing."""
     searched = {call.children[1].attrs.get("binding") for call in index.uses
@@ -807,6 +848,7 @@ class MemoryEmitter(FunctionEmitter):
         # The persistent query only leaves places out, so nothing taken means nothing blocks.
         self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True) if self.address_taken else set()
         self.slice_fields = {}
+        self.search_lengths = {}
         if self.backend.audit_ir:
             self.checked_slice_fields = {}
         # (slice, index, k) triples with `index + k` known below the length,
@@ -2154,6 +2196,28 @@ class MemoryEmitter(FunctionEmitter):
             return setup + super().find_byte(args, fields=fields)
         return super().find_byte(args, fields=self.view_fields(source))
 
+    def search_match(self, binding, source):
+        """Keep a hot, by-value search match in locals through tag and payload reads."""
+        if (not self.loop_depths or self.backend.trap_reports or self.backend.line_table
+                or self.backend.no_trap or self.owns(binding.attrs["resolved"])):
+            return None
+        args = matched_byte_search(self.backend.ir, source)
+        if args is None:
+            return None
+        view = self.byte_view(args[0])
+        if view is None:
+            return None
+        # The checked subslice has already evaluated its bounds. No later
+        # operand can change its pointer or length. Keep both until the scan.
+        code, data, length = view
+        pointer, base = self.reuse(data, Ty("u32"))
+        count, size = self.reuse(length, Ty("usize"))
+        scan = super().find_byte(args, fields=(base, size))
+        part, position = self.capture(scan, Ty("usize"))
+        self.env[binding.value] = position
+        self.search_lengths[binding.attrs["binding"]] = size
+        return code + pointer + count + part
+
     def cached_descriptor(self, node, ty):
         if ty.name == "buffer" and node.kind == "name":
             return self.buffer_fields.get(node.attrs.get("binding"))
@@ -3035,6 +3099,12 @@ class MemoryEmitter(FunctionEmitter):
             if source.kind == "name" and type(tag) is int:
                 word = self.name_storage(source.value)
                 if isinstance(word, int):
+                    length = self.search_lengths.get(source.attrs.get("binding"))
+                    if length is not None:
+                        # bytes_find returns the view length on a miss.
+                        if k == "enum_is":
+                            return local_get(word) + local_get(length) + OP["i64.lt_u" if tag == 2 else "i64.ge_u"]
+                        return local_get(word)
                     niche = niche_tag(self.backend.ir.records[source_type.name])
                     test = local_get(word) + niche_variant_test(tag, niche)
                     if k == "enum_is":
@@ -4368,6 +4438,10 @@ class MemoryEmitter(FunctionEmitter):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.bind_address(n, pointer)
                 return code
+            if n.attrs.get("match_scrutinee") and source.kind == "call":
+                search = self.search_match(n, source)
+                if search is not None:
+                    return search
             if n.attrs.get("match_scrutinee") and niche_tag(self.backend.ir.records.get(ty.name)) and not self.owns(ty):
                 # A by-value niche match only tests this word or extracts its
                 # id. Capture it once before any arm runs. Borrowed matches

@@ -241,3 +241,32 @@ shifted 2.3% slower there and byte-identical log-summary shifted 4.9%
 faster. The separate four-pair Direct / Clang comparison still favored
 Clang on x64 (1.130) and Direct on ARM64 (0.854). This replay did not
 measure small inputs.
+
+## Byte search descriptors and separator constants on #558
+
+The [large-input profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53149892758)
+compared `150ab2b14` with `8f6a62609` on identical inputs. The x64 host
+was an AMD EPYC 7763 running Node 24.11.1 with `--no-wasm-lazy-compilation`.
+The last two columns compare Direct with Clang Wasm on the candidate
+using four fresh-instance pairs. Instruction counts came from separate
+instrumented runs. This run did not time the parent against the candidate.
+
+| Large input | Direct bytes, base → candidate | Direct instructions, base → candidate | Clang instructions | Direct / Clang median paired time |
+| --- | ---: | ---: | ---: | ---: |
+| log-summary | 36,742 → 36,734 | 1,241,240,166 → 1,237,236,820 | 910,904,466 | 1.241 |
+| split-once | 2,999 → 2,957 | 15,084,011 → 15,051,227 | 18,998,276 | 1.126 |
+| group-by | 10,015 → 10,015 | 878,232,687 → 878,232,687 | 874,836,798 | 1.101 |
+| sort | 3,436 → 3,436 | 621,499,455 → 621,499,455 | 653,680,085 | 1.064 |
+
+Group-by and sort retained identical Direct module hashes. Split-once
+removed 32,784 instructions but still made 120,197 calls against Clang's
+37. Its checksum and cursor advance accounted for 4,579,404 and 4,465,448
+instructions respectively. Fewer total instructions than Clang still
+left a time gap on this host.
+
+Log-summary removed 4,003,346 instructions. The line reader still called
+`index_of_from` 800,731 times, all from `next_line`. The search helper
+executed 190,161,515 instructions and 1,602,193 stores. The caller immediately
+matches its optional index. Test keeping that index and the checked slice
+length in locals across the match. Compare both hosts and check module
+size before attributing any time savings to this change.
