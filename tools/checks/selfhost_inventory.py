@@ -38,7 +38,8 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-recovery.crk",
             "tests/fixtures/selfhost-parser-arrays.crk",
             "tests/fixtures/selfhost-parser-variants.crk")
-PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
+PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/checker-driver.crk",
+              "selfhost/lexer.crk", "selfhost/parser.crk", "selfhost/checker.crk")
 # Pin both tiers so removing a dependency never silently reduces syntax coverage.
 DIRECT_IMPORTS = ("core/mem.crk", "core/owned_list.crk", "core/io.crk", "core/json.crk",
                   "core/host.crk", "core/map.crk", "core/utf8.crk")
@@ -77,6 +78,7 @@ EXAMPLES = (*TOP_LEVEL_EXAMPLES, *DIRECT_IMPORTS, *INDIRECT_IMPORTS, *COMPILER_W
             "core/fixed_buffers.crk", "core/search.crk", "core/sync.crk", "core/path.crk",
             "tests/pass/generic-data-bounds.crk", "tests/pass/trait-call-on-ref.crk",
             "tests/pass/traits-concrete-associated.crk", "tests/pass/catch-owned-values.crk",
+            "tests/pass/task-error-void.crk",
             "tests/pass/const-alias.crk",
             "tests/pass/text-str-bytes.crk", "tests/pass/str-bytes-view.crk",
             "tests/pass/byte-escapes.crk", "tests/pass/string-literal-bytes.crk",

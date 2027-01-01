@@ -1,0 +1,51 @@
+module selfhost.checker_driver
+
+import checker.{Use, check, CheckError}
+import parser.{ParsedSource, parse_with_tokens, ParserError}
+import lexer.{Token}
+import "core:owned_list"
+import "core:host" as core_host
+import "core:io"
+
+error Error { include ParserError, include CheckError, include io.Error }
+
+fn drive() -> Error!void using IO {
+    mut heap = system_allocator()
+    let source = try io.read_all(mut heap)
+    let ParsedSource { tree, tokens } = try parse_with_tokens(view(source))
+    let stream = owned_list.as_slice(Token, tokens)
+    if !tree.ok {
+        // Syntax diagnostics have their own comparison. Never mistake one
+        // for an unresolved name in the semantic comparison.
+        if tree.error_span_direct {
+            print("UNSUPPORTED", tree.error_start, tree.error_end)
+        } else {
+            let at = stream[tree.error_token]
+            print("UNSUPPORTED", at.start, at.end)
+        }
+        return
+    }
+    let result = try check(view(source), stream, ref tree)
+    if result.error_code != 0 {
+        let at = stream[result.error_token]
+        if result.error_code == 101 { print("ERR", "E101", at.start, at.end) }
+        else { print("UNSUPPORTED", at.start, at.end) }
+        return
+    }
+    print("OK", owned_list.len(Use, result.uses))
+    for site in owned_list.as_slice(Use, result.uses) {
+        let use_at = stream[site.use_token]
+        let declaration = stream[site.declaration_token]
+        print(use_at.start, use_at.end, declaration.start, declaration.end, "i32")
+    }
+    return
+}
+
+fn main(host: core_host.Host) -> Error!i32 {
+    with IO = core_host.stdio(host) {
+        let outcome = drive()
+        assert_equal(live_allocations(), 0)
+        try outcome
+    }
+    return 0
+}

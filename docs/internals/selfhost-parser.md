@@ -434,6 +434,12 @@ as `!` errors. Syntax errors return `ParseResult` records so the driver can
 report their code and source span separately. Partial arenas remain owned by
 the result and are released when the caller leaves scope.
 
+`parse_with_tokens(source)` returns a `ParsedSource` that owns the tree and
+the exact tokens used by the parser. The parser and checker drivers use
+the same token indices without scanning the input twice. A direct source
+error, such as malformed UTF-8, carries its own byte range and an empty
+token list. Callers that need only the tree can still use `parse(source)`.
+
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
@@ -647,9 +653,18 @@ also recognizes handlers on a conditional right operand or after an
 earlier computed operand such as a function call. A literal or a simple
 field access before a handler does not by itself establish an error.
 
-Bound expression fallbacks and nested handlers that may be valid still
-give E900. Checking aliases and writes to earlier operands and lifting
-handlers out of nested expressions remain outside this subset.
+A bound expression fallback such as `read() catch |e| code(e) + 1`
+uses node 161. It points to the `catch` keyword and the bound name.
+Its first child is the source operand and its second child is the
+fallback expression, with the same precedence as an unbound fallback.
+This also covers calls used as statements, including both task
+fallbacks in `tests/pass/task-error-void.crk`. The comparison retains
+the original name token even if the fallback never reads the error,
+and restores source reads before comparing the two trees.
+
+Nested block and immediate transfer handlers that may be valid still
+give E900. Checking aliases, writes to earlier operands and captures
+of bound errors in closures remains outside this subset.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining

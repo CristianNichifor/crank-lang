@@ -29,7 +29,7 @@ KIND_NAMES = {
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
-    61: 'catch_handler', 140: 'catch_handler', 62: 'destructure', 63: 'destructure_field', 64: 'array',
+    161: 'catch_fallback', 61: 'catch_handler', 140: 'catch_handler', 62: 'destructure', 63: 'destructure_field', 64: 'array',
     73: 'context', 74: 'defer',
     247: 'named_arm', 248: 'shared_arm', 249: 'alternative',
     89: 'match', 90: 'variant_arm', 91: 'variant_wildcard',
@@ -136,12 +136,48 @@ class SourceParser(Parser):
             t.text == 'const' or t.text == 'type' and i + 2 < len(self.tokens) and self.tokens[i + 2].text == '='
             for i, t in enumerate(self.tokens)
         )
+        self._fallbacks = {}
         self._source_items = []
         self._inside_item = False
         root = super().program(**kwargs)
         if self._substitutions or any(item.kind in {'trait', 'impl'} for item in self._source_items):
             root.attrs['source_items'] = self._source_items
         return root
+
+    def stmt(self):
+        # place_handlers drops the binding token entirely when the fallback
+        # never reads it. Retain the source token until the block is complete.
+        start = len(self.caught)
+        statement = super().stmt()
+        for node in self.caught[start:]:
+            if 'handler' not in node.attrs and node.attrs.get('caught_name') is not None:
+                self._fallbacks[node.token.start] = (node, node.attrs['caught_name'])
+        return statement
+
+    def block(self):
+        items = super().block()
+        if not self._fallbacks:
+            return items
+        from crank_lang.frontend.error_handlers import nodes_of
+        restored = []
+        hidden = set()
+        for item in items:
+            if item.kind == 'bind' and item.attrs.get('caught') and item.value in hidden:
+                continue
+            if item.attrs.get('catch_held') and item.token.start in self._fallbacks:
+                node, binding = self._fallbacks.pop(item.token.start)
+                if node.children[0].value != item.value or 'held_catch' not in node.attrs:
+                    raise AssertionError('Invalid held fallback')
+                alias = node.attrs['held_catch']
+                hidden.add(alias)
+                for use in nodes_of(node.children[1]):
+                    if use.kind == 'name' and use.value == alias:
+                        use.value = binding.text
+                node.children[0] = item.children[0]
+                node.attrs['source_binding'] = binding
+                continue
+            restored.append(item)
+        return restored
 
     def decl(self):
         if self._inside_item:
@@ -512,6 +548,11 @@ def canonical_tree(root, *, spans=None):
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
             children = [convert(child) for child in node.children]
+        elif kind == 'binary' and 'source_binding' in node.attrs:
+            binding = node.attrs['source_binding']
+            kind = 'catch_fallback'
+            value = (binding.text, token_key(binding))
+            children = [convert(child) for child in node.children]
         elif kind in {'prefix', 'binary', 'member'}:
             value = node.value
             children = [convert(child) for child in node.children]
@@ -840,10 +881,12 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if count or value_code or type_code or aux_index > token_index or token[0] != 'id' or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid destructuring field')
             value = (tokens[aux_index].text, token[1])
-        elif kind == 'catch_handler':
+        elif kind in {'catch_handler', 'catch_fallback'}:
+            if kind_code == 161 and count != 2:
+                raise AssertionError('Expected source and fallback expressions')
             if token[1] != 'catch' or value_code or type_code or count < 1:
                 raise AssertionError('Invalid catch handler')
-            if kind_code == 140:
+            if kind_code in (140, 161):
                 if aux_index <= token_index or tokens[aux_index].kind != 'id':
                     raise AssertionError('Invalid catch binding')
                 value = (tokens[aux_index].text, token_key(tokens[aux_index]))
@@ -892,7 +935,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                 if count != 1:
                     raise AssertionError('Invalid expression statement')
                 child_kind, child_token = nodes[edges[first]][:2]
-                if child_kind not in {9, 61, 140} and (child_kind, tokens[child_token].text) not in {(10, 'try'), (11, 'catch')}:
+                if child_kind not in {9, 61, 140, 161} and (child_kind, tokens[child_token].text) not in {(10, 'try'), (11, 'catch')}:
                     raise AssertionError('Expected a call, try or catch statement')
         elif kind in {'with', 'task_scope', 'spawn'}:
             if (token[1] != kind or aux_index <= token_index or tokens[aux_index].kind != 'id'

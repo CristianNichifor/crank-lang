@@ -1,0 +1,60 @@
+module tests.pass.selfhost_checker
+
+import selfhost.checker.{CheckError, CheckResult, check}
+import selfhost.parser.{ParsedSource, ParserError, parse_with_tokens}
+import "core:owned_list"
+
+error Error { include ParserError, include CheckError }
+
+fn inspect(source: []u8) -> Error!CheckResult {
+    let ParsedSource { tree, tokens } = try parse_with_tokens(source)
+    assert(tree.ok)
+    return try check(source, owned_list.as_slice(tokens), ref tree)
+}
+
+fn main() -> Error!void {
+    let result = try inspect("fn pick(x:i32)->i32 { let y:i32 = x let z = y return z }")
+    assert_equal(result.error_code, 0)
+    let uses = owned_list.as_slice(result.uses)
+    assert_equal(uses.len, 3)
+    assert_equal(uses[0].use_token, 21)
+    assert_equal(uses[0].declaration_token, 4)
+    assert_equal(uses[1].use_token, 29)
+    assert_equal(uses[1].declaration_token, 15)
+    assert_equal(uses[2].use_token, 33)
+    assert_equal(uses[2].declaration_token, 25)
+}
+
+test "typed and inferred bindings resolve in source order" {
+    try main()
+    assert_equal(live_allocations(), 0)
+}
+
+test "a binding is unavailable inside its initializer" {
+    let result = try inspect("fn f()->i32 { let x = x return x }")
+    assert_equal(result.error_code, 101)
+    assert_equal(result.error_token, 16)
+}
+
+test "function parameters stay within their own scope" {
+    let result = try inspect("fn f(x:i32)->i32 { return x } fn g()->i32 { return x }")
+    assert_equal(result.error_code, 101)
+    assert_equal(result.error_token, 31)
+}
+
+fn outside(source: []u8) -> Error!void {
+    let result = try inspect(source)
+    assert_equal(result.error_code, 9)
+}
+
+test "unsupported input cannot masquerade as an unresolved local" {
+    try outside("fn f()->i32 { let x = missing return x + 1 }")
+    try outside("fn f()->i32 { return other } fn other()->i32 { return 1 }")
+    try outside("fn f(x:i32)->i32 { let x = x return x }")
+    try outside("fn f()->i32 { return i32 }")
+    try outside("fn print()->i32 { return 1 }")
+    try outside("fn f()->i32 { return 2147483648 }")
+    try outside("fn f()->i32 { return 0x7F }")
+    try outside("fn f()->i32 { return GLOBAL } const GLOBAL:i32 = 1")
+    try outside("fn f()->i32 { mut x = 1 return x }")
+}

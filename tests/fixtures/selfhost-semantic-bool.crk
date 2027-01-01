@@ -1,0 +1,1 @@
+fn flag(value: bool) -> bool { return value }

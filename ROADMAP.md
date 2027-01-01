@@ -363,8 +363,8 @@ tree.
 | Decide whether migration pays off | Compare the maintenance cost of two implementations with measured compiler bottlenecks. Preserve the Python compiler, dependencies, flags, corpus and expected answers at one revision. Record the bootstrap steps and rollback path. |
 
 **Preparation while Python is authoritative.** Run the
-[corpus inventory](docs/internals/selfhost-inventory.md) against both
-bounded drivers. The [lexer vectors](tests/test_selfhost_lexer.py) now
+[corpus inventory](docs/internals/selfhost-inventory.md) against the lexer
+and parser drivers. The [lexer vectors](tests/test_selfhost_lexer.py) now
 include prefixed integers, byte literals, invalid escapes, CRLF and end of
 input. The [parser comparisons](tests/test_selfhost_parser.py) include
 `i8`, `i16` and `u16`. Track unsupported constructs separately from
@@ -427,14 +427,14 @@ with zero errors.
 The [#567 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633260)
 matched Python on **150 of 150 complete files** for both lexer and parser.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires **171
+The [inventory](docs/internals/selfhost-inventory.md) now requires **174
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
 [aliases with constant lengths](tests/pass/const-alias.crk). The
 comparison preserves alias spellings and initializers before substitution.
 
-The inventory includes all explicit native imports of the four prototype
+The inventory includes all explicit native imports of the six prototype
 and driver files. Seven direct imports include [host](core/host.crk)
 and [map](core/map.crk). The lexer now imports [UTF-8](core/utf8.crk)
 directly and accepts the original comments in that module. Eleven
@@ -484,13 +484,24 @@ digit handling, task expressions and bounded checks for local aliases,
 constant expressions, trait methods and derived equality. Unknown names
 and external declarations still require the reference compiler.
 
-Keep surveying new Python parser rejects separately before adding them
-to the required set. Extend valid-input comparisons to bound catch
-expressions such as the fallback in `tests/pass/task-error-void.crk`.
-These comparisons measure source trees and first diagnostics only.
+The [#572 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53191477731)
+matched **171 of 171 complete files and 111 of 111 malformed sources**.
+The three additions to the syntax inventory are the new checker and its
+driver, plus the bound `catch` expression in
+[task error handling](tests/pass/task-error-void.crk). Keep surveying
+new Python parser rejects separately before adding them to the required set.
 
-The Python compiler still builds both drivers and
-handles name resolution, type checking, lowering and code generation.
+The first [semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
+checks local name resolution against Python on nine fixtures. Four require
+the same binding targets and `i32` types for nine name uses in total.
+Three require E101 at the same byte span. Two explicitly require an
+unsupported result for addition and boolean signatures. Count these
+separately from semantic matches. Next, add scalar expression checks
+and nested scopes with differential tests for type mismatches and scope
+boundaries before extending resolution to imported names.
+
+Python still builds all three drivers and remains authoritative for
+name resolution, type checking, lowering and code generation.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).

@@ -1036,3 +1036,18 @@ test "conditional evaluation rejects handlers and permits ordinary catch fallbac
     let accepted = try parse("fn f(){ while read() catch false { read() catch break } }")
     assert(accepted.ok)
 }
+
+test "bound catch expressions retain both operands and the binding token" {
+    let result = try parse("fn f(){ return read() catch |e| code(e) + 1 }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let statement = nodes[edges[function.first_child]]
+    let fallback = nodes[edges[statement.first_child]]
+    assert_equal(fallback.kind, 161)
+    assert_equal(fallback.child_count, 2)
+    assert_equal(fallback.aux_token_index, fallback.token_index + 3)
+    assert_equal(nodes[edges[fallback.first_child]].kind, 9)
+    assert_equal(nodes[edges[fallback.first_child + 1]].kind, 11)
+}
