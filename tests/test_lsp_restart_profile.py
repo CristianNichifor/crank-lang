@@ -1,5 +1,6 @@
 """Small protocol fixtures only. Application timings belong to hosted runners."""
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -36,6 +37,25 @@ class RestartProfileTests(unittest.TestCase):
             self.assertIn((self.entry, True), server.stores.facts)
             self.assertIn((self.worker, False), server.stores.facts)
         return stats
+
+    def test_stats_never_replace_the_seed_between_server_exits(self):
+        def run(server, inbox):
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": self.entry.as_uri(), "text": self.entry.read_text()}}})
+            return 0
+
+        def serve():
+            return profile.lsp_server.run(profile.lsp_server.Server(io.BytesIO()), None)
+
+        self.folder.mkdir()
+        with patch.object(profile.lsp_server, "serve", serve), patch.object(profile.lsp_server, "run", run):
+            for arm in ("empty", "restart", "control"):
+                self.assertEqual(profile.serve(self.folder, arm), 0)
+                status = json.loads(profile._stats_path(self.folder, arm).read_text())["status"]
+                self.assertEqual(status, "saved" if arm == "empty" else "hit")
+                record = self.folder / "restart.json"
+                if arm == "empty": seed = record.read_bytes()
+                self.assertEqual(record.read_bytes(), seed)
 
     def test_seed_and_independent_readers_keep_the_same_record(self):
         seed = self.opening(publish=True)

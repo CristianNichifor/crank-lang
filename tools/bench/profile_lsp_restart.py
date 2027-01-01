@@ -21,6 +21,11 @@ STATUSES = {"empty": ("saved", "miss"), "ordinary": ("ordinary",),
             "restart": ("hit", "miss"), "control": ("hit", "miss")}
 
 
+def _stats_path(folder, arm):
+    # The restart arm must never replace the seed named restart.json.
+    return folder / f"stats-{arm}.json"
+
+
 def serve(folder, arm):
     if arm not in STATUSES: raise ValueError(f"unknown arm {arm}")
     # Both readers share the seed's private key and immutable summary.
@@ -36,7 +41,7 @@ def serve(folder, arm):
     with patch.object(lsp_server, "run", trial):
         status = lsp_server.serve()
     stats["peak_rss_kib"] = peak_rss_kib()
-    (folder / f"{arm}.json").write_text(json.dumps(stats))
+    _stats_path(folder, arm).write_text(json.dumps(stats))
     return status
 
 
@@ -47,7 +52,7 @@ def session(inputs, folder, arm, references_first):
                                        references_first=references_first, undo=True, opening_detail=True)
     order = bench.NAVIGATION[::-1] if references_first else bench.NAVIGATION
     *_, total = bench._cold_timings(arm, row, "restart", split=True, order=order)
-    return dict(row, through_navigation_ms=total, trial=json.loads((folder / f"{arm}.json").read_text()))
+    return dict(row, through_navigation_ms=total, trial=json.loads(_stats_path(folder, arm).read_text()))
 
 
 def summarize(rounds):
@@ -100,7 +105,16 @@ def compare(samples):
                 folder = root.parent / f"{name}-{index}"
                 folder.mkdir(mode=0o700)
                 arms = ["empty", *(ARMS[key] for key in order)]
-                rounds.append({arm: session(inputs, folder, arm, bool(index % 2)) for arm in arms})
+                group = {}
+                for arm in arms:
+                    group[arm] = session(inputs, folder, arm, bool(index % 2))
+                    # Check after each process has exited, outside opening timings.
+                    record = folder / "restart.json"
+                    if arm == "empty":
+                        seed = record.read_bytes() if record.exists() else None
+                    elif (record.read_bytes() if record.exists() else None) != seed:
+                        raise ValueError(f"{name}: {arm} changed the shared record")
+                rounds.append(group)
             projects[name] = dict(rounds=rounds, summary=summarize(rounds))
     return dict(format="crank.editor-restart-trial.v1", samples=samples, projects=projects,
                 targets_ms=editor_pairs.TARGETS, compiler=editor_restart._compiler(),
