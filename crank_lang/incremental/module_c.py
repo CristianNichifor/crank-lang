@@ -32,9 +32,9 @@ After more than NAME_CHANGES changed entries every text is scanned again. The tw
 assertions depend on the concrete type, its spelling and the complete record environment.
 """
 from collections import Counter
-from functools import cached_property
+from functools import cache, cached_property
 import zlib
-from sys import getsizeof
+from sys import getsizeof, version_info
 from itertools import count
 from types import MappingProxyType
 from weakref import ref
@@ -74,8 +74,41 @@ class KeptC:
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
 
-def packed(text): return zlib.compress(text.encode("utf-8"), 1) if PACK else text
-def unpacked(text): return zlib.decompress(text).decode("utf-8") if type(text) is bytes else text
+# Only used for process-local bodies beyond PLAIN_BYTES. Zstandard frames
+# carry their own magic, distinct from a zlib header.
+_ZSTD_FRAME = bytes.fromhex("28 b5 2f fd")
+
+
+@cache
+def _zstd():
+    # Keep ordinary builds and smaller stores off the optional import path.
+    if version_info >= (3, 14):
+        try:
+            from compression import zstd
+            return zstd
+        except ImportError:
+            pass
+    return None
+
+
+def packed(text):
+    if not PACK: return text
+    data = text.encode("utf-8")
+    codec = _zstd()
+    if codec is None: return zlib.compress(data, 1)
+    param = codec.CompressionParameter
+    return codec.compress(data, options={param.compression_level: 1, param.checksum_flag: 1})
+
+
+def _inflate(data):
+    if data.startswith(_ZSTD_FRAME):
+        codec = _zstd()
+        if codec is None: raise ValueError("Missing Zstandard decoder for a kept C body")
+        return codec.decompress(data)
+    return zlib.decompress(data)
+
+
+def unpacked(text): return _inflate(text).decode("utf-8") if type(text) is bytes else text
 
 
 def _name_changes(before, now):
@@ -495,6 +528,7 @@ class _Recorder(_FragmentRecorder):
     # Only the separate profiling replay enables per-lookup clocks.
     clock = None
     validation_ns = decompression_ns = compressed_hits = 0
+    zstd_hits = packed_bytes = 0
 
     def lookup(self, function, signature):
         clock = self.clock
@@ -508,6 +542,8 @@ class _Recorder(_FragmentRecorder):
                 text = unpacked(found.text)
                 self.decompression_ns += clock() - start
                 self.compressed_hits += 1
+                self.zstd_hits += found.text.startswith(_ZSTD_FRAME)
+                self.packed_bytes += len(found.text)
             else:
                 text = unpacked(found.text)
             self.reused[self._hit_key] = text
@@ -630,6 +666,8 @@ class Emission:
                 profiler.add_counter("fragment validation ns", recorder.validation_ns)
                 profiler.add_counter("fragment decompression ns", recorder.decompression_ns)
                 profiler.add_counter("compressed hits", recorder.compressed_hits)
+                profiler.add_counter("zstd hits", recorder.zstd_hits)
+                profiler.add_counter("packed hit bytes", recorder.packed_bytes)
                 profiler.add_counter("layout types reused", recorder.layout_hits)
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)

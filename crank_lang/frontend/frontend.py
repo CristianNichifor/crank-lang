@@ -1353,20 +1353,36 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
                     if kind == "bad": diagnostics.append(_unexpected(t))
                 start = end
         else:
+            # One classification and symbol lookup per distinct identifier
+            # or operator in this stretch. Keep the table local to the scan
+            # so separate parsers and symbol tables never exchange ids.
+            classified = {}
+            lookup = classified.get
             for text in scan(source, start, cut):
+                if text == " ":
+                    start += 1
+                    continue
                 end = start + len(text)
-                kind = kind_by_first(text[0]) or _kind_of(text)
-                if kind == "id" or kind == "op":
-                    symbol = find(text)
-                    if symbol is None: symbol = intern(text)
-                    add_significant(Token(kind, texts[symbol], start, end, line, start - line_base, file))
-                    add_symbol(symbol)
-                elif kind == "nl":
-                    line += 1; line_base = start
-                elif kind != "space" and kind != "comment":
-                    t = Token(kind, text, start, end, line, start - line_base, file)
-                    add_significant(t); add_symbol(NO_SYMBOL)
-                    if kind == "bad": diagnostics.append(_unexpected(t))
+                known = lookup(text)
+                if known is None:
+                    kind = kind_by_first(text[0]) or _kind_of(text)
+                    if kind == "id" or kind == "op":
+                        symbol = find(text)
+                        if symbol is None: symbol = intern(text)
+                        classified[texts[symbol]] = kind, symbol
+                    else:
+                        if kind == "nl":
+                            line += 1; line_base = start
+                        elif kind != "space" and kind != "comment":
+                            t = Token(kind, text, start, end, line, start - line_base, file)
+                            add_significant(t); add_symbol(NO_SYMBOL)
+                            if kind == "bad": diagnostics.append(_unexpected(t))
+                        start = end
+                        continue
+                else:
+                    kind, symbol = known
+                add_significant(Token(kind, texts[symbol], start, end, line, start - line_base, file))
+                add_symbol(symbol)
                 start = end
     start = len(source)
     t = Token("eof", "<eof>", start, start, line, start - line_base, file)
@@ -3006,8 +3022,17 @@ class Parser:
                 self.pos = pos = pos + 1
                 children = [n]
                 while tokens[pos].text != ")":
-                    children.append(self.expr())
-                    pos = self.pos
+                    # A delimiter directly after a plain name rules out
+                    # every continuation, including task and record forms.
+                    # Subclasses can observe recursive expression entries.
+                    arg = tokens[pos]
+                    if (arg.kind == "id" and tokens[pos + 1].text in {",", ")"}
+                            and arg.text not in _EXPRESSION_WORDS and type(self) is Parser):
+                        children.append(Node("name", arg, arg.text))
+                        self.pos = pos = pos + 1
+                    else:
+                        children.append(self.expr())
+                        pos = self.pos
                     if tokens[pos].text != ",": break
                     self.pos = pos = pos + 1
                 if tokens[pos].text == ")": self.pos = pos + 1
@@ -3020,10 +3045,10 @@ class Parser:
                 continue
             if text == "." and 14 >= minimum:
                 self.pos = pos + 1; name = self.ident()
-                qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
-                if ((qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS or qualified in BYTE_BUILDER_INTRINSICS)
-                        and tokens[self.pos].text == "("):
-                    n = Node("name", name, qualified); continue
+                if tokens[self.pos].text == "(" and n.kind == "name":
+                    qualified = f"{n.value}.{name.text}"
+                    if qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS or qualified in BYTE_BUILDER_INTRINSICS:
+                        n = Node("name", name, qualified); continue
                 if tokens[self.pos].text == "{" and record and name.text[:1].isupper() and enum_path(n):
                     # Enum.Variant { ... }: a constructor call on the variant's record,
                     # whose type the checker reads from the enum.
@@ -3512,8 +3537,10 @@ class Checker(ViewTypes):
             answers = {}
             self._type_answers = (len(self.records), answers)
         key = (question, ty, *detail)
-        if key not in answers: answers[key] = question(self, ty, *detail)
-        return answers[key]
+        answer = answers.get(key, _MISSING)
+        if answer is _MISSING:
+            answers[key] = answer = question(self, ty, *detail)
+        return answer
     def accessor(self):
         """The module whose code is checked."""
         return self.current.attrs.get("module_id", 0) if self.current is not None else 0
@@ -4091,7 +4118,7 @@ class Checker(ViewTypes):
             self.reject_distinct_operand(ty, node, operation)
             if ty.name in self.generics: self.generic_numbers.setdefault(self.current.value, {}).setdefault(ty.name, (node, operation))
     def compatible(self, want, got):
-        if want == got: return True
+        if want is got or want == got: return True
         if want.name == "slice" and got.name in {"array", "slice", "buffer"}:
             # Borrowing cannot insert success tags or change element stride.
             return self.compatible(want.elem, got.elem) and self.compatible(got.elem, want.elem)
@@ -4128,6 +4155,10 @@ class Checker(ViewTypes):
         """Type arithmetic on integer literals by its context, else None. A literal alone is left to expect_type."""
         if n.kind not in {"binary", "prefix"} or want is None: return None
         return self.constant_as(n, want)
+    def arithmetic_operand(self, node, other, scale):
+        """Check arithmetic on literals beside a typed operand. A span's scale counts in i64."""
+        ty = other.elem if other.name == "ref" else other
+        return self.typed_constant(node, _TIME_COUNT if scale and ty == TIME_DURATION else ty)
     def constant_as(self, n, want):
         """Give a literal, or arithmetic on literals, the integer type want and check its range, else None."""
         if want.name not in INTEGER_RANGES or is_token(want) or want.elem is not None or want.size is not None or not literal_arithmetic(n, want): return None
@@ -4208,8 +4239,8 @@ class Checker(ViewTypes):
     def match_text(self, a, at, b, bt):
         """The types of two compared operands, where a string literal beside bytes stands for its bytes."""
         def holds_bytes(ty): return ty.name in _VIEWED_NAMES and ty.elem == _BYTE_VIEW.elem
-        if at == STRING and holds_bytes(bt) and _string_literal(a): at = self.literal_view(a)
-        elif bt == STRING and holds_bytes(at) and _string_literal(b): bt = self.literal_view(b)
+        if _string_literal(a) and at == STRING and holds_bytes(bt): at = self.literal_view(a)
+        elif _string_literal(b) and bt == STRING and holds_bytes(at): bt = self.literal_view(b)
         return at, bt
     def expect_data(self, want, node):
         """Supply a known type to a call or open constructor before checking it."""
@@ -4243,13 +4274,13 @@ class Checker(ViewTypes):
         # Unsuffixed numeric literals are context-typed; other conversions are explicit.
         if want.name == "slice":
             self.require_viewable(got, node)
+            if _string_literal(node) and got == STRING and want == _BYTE_VIEW:
+                self.literal_view(node)
+                return
         if want.name == "error" and got.name != "error":
             if got == want.size and got != want.elem:
                 self.fail("E103", f"Expected {want.elem}, found {got}", node, "Write fail in place of return to leave with an error.")
             return self.expect_type(want.elem, got, node)
-        if got == STRING and want == _BYTE_VIEW and _string_literal(node):
-            self.literal_view(node)
-            return
         if node.kind == "prefix" and node.value == "-" and node.children[0].kind == "literal" and type(node.children[0].value) in _NUMERIC_LITERAL_TYPES and want.name in NUMBERS and want.size is None and "constant_type" not in node.children[0].attrs:
             literal = Node("literal", node.token, -node.children[0].value)
             self.expect_type(want, got, literal)
@@ -5897,7 +5928,7 @@ class Checker(ViewTypes):
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
-            if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return Ty("usize")
+            if n.value == "len" and base.name in {"array", "slice", "buffer", "str"}: return _USIZE
             declaration = self.nominal_declaration(base, n)
             if declaration is not None:
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
@@ -6041,27 +6072,29 @@ class Checker(ViewTypes):
             a, b = n.children
             # Arithmetic on literals takes the type of the other side.
             waiting = n.value not in {"catch", "and", "or"} and a.kind in {"binary", "prefix"} and literal_arithmetic(a) and not literal_arithmetic(b)
-            # Literal arithmetic beside a span counts in i64: (1 + 1) * span, span / (1 + 1).
-            def peer(ty, operators):
-                ty = ty.elem if ty.name == "ref" else ty
-                return _TIME_COUNT if ty == TIME_DURATION and n.value in operators else ty
             read = self.read_operand if n.value in {"==", "!="} else self.expr
-            if waiting: bt = self.expr(b); at = self.typed_constant(a, peer(bt, {"*"})) or self.expr(a)
+            if waiting:
+                bt = self.expr(b)
+                at = self.arithmetic_operand(a, bt, n.value == "*") or self.expr(a)
             else:
                 at = read(a)
                 if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
-                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, peer(at, {"*", "/"})) or read(b)
+                if b.kind in {"binary", "prefix"} and n.value not in {"catch", "and", "or"} and not literal_arithmetic(a):
+                    bt = self.arithmetic_operand(b, at, n.value in {"*", "/"}) or read(b)
+                else: bt = read(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
                 if self.program.attrs.get("has_simd") or at.name.startswith("@data_") or bt.name.startswith("@data_") or at.name == "@simd.Vector" or bt.name == "@simd.Vector":
                     from crank_lang.frontend.simd import check_binary
                     simd = check_binary(self, n, at, bt)
                     if simd is not None: return simd
-                # A literal beside a span counts in i64: span * 2, span / 2, 2 * span.
-                if at == TIME_DURATION and n.value in {"*", "/"} and not is_token(bt): self.expect_type(_TIME_COUNT, bt, b); bt = _TIME_COUNT
-                elif bt == TIME_DURATION and n.value == "*" and not is_token(at): self.expect_type(_TIME_COUNT, at, a); at = _TIME_COUNT
-                timed = time_arithmetic(n.value, at, bt)
-                if timed is not None: return timed
+                # Instant and Duration both carry a nominal tag in size.
+                if at.size is not None or bt.size is not None:
+                    # A literal beside a span counts in i64: span * 2, span / 2, 2 * span.
+                    if n.value in {"*", "/"} and at == TIME_DURATION and not is_token(bt): self.expect_type(_TIME_COUNT, bt, b); bt = _TIME_COUNT
+                    elif n.value == "*" and bt == TIME_DURATION and not is_token(at): self.expect_type(_TIME_COUNT, at, a); at = _TIME_COUNT
+                    timed = time_arithmetic(n.value, at, bt)
+                    if timed is not None: return timed
                 if n.value in {"==", "!="} or n.value in _TIME_ORDERING and at == bt and at in (TIME_INSTANT, TIME_DURATION):
                     if self.distinct:
                         self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
@@ -7244,7 +7277,7 @@ class Checker(ViewTypes):
                                 f"{hint} {storage}", notes=((f"Parameter {p.value} is declared here as {want}", p.token),))
                 want = self.substitute(want, mapping)
                 if readonly and self.owns_value(want): self.borrow_place(actual)
-            injected = explicit and want == Ty("Allocator") and got.name in ALLOCATOR_TYPES
+            injected = explicit and got.name in ALLOCATOR_TYPES and want == Ty("Allocator")
             if injected:
                 if actual.kind != "name": self.fail("E172", "Allocator injection requires a direct mutable provider name", actual)
                 arg.attrs["allocator_provider_type"] = got

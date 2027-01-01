@@ -416,6 +416,16 @@ def generation_row(profile):
     return [signatures, validation, inflate, other_bodies, runtime, other, generation], packed
 
 
+def packing_row(profile, packed):
+    """Count bytes read from hits, including headers and checksums."""
+    counters = profile["counters"]
+    zstd, size = counters.get("zstd hits"), counters.get("packed hit bytes")
+    if (type(zstd) is not int or not 0 <= zstd <= packed or type(size) is not int
+            or size < packed or (not packed and size)):
+        raise ValueError("Inconsistent C packing counters")
+    return zstd, size
+
+
 def linkage_row(profile, other):
     """The native unit stages are a subset of other generation."""
     counters = profile["counters"]
@@ -442,7 +452,8 @@ def describe_profiles(report):
                "Inflate includes UTF-8 decoding. Runtime covers header selection and assembly. "
                "Per-fragment clocks add overhead in this replay. Compare elapsed times separately.", "",
                "| Project | Round | Edit | Direction | Signatures | Validation | Inflate | Other body work | "
-               "Runtime | Other generation | Total | Compressed hits |", "| --- | ---: | --- | --- |" + " ---: |" * 8]
+               "Runtime | Other generation | Total | Compressed hits | Zstd hits | Packed hit bytes |",
+               "| --- | ---: | --- | --- |" + " ---: |" * 10]
     linkage = ["", "### Native unit assembly", "",
                "Milliseconds inside Other generation. Graph reuse is 1 when the ordered call sites matched. "
                "Linkage here covers the C emitter, before Clang or the external linker runs.", "",
@@ -464,13 +475,15 @@ def describe_profiles(report):
                     try:
                         times, counts = emission_row(profile)
                         parts, packed = generation_row(profile)
+                        zstd, size = packing_row(profile, packed)
                         stages, reused = linkage_row(profile, parts[-2])
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
                     cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
                              *map(str, counts)]
                     lines.append("| " + " | ".join(cells) + " |")
-                    values = [*cells[:4], *(f"{value / 1e6:.3f}" for value in parts), str(packed)]
+                    values = [*cells[:4], *(f"{value / 1e6:.3f}" for value in parts),
+                              str(packed), str(zstd), str(size)]
                     regions.append("| " + " | ".join(values) + " |")
                     cells = [*cells[:4], *(f"{value / 1e6:.3f}" for value in stages), str(reused)]
                     linkage.append("| " + " | ".join(cells) + " |")

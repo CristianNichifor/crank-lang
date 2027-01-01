@@ -72,6 +72,8 @@ class FragmentIndexTests(unittest.TestCase):
         self.assertEqual(self.recorder.validation_ns, 3 + 2 + 7)
         self.assertEqual(self.recorder.decompression_ns, 5)
         self.assertEqual(self.recorder.compressed_hits, 1)
+        self.assertEqual(self.recorder.zstd_hits, int(module_c._zstd() is not None))
+        self.assertEqual(self.recorder.packed_bytes, len(packed.text))
 
     def test_runtime_search_reuses_exact_matches_on_capture_and_hit(self):
         class CountedText(str):

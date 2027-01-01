@@ -180,7 +180,7 @@ fn main() { print(1) }
         limit = min(sys.getsizeof(fragment.body.text) for fragment in fragments.values())
         with (patch.object(module_c, "PLAIN_BYTES", limit),
               patch.object(module_c, "packed", wraps=module_c.packed) as pack,
-              patch.object(module_c.zlib, "decompress", wraps=module_c.zlib.decompress) as decompress):
+              patch.object(module_c, "_inflate", wraps=module_c._inflate) as decompress):
             self.assertIsNone(module_c.difference(original, self.request()))
             self.assertEqual(pack.call_count, len(fragments) - 1)
             decompress.assert_not_called()
@@ -192,6 +192,27 @@ fn main() { print(1) }
             self.assertEqual(sum(map(sys.getsizeof, plain)), limit)
             self.write("main.crk", STATES["main.crk"][1])
             self.assertIsNone(self.wrong(self.request(verified=True)))
+
+    def test_packed_edit_and_undo_preserve_fresh_bytes_across_codecs(self):
+        with patch.object(module_c, "PLAIN_BYTES", 0):
+            original = self.request()
+            with patch.object(module_c, "_zstd", return_value=None):
+                self.assertIsNone(module_c.difference(original, self.request()))
+                bodies = [f.body.text for f in self.store.keep_lowered.c.fragments.values()]
+                self.assertTrue(all(module_c.zlib.decompress(body) for body in bodies))
+            for state in (1, 0):
+                self.write("main.crk", STATES["main.crk"][state])
+                self.assertIsNone(self.wrong(self.request(verified=True)))
+                self.assertIsNone(self.wrong(self.request(verified=True)))
+            self.assertIsNone(module_c.difference(original, self.request()))
+
+    def test_packed_unicode_and_corrupt_checksum(self):
+        codec = module_c._zstd()
+        data = module_c.packed("π" * 4000)
+        self.assertEqual(module_c.unpacked(data), "π" * 4000)
+        self.assertEqual(data.startswith(module_c._ZSTD_FRAME), codec is not None)
+        with self.assertRaises(codec.ZstdError if codec else module_c.zlib.error):
+            module_c.unpacked(data[:-1] + bytes([data[-1] ^ 1]))
 
     def test_text_that_only_moved_is_kept(self):
         self.request()

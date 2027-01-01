@@ -112,6 +112,39 @@ class ExpressionTests(unittest.TestCase):
         self.assertEqual(fault(lambda p: p.expr(), "f(a,"), ("E002", "Expected an expression, found '<eof>'", 1, 5, "<eof>"))
         self.assertEqual(fault(lambda p: p.expr(), "f(a"), ("E002", "Expected ')', found '<eof>'", 1, 4, "<eof>"))
 
+    def test_delimited_names_match_recursive_argument_parsing(self):
+        class Recursive(Parser):
+            def expr(self, *args, **kwargs):
+                self.starts.append(self.pos)
+                return super().expr(*args, **kwargs)
+
+        for source in ("f(a, a, T, task, task_scope, spawn, error, fail,)",
+                       "f(a, true, false, ref b, move c, try g(x), mut v)",
+                       "f(a, x.y, x.y(z), x[i], a as T, Point { x: a }, a + b)",
+                       "f(a, x..y)", "f(a,", "f(try, a)", "f(a b)", "f(a, bad.)"):
+            with self.subTest(source=source):
+                def outcome(cls):
+                    parser = cls(source, _lossless=False)
+                    parser.starts = []
+                    try: result = parser.expr()
+                    except Fault as error: result = error.diagnostic
+                    return result, parser.pos, parser.diagnostics
+
+                self.assertEqual(outcome(Parser), outcome(Recursive))
+        parser = Recursive("f(a, a)")
+        parser.starts = []
+        parser.expr()
+        self.assertEqual(parser.starts, [0, 2, 4])
+        parsed = Parser("f(a, a)").expr()
+        self.assertIsNot(parsed.children[1], parsed.children[2])
+        self.assertEqual([arg.token.start for arg in parsed.children[1:]], [2, 5])
+
+    def test_member_intrinsics_only_collapse_on_calls(self):
+        for name in ("int.wrapping_add", "buffer.push", "byte_builder.len"):
+            self.assertEqual(Parser(name).expr().kind, "member")
+            self.assertEqual(shape(Parser(name + "(x)").expr()), ("call", None, ("name", name), ("name", "x")))
+            self.assertEqual(Parser("obj." + name + "(x)").expr().children[0].kind, "member")
+
     def test_the_end_of_the_file_is_never_passed(self):
         for source in ("", "a +", "a.", "a[", "-"):
             with self.subTest(source=source):
