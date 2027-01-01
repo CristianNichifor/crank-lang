@@ -41,6 +41,41 @@ class CollectionGraphScaleTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             result.origins["project"]
 
+    def test_identical_manifests_share_parsing_but_every_path_and_read_is_live(self):
+        names = [f"carrier{i:02}" for i in range(64)]
+        app = self.manifest("app", **{name: f"../{name}" for name in names})
+        for name in names:
+            self.manifest(name, tariff="../tariff")
+        tariff = self.root / "tariff"
+        tariff.mkdir()
+        repeated = (self.root / names[0] / "crank.toml").read_bytes()
+        with patch.object(permissions, "config_bytes", wraps=permissions.config_bytes) as read, \
+                patch.object(permissions, "read_config", wraps=permissions.read_config) as parse, \
+                patch.object(modules, "nearest_config", wraps=modules.nearest_config) as nearest:
+            for walk in (1, 2):
+                result = graph.collection_graph(app)
+                self.assertTrue(result.ok)
+                self.assertEqual(result.roots["tariff"], tariff)
+                self.assertEqual(len(result.edges), 128)
+                self.assertEqual(read.call_count, walk * 65)
+                self.assertEqual(sum(call.args[1] == repeated for call in parse.call_args_list), walk)
+                self.assertEqual(nearest.call_count, walk)
+        # One owner changes while all its peers still have the original bytes.
+        config = self.root / names[32] / "crank.toml"
+        config.write_bytes(b"bad = [")
+        self.assertEqual([item.config for item in graph.collection_graph(app).invalid], [config])
+        config.write_bytes(repeated)
+        self.assertEqual(graph.collection_graph(app), result)
+
+    def test_identical_relative_declarations_still_conflict_across_owners(self):
+        app = self.manifest("app", a="../a", b="../b")
+        for name in ("a", "b"):
+            (self.manifest(name, shared="local") / "local").mkdir()
+        conflict, = graph.collection_graph(app).conflicts
+        self.assertEqual(conflict.root, self.root / "a/local")
+        self.assertEqual(conflict.other_root, self.root / "b/local")
+        self.assertEqual(conflict.other_chain[-1].config, self.root / "b/crank.toml")
+
     def test_many_missing_directories_validate_once_and_keep_native_absolute_path(self):
         local = self.root / "folder with spaces"
         local.mkdir()

@@ -81,3 +81,45 @@ class ArenaSlabLookupTests(unittest.TestCase):
         check.annotate(1, target)
         self.assertEqual(check.sources[1], set())
         self.assertEqual(target.attrs['arena_roots'], [3])
+
+    def test_slice_keeps_only_element_paths_and_both_backings_in_one_pass(self):
+        check = analysis()
+        first, second = frozenset({arena.Atom('local', 1)}), frozenset({arena.Atom('local', 2)})
+        held = Counted({(): first, arena.SLAB: second, arena.ELEMENT: first,
+                        arena.ELEMENT + arena.SLAB: second, arena.ELEMENT * 2 + arena.SLAB: first,
+                        ('field', 'other') + arena.ELEMENT: first})
+        value = arena.Value(held, first)
+        expected = arena.prefix(arena.project(held, arena.ELEMENT), arena.ELEMENT)
+        held.visits = 0
+        with patch.object(arena, 'project', wraps=arena.project) as project:
+            result = check.slice_value(value, second)
+            project.assert_not_called()
+        self.assertEqual(held.visits, len(held))
+        self.assertEqual(result, arena.Value(expected, first | second))
+        self.assertEqual(list(result.pv), list(expected))
+        self.assertEqual(value.backing, first)
+        self.assertEqual(check.slice_value(arena.Value({}, first), second), arena.Value({}, first | second))
+
+    def test_empty_projections_still_read_indexes_and_observe_borrowed_storage(self):
+        check = analysis()
+        roots = frozenset({arena.Atom('local', 3)})
+        check.values[1] = arena.Value({}, roots)
+        check.defer_mode, check.found = True, arena.Summary()
+        field = node('member', 'items', Ty('slice', Ty('u8')), node('name', 'record', Ty('Row')))
+        index = node('name', 'at', Ty('usize'))
+        index.attrs['binding'] = 2
+        item = node('index', None, Ty('u8'), field, index)
+        with patch.object(check, 'rooted', wraps=check.rooted) as rooted:
+            self.assertEqual(check.expr(item), arena.Value())
+            rooted.assert_not_called()
+        self.assertEqual(check.read, {1: 7, 2: 7})
+        self.assertEqual(check.found.deferred, roots)
+
+    def test_pathless_error_adaptation_keeps_backing(self):
+        check = analysis()
+        value = arena.Value({}, frozenset({arena.Atom('local', 3)}))
+        source = Ty('array', Ty('u8'), 4)
+        target = Ty('error', Ty('slice', Ty('u8')), Ty('Error'))
+        with patch.object(arena, 'prefix', wraps=arena.prefix) as prefix:
+            self.assertEqual(check.adapt(value, source, target), value)
+            prefix.assert_not_called()

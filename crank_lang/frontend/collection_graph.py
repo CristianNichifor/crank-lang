@@ -124,15 +124,30 @@ class CollectionGraph(NamedTuple):
         return not (self.conflicts or self.missing or self.invalid)
 
 
-def _table(config, document=None):
-    """Return all resolved roots and the names of missing directories in one pass."""
-    from crank_lang.frontend.permissions import read_config
-    if document is None: document = read_config(config)[1]
+def _directories(config, document, previous):
+    """Keep only the last successful, unanchored declarations within this walk."""
+    from crank_lang.frontend.permissions import config_bytes, read_config
+    raw = None
+    if document is None:
+        if previous is not None:
+            raw = config_bytes(config)
+            if raw in previous: return previous[raw]
+        document = read_config(config, raw)[1]
     section = document.get("collections", {})
     if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
         raise ValueError(f"{config}: [collections] must map names to directory strings")
-    table = {name: config.parent / modules._collection_directory(name, section[name])
-             for name in sorted(section)}
+    directories = tuple((name, modules._collection_directory(name, section[name])) for name in sorted(section))
+    if raw is not None:
+        previous.clear()
+        previous[raw] = directories
+    return directories
+
+
+def _table(config, document=None, *, previous=None):
+    """Resolve declarations relative to this owner even when their bytes repeat."""
+    directories = _directories(config, document, previous)
+    parent = config.parent
+    table = {name: parent / directory for name, directory in directories}
     gone = set()
 
     def record_missing(name, root):
@@ -160,10 +175,11 @@ def walk(top, project, entry_document=None):
     bound, edges, conflicts, missing, invalid = {}, [], [], [], []
     origins = _Origins(bound)
     followed, clashes = {project}, set()
+    previous = {}
     queue = deque([(top, PROJECT_COLLECTION)] if top is not None else [])
     while queue:
         config, owner = queue.popleft()
-        try: roots, gone = _table(config, entry_document if owner == PROJECT_COLLECTION else None)
+        try: roots, gone = _table(config, entry_document if owner == PROJECT_COLLECTION else None, previous=previous)
         except ValueError as error:
             if owner == PROJECT_COLLECTION: raise
             invalid.append(Invalid(config, origins[owner], str(error)))
@@ -184,15 +200,11 @@ def walk(top, project, entry_document=None):
             if root in followed: continue
             followed.add(root)
             # A dependency owns only the manifest directly in its root.
-            # Stop the nearest-config search before it lists an ancestor.
-            boundary = {root.parent: None} if root != root.parent else {}
-            try: below = modules.nearest_config(root / CONFIG_FILE, boundary)
+            try: below = modules._config_in(root)
             except ValueError as error:
                 invalid.append(Invalid(root / CONFIG_FILE, origins[name], str(error)))
                 continue
-            # The root is already canonical. nearest_config probes only
-            # this directory, returning the manifest as spelled.
-            if below is not None and below.parent == root:
+            if below is not None:
                 queue.append((below, name))
     absent = {found.name for found in missing}
     return CollectionGraph(
