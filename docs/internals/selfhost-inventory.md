@@ -171,7 +171,7 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 26 fixtures against Python and saves
+The hosted workflow checks 47 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -184,9 +184,23 @@ python3 -m tools.checks.selfhost_semantics --checker out/selfhost-checker/progra
 The [Crank checker](../../selfhost/checker.crk) collects function names
 from the flat tree, then checks each function in a separate local scope.
 It resolves a `let` initializer before introducing the name. The subset
-covers plain functions with `i32` or `bool` parameters, immutable local
-bindings and a final return. Expressions can use names, nonnegative
-decimal literals, booleans, parentheses and these binary operators.
+covers plain functions with `i32` or `bool` parameters and results,
+immutable local bindings, conditionals and returns.
+
+The parameter list, function body and each branch have separate scopes.
+An initializer can read the outer name before shadowing it. A duplicate
+in the same scope gives E104. A branch-local binding disappears on exit
+and is invisible to its sibling. Each `if` condition must be boolean.
+An `else if` chain reuses the enclosing scope for each condition.
+
+Every path must return a value of the declared type. Both arms of an
+`if` must return for the whole statement to guarantee a return. A later
+return can cover paths that fall through. A literal `true` condition
+does not remove the need to cover the other path. Statements after a
+return still undergo checking.
+
+Expressions can use names, nonnegative decimal literals, booleans,
+parentheses and these binary operators.
 
 | Operands | Operators | Result |
 | --- | --- | --- |
@@ -205,31 +219,38 @@ runtime behavior.
 
 The checker driver reads one source file on stdin. All spans are zero-based,
 half-open UTF-8 byte ranges. Successful output starts with
-`OK use_count expression_count`, followed by the rows below. The JSON
-report uses format `crank.selfhost.semantics.v2`.
+`OK use_count expression_count flow_count`, followed by the rows below.
+The JSON report uses format `crank.selfhost.semantics.v3`.
 
 | Row | Fields |
 | --- | --- |
 | Name use | `use_start use_end declaration_start declaration_end type` |
 | Literal | `start end type` |
 | Binary expression | `operator_start operator_end left_start left_end right_start right_end type` |
+| Condition or return | `kind keyword_start keyword_end expression_start expression_end type` |
 
 Name uses come first. Literal and operator rows follow in postorder.
 The two operand spans identify the immediate child tokens. In `x + y * z`
 the right operand of `+` points to `*`, so a different grouping fails
-even when every type matches. The comparison requires both counts and
-all facts in order. A failure returns a single `ERR code start end` or
+even when every type matches. Flow rows come last in source order. Each
+records `if` or `return`, the keyword span, the root token of the condition
+or returned expression, and its type. The comparison requires all three
+counts and all facts in order.
+
+A failure returns a single `ERR code start end` or
 `UNSUPPORTED start end` line. The driver never reports partial facts.
 Unrecognized constructs, syntax errors and expression nesting reaching
 24 levels from a zero-based root return `UNSUPPORTED`.
 
 | Expected outcome | Files | Required evidence |
 | --- | ---: | --- |
-| Match | 10 | Types, bindings, literal locations and operator operands |
-| E101 | 4 | First unresolved name and exact byte span |
-| E103 | 7 | First type mismatch or out-of-range literal and exact span |
+| Match | 16 | Types, bindings, literal locations, operator operands, conditions and returns |
+| E101 | 8 | First unresolved name and exact byte span |
+| E103 | 10 | First type mismatch, missing return value or out-of-range literal and exact span |
+| E104 | 3 | Duplicate parameter or local binding at the second name |
+| E105 | 3 | Missing return path at the function keyword |
 | E382 | 2 | Overflow or division by zero at the same operator |
-| Unsupported | 3 | Python accepts bitwise operations, a call or a `u32` signature and Crank identifies a source token |
+| Unsupported | 5 | Python accepts bitwise operations, a call, a `u32` signature, a mutable binding or a loop and Crank identifies a source token |
 
 Only explicitly pinned unsupported cases pass this last check. They count
 separately from semantic matches. Keep the fixture set in

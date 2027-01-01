@@ -504,13 +504,18 @@ name uses and three E101 errors. Addition and boolean signatures were
 explicitly unsupported in that run.
 
 The [bounded semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
-now covers integer arithmetic, ordering, scalar equality and boolean
-logic. Ten programs require matching declaration and use spans, literal
-types, operand sources and result types. Thirteen require the same first
-E101, E103 or E382 diagnostic and byte span as Python. Three valid programs
-must report unsupported constructs. Track those separately from matches.
-Next, compare branch-local bindings, shadowing, use before declaration
-and return types across independent branches before trying imported names.
+now covers integer arithmetic, ordering, scalar equality, boolean logic
+and conditionals. It checks which binding a name refers to, including a
+shadowing initializer that reads the outer binding. It compares operand
+locations, condition types and return types across nested branches.
+The 47 fixtures require **16 complete matches, 26 first diagnostics and
+five explicit unsupported results**. Diagnostics include duplicate names
+and functions that can finish without returning. A successful syntax
+comparison alone gives no credit for semantic coverage.
+
+Next, compare local function calls and argument types, then mutable
+bindings and loops. Keep unhandled forms separate from matches and
+establish local call resolution before adding imported names.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.
