@@ -65,6 +65,17 @@ def build(root):
     return paths, builds
 
 
+def capture(paths, builds, output):
+    """Keep the linked loops alongside the measurements from the same binaries."""
+    for arm, path in paths.items():
+        if log.programs.digest(path.read_bytes()) != builds[arm]["program_sha256"]:
+            raise ValueError(f"{arm}: executable changed during comparison")
+        assembly = subprocess.check_output(
+            ["objdump", "-d", "--no-show-raw-insn", "-j", ".text", path], timeout=30)
+        (output / f"{arm}.asm").write_bytes(assembly)
+        builds[arm]["assembly_sha256"] = log.programs.digest(assembly)
+
+
 def wait_usage(child):
     """Wait for this child only. A cumulative child maximum would include the compiler."""
     fd = os.pidfd_open(child.pid)
@@ -183,14 +194,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not timing.tasks.hosted():
         parser.error("requires a GitHub-hosted Linux runner")
+    args.output.mkdir(parents=True, exist_ok=True)
     collector = benchmark_rss.prepare_collector()
     with tempfile.TemporaryDirectory(prefix="wide-log-") as work:
         paths, builds = build(Path(work))
         report = measure(paths, Path(work), args.smoke)
+        capture(paths, builds, args.output)
         identical = paths["grouped256"].read_bytes() == paths["logical64"].read_bytes()
     report.update(format="crank.simd-scan.application.v1", builds=builds, flags=log.FLAGS,
                   runner=timing.runner(), rss_collector=collector, identical_wide_binaries=identical)
-    args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "log-summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as out:
         out.write(summary(report))

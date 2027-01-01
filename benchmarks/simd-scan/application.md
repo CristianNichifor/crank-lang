@@ -26,8 +26,11 @@ Both [64-byte scanners](service.crk) use bit zero for the first byte,
 read only complete blocks, then use the 32-byte loop and scalar tail.
 The compiler may produce identical instructions for the two sources.
 `identical_wide_binaries` compares the complete executable bytes.
-Different binaries do not prove different hot instructions. No candidate
-requests AVX-512 or changes the public mask layout.
+Different binaries do not prove different hot instructions. Inspect
+`app/grouped256.asm` and `app/logical64.asm` from the measured executables.
+Each arm's linked disassembly has a digest in `builds`. The driver rechecks
+each binary against its build digest before collecting disassembly.
+No candidate requests AVX-512 or changes the public mask layout.
 
 ## Corpus and checks
 

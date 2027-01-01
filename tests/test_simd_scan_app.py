@@ -100,6 +100,15 @@ class ServiceScanApplicationTests(unittest.TestCase):
             app.main(["--output", "ignored", "--summary", "ignored"])
         build.assert_not_called()
 
+    def test_capture_rejects_replaced_binary(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(app.subprocess, "check_output") as dump:
+            path = Path(work) / "program"
+            path.write_bytes(b"replaced")
+            builds = {"word": {"program_sha256": app.log.programs.digest(b"measured")}}
+            with self.assertRaisesRegex(ValueError, "executable changed"):
+                app.capture({"word": path}, builds, Path(work))
+            dump.assert_not_called()
+
     def test_paired_application_report_and_same_binary_controls(self):
         inputs = {name: (name.encode(), b"stdout") for name in (*app.TIMED, "malformed", "empty")}
         host = {"architecture": "mock", "cpu_model": "test", "revision": "head"}
@@ -124,12 +133,17 @@ class ServiceScanApplicationTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as work, patch.object(app.timing.tasks, "hosted", return_value=True), \
                     patch.object(app.benchmark_rss, "prepare_collector", return_value={"method": "test"}), \
                     patch.object(app, "peak_rss", return_value=32) as rss, \
+                    patch.object(app.subprocess, "check_output", return_value=b"assembly") as dump, \
                     patch.object(app.timing, "runner", return_value=host), patch.object(app.subprocess, "run", side_effect=build), \
                     patch.object(app.simd_scan_logs, "cases", return_value=inputs), patch.object(app, "execute", side_effect=execute):
                 output, summary = Path(work) / "app", Path(work) / "summary.md"
                 app.main(["--output", str(output), "--summary", str(summary)] + (["--smoke"] if smoke else []))
                 data = json.loads((output / "log-summary.json").read_text())
                 self.assertEqual("Smoke only" in summary.read_text(), smoke)
+                self.assertEqual(dump.call_count, len(app.ARMS))
+                for arm in app.ARMS:
+                    assembly = (output / f"{arm}.asm").read_bytes()
+                    self.assertEqual(data["builds"][arm]["assembly_sha256"], app.log.programs.digest(assembly))
             self.assertEqual(data["rss_collector"], {"method": "test"})
             self.assertEqual(rss.call_count, len(app.TIMED) * 8 * (1 if smoke else 3))
             self.assertTrue(data["identical_wide_binaries"])
