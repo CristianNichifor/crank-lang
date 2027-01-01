@@ -117,8 +117,7 @@ An alias cannot declare type parameters. A trailing semicolon is
 optional. Annotations on local bindings can use an alias, applied name
 or slice directly. The comparison tool preserves these spellings even
 if the alias follows its first use. Alias substitution, name collisions
-and cycle checks (E709) remain with the reference compiler. A target
-starting with `ref` remains outside this subset.
+and cycle checks (E709) remain with the reference compiler.
 
 Module constants such as `const WORKING: i32 = -1` preserve the declared
 type and initializer expression. The checker compares source declarations
@@ -165,6 +164,17 @@ nested arrays such as `[2][4]u8`. Each bracket pair uses one level of type
 depth. Array expressions list elements in source order, accept a trailing
 comma and allow empty lists such as `[0]Item {}`. Length and element count
 agreement belongs to type checking.
+
+An error union can appear in a parameter, record field, positional enum
+payload, alias, typed local binding or cast. Examples include
+`result: Error!void` and `items: []io.Error!ref Item`. A parameter's
+leading `ref` or `mut` sets its passing mode. A reference inside the
+type belongs to the annotation, as in `item: ref E!ref Item`. Each
+reference or error prefix inside the type consumes one level of type
+depth, shared with slices, fixed arrays, callbacks and type arguments.
+A top-level error union uses the named type span (code 15), including
+its complete success type. Only function results emit separate error
+nodes.
 
 Function results accept named error types such as `Error!void` and
 `io.Error!u32`, including an applied success type as in
@@ -273,7 +283,7 @@ The parser preserves the syntax without checking modes or error propagation.
 
 An `as` cast binds below prefixes and above multiplication. For example,
 `~x as u64 << 1` shifts the converted complement. Chained casts associate
-to the left. Cast targets use the scalar, named, slice, fixed array or function type grammar.
+to the left. Cast targets follow the same type grammar as local annotations.
 The parser records the target without checking that the conversion
 is legal. Between addition and comparisons, the binary operators in
 decreasing precedence are shifts (`<<`, `>>`), `&`, `^` and `|`.

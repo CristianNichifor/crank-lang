@@ -210,13 +210,10 @@ class SelfhostParserTests(unittest.TestCase):
         cases = (
             ('pub error Parse { Bad { at:u8 } }', '{'),
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
-            ('type Pair {left:Other!u8}', '!'),
-            ('fn owner(x:Buffer(ref u8))->void { return }', 'ref'),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
             ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),
             ('fn array()->[N*M]i32 { return 0 }', '*'),
             ('fn borrowed(x:ref []Buffer(own u8))->void { return }', 'own'),
-            ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
             ('fn call()->i32 { work() break outer }', 'outer'),
             ('fn call_then_let()->i32 { work() let value = 1 continue outer }', 'outer'),
         )

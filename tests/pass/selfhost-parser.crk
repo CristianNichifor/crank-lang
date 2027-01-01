@@ -887,3 +887,20 @@ test "byte escapes preserve the decoded string length" {
     assert(!invalid.ok)
     assert_equal(invalid.error_code, 1)
 }
+
+test "error union parameters preserve the full type span and passing mode" {
+    let result = try parse("fn f(result: io.Error!void, item: ref E!T) {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.child_count, 2)
+    let outcome = nodes[edges[function.first_child]]
+    assert_equal(outcome.type_code, 15)
+    assert_equal(outcome.value_code, 0)
+    assert_equal(outcome.aux_token_index, outcome.token_index + 7)
+    let item = nodes[edges[function.first_child + 1]]
+    assert_equal(item.type_code, 15)
+    assert_equal(item.value_code, 1)
+    assert_equal(item.aux_token_index, item.token_index + 7)
+}
