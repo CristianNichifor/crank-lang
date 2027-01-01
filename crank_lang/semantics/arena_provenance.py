@@ -16,6 +16,11 @@ SLAB = ('slab',)
 ELEMENT = ('element',)
 SUCCESS = ('success',)
 ARENA = ('arena',)
+# These comparisons recur for every binding and projection on every pass.
+# Ty is immutable. Keep structural equality, including size and type arguments.
+_ARENA_TYPE = Ty('Arena')
+_ALLOCATOR_TYPE = Ty('Allocator')
+_SYSTEM_TYPE = Ty('SystemAllocator')
 PLAIN_TYPES = frozenset(INTEGER_RANGES) | {'bool', 'f32', 'f64', 'void'}
 AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 _STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
@@ -278,10 +283,14 @@ class ArenaProvenance:
     skip_settled_passes = True
     fold_enforcement = True
     reuse_operands = True
+    skip_unused_places = True
     export_effects = True
 
     def __init__(self, ir, *, defer_index=False):
         self.passes = self.replays = self.function_runs = 0
+        # The editor discards this IR immediately after checking. Record
+        # functions with cleanup obligations as we write their annotations.
+        self.cleanup_functions, self.region_functions = set(), set()
         self.ir, self.info = ir, ir.binding_info
         self.owns = owner_predicate(ir.records)
         self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
@@ -415,6 +424,7 @@ class ArenaProvenance:
         if roots:
             previous = set(self.info[identity].get('arena_roots', ()))
             ordered = sorted(previous | roots)
+            if not self.export_effects: self.cleanup_functions.add(self.function_node.value)
             self.info[identity]['arena_roots'] = ordered
             node.attrs['arena_roots'] = ordered.copy()
         if value.pv and self.export_effects:
@@ -559,7 +569,7 @@ class ArenaProvenance:
         return frozenset(result)
 
     def provider_atoms(self, ty, value):
-        if ty == Ty('SystemAllocator'): return frozenset({Atom('system', 0)})
+        if ty == _SYSTEM_TYPE: return frozenset({Atom('system', 0)})
         # Only allocator_of an owner that no arena holds names no source: its storage is on the system heap.
         return frozenset(value.pv.get(ARENA, ())) or frozenset({Atom('system', 0)})
 
@@ -642,6 +652,7 @@ class ArenaProvenance:
     def mark_replaced(self, node, atoms):
         roots = self.concrete_roots(atoms)
         if not (self.enforce and roots): return
+        if not self.export_effects: self.cleanup_functions.add(self.function_node.value)
         node.attrs['replaced_arena_roots'] = sorted(set(node.attrs.get('replaced_arena_roots', ())) | roots)
 
     def expr(self, node, arena_operand=False, constructor=False):
@@ -649,6 +660,7 @@ class ArenaProvenance:
         if self.enforce and value.pv and node.kind not in _PLACE_KINDS and self.owns(node.attrs.get('resolved', VOID)):
             roots = self.concrete_roots(all_atoms(value.pv))
             if roots:
+                if not self.export_effects: self.cleanup_functions.add(self.function_node.value)
                 node.attrs['arena_value_roots'] = sorted(set(node.attrs.get('arena_value_roots', ())) | roots)
         return value
 
@@ -691,7 +703,7 @@ class ArenaProvenance:
             return self.empty
         if kind == 'call': return self.observe(self.call(node, constructor))
         if kind == 'member':
-            if self.enforce and ty == Ty('Arena'):
+            if self.enforce and ty == _ARENA_TYPE:
                 fail(node, 'Unpack a hosted Arena by consuming the whole record')
             base = self.operand(node.children[0])
             return self.observe(Value(project(base.pv, ('field', node.value)))) if base.pv and self.rooted(ty) else self.empty
@@ -717,7 +729,7 @@ class ArenaProvenance:
             if fields is None:
                 fields = self.field_types[ty.name] = {f.value: f.attrs['type'] for f in self.ir.records[ty.name].children}
             for name, child in node.attrs['fields'].items():
-                hosted = fields[name] == Ty('Arena')
+                hosted = fields[name] == _ARENA_TYPE
                 if hosted and self.enforce and not self.fresh_hosted(child):
                     fail(child, 'Arena fields require fresh hosted storage')
                 value = self.adapt(self.expr(child, constructor=hosted), child.attrs['resolved'], fields[name])
@@ -764,7 +776,7 @@ class ArenaProvenance:
             return True
         fn = self.ir.functions.get(self.ir.call_parts(call)[0])
         return (fn is not None and fn.attrs['return'].name == 'error'
-                and fn.attrs['return'].elem == Ty('Arena'))
+                and fn.attrs['return'].elem == _ARENA_TYPE)
 
     def call(self, node, constructor=False):
         if node.attrs.get('indirect'):
@@ -808,19 +820,20 @@ class ArenaProvenance:
             if self.enforce and target.kind != 'name':
                 fail(node, 'Arena allocation requires a direct local or parameter name')
             arena = self.expr(target, arena_operand=True)
-            self.found.allocates_from |= self.provider_atoms(Ty('Arena'), arena)
+            self.found.allocates_from |= self.provider_atoms(_ARENA_TYPE, arena)
             self.expr(args[1])
             return Value(prefix({SLAB: arena.pv.get(ARENA, frozenset())}, SUCCESS))
         if name in ARENA_INTRINSICS:
             place = args[0].children[0]
-            if self.enforce and (place.kind != 'name' or self.info[place.attrs['binding']]['type'] != Ty('Arena')):
+            if self.enforce and (place.kind != 'name' or self.info[place.attrs['binding']]['type'] != _ARENA_TYPE):
                 fail(node, 'Arena operations require a direct local or parameter name')
             value = self.expr(place, arena_operand=True)
             if name == 'arena_reserve':
-                self.found.allocates_from |= self.provider_atoms(Ty('Arena'), value)
+                self.found.allocates_from |= self.provider_atoms(_ARENA_TYPE, value)
                 self.expr(args[2])
                 return Value(prefix({SLAB: value.pv.get(ARENA, frozenset())}, SUCCESS))
             if name == 'arena_reset' and self.enforce:
+                if not self.export_effects: self.cleanup_functions.add(self.function_node.value)
                 if node is not self.reset_statement or place.attrs['binding'] not in self.local_arenas:
                     fail(node, 'arena_reset must be standalone on a directly constructed local Arena')
             return self.empty
@@ -845,7 +858,7 @@ class ArenaProvenance:
         fn = self.ir.functions.get(name)
         if fn:
             result = fn.attrs['return']
-            if self.enforce and not constructor and result.name == 'error' and result.elem == Ty('Arena'):
+            if self.enforce and not constructor and result.name == 'error' and result.elem == _ARENA_TYPE:
                 fail(node, 'Bind a fresh hosted arena with try or transfer it directly')
             summary = self.summaries[name]
             # Read the current summary on each visit: a recursive component
@@ -864,10 +877,14 @@ class ArenaProvenance:
                 is_arena = param.attrs['type'].name in AUTHORITY_TYPES
                 if self.enforce and is_arena and actual.kind != 'name': fail(arg, 'Arena arguments require a direct name')
                 value = self.expr(actual, arena_operand=is_arena)
-                # Keep place reads for fixed-point invalidation, and address
-                # evaluation for projections that can revisit their operands.
-                location = self.place(actual)
-                if param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice':
+                # expr already stamps reads of names and their aliases at
+                # this tick, including the bases of projected values. Only
+                # stores and borrowed arguments consume a place. Keep every
+                # address evaluation: it may revisit a projection operand.
+                lent = param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice'
+                if lent or places is not None or not self.skip_unused_places:
+                    location = self.place(actual)
+                if lent:
                     roots = self.address(actual, location)
                     if collect: value = Value(value.pv, value.backing | roots)
                 if not collect: continue
@@ -986,18 +1003,19 @@ class ArenaProvenance:
                             if self.enforce and (source >= identity or arena_scope[:len(parent_scope)] != parent_scope):
                                 fail(call, 'Fixed-region backing must precede and outlive its Arena')
                             self.info[identity].setdefault('origins', set()).add(source)
+                            if not self.export_effects: self.region_functions.add(self.function_node.value)
                             self.info[identity]['arena_backing_binding'] = source
                             node.attrs['arena_backing_binding'] = source
                             call.attrs['arena_backing_binding'] = source
                             source_node.attrs['arena_backing_storage'] = True
                             self.info[source]['arena_backing_storage'] = True
                     value = Value({ARENA: frozenset({Atom('local', identity)})})
-                elif ty == Ty('SystemAllocator'):
+                elif ty == _SYSTEM_TYPE:
                     direct = init.kind == 'call' and init.children[0].value == 'system_allocator' and not node.attrs.get('borrow_alias')
                     if self.enforce and not direct: fail(node, 'SystemAllocator must be constructed directly; authority aliases and copies are forbidden')
                     self.expr(init, constructor=direct)
                     value = Value()
-                elif ty == Ty('Allocator'):
+                elif ty == _ALLOCATOR_TYPE:
                     direct = init.kind == 'call' and init.children[0].value == 'allocator_of' and not node.attrs.get('borrow_alias')
                     if not direct: fail(node, 'An Allocator is a mut parameter or the result of allocator_of; aliases and copies are forbidden')
                     value = self.expr(init, constructor=True)
@@ -1028,7 +1046,7 @@ class ArenaProvenance:
                 layouts = node.children[0].attrs.get('layouts')
                 if layouts: held = self.operand(node.children[0].children[0]).pv
                 for index, binding in enumerate(node.attrs['bindings']):
-                    if binding.attrs['type'] == Ty('Arena'):
+                    if binding.attrs['type'] == _ARENA_TYPE:
                         self.packed_arenas.add(binding.attrs['binding'])
                     field_pv = (project(value.pv, ('field', binding.attrs['field'])) if not layouts else
                                 joined(*(project(held, ('variant', tag) + (() if fields[index] is None else ('field', fields[index])))
@@ -1036,7 +1054,7 @@ class ArenaProvenance:
                     self.bind(binding.attrs['binding'], Value(field_pv), binding)
             elif node.kind == 'return':
                 result = self.function_node.attrs['return']
-                hosted = result.name == 'error' and result.elem == Ty('Arena')
+                hosted = result.name == 'error' and result.elem == _ARENA_TYPE
                 if hosted and self.enforce and not self.fresh_hosted(node.children[0]):
                     fail(node, 'Return a fresh hosted arena with try')
                 value = self.expr(node.children[0], constructor=hosted) if node.children else Value()
@@ -1257,7 +1275,7 @@ class ArenaProvenance:
             return found
         for record in records.values():
             for f in record.children:
-                if record.kind == 'type' and f.attrs['type'] == Ty('Arena'):
+                if record.kind == 'type' and f.attrs['type'] == _ARENA_TYPE:
                     continue
                 if contains(f.attrs['type']): fail(f, 'Arena cannot be contained')
         callers, graph = defaultdict(set), {}
@@ -1265,7 +1283,7 @@ class ArenaProvenance:
             result = fn.attrs['return']
             payload = result.elem if result.name == 'error' else result
             if contains(result) and not (
-                    result.name == 'error' and payload == Ty('Arena') or payload.name in self.ir.records):
+                    result.name == 'error' and payload == _ARENA_TYPE or payload.name in self.ir.records):
                 fail(fn, 'Arena cannot be returned')
             for p in fn.attrs['params']:
                 if contains(p.attrs['type']) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
@@ -1764,18 +1782,26 @@ class ArenaCleanupVerifier:
         if body: self.cleanup(local, active, body[-1])
         return True
 
-    def run(self):
+    def run(self, selected=None):
         for fn in self.ir.functions.values():
+            if selected is not None and fn.value not in selected: continue
             self.function = fn
             params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and not p.attrs.get('readonly') and self.owns(p.attrs['type'])}
             self.block(fn.children, params.copy(), params)
 
 
-def verify_arena_cleanup(ir):
+def verify_arena_cleanup(ir, *, opening=None):
+    """Replay concrete cleanup edges in definition order after inserting drops.
+
+    Only an immediately preceding editor analysis can restrict this replay.
+    Each rejection needs a named root, a temporary or replacement root, a
+    reset, or a region backing in the same function. Drop insertion creates
+    no such facts. Independent verification always visits the entire IR.
+    """
     if any('arena_roots' in info for info in ir.binding_info.values()):
-        ArenaCleanupVerifier(ir).run()
+        ArenaCleanupVerifier(ir).run(None if opening is None else opening.cleanup_functions)
     if any('arena_backing_binding' in info for info in ir.binding_info.values()):
-        RegionLoanVerifier(ir).run()
+        RegionLoanVerifier(ir).run(None if opening is None else opening.region_functions)
 
 
 class RegionLoanVerifier:
@@ -1796,14 +1822,14 @@ class RegionLoanVerifier:
             current = pending.pop()
             if current in roots or current < 0: continue
             roots.add(current)
-            if self.info[current]['type'] != Ty('Arena'):
+            if self.info[current]['type'] != _ARENA_TYPE:
                 pending.extend(self.info[current].get('origins', ()))
         return roots
 
     def expression(self, node, active, frames):
         if node.kind == 'name' and 'binding' in node.attrs:
             identity = node.attrs['binding']
-            if self.info[identity]['type'] != Ty('Arena'):
+            if self.info[identity]['type'] != _ARENA_TYPE:
                 if self.raw_origins(identity) & set(active.values()):
                     fail(node, 'Raw backing access overlaps a live fixed-region Arena')
         for child in expression_children(node): self.expression(child, active, frames)
@@ -1871,5 +1897,6 @@ class RegionLoanVerifier:
         finally:
             frames.pop()
 
-    def run(self):
-        for function in self.ir.functions.values(): self.block(function.children, {}, [])
+    def run(self, selected=None):
+        for function in self.ir.functions.values():
+            if selected is None or function.value in selected: self.block(function.children, {}, [])
