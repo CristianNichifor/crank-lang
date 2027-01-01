@@ -34,6 +34,9 @@ following programs under `examples/`.
 | `comptime.crk` | Integer parameters, array length expressions and numeric constraints |
 | `function-values.crk` | Function types in fields, parameters, results and locals |
 | `generic-data.crk` | Generic declarations, nested applications, borrowed and consuming matches |
+| `fallible-views.crk` | Slice results, fallible calls and error propagation |
+| `utf8-echo.crk` | Error inclusions, imported aliases and IO contexts |
+| `owning-buffer.crk` | Buffer fields and ownership transfers |
 
 A missing required file, an excluded input, a limit reached or a matching
 diagnostic fails this gate. No prefix check can count as a complete file.

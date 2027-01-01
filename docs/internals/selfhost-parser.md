@@ -31,9 +31,10 @@ as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Valu
 A type has at most one namespace qualifier. Type arguments start at
 depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
-Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
-remain outside this subset, as do the specialized `int`, `time` and `task`
-namespaces. Aliases, explicit alignment,
+The constructors `Buffer`, `Slab` and `Id` take one element type. A local
+binding with a storage annotation retains its full type span (code 15).
+Qualified `Vector` and the specialized `int`, `time` and `task` namespaces
+remain outside this subset. Aliases, explicit alignment,
 and scoped visibility remain unsupported. The parser does no field
 type checking or layout.
 
@@ -339,7 +340,8 @@ indices point to `Item` and `pkg`. The binding index in `value_code`
 points to `item`, or is zero for a pattern such as `Choice.None`.
 A final wildcard (91) points to `_`. Arm children are body statements.
 Python preserves only the wildcard line, so the comparison checks its
-line and body. Generic owners, shared arms and nested or field patterns
+line and body. An applied owner such as `Choice(Box(T)).Item(item)` retains
+the owner type arguments in its token span. Shared arms and nested or field patterns
 remain outside this subset.
 
 A literal match (46) points to `match`. Its first child is the subject,

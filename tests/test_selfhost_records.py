@@ -41,7 +41,7 @@ class RecordTests(unittest.TestCase):
 
     def test_unsupported_record_forms(self):
         for source, spelling in (("type Id = u32", "="), ("type Box(comptime T:Type) where T: Equal { item:T }", "where"),
-                                 ("pub(package) type X {}", "pub"), ("type R { a: [4+1]u8 }", "+"),
+                                 ("pub(package) type X {}", "pub"), ("type R { a: [N*M]u8 }", "*"),
                                  ("type R { align(16) tag:u8 }", "align"), ("type R { x:ref i8 }", "ref")):
             with self.subTest(source=source):
                 run = self.parse_worker(source)

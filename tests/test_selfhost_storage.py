@@ -25,6 +25,12 @@ class StorageTests(unittest.TestCase):
         self.assert_matches_frontend('fn f(){ match x { m.E(A, Box(T)).Left(n) { return n } '
                                      'm.E(A, Box(T)).Right {} _ {} } }')
 
+    def test_generic_storage_and_function_parameter_in_constrained_function(self):
+        self.assert_matches_frontend(
+            'type Box(comptime T: Type) { value: T }\n'
+            'fn wrap(comptime N: usize, input: [2 * N + 1]i32, step: fn(i32) -> i32) '
+            '-> Box(i32) where N <= 100 { return Box(i32) { value: step(input[0]) } }')
+
     def test_missing_and_excess_type_arguments(self):
         for annotation in ('Buffer', 'Buffer()', 'Slab(T, U)', 'Id(,)', 'Buffer(Thing.)'):
             source = 'fn f(x:' + annotation + ') {}'

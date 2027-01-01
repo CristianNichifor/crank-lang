@@ -188,7 +188,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_examples_are_checked_as_complete_files(self):
         for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
-                     "buffers", "comptime", "function-values", "generic-data"):
+                     "buffers", "comptime", "function-values", "generic-data",
+                     "fallible-views", "utf8-echo", "owning-buffer"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")

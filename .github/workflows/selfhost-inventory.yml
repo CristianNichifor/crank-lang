@@ -14,6 +14,9 @@ on:
       - examples/comptime.crk
       - examples/function-values.crk
       - examples/generic-data.crk
+      - examples/fallible-views.crk
+      - examples/utf8-echo.crk
+      - examples/owning-buffer.crk
       - core/key_error.crk
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk

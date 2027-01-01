@@ -42,7 +42,8 @@ PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lex
 EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/direct-aggregates.crk", "examples/direct-ownership.crk",
             "examples/buffers.crk", "examples/comptime.crk", "examples/function-values.crk",
-            "examples/generic-data.crk", "core/key_error.crk")
+            "examples/generic-data.crk", "examples/fallible-views.crk", "examples/utf8-echo.crk",
+            "examples/owning-buffer.crk", "core/key_error.crk")
 
 
 def span(token):
