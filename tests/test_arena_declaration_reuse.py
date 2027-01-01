@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Fault, Ty
 from crank_lang.semantics import arena_provenance as arena
+from crank_lang.semantics.ownership import affine, owner_predicate, owns
 
 
 class Fields(list):
@@ -21,6 +22,40 @@ def record(*types, kind="type"):
 
 
 class ArenaDeclarationReuseTests(unittest.TestCase):
+    def test_repeated_enum_and_wrapper_ownership_reads_fields_once_per_pass(self):
+        word = Ty("Word")
+        records = {"Word": record(*([Ty("void")] * 102), kind="enum"), "Token": record(word)}
+        ir = SimpleNamespace(records=records, functions={}, binding_info={})
+        for analysis in (arena.ArenaProvenance, arena.ArenaCleanupVerifier):
+            held = analysis(ir).owns
+            for _ in range(32):
+                for ty in (Ty("Token"), word, Ty("array", word, 4), Ty("error", word)):
+                    self.assertFalse(held(ty))
+            for declaration in records.values():
+                self.assertEqual(declaration.children.visits, 1)
+                declaration.children.visits = 0
+
+        # A fresh pass must see a changed cleanup declaration.
+        records["Word"].attrs["drop"] = True
+        held = arena.ArenaProvenance(ir).owns
+        self.assertTrue(held(word))
+        self.assertTrue(held(Ty("Token")))
+        for ty in (Ty("slice", word), Ty("ref", word), Ty("u32", word, "id")):
+            self.assertFalse(held(ty))
+
+    def test_search_does_not_promote_siblings_or_confuse_ownership_with_affinity(self):
+        records = {"Root": record(Ty("Cycle"), Ty("Owner")), "Cycle": record(Ty("Other")),
+                   "Other": record(Ty("Cycle")), "Owner": record(Ty("buffer", Ty("u8"))),
+                   "Token": record(Ty("i32"))}
+        records["Token"].attrs["capability"] = True
+        records["Token"].children[0].attrs["private"] = True
+        for order in (list(records), list(reversed(records))):
+            held = owner_predicate(records)
+            for name in order:
+                self.assertEqual(held(Ty(name)), owns(Ty(name), records))
+            self.assertTrue(affine(Ty("Token"), records))
+            self.assertFalse(held(Ty("Token")))
+
     def test_analysis_shares_completed_searches_among_field_types(self):
         names = [f"R{i}" for i in range(64)]
         records = {name: record(Ty(child)) for name, child in zip(names, names[1:])}
