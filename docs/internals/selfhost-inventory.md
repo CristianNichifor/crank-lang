@@ -23,8 +23,11 @@ python3 -m tools.checks.selfhost_inventory \
 
 The baseline requires **complete token and syntax tree matches** for
 all `.crk` files under `selfhost/`, including both prototypes and their
-stdin drivers, twenty-two syntax fixtures and the following programs
-under `examples/`.
+stdin drivers, twenty-two syntax fixtures and every top-level
+`examples/*.crk` file. The workflow compares this directory with
+`TOP_LEVEL_EXAMPLES` before building. Keep that list sorted when adding,
+renaming or removing an example. The table highlights some of the syntax
+covered by these programs.
 
 | Programs | Syntax checked |
 | --- | --- |
@@ -76,7 +79,15 @@ The two field alignment cases cover ordinary and C records, nested layouts
 and arrays. The inventory compares the declarations without computing
 native offsets or executing unsafe blocks. The pass cases `key-policy`,
 `key-policy-qualified`, `map-set-owning` and `module-errors` check key
-policies with local and qualified functions.
+policies with local and qualified functions. `tests/pass/checker-tagged-ids.crk`
+combines distinct tags, public type aliases, record constants and derived
+equality on a generic record.
+
+The baseline also checks `lexer.crk`, `parser.crk` and `evaluator.crk`
+in `examples/compiler-workload/`. The nested `main.crk` still
+reaches the parser depth limit (E003) in its chain of conditional branches.
+In `applications/type_checker/checker/`, the inventory checks `ids.crk`
+and `check.crk` independently of the rest of the application.
 
 ### Explicit imports
 

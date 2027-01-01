@@ -1,10 +1,9 @@
 """Corpus classification and protocol checks without invoking a compiler."""
 import contextlib
-from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import tempfile
 import unittest
@@ -272,19 +271,20 @@ class InventoryTests(unittest.TestCase):
         filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
         patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
         for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES):
-            self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns), path)
+            self.assertTrue(any(PurePosixPath(path).match(pattern) for pattern in patterns), path)
+
+    def test_top_level_examples_match_the_pinned_inventory(self):
+        root = FIXTURE.parents[2]
+        files = sorted((root / "examples").glob("*.crk"), key=lambda path: path.stem)
+        paths = [path.relative_to(root).as_posix() for path in files if path.is_file()]
+        self.assertEqual(list(scan.TOP_LEVEL_EXAMPLES), paths)
+        self.assertEqual([path for path in scan.EXAMPLES if Path(path).parent == Path("examples")], paths)
 
     def test_examples_are_checked_as_complete_files(self):
-        for name in ("direct-errors", "direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
-                     "buffers", "comptime", "function-values", "generic-data",
-                     "fallible-views", "utf8-echo", "owning-buffer", "errors", "generic-functions",
-                     "closures", "closures-values", "closures-escaping", "closures-escaping-callbacks",
-                     "closures-escaping-dispatch", "closures-escaping-exhausted", "closures-escaping-fields",
-                     "closures-escaping-move", "closures-escaping-nested", "closures-escaping-owned-callbacks",
-                     "closures-escaping-views", "config-location", "json-lines", "json-lines-stream",
-                     "error-context", "owning-rows", "storage-collections", "owning-key-policies",
-                     "freestanding-kernel", "kernel-allocator-hook", "kernel-arena-reuse", "kernel-mmio-register"):
-            self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
+        for name in ("lexer", "parser", "evaluator"):
+            self.assertIn(f"examples/compiler-workload/{name}.crk", scan.EXAMPLES)
+        for name in ("ids", "check"):
+            self.assertIn(f"applications/type_checker/checker/{name}.crk", scan.EXAMPLES)
         for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
                      "number", "io_source", "io_sink", "watch", "sync", "path"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
@@ -293,7 +293,7 @@ class InventoryTests(unittest.TestCase):
                      "string-literal-bytes", "path", "grapheme", "unicode", "config-detail",
                      "distinct-generic", "new-value-before-mut", "distinct-types/ids", "distinct-types/main",
                      "field-alignment", "field-alignment-heap", "key-policy", "key-policy-qualified",
-                     "map-set-owning", "module-errors"):
+                     "map-set-owning", "module-errors", "checker-tagged-ids"):
             self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")
