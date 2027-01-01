@@ -2590,6 +2590,26 @@ right, and `core:fs` streams through it:
   An empty slice checks the read right and performs no host call.
 - `write(mut FileAccess, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
+- `writeback(mut FileAccess, offset: u64, length: u64) -> fs.Error!bool`
+  requests writeback of the byte range `[offset, offset + length)`.
+  A true result means the host accepted the hint. The host can round the
+  range to pages or block during submission. Success gives no guarantee of
+  completion, ordering or durability. Zero length or a mathematical end
+  greater than 2^63 - 1 fails with `SyncFailed` even on an unsupported host.
+- `sync_data(mut FileAccess) -> fs.Error!bool` requests a data-only sync of
+  the whole file. True means the host completed the data barrier, including
+  metadata needed to retrieve the bytes, such as a changed file length.
+  Other metadata such as timestamps and the containing directory entry
+  receive no guarantee.
+- Both operations require the write right first (`NoWriteRight`), carry
+  the `files` effect and preserve the cursor. False means unsupported.
+  Other host failures report `SyncFailed`. Neither operation falls back to
+  `sync`. Linux native and interpreter providers use `sync_file_range` with
+  only `SYNC_FILE_RANGE_WRITE` for writeback and `fdatasync` for data sync
+  when available.
+  Other systems and both Wasm backends return false after argument and
+  rights checks. Keep the final file and directory barriers for durable
+  publication. See [file writeback](docs/reference/file-writeback.md).
 - `sync(mut FileAccess) -> fs.Error!void` waits until the bytes are on the disk, or fails
   with `NoWriteRight` or `SyncFailed`. The name of a new file lasts only after
   `dir.sync` of its directory.

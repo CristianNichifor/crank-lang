@@ -189,6 +189,29 @@ export fn sync(file: mut host.FileAccess) -> Error!void {
     if host_file_sync(host.file_handle(file)) != 0 { fail Error.SyncFailed }
 }
 
+fn optional_sync(status: i32) -> Error!bool {
+    if status == -13 { return false }
+    if status != 0 { fail Error.SyncFailed }
+    return true
+}
+
+/// Ask the host to start writing a nonempty byte range. May block. A true
+/// result only means the host accepted the hint. Keep the final sync barriers.
+/// Returns false when unsupported. The exclusive end must fit a signed i64.
+export fn writeback(file: mut host.FileAccess, offset: u64, length: u64) -> Error!bool {
+    if !host.file_can_write(file) { fail Error.NoWriteRight }
+    let limit: u64 = 9223372036854775807
+    if length == 0 or offset > limit or length > limit - offset { fail Error.SyncFailed }
+    return optional_sync(host_file_writeback(host.file_handle(file), offset, length))
+}
+
+/// Wait for data and the metadata needed to retrieve it. Returns false when
+/// unsupported. Use sync for all file metadata and dir.sync for name changes.
+export fn sync_data(file: mut host.FileAccess) -> Error!bool {
+    if !host.file_can_write(file) { fail Error.NoWriteRight }
+    return optional_sync(host_file_sync_data(host.file_handle(file)))
+}
+
 /// Last modification in signed nanoseconds since the Unix epoch.
 export fn modified_ns(file: ref host.FileAccess) -> Error!i64 {
     mut raw = [8]u8 { repeat 0 }

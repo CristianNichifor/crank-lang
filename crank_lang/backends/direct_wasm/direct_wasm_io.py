@@ -649,6 +649,9 @@ def emit_io(emitter, node, into=None):
             code += local_get(slot) + call(backend.printers[arg.attrs["resolved"]])
         return code + text_write(backend, "\n", node)
 
+    if name in {"host_file_writeback", "host_file_sync_data"}:
+        # No optional sync imports. Preserve evaluation of every argument.
+        return b"".join(emitter.expr(arg) + OP["drop"] for arg in args) + const(-13, "i32")
     if name in CANCEL_IMPORTS:
         return emit_cancel(emitter, name, args)
     if name == "host_dir_lock":

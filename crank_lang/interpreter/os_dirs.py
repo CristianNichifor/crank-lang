@@ -1,6 +1,7 @@
 """File and directory handles for the interpreter; the same contract as
 c_files_runtime.h and c_dir_runtime.h, statuses included (HOST-ABI.md)."""
 import errno
+from functools import cache
 import os
 import stat
 import sys
@@ -13,6 +14,7 @@ except ImportError:  # Windows
 
 (FAILED, UNAVAILABLE, LINK, NOT_FOUND, DENIED, EXISTS, DIRECTORY, NOT_DIRECTORY, NOT_REGULAR, INVALID_PATH,
  NOT_EMPTY, NOT_GRANTED) = range(-1, -13, -1)
+NO_SYNC = -13
 CAUSES = {errno.ENOENT: NOT_FOUND, errno.EACCES: DENIED, errno.EPERM: DENIED, errno.EROFS: DENIED, errno.EEXIST: EXISTS,
           errno.EISDIR: DIRECTORY, errno.ENOTDIR: NOT_DIRECTORY, errno.ENXIO: NOT_REGULAR, errno.ENAMETOOLONG: INVALID_PATH,
           errno.ELOOP: LINK, errno.ENOTEMPTY: NOT_EMPTY}
@@ -575,7 +577,7 @@ def truncate(handle, size):
 def sync(handle):
     try:
         if os.name == "nt" and stat.S_ISDIR(file_stat(handle).st_mode):
-            return -13  # UNI_FILE_NO_SYNC
+            return NO_SYNC
         if hasattr(fcntl, "F_FULLFSYNC"):
             try:
                 fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
@@ -586,6 +588,54 @@ def sync(handle):
     except OSError:
         return FAILED
     return 0
+
+
+@cache
+def _range_writer():
+    """Python lacks sync_file_range. Use the Linux libc wrapper, never raw syscall numbers."""
+    try:
+        import ctypes
+        submit = ctypes.CDLL(None, use_errno=True).sync_file_range
+    except (ImportError, AttributeError, OSError):
+        return None
+    submit.argtypes = (ctypes.c_int, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint)
+    submit.restype = ctypes.c_int
+
+    def write_range(handle, offset, length):
+        # SYNC_FILE_RANGE_WRITE alone requests writeback without a wait.
+        if submit(handle, offset, length, 2) != 0:
+            raise OSError(ctypes.get_errno(), "sync_file_range")
+
+    return write_range
+
+
+def _optional_sync(operation, *args):
+    if operation is None: return NO_SYNC
+    while True:
+        try:
+            operation(*args)
+            return 0
+        except InterruptedError:
+            continue
+        except OSError as error:
+            if error.errno in (errno.ENOSYS, errno.EINVAL, getattr(errno, "EOPNOTSUPP", errno.ENOSYS)):
+                return NO_SYNC
+            return FAILED
+
+
+def writeback(handle, offset, length):
+    """Submit exactly one nonempty range. This is not a durability barrier."""
+    if not 0 <= handle < 1 << 31 or offset < 0 or length <= 0 or offset + length >= 1 << 63:
+        return FAILED
+    if sys.platform != "linux": return NO_SYNC
+    return _optional_sync(_range_writer(), handle, offset, length)
+
+
+def sync_data(handle):
+    """Request data durability without substituting a full fsync."""
+    if not 0 <= handle < 1 << 31: return FAILED
+    if sys.platform != "linux": return NO_SYNC
+    return _optional_sync(getattr(os, "fdatasync", None), handle)
 
 
 def has_type(name, folder, kind):

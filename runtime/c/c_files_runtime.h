@@ -14,7 +14,7 @@
 #define UNI_FILE_INVALID_PATH (-10)
 #define UNI_FILE_NOT_EMPTY (-11)
 #define UNI_FILE_NOT_GRANTED (-12) /* --wasi alone */
-#define UNI_FILE_NO_SYNC (-13) /* The host cannot sync a directory. */
+#define UNI_FILE_NO_SYNC (-13) /* Requested sync operation unavailable. */
 #ifdef __wasm__
 __attribute__((import_module("env"), import_name("path_open")))
 extern int uni_host_path_open(const uni_u8 *, uni_u32, int);
@@ -413,6 +413,34 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) {
 }
 #endif
 #ifndef UNI_FILE_DESCRIPTORS_ONLY
+#if defined(__linux__) && !defined(__wasm__) && !defined(UNI_FREESTANDING)
+static int uni_file_optional_sync_status(int result) {
+    if (!result) return 0;
+    if (errno==ENOSYS || errno==EOPNOTSUPP || errno==EINVAL) return UNI_FILE_NO_SYNC;
+    return UNI_FILE_FAILED;
+}
+#endif
+/* WRITE alone starts writeout. Never request a wait or substitute a barrier. */
+static int uni_file_writeback(uni_i32 file, uni_u64 offset, uni_u64 length) {
+    if (file<0 || !length || offset>>63 || length>0x7fffffffffffffffULL-offset) return UNI_FILE_FAILED;
+#if defined(__linux__) && !defined(__wasm__) && !defined(UNI_FREESTANDING) && defined(SYNC_FILE_RANGE_WRITE)
+    int result;
+    do result=sync_file_range(file,offset,length,SYNC_FILE_RANGE_WRITE); while (result && errno==EINTR);
+    return uni_file_optional_sync_status(result);
+#else
+    return UNI_FILE_NO_SYNC;
+#endif
+}
+static int uni_file_sync_data(uni_i32 file) {
+    if (file<0) return UNI_FILE_FAILED;
+#if defined(__linux__) && !defined(__wasm__) && !defined(UNI_FREESTANDING)
+    int result;
+    do result=fdatasync(file); while (result && errno==EINTR);
+    return uni_file_optional_sync_status(result);
+#else
+    return UNI_FILE_NO_SYNC;
+#endif
+}
 static int uni_file_read_some(uni_i32 file, uni_u8 *data, uni_u64 capacity) {
     int got=uni_file_input(file,data,capacity>0xffffffffULL ? 0xffffffffu : (uni_u32)capacity);
     if (got>0 && (uni_u64)got>capacity) uni_trap();
