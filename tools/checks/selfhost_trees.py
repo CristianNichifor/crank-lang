@@ -10,7 +10,7 @@ from crank_lang.integer_types import fixed_width
 KIND_NAMES = {
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
-    170: 'result_mode',
+    170: 'result_mode', 240: 'unsafe',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -401,6 +401,8 @@ def canonical_tree(root, *, spans=None):
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in body)
             children.extend(convert(child) for child in _source_statements(node.attrs.get('else', ())))
+        elif kind == 'unsafe':
+            children = [convert(child) for child in _source_statements(node.attrs['body'])]
         elif kind in {'with', 'catch_handler'}:
             value = node.value
             if kind == 'catch_handler' and value is not None:
@@ -745,6 +747,9 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = (tokens[token_index].text, value_code)
         elif kind == 'name':
             value = tokens[token_index].text
+        elif kind == 'unsafe':
+            if token[1] != 'unsafe' or aux_index != token_index or type_code or value_code:
+                raise AssertionError('Invalid unsafe block')
         elif kind == 'defer':
             if token[1] != 'defer' or aux_index != token_index or count != 1 or type_code or value_code:
                 raise AssertionError('Invalid defer statement')

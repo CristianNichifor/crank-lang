@@ -1238,9 +1238,16 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         try append_edge(mut state, operand, start)
         return try append_node(mut state, 74, start, start, 0, 0, first, 1)
     }
-    if binding == 432457054623592053 { // unsafe
-        mark_error(mut state, 9, start)
-        return 0
+    if binding == 432457054623592053 and is_text(source, tokens, record_next(tokens, start), 72057594037928059) { // unsafe
+        take(tokens, mut state)
+        mut heap = system_allocator()
+        mut items = try owned_list.with_capacity(usize, mut heap, 0)
+        try parse_block(source, tokens, mut state, depth + 1, mut items)
+        if state.failed { return 0 }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+        let first = owned_list.len(usize, state.edges)
+        for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, start) }
+        return try append_node(mut state, 240, start, start, 0, 0, first, owned_list.len(usize, items))
     }
     let expression_start = tokens[start].kind == 3 or tokens[start].kind == 4 or tokens[start].kind == 5 or
     is_text(source, tokens, start, 72057594037927976) or is_text(source, tokens, start, 72057594037927979) or
