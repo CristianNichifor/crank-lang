@@ -60,11 +60,23 @@ class ServiceScanApplicationTests(unittest.TestCase):
             current = (0, b"summary", b"")
             with patch.object(app.time, "perf_counter_ns", side_effect=[0, 3_000_000]):
                 self.assertEqual(app.execute("candidate", stdin, b"summary"),
-                                 {"cpu_ns": 1_500_000, "wall_ns": 3_000_000, "peak_rss_kib": 123})
+                                 {"cpu_ns": 1_500_000, "wall_ns": 3_000_000})
             for current in ((1, b"summary", b""), (0, b"summary", b"warning"),
                             (0, b"summary!", b""), (0, b"short", b"")):
                 with self.assertRaisesRegex(ValueError, "unexpected exit"):
                     app.execute("candidate", stdin, b"summary")
+
+    def test_rss_checks_output_in_separate_runs_including_zero_readings(self):
+        target = Path("input.log")
+        for code, out, err in ((0, b"expected", b""), (1, b"expected", b""), (0, b"", b""), (0, b"expected", b"warn")):
+            result = SimpleNamespace(returncode=code, stdout=out, stderr=err, peak_rss_kib=0)
+            with patch.object(app.benchmark_rss, "run_with_peak_rss", return_value=result) as collect:
+                if code or out != b"expected" or err:
+                    with self.assertRaisesRegex(ValueError, "RSS probe"):
+                        app.peak_rss("candidate", target, b"expected")
+                else:
+                    self.assertEqual(app.peak_rss("candidate", target, b"expected"), 0)
+                collect.assert_called_once_with(["candidate"], input_path=target, timeout=60)
 
     def test_per_child_wait_and_timeout(self):
         child = SimpleNamespace(pid=27)
@@ -105,17 +117,21 @@ class ServiceScanApplicationTests(unittest.TestCase):
             arm = path.parent.parent.name
             runs.append((arm, stdin.stem))
             self.assertEqual((stdin.read_bytes(), expected), inputs[stdin.stem])
-            return {"wall_ns": 1 if arm == "logical64" else 2, "cpu_ns": 1, "peak_rss_kib": 32}
+            return {"wall_ns": 1 if arm == "logical64" else 2, "cpu_ns": 1}
 
         for smoke, passes in ((True, 8), (False, 24)):
             runs.clear()
             with tempfile.TemporaryDirectory() as work, patch.object(app.timing.tasks, "hosted", return_value=True), \
+                    patch.object(app.benchmark_rss, "prepare_collector", return_value={"method": "test"}), \
+                    patch.object(app, "peak_rss", return_value=32) as rss, \
                     patch.object(app.timing, "runner", return_value=host), patch.object(app.subprocess, "run", side_effect=build), \
                     patch.object(app.simd_scan_logs, "cases", return_value=inputs), patch.object(app, "execute", side_effect=execute):
                 output, summary = Path(work) / "app", Path(work) / "summary.md"
                 app.main(["--output", str(output), "--summary", str(summary)] + (["--smoke"] if smoke else []))
                 data = json.loads((output / "log-summary.json").read_text())
                 self.assertEqual("Smoke only" in summary.read_text(), smoke)
+            self.assertEqual(data["rss_collector"], {"method": "test"})
+            self.assertEqual(rss.call_count, len(app.TIMED) * 8 * (1 if smoke else 3))
             self.assertTrue(data["identical_wide_binaries"])
             self.assertEqual(len(data["orders"]), passes)
             self.assertEqual(set(data["cases"]), set(app.TIMED))
@@ -124,6 +140,7 @@ class ServiceScanApplicationTests(unittest.TestCase):
                               for name in app.TIMED for order in data["orders"] for arm in order])
             for case in data["cases"].values():
                 self.assertEqual(case["control"]["paired_speedup"], 1)
+                self.assertEqual(case["metrics"]["word"]["peak_rss_kib"]["samples"], [32] * len(data["rss_orders"]))
                 self.assertEqual(set(case["logical64_vs"]), set(app.ARMS) - {"logical64"})
                 for comparison in case["logical64_vs"].values():
                     self.assertEqual(comparison, {"paired_speedup": 2, "wins": passes})

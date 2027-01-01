@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+from crank_lang.tooling import benchmark_rss
 from tools.bench import simd_scan_log as log, simd_scan_logs, simd_timing as timing
 
 SOURCE = timing.tasks.ROOT / "benchmarks/simd-scan/service.crk"
@@ -89,8 +90,15 @@ def execute(path, stdin, expected):
         err.seek(0)
         if child.returncode or err.read(1) or out.read(len(expected) + 1) != expected:
             raise ValueError(f"{path}: unexpected exit, stderr or output for {stdin.name}")
-    return {"wall_ns": wall, "cpu_ns": round((usage.ru_utime + usage.ru_stime) * 1e9),
-            "peak_rss_kib": usage.ru_maxrss}
+    return {"wall_ns": wall, "cpu_ns": round((usage.ru_utime + usage.ru_stime) * 1e9)}
+
+
+def peak_rss(path, stdin, expected):
+    # A direct fork from this driver can inherit the Python memory high-water mark.
+    result = benchmark_rss.run_with_peak_rss([path], input_path=stdin, timeout=60)
+    if result.returncode or result.stderr or result.stdout != expected:
+        raise ValueError(f"{path}: unexpected RSS probe exit, stderr or output for {stdin.name}")
+    return result.peak_rss_kib
 
 
 def measure(paths, root, smoke):
@@ -123,7 +131,19 @@ def measure(paths, root, smoke):
         results[name] = {"metrics": metrics, "control": compare("control_a", "control_b"),
                          "vs_word": {arm: compare("word", arm) for arm in CALLS},
                          "logical64_vs": {arm: compare(arm, "logical64") for arm in ARMS if arm != "logical64"}}
-    return {"inputs": inputs, "orders": orders, "cases": results, "smoke": smoke}
+    # Keep the native RSS supervisor outside every timed comparison.
+    rss_orders = orders[:1 if smoke else 3]
+    for name in TIMED:
+        stdin = root / f"{name}.log"
+        peaks = {arm: [] for arm in executables}
+        for order in rss_orders:
+            for arm in order:
+                peaks[arm].append(peak_rss(executables[arm], stdin, cases[name][1]))
+        for arm, values in peaks.items():
+            results[name]["metrics"][arm]["peak_rss_kib"] = timing.stats(values)
+        if log.programs.digest(stdin.read_bytes()) != inputs[name]["input_sha256"]:
+            raise ValueError(f"{name}: input changed during RSS probes")
+    return {"inputs": inputs, "orders": orders, "rss_orders": rss_orders, "cases": results, "smoke": smoke}
 
 
 def summary(report):
@@ -132,7 +152,8 @@ def summary(report):
              f"{host['architecture']} · {host['cpu_model']} · {host['revision']} · {len(report['orders'])} passes",
              "Each run includes startup, input, parsing, sorting and output. "
              "Above one favors the arm in Arm vs word and logical64 in logical64 vs arm. "
-             "The controls repeat the same word executable.", "",
+             "The controls repeat the same word executable. "
+             f"Peak memory uses {len(report['rss_orders'])} separate native supervisor runs per arm.", "",
              f"Grouped and logical64 executable bytes identical: {report['identical_wide_binaries']}."]
     if report["smoke"]:
         lines += ["", "Smoke only. Repeat with the full streaming input before comparing timings."]
@@ -162,12 +183,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not timing.tasks.hosted():
         parser.error("requires a GitHub-hosted Linux runner")
+    collector = benchmark_rss.prepare_collector()
     with tempfile.TemporaryDirectory(prefix="wide-log-") as work:
         paths, builds = build(Path(work))
         report = measure(paths, Path(work), args.smoke)
         identical = paths["grouped256"].read_bytes() == paths["logical64"].read_bytes()
     report.update(format="crank.simd-scan.application.v1", builds=builds, flags=log.FLAGS,
-                  runner=timing.runner(), identical_wide_binaries=identical)
+                  runner=timing.runner(), rss_collector=collector, identical_wide_binaries=identical)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "log-summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as out:

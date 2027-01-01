@@ -54,7 +54,13 @@ a shorter boundary fixture and 16,384 streaming rows. Each invocation gets
 a fresh process and reads an input file through stdin. Wall time includes
 launch, parsing, aggregation and output, ending when the child is reaped.
 The driver checks stdout after timing. Linux `wait4` reports per-child
-user plus system CPU time and peak resident memory in KiB.
+user plus system CPU time. Separate runs through the
+[native supervisor](../../crank_lang/tooling/benchmark_rss.py) measure
+peak resident memory in KiB without inheriting the Python driver's peak.
+Each arm has three memory runs per input (one in smoke mode). Every run
+checks the same status, stdout and stderr. The small supervisor still
+contributes a pre-exec floor. Keep zero readings and treat the memory
+numbers as coarse observations.
 
 `cases` retains ordered raw samples, medians and nearest-rank p95 for wall
 time, CPU time and peak RSS. `builds` records source and executable digests
