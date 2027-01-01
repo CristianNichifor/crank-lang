@@ -1,5 +1,6 @@
 """Corpus classification and protocol checks without invoking a compiler."""
 import contextlib
+from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
@@ -186,11 +187,25 @@ class InventoryTests(unittest.TestCase):
         report["files"] = [row for row in report["files"] if row["path"] not in scan.PROTOTYPES]
         self.assertEqual(len(list(scan.baseline_errors(report))), 4)
 
+    def test_hosted_paths_trigger_inventory_checks(self):
+        workflow = (FIXTURE.parents[2] / ".github/workflows/selfhost-inventory.yml").read_text()
+        filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
+        patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
+        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES):
+            self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns), path)
+
     def test_examples_are_checked_as_complete_files(self):
         for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
                      "buffers", "comptime", "function-values", "generic-data",
-                     "fallible-views", "utf8-echo", "owning-buffer"):
+                     "fallible-views", "utf8-echo", "owning-buffer", "errors", "generic-functions",
+                     "closures", "closures-values", "closures-escaping", "closures-escaping-callbacks",
+                     "closures-escaping-dispatch", "closures-escaping-exhausted", "closures-escaping-fields",
+                     "closures-escaping-move", "closures-escaping-nested", "closures-escaping-owned-callbacks",
+                     "closures-escaping-views"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
+        for name in ("fixed_buffers", "key_error", "option", "search"):
+            self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
+        self.assertIn("tests/pass/generic-data-bounds.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")
             lexer, parser = Path(__file__).resolve(), FIXTURE.resolve()

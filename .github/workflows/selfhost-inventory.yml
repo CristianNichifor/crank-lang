@@ -17,7 +17,14 @@ on:
       - examples/fallible-views.crk
       - examples/utf8-echo.crk
       - examples/owning-buffer.crk
+      - examples/errors.crk
+      - examples/generic-functions.crk
+      - examples/closures*.crk
       - core/key_error.crk
+      - core/fixed_buffers.crk
+      - core/option.crk
+      - core/search.crk
+      - tests/pass/generic-data-bounds.crk
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk
       - tests/test_selfhost_inventory.py
@@ -37,7 +44,7 @@ jobs:
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
-      - name: Compare frontend sources, syntax fixtures, examples and core errors
+      - name: Compare frontend sources, syntax fixtures, examples and core modules
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
@@ -52,7 +59,7 @@ jobs:
           print("First unsupported tokens", rows["unsupported_tokens"])
           for row in rows["files"]:
               result = row["parser"]
-              if not row["path"].startswith("tests/") and result["status"] == "match":
+              if not row["path"].startswith("tests/fixtures/") and result["status"] == "match":
                   print(row["path"], result["verified_after_imports"], "declarations after imports,",
                         result["nodes"], "/", rows["limits"]["nodes"], "nodes,",
                         result["edges"], "/", rows["limits"]["edges"], "edges")

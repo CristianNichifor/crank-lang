@@ -23,8 +23,8 @@ python3 -m tools.checks.selfhost_inventory \
 
 The baseline requires **complete token and syntax tree matches** for
 all `.crk` files under `selfhost/`, including both prototypes and their
-stdin drivers, twenty-two syntax fixtures, `core/key_error.crk` and the
-following programs under `examples/`.
+stdin drivers, twenty-two syntax fixtures and the following programs
+under `examples/`.
 
 | Programs | Syntax checked |
 | --- | --- |
@@ -37,6 +37,16 @@ following programs under `examples/`.
 | `fallible-views.crk` | Slice results, fallible calls and error propagation |
 | `utf8-echo.crk` | Error inclusions, imported aliases and IO contexts |
 | `owning-buffer.crk` | Buffer fields and ownership transfers |
+| `errors.crk` | Error propagation and recovery with deferred cleanup |
+| `generic-functions.crk` | Explicit and inferred type arguments with applied records |
+| `closures.crk`, `closures-values.crk` | Nested closures, explicit captures and fallible callbacks |
+| `closures-escaping.crk` and its eight `closures-escaping-*.crk` examples | Owned function types, captured buffers, views and stored callbacks |
+
+The same checks cover `core/key_error.crk`, `core/fixed_buffers.crk`,
+`core/option.crk` and `core/search.crk`. The last combines a qualified
+trait bound with a callback that borrows its argument. The pass case
+`tests/pass/generic-data-bounds.crk` exercises multiple bounds on generic
+records, enums and functions.
 
 A missing required file, an excluded input, a limit reached or a matching
 diagnostic fails this gate. No prefix check can count as a complete file.
@@ -82,7 +92,9 @@ Record the compiler revision separately. Counts are per file and per stage.
   The report includes a named type nesting limit of 24 levels and a limit
   of 256 type parameters or arguments per declaration or application.
   Computed array lengths allow up to 128 arithmetic nodes and 32 symbol
-  occurrences. A function signature allows up to 32 constraints.
+  occurrences. A declaration allows up to 32 constraints, with up to 32
+  traits per bound. Closure literals allow up to 256 captures and 256
+  parameters.
   Input over 1 MiB or containing non-ASCII bytes is counted and skipped
   before dispatch.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second

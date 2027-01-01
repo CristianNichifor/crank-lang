@@ -14,7 +14,8 @@ from tools.checks.selfhost_trees import _flat_tree, canonical_tree
 KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
 LIMITS = dict(source_bytes=1 << 20, expression_depth=24, type_depth=24,
               nodes=65536, edges=65536, parameters=256, arguments=256, type_arguments=256, type_parameters=256,
-              array_length_nodes=128, array_length_symbols=32, where_constraints=32)
+              array_length_nodes=128, array_length_symbols=32, where_constraints=32,
+              traits_per_bound=32, closure_captures=256)
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
 FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-module.crk",
@@ -43,7 +44,14 @@ EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/direct-aggregates.crk", "examples/direct-ownership.crk",
             "examples/buffers.crk", "examples/comptime.crk", "examples/function-values.crk",
             "examples/generic-data.crk", "examples/fallible-views.crk", "examples/utf8-echo.crk",
-            "examples/owning-buffer.crk", "core/key_error.crk")
+            "examples/owning-buffer.crk", "examples/errors.crk", "examples/generic-functions.crk",
+            "examples/closures.crk", "examples/closures-values.crk", "examples/closures-escaping.crk",
+            "examples/closures-escaping-callbacks.crk", "examples/closures-escaping-dispatch.crk",
+            "examples/closures-escaping-exhausted.crk", "examples/closures-escaping-fields.crk",
+            "examples/closures-escaping-move.crk", "examples/closures-escaping-nested.crk",
+            "examples/closures-escaping-owned-callbacks.crk", "examples/closures-escaping-views.crk",
+            "core/key_error.crk", "core/fixed_buffers.crk", "core/option.crk", "core/search.crk",
+            "tests/pass/generic-data-bounds.crk")
 
 
 def span(token):
