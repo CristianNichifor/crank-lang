@@ -13,7 +13,7 @@ KIND_NAMES = {
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode', 220: 'type', 221: 'type',
-    240: 'unsafe',
+    240: 'unsafe', 241: 'generic_derived_equal',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -274,11 +274,13 @@ def canonical_tree(root, *, spans=None):
         token = token_key(node.token)
         type_code = 0
         children = []
-        if kind == 'impl' and node.attrs.get('from_fields') and node.value == 'Equal':
-            return ('derived_equal', token, str(node.attrs['self_type']), 0, ())
-        elif kind == 'impl':
+        if kind == 'impl':
             if node.attrs.get('from_fields'):
-                raise AssertionError('Unsupported implementation')
+                if node.value != 'Equal':
+                    raise AssertionError('Unsupported implementation')
+                if not node.attrs['generics']:
+                    return ('derived_equal', token, str(node.attrs['self_type']), 0, ())
+                kind = 'generic_derived_equal'
             value = (node.value, str(node.attrs['self_type']))
             children = [('data_parameter', token_key(p), (p.text, 'Type'), 0, ())
                         for p in node.attrs['generics']]
@@ -557,7 +559,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                     or len(path) == 4 and (path[2].text != '.' or path[3].kind != 'id')):
                 raise AssertionError('Invalid key policy member')
             value = (token[1], ''.join(t.text for t in path[1:]))
-        elif kind == 'impl':
+        elif kind in {'impl', 'generic_derived_equal'}:
             if token[1] != 'impl' or not token_index < value_code <= aux_index or type_code:
                 raise AssertionError('Invalid implementation metadata')
             trivia = {'space', 'nl', 'comment'}
@@ -565,18 +567,21 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             target = [t for t in tokens[value_code:aux_index + 1] if t.kind not in trivia]
             if not trait or trait.pop().text != 'for':
                 raise AssertionError('Missing implementation target')
-            if kind_code == 151:
+            if kind_code in (151, 241):
                 if not trait or trait[0].text != '(' or not count or nodes[edges[first]][0] != 95:
                     raise AssertionError('Missing generic implementation parameters')
                 close = next((i for i, t in enumerate(trait) if t.text == ')'), None)
                 if close is None or not target or target[-1].text != ')':
                     raise AssertionError('Invalid generic implementation span')
                 trait = trait[close + 1:]
-            for path in ((trait,) if kind_code == 151 else (trait, target)):
+            for path in ((trait,) if kind_code in (151, 241) else (trait, target)):
                 if (len(path) not in (1, 3) or any(t.kind != 'id' for t in path[::2])
                         or len(path) == 3 and path[1].text != '.'):
                     raise AssertionError('Invalid implementation path')
             value = (''.join(t.text for t in trait), _type_text(tokens, value_code, aux_index))
+            if kind_code == 241 and (value[0] != 'Equal' or any(
+                    nodes[child][0] not in {95, 105} for child in edges[first:first + count])):
+                raise AssertionError('Invalid generic derived equality declaration')
         elif kind == 'derived_equal':
             if (token[1] != 'impl' or aux_index <= token_index or tokens[aux_index].kind != 'id'
                     or type_code or value_code or count):
@@ -947,7 +952,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             children = [item for item in children if item[0] == 'fn']
         if kind == 'where':
             children = _group_bounds(children)
-        if kind_code in (14, 80, 151):
+        if kind_code in (14, 80, 151, 241):
             before = 0
             while before < len(children) and children[before][0] == 'data_parameter':
                 before += 1
