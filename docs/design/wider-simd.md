@@ -142,14 +142,14 @@ Both runs checked 452 inputs before timing the kernels on each host.
 | Direct count, 256 | 1.070 | 1.071 | 1.165 | 1.145 |
 | Direct count, grouped 256 | 0.831 | 0.831 | 1.000 | 0.994 |
 | Packed mask, 256 | 1.413 | 1.414 | 1.187 | 1.094 |
-| Packed mask, grouped 256 | 0.999 | 0.997 | 1.002 | 0.974 |
+| Packed mask, grouped 256 | 0.999 | 0.996 | 1.002 | 0.974 |
 
 The apparent gain over one 256-bit load disappeared against two independent
 loads. For direct counts on x64 the grouped loop was faster in both runs.
 These measurements do not establish a benefit from a new vector type.
 
 The original 47,809,597-byte streaming log was identical across runs.
-Word/record was 0.898 and 0.896 on x64, 0.911 and 0.921 on ARM64.
+Word/record was 0.898 and 0.896 on x64, 0.910 and 0.921 on ARM64.
 The #577 coverage check found **zero of 799,185** service scans had
 64 bytes remaining. That input measures fallback cost. The matched #577
 messages below exercised the wider path while preserving service names
@@ -166,7 +166,7 @@ first few lanes. Mixed and extended messages have only one hosted run.
 Same-word-binary ratios on these three cases stayed within 0.4% of 1.
 The record executable added 6,432 bytes on x64 and 8,064 bytes on ARM64
 over words. Keep words for log-summary. Test bulk newline counts in
-[search](../../applications/search/README.md) separately, where matching
+[search](../../benchmarks/simd-scan/README.md#counting-newlines-in-search) separately, where matching
 lines can be many complete blocks apart.
 
 ### Application decision

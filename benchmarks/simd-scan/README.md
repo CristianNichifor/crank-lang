@@ -409,8 +409,9 @@ grouped direct-count kernel. It cannot establish a benefit from a
 
 Run the [native SIMD scan workflow](../../.github/workflows/simd-scan.yml)
 on a single revision. The wide option measures the
-[newline kernels](../simd-wide/main.crk) and the [whole log-summary
-program](application.md) on the same hosted Linux machine per architecture.
+[newline kernels](../simd-wide/main.crk), the [whole log-summary
+program](application.md) and [search](#counting-newlines-in-search)
+on the same hosted Linux machine per architecture.
 
 ```sh
 gh workflow run simd-scan.yml --ref dev -f wide=true
@@ -448,3 +449,60 @@ and CPU samples, medians and nearest-rank p95. Match the binary hash in
 calls from wrappers into the actual loop. Keep x64 and ARM64 results
 separate and apply the [application decision](../../docs/design/wider-simd.md#application-decision)
 before proposing a language change.
+
+## Counting newlines in search
+
+The [search trial](../../tools/bench/simd_scan_search.py) runs the existing
+[command-line application](../../applications/search/README.md) as
+`program needle corpus.txt`. The default path counts LF bytes in complete
+nonmatching lines before each reported match to compute the line number.
+The `--count` option takes a different path and would skip this operation.
+Each run includes process startup, file reads, matching, UTF-8 column
+calculation, formatting and writing all matching lines. Input files are
+reused. The streaming case describes large gaps between matches in a file
+read into memory.
+
+[Isolated copies](../../tools/bench/simd_scan_search_source.py) preserve
+the application manifest, permissions, CLI and search algorithm. Each
+copy pins its own matching collection. Only the implementation of
+`matching.find.count_newlines` varies.
+
+| Arm | [LF counter](search.crk) |
+| --- | --- |
+| `scalar` | Unchanged application loop, compiled with normal release optimization |
+| `word` | Compare eight bytes in a word and count matching high bits |
+| `simd128`, `simd256` | Direct equality counts on one 16-byte or 32-byte block |
+| `grouped256`, `logical64` | Two 32-byte loads, independent or in a private record |
+| `mask128`, `mask256`, `mask_grouped256`, `mask_logical64` | Same widths with explicit mask extraction before counting |
+
+The [independent oracle](../../tools/bench/simd_scan_search_inputs.py)
+checks exact stdout, empty stderr and exit status on every invocation.
+Before timing it tests an empty file, an unmatched query, a late NUL byte,
+UTF-8 columns, CRLF, repeated matches, a missing final LF and gaps on both
+sides of each vector boundary. An unsuccessful search with empty output
+must return 1. The input digest must stay unchanged.
+
+For each corpus, `coverage` reports the number of LF counter calls, how many
+have at least 64 bytes, and the total bytes in those gaps. Matching lines and
+the unmatched suffix after the last result never enter the counter.
+Short and dense cases have no complete 64-byte block. Mixed gaps exercise
+both paths. In sparse and streaming cases, at least half the input bytes
+must reach the counter. This distinguishes a fast kernel from its effect on
+the total application time.
+
+Read `search/search.json` in the same artifact as the other trials.
+Each case has 24 balanced passes over the ten executables and two repeats
+of the production loop. Wall and child CPU samples are separate from three
+peak RSS probes per label. Each `paired_speedup` divides baseline time by
+candidate time within a pass before taking the median.
+
+- `vs_scalar` uses the production executable as baseline.
+- `grouped_vs` and `logical64_vs` use the named arm as baseline and the
+  grouped or private representation as candidate.
+- `direct_vs_mask` divides explicit mask time by direct count time.
+- `control` compares the two repeats of the same production executable.
+
+Inspect `search/<arm>.asm` for the actual linked loop and compare executable
+sizes in `builds`. A full application gain over the existing loop warrants
+repeating the comparison on that architecture. A gain shared by grouped
+loads and the private record does not establish a need for a new vector type.
