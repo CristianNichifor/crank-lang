@@ -168,7 +168,25 @@ Serial private commit rose every quarter in both repeats. Equal elapsed
 time left a substantial difference in memory growth. Parallel clients
 still spent longer idle after each drain, and each repeat used a different
 runner. These samples cannot distinguish allocator retention from live
-allocations or establish a leak. Keep the 512-place opt-in limit.
+allocations or establish a leak.
+
+At `bbf22b82` the [serial trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53120625426)
+and [32-client trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53120633542)
+each completed 48 rounds in 12 minutes with 24,576 connections, 49,152
+exact replies and clean shutdown. Idle time after drain ranged from
+2.972 to 2.985 seconds. Both servers held 580 handles at full occupancy
+and returned to the baseline of 68 after every drain.
+
+| Arrivals | Private commit before traffic (KiB) | Six-round boundary medians (KiB) | After idle minute (KiB) |
+| ---: | ---: | --- | ---: |
+| 1 | 944 | 1,468 → 1,652 → 1,666 → 1,718 → 1,872 → 1,882 → 1,962 → 2,036 | 2,036 |
+| 32 | 948 | 1,150 → 1,188 → 1,164 → 1,204 → 1,196 → 1,176 → 1,220 → 1,200 | 1,220 |
+
+Serial private commit continued rising through the final block. In both
+trials it stayed at the last boundary reading throughout the idle minute.
+Each mode ran once on a separate runner. Median time holding the full
+table after both echoes differed (6.81 versus 11.64 seconds). The results
+leave the cause of the growth open. Keep the 512-place opt-in limit.
 
 ## An echo server
 
