@@ -33,16 +33,32 @@ class _Names:
     def return_annotation(self, token, name, declarations): pass
 
 
-def _expressions(node, spans):
-    """Emit checked nodes in postorder. Child roots distinguish different operand groupings."""
+def _checked_nodes(node):
+    """Visit expression operands before their roots and conditions before either branch."""
     for child in node.children:
-        yield from _expressions(child, spans)
-    if node.kind == "literal":
-        yield dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"]))
-    elif node.kind == "binary":
-        left, right = node.children
-        yield dict(operator=spans(node.token)[:2], left=spans(left.token)[:2], right=spans(right.token)[:2],
-                   type=str(node.attrs["resolved"]))
+        yield from _checked_nodes(child)
+    yield node
+    if node.kind == "if":
+        for branch in ("body", "else"):
+            for statement in node.attrs[branch]:
+                yield from _checked_nodes(statement)
+
+
+def _facts(program, names):
+    expressions, flow = [], []
+    spans = names.spans
+    for node in _checked_nodes(program):
+        if node.kind == "literal":
+            expressions.append(dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"])))
+        elif node.kind == "binary":
+            left, right = node.children
+            expressions.append(dict(operator=spans(node.token)[:2], left=spans(left.token)[:2],
+                                    right=spans(right.token)[:2], type=str(node.attrs["resolved"])))
+        elif node.kind in {"if", "return"} and node.children:
+            value = node.children[0]
+            flow.append(dict(kind=node.kind, keyword=spans(node.token)[:2], expression=spans(value.token)[:2],
+                             type=str(value.attrs["resolved"])))
+    return dict(uses=names.uses, expressions=expressions, flow=flow)
 
 
 def reference(source):
@@ -59,7 +75,7 @@ def reference(source):
     if diagnostics:
         first = diagnostics[0]
         return dict(code=first.code, span=names.spans(first.token)[:2])
-    return dict(uses=names.uses, expressions=list(_expressions(checker.program, names.spans)))
+    return _facts(checker.program, names)
 
 
 def _number(text):
@@ -84,17 +100,18 @@ def _reply(output):
             return dict(unsupported=list(map(_number, head[1:])))
         if len(head) == 4 and head[0] == "ERR" and re.fullmatch(r"E[0-9]{3}", head[1]):
             return dict(code=head[1], span=list(map(_number, head[2:])))
-    if len(head) != 3 or head[0] != "OK":
+    if len(head) != 4 or head[0] != "OK":
         raise ValueError("invalid checker header")
-    use_count, expression_count = map(_number, head[1:])
-    if use_count + expression_count != len(lines) - 1:
+    use_count, expression_count, flow_count = map(_number, head[1:])
+    flow_start = 1 + use_count + expression_count
+    if flow_start + flow_count != len(lines):
         raise ValueError("invalid fact counts")
     uses, expressions = [], []
     for line in lines[1:1 + use_count]:
         start, end, target, stop, ty = line.split()
         uses.append(dict(use=[_number(start), _number(end)], declaration=[_number(target), _number(stop)],
                          type=_scalar(ty)))
-    for line in lines[1 + use_count:]:
+    for line in lines[1 + use_count:flow_start]:
         fields = line.split()
         if len(fields) == 3:
             start, end, ty = fields
@@ -103,7 +120,14 @@ def _reply(output):
             start, end, a, b, c, d, ty = fields
             expressions.append(dict(operator=[_number(start), _number(end)], left=[_number(a), _number(b)],
                                     right=[_number(c), _number(d)], type=_scalar(ty)))
-    return dict(uses=uses, expressions=expressions)
+    flow = []
+    for line in lines[flow_start:]:
+        kind, start, end, a, b, ty = line.split()
+        if kind not in {"if", "return"}:
+            raise ValueError("invalid flow kind")
+        flow.append(dict(kind=kind, keyword=[_number(start), _number(end)],
+                         expression=[_number(a), _number(b)], type=_scalar(ty)))
+    return dict(uses=uses, expressions=expressions, flow=flow)
 
 
 def compare(source, output):
@@ -138,7 +162,7 @@ def inventory(checker, cases):
         rows.append(dict(path=path, expected=expected, sha256=hashlib.sha256(data).hexdigest(), **result))
     if not rows:
         raise ValueError("empty semantic corpus")
-    return dict(format="crank.selfhost.semantics.v2", counts=Counter(row["status"] for row in rows),
+    return dict(format="crank.selfhost.semantics.v3", counts=Counter(row["status"] for row in rows),
                 files=rows, errors=errors)
 
 

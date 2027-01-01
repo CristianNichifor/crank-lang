@@ -83,19 +83,20 @@ class SemanticComparisonTests(unittest.TestCase):
         source = ("// π🙂\r\nfn one(p:i32) -> i32 { let n = p return n }\n"
                   "fn two(p:i32) -> i32 { let n:i32 = p return n }")
         data = source.encode()
-        facts, rows = [], []
+        facts, rows, returns = [], [], []
         for start in (data.index(b"fn one"), data.index(b"fn two")):
             parameter = data.index(b"p:", start)
             local = data.index(b"let n", start) + 4
             argument = data.index(b"= p", start) + 2
             result = data.index(b"return n", start) + 7
+            returns.append(f"return {result - 7} {result - 1} {result} {result + 1} i32")
             for use, declaration in ((argument, parameter), (result, local)):
                 rows.append(f"{use} {use + 1} {declaration} {declaration + 1} i32")
                 facts.append(dict(use=[use, use + 1], declaration=[declaration, declaration + 1], type="i32"))
-        self.assertEqual(semantics.reference(source), dict(uses=facts, expressions=[]))
+        self.assertEqual(semantics.reference(source)["uses"], facts)
 
         def reply(items):
-            return ("OK " + str(len(items)) + " 0\n" + "\n".join(items)).encode()
+            return (f"OK {len(items)} 0 2\n" + "\n".join(items + returns)).encode()
 
         self.assertEqual(semantics.compare(source, reply(rows))["status"], "match")
         for changed in (rows[:-1], rows[::-1], rows + rows[:1], [rows[0].replace("i32", "u32"), *rows[1:]],
@@ -120,7 +121,8 @@ class SemanticComparisonTests(unittest.TestCase):
         ])
 
         def check(lines):
-            reply = (f"OK 0 {len(lines)}\n" + "\n".join(lines)).encode()
+            flow = f"return {span('return')} {span('<=')} bool"
+            reply = (f"OK 0 {len(lines)} 1\n" + "\n".join(lines + [flow])).encode()
             return semantics.compare(source, reply)["status"]
 
         self.assertEqual(check(rows), "match")
@@ -129,6 +131,45 @@ class SemanticComparisonTests(unittest.TestCase):
                     [*rows[:4], wrong_right, *rows[5:]], [*rows[:-1], rows[-1].replace("bool", "i32")]):
             with self.subTest(rows=bad):
                 self.assertEqual(check(bad), "mismatch")
+
+    def test_branch_local_shadowing_resolves_outer_initializer_and_sibling(self):
+        source = ("// é\nfn f(x:i32, flag:bool) -> i32 { if flag { let x = x + 1 "
+                  "if x == 2 { return x } } else { return x } return x }")
+        data = source.encode()
+        facts = semantics.reference(source)
+        outer, inner = data.index(b"x:"), data.index(b"x =")
+        targets = [use["declaration"][0] for use in facts["uses"] if use["type"] == "i32"]
+        self.assertEqual(targets, [outer, inner, inner, outer, outer])
+        self.assertEqual([data[slice(*entry["expression"])] for entry in facts["flow"]],
+                         [b"flag", b"==", b"x", b"x", b"x"])
+        self.assertEqual([entry["type"] for entry in facts["flow"]], ["bool", "bool", "i32", "i32", "i32"])
+        self.assertEqual([entry["type"] for entry in facts["expressions"]], ["i32", "i32", "i32", "bool"])
+
+    def test_flow_comparison_requires_exact_keywords_roots_types_and_order(self):
+        source = "fn f() -> i32 { if true { return 1 } else { return 2 } }"
+        literals = ["19 23 bool", "33 34 i32", "51 52 i32"]
+        flow = ["if 16 18 19 23 bool", "return 26 32 33 34 i32", "return 44 50 51 52 i32"]
+
+        def check(rows):
+            reply = (f"OK 0 3 {len(rows)}\n" + "\n".join(literals + rows)).encode()
+            return semantics.compare(source, reply)["status"]
+
+        self.assertEqual(check(flow), "match")
+        for changed in (flow[1:], flow[::-1], [flow[0].replace("bool", "i32"), *flow[1:]],
+                        [flow[0].replace("if", "return"), *flow[1:]], [*flow[:2], "return 44 50 33 34 i32"],
+                        [*flow[:2], "return 26 32 51 52 i32"], [*flow[:2], "other 44 50 51 52 i32"]):
+            with self.subTest(rows=changed):
+                self.assertEqual(check(changed), "mismatch")
+
+    def test_duplicate_and_missing_return_spans(self):
+        for body, code, token in (("if true { return 1 }", "E105", "fn"),
+                                  ("let x = 1 let x = 2 return 0", "E104", "x"),
+                                  ("if 2 { return 1 } return 0", "E103", "2")):
+            with self.subTest(body=body):
+                source = "// π\nfn f() -> i32 { " + body + " }"
+                start = source.encode().rindex(token.encode())
+                reply = f"ERR {code} {start} {start + len(token)}".encode()
+                self.assertEqual(semantics.compare(source, reply)["status"], "diagnostic_match")
 
     def test_type_and_constant_diagnostics_are_at_the_reference_token(self):
         for expression, code, token in (("4 + true", "E103", "true"), ("1 == 2", "E103", "=="),
@@ -153,9 +194,9 @@ class SemanticComparisonTests(unittest.TestCase):
 
     def test_malformed_replies_never_pass_for_an_empty_use_list(self):
         source = "fn f() -> i32 { return 1 }"
-        self.assertEqual(semantics.compare(source, b"OK 0 1\n23 24 i32\n")["status"], "match")
-        for output in (b"", b" ", b"OK", b"OK -0 1\n23 24 i32", b"OK 1", b"OK 0 0\n23 24 i32",
-                       b"OK 0 1\n23 24 u32", b"OK 1 0\n23 24 i32", b"OK 0 1\n23 24 23 24 i32",
+        self.assertEqual(semantics.compare(source, b"OK 0 1 1\n23 24 i32\nreturn 16 22 23 24 i32\n")["status"], "match")
+        for output in (b"", b" ", b"OK", b"OK -0 1 0\n23 24 i32", b"OK 0 1\n23 24 i32", b"OK 0 0 0\n23 24 i32",
+                       b"OK 0 1 0\n23 24 u32", b"OK 1 0 0\n23 24 i32", b"OK 0 1 0\n23 24 23 24 i32",
                        f"UNSUPPORTED {len(source)} {len(source)}".encode(), b"UNSUPPORTED 0 1", b"UNSUPPORTED -1 0", b"ERR E101 0", b"\xff"):
             with self.subTest(output=output):
                 self.assertEqual(semantics.compare(source, output)["status"], "mismatch")
