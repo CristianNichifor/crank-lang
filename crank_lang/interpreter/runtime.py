@@ -1624,6 +1624,12 @@ class Interpreter:
             from crank_lang.interpreter import os_dirs
             act = os_dirs.create if name == "host_dir_create" else os_dirs.change
             return act(self.expr(args[0]), bytes(self.expr(args[1])), self.expr(args[2]))
+        if name == "host_dir_lock":
+            from crank_lang.interpreter import file_locks
+            handle = file_locks.open_writer_lock(self.expr(args[0]), bytes(self.expr(args[1])))
+            if handle >= 0 and self._entry_locks is not None:
+                self._entry_locks.add(handle)
+            return handle
         if name == "host_dir_mode":
             from crank_lang.interpreter import os_dirs
             return os_dirs.mode(self.expr(args[0]), bytes(self.expr(args[1])))
@@ -1765,7 +1771,9 @@ class Interpreter:
             return len(raw)
         if name == "host_file_close":
             import os
-            try: os.close(self.expr(args[0]))
+            handle = self.expr(args[0])
+            if self._entry_locks is not None: self._entry_locks.discard(handle)
+            try: os.close(handle)
             except OSError: return -1
             return 0
         if name == "write_stderr":
@@ -2219,11 +2227,27 @@ class Interpreter:
             self.depth -= 1
             self.return_scopes.pop()
             self.return_types.pop()
+    _entry_locks = None
+
+    def _invoke_entry(self, fn):
+        # A trap ends the guest, but its interpreter host may stay alive.
+        # Release only this entry's still-owned lock descriptions on abort.
+        previous, self._entry_locks = self._entry_locks, set()
+        try:
+            with ProgramFrames(): return self.invoke(fn)
+        except BaseException:
+            if self._entry_locks:
+                from crank_lang.interpreter.file_locks import _discard_candidate
+                for handle in self._entry_locks: _discard_candidate(handle)
+            raise
+        finally:
+            self._entry_locks = previous
+
     def run(self, name="main"):
         fn = self.checker.functions.get(name)
         if not fn: raise ValueError(f"No function named {name!r}")
         if fn.attrs["params"] or fn.attrs["using"]: raise ValueError("Entry function must have no parameters or using clause; bind capabilities inside it.")
-        with ProgramFrames(): return self.invoke(fn)
+        return self._invoke_entry(fn)
     def test(self, node):
         self.steps = 0
-        with ProgramFrames(): self.invoke(node)
+        self._invoke_entry(node)

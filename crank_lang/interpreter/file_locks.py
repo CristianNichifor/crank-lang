@@ -1,4 +1,4 @@
-"""Private prototype of nonblocking, exclusive whole-file locks on held descriptors."""
+"""Nonblocking, exclusive whole-file locks on held descriptors."""
 import errno
 import os
 import stat
@@ -10,6 +10,7 @@ except ImportError:
     fcntl = None
 
 ACQUIRED, BUSY, FAILED, UNAVAILABLE, DENIED = 0, 1, -1, -2, -5
+LOCK_BUSY, LOCK_UNSUPPORTED = -14, -15  # host_dir_lock returns a descriptor on success.
 
 
 def _failure(error):
@@ -25,7 +26,7 @@ def _valid_descriptor(handle):
     return type(handle) is int and 0 <= handle < 1 << 31
 
 
-def try_lock(handle):
+def try_lock(handle, *, not_regular=FAILED):
     """Lock a regular file until the final close of its open description."""
     if not _valid_descriptor(handle):
         return FAILED
@@ -34,7 +35,7 @@ def try_lock(handle):
     while True:
         try:
             if not stat.S_ISREG(os.fstat(handle).st_mode):
-                return FAILED
+                return not_regular
             break
         except InterruptedError:
             continue
@@ -80,7 +81,10 @@ def _open_locked_existing(directory, rights, path, *, append):
         access = os.O_WRONLY | os.O_APPEND if append else os.O_RDWR
         return os_dirs.open_name(folder, name, access | os.O_NONBLOCK | os.O_NOCTTY)
 
-    handle = os_dirs.beneath(directory, path, open_existing)
+    return _lock_candidate(os_dirs.beneath(directory, path, open_existing))
+
+
+def _lock_candidate(handle, **options):
     if handle < 0:
         return handle, None
     try:
@@ -97,13 +101,38 @@ def _open_locked_existing(directory, rights, path, *, append):
                 os.close(original)
             except OSError as error:
                 return _failure(error), None
-        status = try_lock(handle)
+        status = try_lock(handle, **options)
         if status != ACQUIRED:
             return status, None
         owned, handle = handle, None
         return ACQUIRED, owned
     finally:
         _discard_candidate(handle)
+
+
+def open_writer_lock(directory, path):
+    """Borrow a directory and return a non-inheritable, locked file descriptor.
+
+    Only -1 denotes the working directory. Opening the persistent lock file
+    neither truncates nor unlinks it, including on contention or failure.
+    """
+    from . import os_dirs
+
+    if type(directory) is not int or not -1 <= directory < 1 << 31 or type(path) is not bytes:
+        return os_dirs.INVALID_PATH
+    if (sys.platform not in ('linux', 'darwin') or not os_dirs.SUPPORTED
+            or not hasattr(fcntl, 'flock') or not hasattr(os, 'O_CLOEXEC')):
+        return LOCK_UNSUPPORTED
+
+    def open_candidate(folder, name):
+        return os_dirs.open_name(folder, name, os.O_CREAT | os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+
+    status, handle = _lock_candidate(os_dirs.beneath(directory, path, open_candidate),
+                                     not_regular=os_dirs.NOT_REGULAR)
+    if status == ACQUIRED: return handle
+    if status == BUSY: return LOCK_BUSY
+    if status == UNAVAILABLE: return LOCK_UNSUPPORTED
+    return status
 
 
 def _open_locked_update(directory, rights, path):
