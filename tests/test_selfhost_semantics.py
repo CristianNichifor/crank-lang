@@ -34,6 +34,31 @@ class SemanticDriverTests(unittest.TestCase):
             report = semantics.inventory(self.driver, CASES)
         self.assertEqual(report["errors"], [])
 
+    def test_first_error_when_a_literal_subtree_needs_context(self):
+        # The reference may check the other operand first to obtain the
+        # type of a literal expression. Pin the diagnostic token as well.
+        for expression, code, token in (
+            ("1 + 2147483648 + missing", "E101", "missing"),
+            ("2147483648 + (true + a)", "E103", "a"),
+            ("2147483648 and missing", "E101", "missing"),
+            ("1 / 0 + (true + 1)", "E103", "1"),
+            ("a + (2147483647 + 1)", "E382", "+"),
+        ):
+            with self.subTest(expression=expression):
+                source = f"fn f(a: i32) -> i32 {{ return {expression} }}"
+                data = source.encode()
+                start = data.rindex(token.encode())
+                report = semantics.compare(source, self.reply(data))
+                self.assertEqual(report["status"], "diagnostic_match", report)
+                self.assertEqual(report["worker"], dict(code=code, span=[start, start + len(token)]))
+
+    def test_operand_sources_survive_contextual_literal_checks(self):
+        for expression in ("1 + 2 + a", "1 + (a + a)", "a / 0", "a % (1 - 1)"):
+            with self.subTest(expression=expression):
+                source = f"fn f(a: i32) -> i32 {{ return {expression} }}"
+                report = semantics.compare(source, self.reply(source.encode()))
+                self.assertEqual(report["status"], "match", report)
+
     def test_integer_type_names_are_never_unresolved_locals(self):
         for name in INTEGER_TYPES:
             with self.subTest(name=name):

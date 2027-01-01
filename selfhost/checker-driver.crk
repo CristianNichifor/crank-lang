@@ -1,6 +1,6 @@
 module selfhost.checker_driver
 
-import checker.{Use, check, CheckError}
+import checker.{Use, Expression, check, CheckError}
 import parser.{ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
@@ -8,6 +8,12 @@ import "core:host" as core_host
 import "core:io"
 
 error Error { include ParserError, include CheckError, include io.Error }
+
+fn scalar(code: u8) -> str {
+    if code == 1 { return "i32" }
+    assert_equal(code, 9)
+    return "bool"
+}
 
 fn drive() -> Error!void using IO {
     mut heap = system_allocator()
@@ -28,15 +34,32 @@ fn drive() -> Error!void using IO {
     let result = try check(view(source), stream, ref tree)
     if result.error_code != 0 {
         let at = stream[result.error_token]
-        if result.error_code == 101 { print("ERR", "E101", at.start, at.end) }
-        else { print("UNSUPPORTED", at.start, at.end) }
+        match result.error_code {
+            101 { print("ERR", "E101", at.start, at.end) }
+            103 { print("ERR", "E103", at.start, at.end) }
+            182 { print("ERR", "E382", at.start, at.end) }
+            _ { print("UNSUPPORTED", at.start, at.end) }
+        }
         return
     }
-    print("OK", owned_list.len(Use, result.uses))
+    print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions))
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
-        print(use_at.start, use_at.end, declaration.start, declaration.end, "i32")
+        print(use_at.start, use_at.end, declaration.start, declaration.end, scalar(site.type_code))
+    }
+    // Postorder retains operand identity even for adjacent or nested
+    // occurrences of the same operator. Literals carry no child spans.
+    for item in owned_list.as_slice(Expression, result.expressions) {
+        let at = stream[item.token_index]
+        if item.left_token == item.token_index {
+            assert_equal(item.right_token, item.token_index)
+            print(at.start, at.end, scalar(item.type_code))
+        } else {
+            let left = stream[item.left_token]
+            let right = stream[item.right_token]
+            print(at.start, at.end, left.start, left.end, right.start, right.end, scalar(item.type_code))
+        }
     }
     return
 }
