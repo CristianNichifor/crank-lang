@@ -1007,3 +1007,23 @@ test "else if arms retain separate condition, body and alternative ranges" {
     assert_equal(last.child_count, 2)
     assert_equal(nodes[edges[last.first_child + 1]].kind, 5)
 }
+
+test "named variant bindings precede arm statements and allow field discards" {
+    let result = try parse("fn f(){ match x { m.E.A { a, b: local, c: _ } { return local } E.B {} {} } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let selection = nodes[edges[function.first_child]]
+    let arm = nodes[edges[selection.first_child + 1]]
+    assert_equal(arm.kind, 247)
+    assert_equal(arm.value_code, 3)
+    assert_equal(arm.child_count, 4)
+    let alias = nodes[edges[arm.first_child + 1]]
+    assert_equal(alias.kind, 63)
+    assert(alias.aux_token_index < alias.token_index)
+    assert_equal(nodes[edges[arm.first_child + 3]].kind, 5)
+    let empty = nodes[edges[selection.first_child + 2]]
+    assert_equal(empty.kind, 247)
+    assert_equal(empty.value_code, 0)
+}

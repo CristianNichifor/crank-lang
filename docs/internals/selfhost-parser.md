@@ -530,8 +530,23 @@ points to `item`, or is zero for a pattern such as `Choice.None`.
 A final wildcard (91) points to `_`. Arm children are body statements.
 Python preserves only the wildcard line, so the comparison checks its
 line and body. An applied owner such as `Choice(Box(T)).Item(item)` retains
-the owner type arguments in its token span. Shared arms and nested or field patterns
-remain outside this subset.
+the owner type arguments in its token span.
+
+A shared unit arm (248) groups alternatives such as `tokens.Kind.Name,
+tokens.Kind.Int`. The first variant and its owner use the same token
+indices as a single arm. The remaining variants (249) precede the
+statements and `value_code` counts them. Mixing owners gives E190.
+A wildcard after a comma gives E700. Shared arms with payloads or
+applied owners and nested variant patterns remain outside this subset.
+
+A named variant arm (247) keeps the same variant and owner indices.
+In `tree.Stmt.If { condition, body: inner, has_else: _ } { ... }`,
+the first three children are field bindings (63), followed by the body
+statements. The arm's `value_code` counts those bindings. The parser
+distinguishes an empty field pattern followed by a block from an empty
+body. Only an explicit `field: _` can ignore a field. Duplicate field
+names give E753. Matching a nested pattern in a field gives E703
+(driver code 110).
 
 A literal match (46) points to `match`. Its first child is the subject,
 followed by arms in source order. Each arm (47) points to its first
