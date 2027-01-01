@@ -183,6 +183,29 @@ class PermissionsTests(unittest.TestCase):
         self.entry.write_text('import "lib:lib"\nfn main() { lib.idle() }\n')
         lower(self.checker())
 
+    def test_local_simd_needs_no_host_access_but_its_operand_can(self):
+        source = """import "base:simd"
+pub fn act() {
+    let a = simd.splat(u8, 32, 1)
+    let b = simd.from_array(simd.to_array(a))
+    let c = simd.replace(b, 31, 2)
+    assert(a == b and a != c)
+    assert(simd.extract(simd.wrapping_add(a, b), 31) == 2)
+}
+"""
+        self.program(source, CALL)
+        self.limit(project=[], lib=[])
+        lower(self.checker())
+        with patch.object(host_uses, "_LOCAL_SIMD", host_uses._LOCAL_SIMD - {"replace"}):
+            self.assertIn("does not know", self.fault().message)
+        loud = "fn loud() -> u8 { print(2) return 2 }\n"
+        self.program(source.replace("31, 2)", "31, loud())") + loud, CALL)
+        denied = self.fault()
+        self.assertEqual(denied.code, "E410")
+        self.assertIn("lib uses output", denied.message)
+        self.limit(project=["output"], lib=["output"])
+        lower(self.checker())
+
     def test_what_the_check_does_not_know_is_refused(self):
         self.program('pub fn act() { assert(live_allocations() == 0) }\n', CALL)
         self.limit(project=host_uses.NAMES, lib=host_uses.NAMES)

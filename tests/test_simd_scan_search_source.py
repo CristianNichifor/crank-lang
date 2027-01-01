@@ -5,6 +5,7 @@ import unittest
 
 from crank_lang.frontend.lockfile import lock_command
 from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import lower
 from tools.bench import simd_scan_search_source as trial
 
 
@@ -38,8 +39,9 @@ class SearchApplicationSources(unittest.TestCase):
                         counter = changed[len(before):-len(after)]
                         self.assertIn(b"scanner." + trial.CALLS[arm].encode(), counter)
                     self.assertEqual(lock_command(folder, check=True, out=lambda _: None), 0)
-                    _, _, diagnostics, _ = compile_path(source)
+                    _, checker, diagnostics, _ = compile_path(source)
                     self.assertEqual(list(diagnostics), [])
+                    lower(checker)  # Includes the manifest permission check.
             self.assertEqual(len(counters), len(trial.ARMS))
             with self.assertRaises(FileExistsError):
                 trial.prepare(Path(work))

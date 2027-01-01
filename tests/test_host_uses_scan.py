@@ -54,7 +54,8 @@ def reference_scan(graph, function):
         node = pending.pop()
         if not isinstance(node, Node): continue
         target = None
-        if node.kind not in host_uses._KNOWN_NODES: uses.setdefault(UNKNOWN, (node.kind, node))
+        if node.kind not in host_uses._KNOWN_NODES or (node.kind == "simd" and node.value not in host_uses._LOCAL_SIMD):
+            uses.setdefault(UNKNOWN, (node.kind, node))
         if node.kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
         elif node.kind == "function_ref": target = node.value
         elif node.kind == "c_function": target = node.attrs["callee"]
@@ -175,6 +176,15 @@ class ScanTests(unittest.TestCase):
                 self.assertEqual(uses[UNKNOWN][0], "not a node of the language")
         uses, _ = self.direct([call("native_allocator", node("not a node of the language"), call("print"))])
         self.assertEqual(list(uses), ["extern", "output"])
+
+    def test_only_known_simd_operations_are_local_and_their_operands_are_visited(self):
+        for op in ("splat", "from_array", "to_array", "extract", "replace", "wrapping_add", "equal", "not_equal"):
+            with self.subTest(op=op):
+                uses, edges = self.direct([node("simd", op, [call("helper"), call("print")])], functions=["helper"])
+                self.assertEqual(list(uses), ["output"])
+                self.assertEqual([edge.target for edge in edges], ["helper"])
+        uses, _ = self.direct([node("simd", "future_operation", [call("print")])])
+        self.assertEqual(list(uses), [UNKNOWN, "output"])
 
     def test_what_is_not_known_is_named(self):
         uses, _ = self.direct([node("expr", None, [node("new syntax", None, [call("print")])])])
