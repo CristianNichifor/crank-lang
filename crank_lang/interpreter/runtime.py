@@ -1660,9 +1660,13 @@ class Interpreter:
         if name == "host_file_kind":
             from crank_lang.interpreter import os_dirs
             return os_dirs.kind(self.expr(args[0]))
-        if name == "host_file_sync":
+        if name in {"host_file_sync", "host_file_sync_data", "host_file_writeback"}:
             from crank_lang.interpreter import os_dirs
-            return os_dirs.sync(self.expr(args[0]))
+            handle = self.expr(args[0])
+            if name == "host_file_writeback":
+                return os_dirs.writeback(handle, self.expr(args[1]), self.expr(args[2]))
+            if name == "host_file_sync_data": return os_dirs.sync_data(handle)
+            return os_dirs.sync(handle)
         if name in {"host_file_read", "host_file_read_at", "host_file_read_cancel", "host_file_read_at_cancel"}:
             import os
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
