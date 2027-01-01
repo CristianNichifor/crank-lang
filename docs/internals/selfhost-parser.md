@@ -126,7 +126,8 @@ Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
 source order, allow a trailing comma and can contain nested expressions.
 Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
-Named-field enum payload literals remain outside this subset.
+Named variant constructors use the same fields after a variant path,
+including `Choice.Pair { x, y }` and `ns.Choice(T).Pair { x, y }`.
 
 Applied constructors such as `ns.Box(Pair(T, U)) { value }` retain
 their type arguments. Only the brace turns the preceding call into a
@@ -288,13 +289,15 @@ byte respectively. The decoded bytes must form valid UTF-8 together.
 A malformed escape or invalid byte sequence gives E001 at the literal.
 The tree preserves the quoted spelling.
 
-Plain and `pub enum` declarations accept unit and positional variants,
+Plain and `pub enum` declarations accept unit, positional and named variants,
 such as `enum Choice { None, Number(i32), Item(Item) }`. Positional
 payloads use the same type grammar and depth limit as parameters.
 `Choice.None` and `Choice.Number(7)` use ordinary member and call nodes.
 The parser leaves constructor resolution and duplicate checks to later
 stages. Private variants give E206 and an explicit `(void)` gives E190
-(driver code 21) at the variant name. Named-field payloads remain outside this subset.
+(driver code 21) at the variant name. A named variant such as
+`Pair { x: i32, y: i32 }` requires at least one field (E190) and rejects
+private fields (E206).
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
@@ -459,9 +462,12 @@ parameters directly. The differential checker groups repeated parameter
 names as the Python frontend does.
 
 An ordinary enum (80) points to `enum` and the declaration name. Its
-visibility code follows the record convention. It has one child (81)
-per variant, in source order. The variant points to its name and the
+visibility code follows the record convention. Each variant is a child
+in source order. A positional variant (81) points to its name and the
 last token of its payload type, or twice to its name for a unit case.
+A named variant (242) points twice to its name and owns field nodes (15).
+Its constructor (243) points to the variant and preceding dot, with the
+owner expression first and field initializers (54) following it.
 
 A trait (120) points to the keyword and name, with the same visibility
 code as a record. Each supertrait (123) spans its path. An associated type

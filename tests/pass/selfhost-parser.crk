@@ -554,6 +554,20 @@ test "ordinary enum variants retain unit and positional payload spans" {
     assert_equal(positional.aux_token_index, positional.token_index + 2)
 }
 
+test "named variant payload fields precede the enclosing enum edges" {
+    let result = try parse("enum Choice { None, Pair { x: u8, y: u8 }, Tail }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.child_count, 3)
+    let pair = nodes[edges[declaration.first_child + 1]]
+    assert_equal(pair.kind, 242)
+    assert_equal(pair.child_count, 2)
+    assert_equal(nodes[edges[pair.first_child]].kind, 15)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 81)
+}
+
 test "variant matches retain borrowing, qualified names and payload bindings" {
     let result = try parse("fn f(){ match borrow x { pkg.Choice.Some(a) { return a } Choice.None {} _ {} } }")
     assert(result.ok)
