@@ -5,7 +5,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
-    78: 'test', 79: 'traps',
+    78: 'test', 79: 'traps', 85: 'derived_equal',
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
@@ -132,7 +132,16 @@ def _literal_match(node, convert):
 
 
 def canonical_tree(root):
+    # Trait expansion substitutes a method for each source declaration.
+    # Recover its position and target without reading generated names or code.
+    derived = {}
+    for trait, target, keyword, methods in root.attrs.get('pending_impls', ()):
+        if trait == 'Equal' and len(methods) == 1 and methods[0].attrs.get('from_fields'):
+            derived[id(methods[0])] = ('derived_equal', _token_key(keyword), str(target), 0, ())
+
     def convert(node):
+        if id(node) in derived:
+            return derived[id(node)]
         kind, value = node.kind, None
         token = _token_key(node.token)
         type_code = 0
@@ -326,7 +335,12 @@ def _flat_tree(source, stdout, *, tokens=None):
         kind = KIND_NAMES[kind_code]
         token = _token_key(tokens[token_index])
         value, children = None, []
-        if kind == 'fn':
+        if kind == 'derived_equal':
+            if (token[1] != 'impl' or aux_index <= token_index or tokens[aux_index].kind != 'id'
+                    or type_code or value_code or count):
+                raise AssertionError('Invalid derived equality declaration')
+            value = tokens[aux_index].text
+        elif kind == 'fn':
             if token[1] != ('extern' if kind_code == 68 else 'fn'):
                 raise AssertionError('Invalid function keyword')
             value = (tokens[aux_index].text, value_code, 2 if kind_code == 68 else int(kind_code == 31))

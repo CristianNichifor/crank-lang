@@ -38,6 +38,8 @@ fn drive() -> Error!void using IO {
         else if result.error_code == 17 { code_name = "E717" }
         else if result.error_code == 20 { code_name = "E206" }
         else if result.error_code == 21 { code_name = "E190" }
+        else if result.error_code == 25 { code_name = "E220" }
+        else if result.error_code == 26 { code_name = "E226" }
         if result.error_span_direct {
             print("ERR", code_name, result.error_token, result.error_start, result.error_end,
                 result.error_line, result.error_col)

@@ -1559,11 +1559,67 @@ fn test_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usi
     return try append_node(mut state, 78, keyword, label, params, 0, first, owned_list.len(usize, items))
 }
 
+// Keep the declaration itself. Generating equal() belongs to trait expansion.
+fn derived_equal(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
+    let keyword = take(tokens, mut state)
+    let trait_at = current(tokens, mut state)
+    if !is_text(source, tokens, trait_at, 360288435681194309) { // Equal
+        mark_error(mut state, 9, keyword)
+        return 0
+    }
+    take(tokens, mut state)
+    expect(source, tokens, mut state, 216172782121283430) // for
+    let target_at = current(tokens, mut state)
+    if is_unsupported_type_start(source, tokens, target_at) { mark_error(mut state, 9, target_at); return 0 }
+    let target = record_identifier(source, tokens, mut state)
+    if state.failed { return 0 }
+    let next = current(tokens, mut state)
+    let tag = spelling(source, tokens[next])
+    if tag == 72057594037928059 or tag == 360288405900585079 or // { where
+    tag == 72057594037927976 or tag == 72057594037927982 { // ( .
+        mark_error(mut state, 9, next)
+        return 0
+    }
+    if tag != 288230377987732070 { mark_error(mut state, 25, next); return 0 } // from
+    take(tokens, mut state)
+    let fields = current(tokens, mut state)
+    if !is_text(source, tokens, fields, 432472439380076902) { mark_error(mut state, 25, fields); return 0 }
+    take(tokens, mut state)
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    let first = owned_list.len(usize, state.edges)
+    return try append_node(mut state, 85, keyword, target, 0, 0, first, 0)
+}
+
+// Match the frontend's post-parse ordering. A target may follow its impl.
+// Each map entry records whether this local type already has an Equal impl.
+fn check_equal_targets(source: []u8, tokens: []Token, state: mut State, roots: []usize) -> ParserError!void {
+    mut heap = system_allocator()
+    mut targets = try map.new(bool, mut heap, 0)
+    for root in roots {
+        let node = owned_list.as_slice(Node, state.nodes)[root]
+        if node.kind == 14 or node.kind == 19 or node.kind == 80 {
+            let name = tokens[node.aux_token_index]
+            try map.set(mut targets, source[name.start..name.end], false)
+        }
+    }
+    for root in roots {
+        let node = owned_list.as_slice(Node, state.nodes)[root]
+        if node.kind != 85 { continue }
+        let name = tokens[node.aux_token_index]
+        let key = source[name.start..name.end]
+        if key == "Self" or !map.contains(targets, key) { mark_error(mut state, 25, node.token_index); return }
+        let claimed: bool = try map.get(targets, key)
+        if claimed { mark_error(mut state, 26, node.token_index); return }
+        try map.set(mut targets, key, true)
+    }
+}
+
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut heap = system_allocator()
     let first_token = current(tokens, mut state)
     mut roots = try owned_list.with_capacity(usize, mut heap, 0)
     mut count: usize = 0
+    mut has_equal = false
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
         let tag = spelling(source, tokens[start])
@@ -1572,6 +1628,14 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             if tag == 432473599072300393 { kind = 13 }
             let header = try line_decl(tokens, mut state, kind)
             try owned_list.push(usize, mut roots, header)
+            count += 1
+            continue
+        }
+        if tag == 288230377971019113 { // impl
+            let declaration = try derived_equal(source, tokens, mut state)
+            if state.failed { break }
+            try owned_list.push(usize, mut roots, declaration)
+            has_equal = true
             count += 1
             continue
         }
@@ -1702,6 +1766,10 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         mark_error(mut state, 2, empty_token)
     }
     if state.failed { return 0 }
+    if has_equal {
+        try check_equal_targets(source, tokens, mut state, owned_list.as_slice(usize, roots))
+        if state.failed { return 0 }
+    }
     let first = owned_list.len(usize, state.edges)
     for root in owned_list.as_slice(usize, roots) { try append_edge(mut state, root, first_token) }
     let program = try append_node(mut state, 1, first_token, first_token, 0, 0, first, count)

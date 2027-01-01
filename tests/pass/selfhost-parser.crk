@@ -574,3 +574,17 @@ test "variant matches retain borrowing, qualified names and payload bindings" {
     assert_equal(second.value_code, 0)
     assert_equal(nodes[edges[selection.first_child + 3]].kind, 91)
 }
+
+test "derived equality retains only the original declaration and target" {
+    let result = try parse("type T {} impl Equal for T from fields")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    assert_equal(program.child_count, 2)
+    let declaration = nodes[edges[program.first_child + 1]]
+    assert_equal(declaration.kind, 85)
+    assert_equal(declaration.token_index, 7)
+    assert_equal(declaration.aux_token_index, 13)
+    assert_equal(declaration.child_count, 0)
+}

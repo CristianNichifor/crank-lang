@@ -37,6 +37,13 @@ namespaces. Aliases, generic record declarations, explicit alignment,
 and scoped visibility remain unsupported. The parser does no field
 type checking or layout.
 
+A standalone `impl Equal for Item from fields` can precede or follow its
+local record or enum. After parsing the declarations, the parser checks
+that each target exists and is eligible for this syntax (E220) and that
+it has only one equality implementation (E226). A malformed `from fields`
+clause also gives E220. Qualified traits, generic targets and handwritten
+method bodies remain outside this subset.
+
 Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
 source order, allow a trailing comma and can contain nested expressions.
@@ -250,6 +257,11 @@ visibility bit follows the record convention. It has one child (81)
 per variant, in source order. The variant points to its name and the
 last token of its payload type, or twice to its name for a unit case.
 
+A derived equality declaration (85) points to `impl` and uses the target
+type name as its auxiliary token. It has no children. The comparison tool
+uses Python's pending implementation metadata to recover the same source
+declaration. It ignores the generated method's name and body.
+
 An error enum points to the `error` keyword and its name. Its visibility
 bit follows the record convention. Children preserve declaration order.
 An include points to `include` and the last token of the type. A variant
@@ -371,5 +383,5 @@ python3 -m unittest -v \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
-  tests.test_selfhost_arrays tests.test_selfhost_test_blocks
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_derived_equal
 ```
