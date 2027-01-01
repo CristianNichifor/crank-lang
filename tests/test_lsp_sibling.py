@@ -200,6 +200,12 @@ class SiblingTests(unittest.TestCase):
         closed = self.server.reference_stores.held[str(self.checks)][0]
         self.assertIn(str(self.helper), closed.rechecked)
         self.assertEqual(closed.sources[self.helper], self.helper.read_text())
+        # Only the disk change and new importer need fresh bodies. A second
+        # scan can reuse the complete, separately validated importer.
+        self.assertEqual(closed.rechecked, [str(self.helper), str(self.checks)])
+        self.verify(text)
+        self.assertIs(self.server.reference_stores.held[str(self.checks)][0], closed)
+        self.assertEqual(closed.rechecked, [])
 
     def test_only_one_cold_importer_borrows_without_navigation(self):
         self.server = self.open(3, self.worker.read_text())

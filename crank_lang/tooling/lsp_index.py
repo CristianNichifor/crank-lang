@@ -626,6 +626,17 @@ class SiblingStore(BufferStore):
 class SiblingReferenceStore(SiblingStore, ReferenceStore):
     """Reuse an open entry's dependencies for a closed importer's first index."""
 
+    def _start(self):
+        sibling = self.sibling
+        super()._start()
+        if sibling is None: return
+        # The donor just refreshed these disk inputs for its own entry.
+        # Check them under this importer's graph too. Unchanged dependencies
+        # retain their checked modules and private index cursors.
+        for path in sibling.refreshed_inputs:
+            self.modules.pop(path, None)
+            if self.index is not None: self.index.sound.pop(str(path), None)
+
 
 class FirstEditStore(SiblingStore, _CaptureStore):
     """Observe a navigated importer's first check or an opened dependency."""

@@ -2649,7 +2649,17 @@ class Server:
             if method not in _WITHOUT_A_CHECK:
                 if self.transitive_entries: self._refresh_graphs()
                 stale = stale_entries(self)
-                if stale: self._refresh_entries(stale)
+                if stale:
+                    self._refresh_entries(stale)
+                    # A definition can discover disk edits before the first
+                    # workspace scan. Keep those inputs outside the snapshot
+                    # lent to a new, independently checked closed importer.
+                    for entry in stale:
+                        held = self.stores.held.get(entry)
+                        if held and held[1] == self.stores.refresh:
+                            store = held[0]
+                            store.refreshed_inputs = tuple(Path(file) for file in store.rechecked
+                                                           if file not in self.documents)
             while True:
                 try: result = requests[method](params)
                 except NeedsWhole as asked:
