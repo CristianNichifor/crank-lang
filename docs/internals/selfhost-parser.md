@@ -76,9 +76,17 @@ Field access, indexing and slices bind as tightly as calls. For example,
 parse in source order. The parser does no field lookup or bounds checking.
 An omitted end needs a base that Python's `open_slice_base` permits,
 such as a name or field. A call such as `read()[lo..]` gives E002 at the
-bracket. Calls through fields or indexes remain unsupported and give E900
-at the opening parenthesis. Postfix chains use the node and edge budgets.
-Each nested index or slice bound consumes a level of expression depth.
+bracket. Calls may target names or members, including `io.read_all(mut heap)`
+and `rows[i].lookup(key)`. Calling an index or call result directly still
+gives E900 at the opening parenthesis. Postfix chains use the node and edge
+budgets. Each nested index, slice bound or argument adds an expression level.
+
+The prefixes `try`, `mut`, `move` and contextual `ref` bind below calls
+and above multiplication. For example, `try io.read_all(mut heap)` has
+a prefix over a call, with another prefix on its argument. As in Python,
+`ref` is a prefix before an identifier other than `and`, `or`, `catch` or
+`as`. Otherwise it is a name. Each prefix adds one expression level.
+The parser preserves the syntax without checking modes or error propagation.
 
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
@@ -163,6 +171,13 @@ children of an `if` belong to its alternative. An `else if` is a single
 nested `if` there. As in Python, an absent and an empty alternative both
 contribute zero children. A top-level function statement has depth zero.
 Each condition, nested statement and recursive expression adds one level.
+
+The prefix node (10) holds the operator token and its single operand.
+A call (9) points to the opening parenthesis. Its first child is the callee.
+For a direct numeric, buffer or byte builder intrinsic call, Python folds
+the namespace and member into one name. The driver uses node 38 for that
+name, with the member token first and namespace token in `aux_token_index`.
+For other qualified calls the callee is an ordinary member node.
 
 A member (25) points to the field identifier and has one child, its base.
 An index (26) points to the opening bracket and contains the base and index.

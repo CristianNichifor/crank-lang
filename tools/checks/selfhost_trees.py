@@ -1,5 +1,6 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
-from crank_lang.frontend.frontend import Parser, lex
+from crank_lang.frontend.frontend import (BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
+                                           Parser, lex)
 from crank_lang.integer_types import fixed_width
 
 
@@ -9,7 +10,7 @@ KIND_NAMES = {
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
-    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
+    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 38: 'name',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -230,6 +231,15 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError(f'Invalid {kind} token range')
             value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
                             if t.kind not in trivia)
+        elif kind_code == 38:
+            value = tokens[aux_index].text + '.' + token[1]
+            if (value_code or type_code or count or aux_index >= token_index
+                    or value not in NUMERIC_INTRINSICS | BUFFER_INTRINSICS | BYTE_BUILDER_INTRINSICS):
+                raise AssertionError('Invalid intrinsic name')
+        elif kind == 'call':
+            if (token[1] != '(' or aux_index != token_index or type_code or value_code
+                    or not 1 <= count <= 257):
+                raise AssertionError('Invalid call node')
         elif kind in {'bind', 'name'}:
             value = tokens[token_index].text
         elif kind == 'literal':
@@ -240,6 +250,9 @@ def _flat_tree(source, stdout, *, tokens=None):
                     raise AssertionError('Boolean literal value code disagrees with source spelling')
         elif kind in {'prefix', 'binary'}:
             value = tokens[token_index].text
+            if kind == 'prefix' and (value not in {'-', '!', 'try', 'mut', 'move', 'ref'}
+                                     or aux_index != token_index or type_code or value_code or count != 1):
+                raise AssertionError('Invalid prefix node')
         elif kind in {'member', 'index', 'slice'}:
             if (aux_index != token_index or type_code != 0
                     or (kind == 'member' and (tokens[token_index].kind != 'id' or count != 1))
