@@ -1,0 +1,153 @@
+module selfhost.checker
+
+import lexer.{Token}
+import parser.{Node, ParseResult}
+import "base:mem"
+import "core:map"
+import "core:owned_list"
+
+pub error CheckError { include mem.Error, include map.Error }
+
+pub type Use {
+    use_token: usize
+    declaration_token: usize
+}
+
+pub type CheckResult {
+    error_code: u8
+    error_token: usize
+    uses: owned_list.List(Use)
+}
+
+// Type spellings in expression position have their own diagnostics.
+// They must not be reported as missing locals.
+fn type_word(name: []u8) -> bool {
+    match name {
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
+        "bool", "str", "f32", "f64", "void", "Type", "Arena", "Allocator",
+        "EnvPtr", "ByteBuilder", "SystemAllocator", "NativeAllocator" { return true }
+        _ { return false }
+    }
+}
+
+// Exclude compiler-reserved declarations and intrinsic families. Deciding
+// whether a module may define a particular intrinsic belongs to the compiler.
+fn ordinary_function(name: []u8) -> bool {
+    if type_word(name) { return false }
+    if name.len >= 5 and name[0..5] == "host_" { return false }
+    if name.len >= 10 and name[0..10] == "allocator_" { return false }
+    if name.len >= 2 and name[0..2] == "__" { return false }
+    match name {
+        "Buffer", "IO", "Id", "Slab", "arena", "arena_from_address", "arena_from_slice",
+        "arena_remaining", "arena_reserve", "arena_reset", "assert", "assert_equal",
+        "buffer", "bytes_find", "bytes_move", "clone", "closure_env_address", "closure_env_read",
+        "closure_in", "context", "error_message", "error_name", "f32_from_bits", "f32_to_bits",
+        "f64_from_bits", "f64_to_bits", "id_index", "identity_token", "key_equal", "key_hash",
+        "key_policy_check", "live_allocations", "load_little_endian", "native_allocator", "print",
+        "read_host_file", "read_stdin", "slab_clear", "slab_push", "slab_reserve",
+        "store_little_endian", "system_allocator", "view", "write_host_file", "write_stderr",
+        "write_stdout" { return false }
+        _ { return true }
+    }
+}
+
+fn decimal_i32(raw: []u8) -> bool {
+    mut value: u32 = 0
+    for byte in raw {
+        if byte < '0' or byte > '9' { return false }
+        let digit = (byte - '0') as u32
+        if value > (2147483647 - digit) / 10 { return false }
+        value = value * 10 + digit
+    }
+    return raw.len != 0
+}
+
+fn unsupported(result: mut CheckResult, at: usize) {
+    result.error_code = 9
+    result.error_token = at
+}
+
+fn operand(source: []u8, tokens: []Token, node: Node, functions: ref map.Map(bool),
+    locals: ref map.Map(usize), result: mut CheckResult) -> CheckError!void {
+    let at = node.token_index
+    let token = tokens[at]
+    let name = source[token.start..token.end]
+    if node.kind == 6 and decimal_i32(name) { return }
+    if node.kind != 8 or type_word(name) { unsupported(mut result, at); return }
+    if map.contains(locals, name) {
+        let declaration: usize = try map.get(locals, name)
+        try owned_list.push(Use, mut result.uses, Use { use_token: at, declaration_token: declaration })
+    } else if map.contains(functions, name) { unsupported(mut result, at) }
+    else if result.error_code == 0 {
+        result.error_code = 101
+        result.error_token = at
+    }
+}
+
+fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    function: Node, functions: ref map.Map(bool), result: mut CheckResult) -> CheckError!void {
+    mut heap = system_allocator()
+    mut locals = try map.new(usize, mut heap, function.value_code)
+    let children = edges[function.first_child..function.first_child + function.child_count]
+    if children.len <= function.value_code { unsupported(mut result, function.token_index); return }
+    for i in 0..children.len {
+        let item = nodes[children[i]]
+        let token = tokens[item.token_index]
+        let name = source[token.start..token.end]
+        if i < function.value_code {
+            if item.kind != 3 or item.value_code != 0 or item.type_code != 1 {
+                unsupported(mut result, item.token_index)
+                return
+            }
+        } else {
+            let last = i + 1 == children.len
+            if (last and item.kind != 5) or (!last and item.kind != 4) or item.child_count != 1 or
+            item.value_code != 0 or item.type_code > 1 {
+                unsupported(mut result, item.token_index)
+                return
+            }
+            // Resolve the initializer before introducing the new name.
+            try operand(source, tokens, nodes[edges[item.first_child]], functions, locals, mut result)
+            if result.error_code == 9 or last { return }
+        }
+        if type_word(name) or map.contains(locals, name) {
+            unsupported(mut result, item.token_index)
+            return
+        }
+        try map.set(mut locals, name, item.token_index)
+    }
+}
+
+// Use the successful parse and the lossless tokens for the same source.
+// Only plain functions with i32 parameters, immutable i32 locals and one
+// final i32 return participate. Unsupported input takes precedence over
+// a missing name so partial coverage never looks like a complete check.
+pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError!CheckResult {
+    mut heap = system_allocator()
+    mut result = CheckResult { error_code: 0, error_token: 0, uses: try owned_list.with_capacity(Use, mut heap, 0) }
+    if !tree.ok { unsupported(mut result, 0); return move result }
+    let nodes = owned_list.as_slice(Node, tree.nodes)
+    let edges = owned_list.as_slice(usize, tree.edges)
+    let program = nodes[tree.root]
+    let roots = edges[program.first_child..program.first_child + program.child_count]
+    mut functions = try map.new(bool, mut heap, roots.len)
+    for root in roots {
+        let item = nodes[root]
+        if item.kind != 2 or item.type_code != 1 {
+            unsupported(mut result, item.token_index)
+            return move result
+        }
+        let token = tokens[item.aux_token_index]
+        let name = source[token.start..token.end]
+        if !ordinary_function(name) or map.contains(functions, name) {
+            unsupported(mut result, item.aux_token_index)
+            return move result
+        }
+        try map.set(mut functions, name, true)
+    }
+    for root in roots {
+        try check_function(source, tokens, nodes, edges, nodes[root], functions, mut result)
+        if result.error_code == 9 { break }
+    }
+    return move result
+}
