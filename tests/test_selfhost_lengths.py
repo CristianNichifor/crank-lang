@@ -63,6 +63,10 @@ class LengthTests(unittest.TestCase):
     def test_bounded_shapes_and_conditions(self):
         for source, code, word in (
             ('fn f(x:[N * M]u8) {}', 'E180', '*'),
+            ('pub fn f(x: mut [N*M]Token) {}', 'E180', '*'),
+            ('export fn f(x: ref [N*M]u8) {}', 'E180', '*'),
+            ('fn array()->[N*M]i32 { return 0 }', 'E180', '*'),
+            ('type R { a: [N*M]u8 }', 'E180', '*'),
             ('fn f(x:[N / 2]u8) {}', 'E180', '/'),
             ('fn f(x:[N * 9223372036854775807 + 1]u8) {}', 'E900', '+'),
             ('fn f(x:[' + '(' * 24 + 'N' + ')' * 24 + ']u8) {}', 'E003', 'N'),
@@ -72,4 +76,5 @@ class LengthTests(unittest.TestCase):
                 run = self.parse_worker(source, steps=500000)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 _, error = _flat_tree(source, run.stdout)
-                self.assertEqual((error[0], int(error[2])), (code, source.index(word)))
+                at = source.index(word)
+                self.assertEqual((error[0], int(error[2]), int(error[3])), (code, at, at + len(word)))

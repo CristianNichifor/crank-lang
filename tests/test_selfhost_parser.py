@@ -75,6 +75,31 @@ class SelfhostParserTests(unittest.TestCase):
                 self.assertEqual((error[0], int(error[2]), int(error[3])),
                                  (diagnostic.code, diagnostic.token.start, diagnostic.token.end))
 
+    def test_label_closure_and_time_diagnostic_precedence(self):
+        self.assert_matches_frontend(
+            'fn f(t:time.Clock, at:time.Instant) -> time.Duration { '
+            'print("EnvPtr") // closure_env_read\n while true { break; } return value }')
+        for source in (
+            'fn f() { outer: if ok {} }',
+            'fn f() { continue missing += 1 }',
+            'fn f() { break label x = 1 }',
+            'fn f() { let t: time.Moment = x }',
+            'fn f() { let x = buffer.reserve(own fn(i32)->i32, p, 2) }',
+            'fn f(){ closure_env_read(1) }',
+            'fn f(){ closure_env_address(x) }',
+            'fn broken( {} fn g(x: EnvPtr) {}',
+            'fn g(x: EnvPtr) { @ }',
+        ):
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                token = diagnostic.token
+                self.assertEqual((error[0], *map(int, error[2:])),
+                                 (diagnostic.code, token.start, token.end, token.line, token.col))
+
     def test_handler_inside_trait_implementation(self):
         self.assert_matches_frontend(
             'error Read { Missing }\n'
@@ -210,7 +235,6 @@ class SelfhostParserTests(unittest.TestCase):
         cases = (
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
-            ('fn array()->[N*M]i32 { return 0 }', '*'),
             ('fn borrowed(x:ref []Buffer(own u8))->void { return }', 'own'),
             ('fn call()->i32 { work() break outer }', 'outer'),
             ('fn call_then_let()->i32 { work() let value = 1 continue outer }', 'outer'),

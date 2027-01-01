@@ -40,15 +40,13 @@ class RecordTests(unittest.TestCase):
                                  (index, token.start, token.end, token.line, token.col))
 
     def test_unsupported_record_forms(self):
-        for source, spelling in (("type R { a: [N*M]u8 }", "*"),
-                                 ("type R { x:ref dyn Value }", "dyn")):
-            with self.subTest(source=source):
-                run = self.parse_worker(source)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                _, error = _flat_tree(source, run.stdout)
-                self.assertEqual(error[0], "E900")
-                start = source.index(spelling)
-                self.assertEqual(tuple(map(int, error[2:4])), (start, start + len(spelling)))
+        source = "type R { x:ref dyn Value }"
+        run = self.parse_worker(source)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        _, error = _flat_tree(source, run.stdout)
+        self.assertEqual(error[0], "E900")
+        start = source.index("dyn")
+        self.assertEqual(tuple(map(int, error[2:4])), (start, start + 3))
 
     def test_generic_implementation_with_a_borrowed_field(self):
         self.assert_matches_frontend(
