@@ -32,6 +32,50 @@ class EditorParseReuseTests(unittest.TestCase):
         self.store._text(path)
         return self.store._parse(path)
 
+    def test_first_open_consumes_only_the_preview_of_its_exact_text(self):
+        from crank_lang.tooling import lsp_store
+        text = 'import "core:bytes"\nimport "project:worker"\nfn main() { print(worker.answer()) }\n'
+        self.entry.write_text(text)
+        self.worker.write_text(self.source)
+        (self.root / "crank.toml").write_text("")
+        document = {"uri": self.entry.as_uri(), "version": 1, "text": text}
+        message = {"method": "textDocument/didOpen", "params": {"textDocument": document}}
+        server, fresh = Server(io.BytesIO()), Server(io.BytesIO(), stores=0)
+        server.handle({"method": "initialize", "params": {
+            "capabilities": {"experimental": {"crankSyntaxDiagnostics": True}}}})
+        with patch.object(lsp_store, "clone_ast", wraps=lsp_store.clone_ast) as clone:
+            server.handle(message)
+            clone.assert_not_called()
+        self.assertIn(str(self.entry), server.stores.held)
+        self.assertEqual(server.parse_cache.store_hits, 1)
+        self.assertNotIn(str(self.entry), server.parse_cache._by_path)
+        self.assertIsNone(server.parse_cache.edit_copy)
+        fresh.handle(message)
+        self.assertEqual(server.published, fresh.published)
+        for method in ("definition", "references"):
+            request = {"method": "textDocument/" + method, "params": {
+                "textDocument": document, "position": {"line": 2, "character": 26}}}
+            expected = fresh.handle(request)
+            self.assertTrue(expected)
+            self.assertEqual(server.handle(request), expected)
+        for edit in (text.replace("answer", "missing"), text):
+            for instance in (server, fresh):
+                instance.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": self.entry.as_uri()}, "contentChanges": [{"text": edit}]}})
+            self.assertEqual(server.published, fresh.published)
+            self.assertEqual(bool(server.published[str(self.entry)][str(self.entry)]), edit != text)
+
+    def test_offered_preview_is_consumed_once_and_never_for_the_wrong_digest(self):
+        self.cache.preflight(self.entry, self.source)
+        self.cache.offer_opening(str(self.entry))
+        new = self.source.replace("7", "8")
+        self.assertIsNone(self.cache.for_store(self.entry, sha256(new.encode()).hexdigest()))
+        digest = sha256(self.source.encode()).hexdigest()
+        tree = self.cache.for_store(self.entry, digest)
+        tree.children.clear()
+        self.assertIsNone(self.cache.for_store(self.entry, digest))
+        self.assertTrue(self.cache.parse(self.entry, self.source).children)
+
     def test_module_copies_do_not_share_loader_or_checker_mutations(self):
         original = self.cache.parse(self.worker, self.source)
         original.children.clear()

@@ -692,6 +692,10 @@ requests that validate disk state. Each handler records these observations.
 - `stores` lists rechecked and reused modules after each store checks its graph.
 - `timings` includes the server preview and freshness operations. These
   inclusive times can overlap each other and the per-module trace.
+- `total_ms` measures the handler. `following_idle` records the next idle
+  pass separately, including collection, quiet waits and deferred analyses.
+  A collection after the close barrier can delay the next opening. Do not
+  add the entire idle period to its response time.
 
 Use the instrumented sessions for attribution only. The paired wall times
 come from independent processes with all profiling hooks disabled.

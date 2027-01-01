@@ -2,7 +2,7 @@
 
 Run the worker with the selected compiler checkout as cwd, including for a
 base predating this script. Keep the existing per-module check/lower trace.
-The additional counters cover notification/request handlers only. Their
+The additional counters separate handlers from the following idle pass. Their
 inclusive times can overlap each other and the check/lower trace.
 """
 from contextlib import contextmanager, ExitStack
@@ -28,17 +28,29 @@ def trace_inputs(workload):
     rows = []
     active = None
     freshness_depth = 0
-    handle = lsp_server.Server.handle
+    handle, idle = lsp_server.Server.handle, lsp_server._idle
+
+    def observe(row, call, *args):
+        nonlocal active
+        previous, active = active, row
+        start = perf_counter_ns()
+        try:
+            return call(*args)
+        finally:
+            row["total_ms"] = (perf_counter_ns() - start) / 1e6
+            active = previous
 
     def request(server, message):
-        nonlocal active
-        previous = active
-        active = {"method": message.get("method"), "timings": {}, "files": {}, "stores": []}
-        rows.append(active)
-        try:
-            return handle(server, message)
-        finally:
-            active = previous
+        row = {"method": message.get("method"), "timings": {}, "files": {}, "stores": []}
+        rows.append(row)
+        return observe(row, handle, server, message)
+
+    def rest(server, inbox):
+        # The close barrier ends at the reply. A collection immediately
+        # after it can still delay receipt of the next didOpen.
+        if not rows or inbox.current is None: return idle(server, inbox)
+        row = rows[-1]["following_idle"] = {"timings": {}, "files": {}, "stores": []}
+        return observe(row, idle, server, inbox)
 
     def timed(owner, name, *, source=None, probe=False, disk=False):
         original = getattr(owner, name)
@@ -85,6 +97,10 @@ def trace_inputs(workload):
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(lsp_server.Server, "handle", request))
+        stack.enter_context(patch.object(lsp_server, "_idle", rest))
+        stack.enter_context(timed(lsp_server.gc, "collect"))
+        stack.enter_context(timed(lsp_server.Inbox, "quiet"))
+        stack.enter_context(timed(lsp_server.Server, "finish_analyses"))
         stack.enter_context(patch.object(BufferStore, "check_modules", completed))
         stack.enter_context(timed(frontend.Parser, "program", source=lambda parser, **kw: parser.tokens[0].file or "<unknown>"))
         stack.enter_context(timed(lsp_server.Server, "_preview_open"))

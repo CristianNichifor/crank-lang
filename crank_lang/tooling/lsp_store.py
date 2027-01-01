@@ -57,7 +57,8 @@ class EditorParseCache(ParseCache):
         """Check syntax only. No caller receives a tree it can mutate.
 
         On a miss keep the parser's result itself. On a hit no private
-        copy is needed either. The real check always receives a clone.
+        copy is needed either. A check gets a clone unless the first
+        module store takes exclusive ownership via offer_opening.
         """
         self._preflighting = True
         try:
@@ -106,6 +107,19 @@ class EditorParseCache(ParseCache):
         # without lending the tree to a caller or copying the module again.
         held = self._entries.get((str(path), bytes.fromhex(text_digest)))
         return None if held is None else error_text_uses(held[0])
+
+    def offer_opening(self, path):
+        """Hand the first entry's preview to its only consumer this refresh.
+
+        As on an ordinary first open, the store owns the mutable tree. Drop
+        all cache references before offering it. for_store still requires a
+        matching path and text digest, and the refresh releases an unused offer.
+        """
+        key = self._by_path.get(path)
+        if key is None: return
+        tree, tasks = self._entries[key]
+        self._discard(key)
+        self.edit_copy = key, tree, tasks
 
     def offer_edit(self, path, text_digest, tree, tasks):
         """Pass one pristine copy to an importer in the same refresh."""

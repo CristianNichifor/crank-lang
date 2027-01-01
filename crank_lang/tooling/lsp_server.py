@@ -1317,6 +1317,8 @@ class Server:
                 from crank_lang.tooling.lsp_index import OpeningStore
                 if self.stores.refresh == 1 and len(self.documents) == 1:
                     initial, first_factory = True, OpeningStore
+                    if self.syntax_diagnostics:
+                        self.parse_cache.offer_opening(path)
                 else:
                     from functools import partial
                     project = next((store for store, _ in reversed(self.stores.held.values())

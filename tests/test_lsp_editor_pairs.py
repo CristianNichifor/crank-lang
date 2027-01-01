@@ -192,6 +192,57 @@ class OpeningProtocol(unittest.TestCase):
 
 
 class OpeningStages(unittest.TestCase):
+    def test_both_traces_share_a_single_entry_parse_with_and_without_preview(self):
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            main = root / "main.crk"
+            (root / "crank.toml").write_text("")
+            source = 'import "core:bytes"\nimport "project:worker"\nfn main() { print(worker.value()) }\n'
+            main.write_text(source)
+            (root / "worker.crk").write_text("pub fn value() -> i32 { return 7 }\n")
+            for preview in (False, True):
+                server = lsp_server.Server(BytesIO())
+                server.handle({"method": "initialize", "params": {"capabilities": {
+                    "experimental": {"crankSyntaxDiagnostics": preview}}}})
+                with (patch.object(cold, "perf_counter_ns", side_effect=count()),
+                      patch.object(profile, "perf_counter_ns", side_effect=count()),
+                      cold.trace_opens(root) as opens, profile.trace_inputs(root) as inputs):
+                    server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
+                        "uri": main.as_uri(), "version": 1, "text": source}}})
+                self.assertFalse(any(server.published[str(main)].values()))
+                self.assertEqual(len(opens), 1)
+                self.assertEqual(len(inputs), 1)
+                event = inputs[0]
+                self.assertEqual("_preview_open" in event["timings"], preview)
+                self.assertEqual(event["files"]["main.crk"]["program"]["calls"], 1)
+                self.assertNotIn("read_bytes", event["files"]["worker.crk"])
+                self.assertIn("worker.crk", event["stores"][0]["rechecked"])
+                self.assertIn("worker.crk", opens[0]["checks"]["notification"]["modules"])
+
+    def test_idle_collection_after_navigation_is_separate_from_reopen(self):
+        message = {"method": "textDocument/definition"}
+        inbox = lsp_server.Inbox()
+        inbox.current = message
+        inbox.put({"method": "textDocument/didOpen"})
+
+        def idle(server, inbox):
+            lsp_server.gc.collect()
+
+        with (patch.object(lsp_server.Server, "handle"), patch.object(lsp_server, "_idle", idle),
+              patch.object(lsp_server.gc, "collect"),
+              patch.object(profile, "perf_counter_ns", side_effect=count(0, 10**6)),
+              profile.trace_inputs(Path.cwd()) as rows):
+            lsp_server.Server.handle(None, message)
+            lsp_server._idle(None, inbox)
+            lsp_server.Server.handle(None, inbox.take())
+        self.assertEqual(rows[0]["following_idle"]["timings"]["collect"], {"calls": 1, "ms": 1})
+        self.assertEqual(rows[0]["following_idle"]["total_ms"], 3)
+        for row in rows:
+            self.assertNotIn("collect", row["timings"])
+            self.assertEqual(row["total_ms"], 1)
+
     def test_trace_separates_freshness_io_from_other_reads_and_counts_validated_reuse(self):
         from crank_lang.tooling import lsp_freshness
         root = Path.cwd() / "project"
