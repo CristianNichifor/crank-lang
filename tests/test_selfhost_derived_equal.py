@@ -48,7 +48,7 @@ class DerivedEqualTests(unittest.TestCase):
     def test_other_impl_forms_stay_outside_the_subset(self):
         for suffix, stop in (('impl Hash for Item from fields', 'impl'),
                              ('impl eq.Equal for Item from fields', 'impl'),
-                             ('impl Equal for Item(T) from fields', '(')):
+                             ('impl(comptime T: Type) Equal for Item(T) from fields', 'impl')):
             with self.subTest(suffix=suffix):
                 source = 'type Item {} ' + suffix
                 run = self.parse_worker(source)

@@ -823,3 +823,16 @@ test "borrowed and mutable result modes preserve their signature positions" {
     assert_equal(edit.child_count, 1)
     assert_equal(nodes[edges[edit.first_child]].kind, 170)
 }
+
+test "generic impl retains parameters, bounds and method declarations" {
+    let result = try parse("impl(comptime V: Type) iter.Iterable for Map(V) where V: Equal { fn start(self: ref Map(V)) -> usize { return 0 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 151)
+    assert_equal(declaration.child_count, 3)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 2)
+}

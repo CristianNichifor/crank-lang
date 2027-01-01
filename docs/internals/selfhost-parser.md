@@ -72,8 +72,18 @@ implementation. Local bindings support qualified annotations such as
 A non-method item in an implementation gives E220. Duplicate methods
 give E222 at the repeated method. Conflicting implementations give E226
 at the second declaration, including conflicts with derived equality.
-Generic implementation heads, implementation bounds and trait conformance
+Generic blocks such as `impl(comptime T: Type) Iterable for Buffer(T) {}`
+accept up to 256 type parameters and 32 comma-separated trait bounds.
+A target must apply one constructor to each declared parameter exactly
+once. Parameter order may differ, as in `Pair(B, A)`. An invalid parameter
+type, head or bound target gives E220. Duplicate implementations (E226)
+are keyed by trait and target constructor, even when parameter names,
+order or bounds differ. Generic `from fields` and trait conformance
 checking remain outside this syntax experiment.
+
+A generic implementation (151) uses the same token span and target index
+as a concrete implementation. Its children are data parameters (95),
+optional trait bounds (105) and method declarations in source order.
 
 Records and enums accept up to 256 explicit data parameters, as in
 `type Box(comptime T: Type) { value: T }` and
