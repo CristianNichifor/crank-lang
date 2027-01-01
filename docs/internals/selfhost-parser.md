@@ -230,9 +230,11 @@ ranges belong to checking. The subject and arm statements use one
 more level of depth than the match. Arms and patterns share the node
 and edge limits.
 
-String literals use the same JSON escape validation as error messages.
-The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
-escape gives E001 at the literal. The tree preserves the quoted spelling.
+String literals, literal match patterns and error messages accept UTF-8,
+JSON escapes and the Crank byte escapes `\0` and `\xNN` for NUL and a single
+byte respectively. The decoded bytes must form valid UTF-8 together.
+A malformed escape or invalid byte sequence gives E001 at the literal.
+The tree preserves the quoted spelling.
 
 Plain and `pub enum` declarations accept unit and positional variants,
 such as `enum Choice { None, Number(i32), Item(Item) }`. Positional
@@ -246,9 +248,8 @@ Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
 same line as `include` or the word names a case. Each case defaults to
 `Type.Case` for its message. An explicit message is a quoted string with
-JSON escapes. Invalid JSON escapes give E001. Crank-specific `\xNN` and
-`\0` escapes, payload fields and generic includes remain outside the
-subset (E900). The driver maps internal code 10 to E310 for duplicate
+the same decoding rules as expression strings. Payload fields and generic
+includes remain outside the subset (E900). The driver maps internal code 10 to E310 for duplicate
 names or decoded messages, empty error enums, positional payloads and
 non-string scalar messages. The driver checks syntax only and does not
 expand included enums.
@@ -295,8 +296,9 @@ Unsupported forms return E900 at the first unsupported construct, including
 trait objects and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
-E001 marks malformed input, including invalid UTF-8 in line comments
-or non-ASCII bytes outside comments. Valid UTF-8 comments are permitted.
+E001 marks malformed input, including invalid UTF-8. Line comments and
+double-quoted strings accept Unicode text. Identifiers remain ASCII and
+a byte literal must represent one byte under the byte-literal grammar.
 The driver counts offsets in bytes and columns in Unicode scalar values.
 The differential checker projects Python's character offsets into the
 same byte ranges for both token keys and diagnostic spans. It shares
@@ -434,7 +436,9 @@ Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
 `let`. An assignment points to its operator and stores the left expression
 before the right expression. An expression statement points to its first
 token and has one child, a call, a `try` prefix or a `catch` fallback.
-A string literal has type code 10.
+A string literal has type code 10. Its value code is the number of decoded
+UTF-8 bytes, including any embedded NUL. The comparison checks this
+length against the Python frontend's decoded string.
 
 A capability block (52) points to `with` and stores the capability name in
 `aux_token_index`. Its initializer is the first child, followed by
@@ -562,7 +566,7 @@ Run the parser differential checks with
 
 ```sh
 python3 -m unittest -v \
-  tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_records tests.test_selfhost_record_literals \
+  tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_utf8_literals tests.test_selfhost_records tests.test_selfhost_record_literals \
   tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix \
   tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
