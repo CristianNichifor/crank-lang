@@ -19,14 +19,12 @@ from crank_lang.frontend.frontend import Node, BOOL, NUMBERS, VOID, mentions_ref
 from crank_lang.semantics.ownership import affine
 
 
-def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
+def _field_reads(arm, access, borrowed, owning, returns_ref):
     """The statements that bind an arm's named fields from its payload access."""
     payload, token = arm.attrs["type"], arm.token
     bindings = arm.attrs["bindings"]
     if all(field.value == "_" for field in bindings): return []  # like Variant(_)
-    # With a Cleanup impl in the program, a record can own without an owning field;
-    # the ownership pass then corrects the operation's owning mark.
-    if not borrowed and (owning or drop_impls):
+    if not borrowed and owning:
         for field in bindings:
             # An ignored owner still leaves the enum; unused, it is destroyed at once.
             if field.value == "_": field.value = f"_@{field.attrs['field']}@{token.start}"
@@ -51,7 +49,7 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
     return reads
 
 
-def _shared_reads(arm, access, borrowed, records, drop_impls, returns_ref):
+def _shared_reads(arm, access, borrowed, records, returns_ref):
     """The statements that bind the names of an arm of several variants, not all of them whole payloads.
 
     access(kind, tag, type) makes a payload access to the scrutinee."""
@@ -61,7 +59,7 @@ def _shared_reads(arm, access, borrowed, records, drop_impls, returns_ref):
     # name -> the field that holds it, or None for the whole payload.
     places = [{b.value: b.attrs["field"] for b in part.attrs["bindings"] if b.value != "_"} if "bindings" in part.attrs
               else {part.attrs["payload_name"]: None} for part in parts]
-    if not borrowed and (drop_impls or any(affine(part.attrs["type"], records) for part in parts)):
+    if not borrowed and any(affine(part.attrs["type"], records) for part in parts):
         # The owners of all variants leave the enum at once. A record that owns stands for the others.
         first = next((part for part in parts if "bindings" in part.attrs and affine(part.attrs["type"], records)),
                      next(part for part in parts if "bindings" in part.attrs))
@@ -76,7 +74,7 @@ def _shared_reads(arm, access, borrowed, records, drop_impls, returns_ref):
         bindings = [bound[name] for name in names]
         return [Node("destructure", arm.token, payload.name, [take],
                      {"type": payload, "resolved": payload, "pattern": {b.attrs["field"]: b for b in bindings},
-                      "bindings": bindings, "owning": any(affine(part.attrs["type"], records) for part in parts)})]
+                      "bindings": bindings, "owning": True})]
     reads = []
     for name, declared in zip(names, named):
         ty = declared.attrs["type"]
@@ -174,14 +172,17 @@ def lower_matches(ir, checker=None):
                             known = "tested" if branches else "rest"
                             def shared(kind, tag, held):
                                 return Node(kind, arm.token, children=[reference()], attrs={"tag": tag, "resolved": held, "tag_known": known})
-                            first = _shared_reads(arm, shared, borrowed, ir.records, drop_impls, returns_ref)
+                            first = _shared_reads(arm, shared, borrowed, ir.records, returns_ref)
                             if first[0].kind == "destructure": access = first[0].children[0]
                             arm_body[:0] = first
                     elif "bindings" in arm.attrs:
                         payload = arm.attrs["type"]
                         access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
                                       children=[reference()], attrs={"tag": arm.attrs["tag"], "resolved": payload})
-                        arm_body[:0] = _field_reads(arm, access, borrowed, affine(payload, ir.records), drop_impls, returns_ref)
+                        # Only Cleanup on the payload or one of its fields affects
+                        # this choice. An unrelated importer may add other impls.
+                        if drop_impls and not borrowed: mark_drops()
+                        arm_body[:0] = _field_reads(arm, access, borrowed, affine(payload, ir.records), returns_ref)
                     elif payload_name not in {None,"_"}:
                         payload = arm.attrs["type"]
                         access = Node("enum_borrow" if borrowed else "enum_take", arm.token,

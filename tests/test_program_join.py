@@ -18,7 +18,7 @@ from crank_lang.incremental import module_c, program_join  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
 from crank_lang.interpreter.runtime import Interpreter  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
-from crank_lang.ir.pass_verify import verification  # noqa: E402
+from crank_lang.ir.pass_verify import nodes, verification  # noqa: E402
 from tests.test_module_store import DEEP, MAIN, MIDDLE, PROJECT  # noqa: E402
 
 SOURCES = {"deep.crk": DEEP, "middle.crk": MIDDLE, "main.crk": MAIN}
@@ -76,6 +76,47 @@ class JoinedProgramTests(unittest.TestCase):
         program_join.check_program(self.store)
         program_join.verify(self.store)  # the join settles the answer about the arena pass
         return program_join.COUNTS["lowered"] - before
+
+    def test_unrelated_cleanup_does_not_change_imported_payload_matches(self):
+        dependency = """enum Choice { One { n: i32 }, Two { n: i32 }, Empty }
+pub fn single(x: i32) -> i32 {
+    let c = Choice.One { n: x }
+    match c { Choice.One { n } { return n } _ { return 0 } }
+}
+pub fn grouped(x: i32) -> i32 {
+    let c = Choice.Two { n: x }
+    match c { Choice.One { n }, Choice.Two { n } { return n } Choice.Empty { return 0 } }
+}
+"""
+        main = "import lib.{single, grouped}\nfn main() { print(single(1), grouped(2)) }\n"
+        cleanup = """import "base:cleanup"
+type Mark { n: i32 }
+impl cleanup.Cleanup for Mark { fn cleanup(self: mut Self) { print(self.n) } }
+"""
+        self.project({"lib.crk": dependency, "main.crk": main})
+        for entry in (main, cleanup + main, main):
+            self.write("main.crk", entry)
+            self.lowered()
+
+    def test_payload_with_its_own_cleanup_still_transfers_ownership(self):
+        main = """import "base:cleanup"
+type Mark { n: i32 }
+impl cleanup.Cleanup for Mark { fn cleanup(self: mut Self) { print(self.n) } }
+enum Choice { One { item: Mark }, Two { item: Mark }, Empty }
+fn single(c: Choice) -> i32 {
+    match move c { Choice.One { item } { return item.n } _ { return 0 } }
+}
+fn grouped(c: Choice) -> i32 {
+    match move c { Choice.One { item }, Choice.Two { item } { return item.n } Choice.Empty { return 0 } }
+}
+fn main() {}
+"""
+        store = self.project({"main.crk": main})
+        program_join.check_program(store)
+        joined = program_join.verify(store)
+        for name in ("single", "grouped"):
+            [transfer] = [node for node in nodes(joined.functions[name].children) if node.kind == "destructure"]
+            self.assertTrue(transfer.attrs["owning"])
 
     def test_a_store_keeps_nothing_unless_asked(self):
         self.project()
