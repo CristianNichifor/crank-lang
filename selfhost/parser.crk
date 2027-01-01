@@ -581,7 +581,7 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
             let head = spelling(source, tokens[start])
             mut code: u8 = 15
             if head == 72057594037928027 { code = bracket_type_code(source, tokens, start) }
-            else if head == 144115188075884134 { code = 18 }
+            else if is_function_type(source, tokens, start) { code = 18 }
             else if start == last and scalar_code(head) != 0 { code = scalar_code(head) }
             let first = owned_list.len(usize, state.edges)
             try append_edge(mut state, left, next)
@@ -1005,7 +1005,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
             } else if storage_type(spelling(source, tokens[typ])) {
                 declared = 15
                 aux = qualified_type(source, tokens, mut state, 0)
-            } else if is_text(source, tokens, typ, 144115188075884134) {
+            } else if is_function_type(source, tokens, typ) {
                 declared = 18
                 aux = qualified_type(source, tokens, mut state, 0)
             } else {
@@ -1189,6 +1189,30 @@ fn bracket_type_code(source: []u8, tokens: []Token, at: usize) -> u8 {
     return 17
 }
 
+fn is_function_type(source: []u8, tokens: []Token, at: usize) -> bool {
+    return is_text(source, tokens, at, 144115188075884134) or
+    (is_text(source, tokens, at, 216172782121023343) and
+        is_text(source, tokens, record_next(tokens, at), 144115188075884134))
+}
+
+// A callback's error prefixes belong to the function type span. They do
+// not contribute result_error children to the enclosing function.
+fn callback_type_span(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
+    let at = current(tokens, mut state)
+    if is_text(source, tokens, at, 216172782120494450) { // ref
+        if depth >= 24 { mark_error(mut state, 3, at); return at }
+        take(tokens, mut state)
+        return callback_type_span(source, tokens, mut state, depth + 1)
+    }
+    let last = qualified_type(source, tokens, mut state, depth)
+    if state.failed { return last }
+    let next = current(tokens, mut state)
+    if !is_text(source, tokens, next, 72057594037927969) { return last }
+    if tokens[last].kind != 5 { mark_error(mut state, 2, next); return last }
+    take(tokens, mut state)
+    return callback_type_span(source, tokens, mut state, depth + 1)
+}
+
 // A function value has unnamed parameter types and an optional result.
 // Unlike declarations, the parameter list does not allow a trailing comma.
 fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
@@ -1200,11 +1224,10 @@ fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: us
         while !state.failed {
             let start = current(tokens, mut state)
             if count >= 256 { mark_error(mut state, 4, start); return start }
-            qualified_type(source, tokens, mut state, depth + 1)
+            callback_type_span(source, tokens, mut state, depth + 1)
             if state.failed { return start }
             count += 1
             let next = current(tokens, mut state)
-            if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next); return next }
             if !is_text(source, tokens, next, 72057594037927980) { break }
             take(tokens, mut state)
         }
@@ -1212,7 +1235,7 @@ fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: us
     let close = expect(source, tokens, mut state, 72057594037927977)
     if state.failed or !is_text(source, tokens, current(tokens, mut state), 144115188075871789) { return close }
     take(tokens, mut state)
-    return qualified_type(source, tokens, mut state, depth + 1)
+    return callback_type_span(source, tokens, mut state, depth + 1)
 }
 
 // Keep the type's original token span. Bound the sum of absolute coefficients
@@ -1311,7 +1334,8 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
     if state.failed { return at }
     if depth >= 24 { mark_error(mut state, 3, at); return at }
     let head = spelling(source, tokens[at])
-    if head == 144115188075884134 { // fn
+    if is_function_type(source, tokens, at) {
+        if head == 216172782121023343 { take(tokens, mut state) } // own
         let end = function_type_span(source, tokens, mut state, depth)
         let next = current(tokens, mut state)
         if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next) }
@@ -1396,7 +1420,7 @@ fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, nam
     mut code: u8 = 15
     mut aux = last
     if is_text(source, tokens, at, 72057594037928027) { code = bracket_type_code(source, tokens, at) }
-    else if is_text(source, tokens, at, 144115188075884134) { code = 18 }
+    else if is_function_type(source, tokens, at) { code = 18 }
     else if last == at {
         let scalar = scalar_code(spelling(source, tokens[at]))
         if scalar == 11 { mark_error(mut state, 9, at); return 0 }
@@ -1741,7 +1765,7 @@ fn function_result(source: []u8, tokens: []Token, state: mut State,
             if code == 0 or start != last {
                 code = 15
                 if tag == 72057594037928027 { code = bracket_type_code(source, tokens, start) }
-                if tag == 144115188075884134 { code = 18 }
+                if is_function_type(source, tokens, start) { code = 18 }
                 try signature_part(mut state, mut parts, 30, start, last)
             }
             break

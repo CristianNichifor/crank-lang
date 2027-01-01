@@ -277,13 +277,19 @@ parameters, 1 for `ref` and 2 for `mut`. Bit 2 marks `comptime` independently
 of these modes. Other nodes set both indices to
 their primary token.
 
-A noncapturing function type such as `fn(i32) -> i32` can appear in
+Function types such as `fn(i32) -> i32` and `own fn(i32)` can appear in
 fields, parameters, results, typed bindings and casts. Local bindings
 also keep the final type token in `aux_token_index`. Parameters are
 unnamed, with no trailing comma. An omitted result and an explicit
 `-> void` compare identically. Each parameter and result adds one level
-of type depth. A 257th parameter gives E004. Owned function types and
-fallible types inside function value signatures remain outside this subset.
+of type depth. A 257th parameter gives E004. Both plain and owned function
+types use code 18. The type span preserves `own`, callback argument
+references and fallible callback results. In `ref fn(ref T) -> bool`,
+the first `ref` is the enclosing parameter mode while the second belongs
+to the callback type. In `Error!own fn(i32) -> io.Error!i32`, only
+`Error` becomes an enclosing error node. The callback's error stays
+in its result span. Each reference or error prefix inside the callback
+adds one level of type depth.
 
 The function declaration's type code identifies the success type. Error type nodes
 (28) precede the success type node (30, for codes 15 through 18). Each spans

@@ -37,7 +37,7 @@ def _token_key(token):
 
 
 def _type_code(text):
-    if text.startswith('fn('):
+    if text.startswith(('fn(', 'own fn(')):
         return 18
     if text.startswith('[]'):
         return 16
@@ -65,6 +65,12 @@ def _type_text(tokens, start, end):
     # Ty omits an explicit void result even in a nested function type.
     parts = []
     for index, word in enumerate(words):
+        if word == 'ref' and index and words[index - 1] in {'(', ',', '->', '!', 'ref'}:
+            parts.append('ref ')
+            continue
+        if word == 'own' and index + 1 < len(words) and words[index + 1] == 'fn':
+            parts.append('own ')
+            continue
         if word == 'void' and index and words[index - 1] == '->' and (
                 index + 1 == len(words) or words[index + 1] in {',', ')'}):
             parts.pop()
