@@ -849,8 +849,10 @@ class OverlayLoader(ModuleLoader):
 
 class Analysis:
     def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(),
-                 refused=None, collections=(), resolution=None, pin_inputs=None, open_inputs=None, transitive=False):
+                 refused=None, collections=(), resolution=None, pin_inputs=None, open_inputs=None, transitive=False,
+                 digests=None):
         self.sources = sources        # resolved path -> analysed text
+        self.digests = digests        # original source bytes hashed during discovery, as on Later
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
@@ -1150,7 +1152,7 @@ class Server:
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
                         collections=collections, resolution=resolution, pin_inputs=pin_inputs, open_inputs=open_inputs,
-                        transitive=loader.transitive)
+                        transitive=loader.transitive, digests=loader.byte_digests if remember else None)
 
     @staticmethod
     def _index_declarations(program, index):

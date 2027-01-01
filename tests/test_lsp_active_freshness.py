@@ -52,6 +52,61 @@ class ActiveFreshness(unittest.TestCase):
         else: self.assertEqual(current[0]["range"]["start"]["line"], line)
         return current
 
+    def test_open_uses_the_compilers_source_read_then_checks_fresh_bytes(self):
+        for limit in (0, 2):
+            for newline in (b"\n", b"\r\n"):
+                with self.subTest(stores=limit, newline=newline):
+                    self.server = Server(BytesIO(), stores=limit)
+                    self.worker.write_bytes(self.original.replace(b"\n", newline))
+                    reads, original = [], Path.read_bytes
+
+                    def read(file):
+                        if file == self.worker: reads.append(file)
+                        return original(file)
+
+                    with patch.object(Path, "read_bytes", read):
+                        self.notify(self.server, self.main)
+                        self.assertEqual(reads, [self.worker])
+                        reads.clear()
+                        with patch.object(self.server, "_refresh_entries", side_effect=AssertionError):
+                            self.assertTrue(self.query(self.server))
+                        self.assertEqual(reads, [self.worker])
+                    self.worker.write_bytes(b"\n" + self.original)
+                    self.compare(1)
+
+    def test_disk_change_after_compiler_read_invalidates_the_first_query(self):
+        for limit in (0, 2):
+            with self.subTest(stores=limit):
+                self.server = Server(BytesIO(), stores=limit)
+                self.worker.write_bytes(self.original)
+                original = Path.read_bytes
+
+                def read(file):
+                    data = original(file)
+                    if file == self.worker: file.write_bytes(b"\n" + self.original)
+                    return data
+
+                with patch.object(Path, "read_bytes", read):
+                    self.notify(self.server, self.main)
+                self.assertEqual(self.server.analyses.unfinished(str(self.main)).sources[str(self.worker)],
+                                 self.original.decode())
+                self.compare(1)
+
+    def test_query_shares_one_config_read_across_sibling_folders(self):
+        other = self.main.parent / "other" / "entry.crk"
+        other.parent.mkdir()
+        other.write_text("fn other() {}\n")
+        for file in (self.main, other): self.notify(self.server, file)
+        reads, original = [], Path.read_bytes
+
+        def read(file):
+            if file == self.config: reads.append(file)
+            return original(file)
+
+        with patch.object(Path, "read_bytes", read):
+            self.assertTrue(self.query(self.server))
+        self.assertEqual(reads, [self.config])
+
     def test_disk_changes_repair_and_target_siblings_keep_unrelated_entry(self):
         other = self.main.with_name("other.crk")
         other.write_text("fn other() {}\n")
