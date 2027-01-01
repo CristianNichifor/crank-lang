@@ -943,6 +943,7 @@ class Server:
         self.output = output
         self.documents = {}          # resolved path -> buffer text
         self.entry_inputs = {}  # disk and overlay inputs of each published entry
+        self.saved_entries = set()  # repeat save-level checks until this buffer changes or closes
         self.transitive_entries = {}  # open entries that consult dependency manifests
         self.parse_cache = EditorParseCache()
         self.published = {}          # entry path -> diagnostics by target path
@@ -2495,6 +2496,8 @@ class Server:
 
     def _refresh_affected(self, changed, edited, rediscover, saved, typed, opening):
         self.stores.begin_refresh()
+        if saved: self.saved_entries.update(path for path in edited if path in self.documents)
+        else: self.saved_entries.difference_update(edited)
         # Only one recently navigated open importer can benefit from
         # collecting spans during a cold check. Drop unclaimed spans before
         # another refresh, even if a different document changed.
@@ -2571,14 +2574,14 @@ class Server:
                     first_factory = partial(FirstEditStore, sibling=sibling)
                 elif (not navigated and sibling and entry not in self.stores.held
                       and sibling.entry.parent == Path(entry).parent):
-                    if self._reuse_open_importer(entry, sibling, targets):
+                    if entry not in self.saved_entries and self._reuse_open_importer(entry, sibling, targets):
                         sibling = None
                         continue
                     donor = self._resident_importer(entry, sibling.entry) or sibling
                     first_factory = partial(SiblingStore, sibling=donor)
                     sibling = None
-                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
-                                         first_factory=first_factory)
+                self._update_diagnostics(entry, targets, saved=saved or entry in self.saved_entries,
+                                         can_start_store=start_store, opening=opening, first_factory=first_factory)
         self._publish_targets(targets)
 
     @staticmethod

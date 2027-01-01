@@ -55,6 +55,30 @@ class InitialDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.send("didSave"), ["E160"])
         self.assertEqual(self.send("didChange", VALID), [])
 
+    def test_unwatched_refresh_keeps_save_level_checks_until_edit_or_close(self):
+        def query(expected):
+            for server in self.servers:
+                server.handle({"method": "textDocument/documentSymbol",
+                               "params": {"textDocument": {"uri": self.entry.as_uri()}}})
+                self.assertEqual([d["code"] for group in server.published[str(self.entry)].values()
+                                  for d in group], expected)
+                server.output.seek(0)
+                server.output.truncate()
+
+        self.send("didOpen", MOVED)
+        self.entry.write_text(MOVED)
+        self.assertEqual(self.send("didSave"), ["E160"])
+        self.manifest.write_text("# rediscover\n")
+        query(["E160"])
+        self.assertEqual(self.send("didChange", MOVED + "\n"), [])
+        self.manifest.write_text("# changed\n")
+        query([])
+        self.assertEqual(self.send("didSave"), ["E160"])
+        self.send("didClose")
+        self.assertEqual(self.send("didOpen", MOVED), [])
+        self.manifest.write_text("# reopened\n")
+        query([])
+
     def test_permissions_require_ownership_diagnostics_already_on_open(self):
         self.manifest.write_text('[permissions]\nproject = ["output"]\n')
         self.assertEqual(self.send("didOpen", MOVED), ["E160"])
