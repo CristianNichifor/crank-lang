@@ -11,9 +11,9 @@ KIND_NAMES = {
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
-    35: 'assign', 36: 'expr', 37: 'literal', 38: 'name',
-    52: 'with',
+    35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
+    52: 'with',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -142,6 +142,10 @@ def canonical_tree(root):
                 type_code = TYPE_CODES['bool']
         elif kind in {'name', 'module', 'import'}:
             value = node.value
+        elif kind == 'cast':
+            annotation = str(node.attrs['type'])
+            type_code = TYPE_CODES.get(annotation, annotation)
+            children = [convert(child) for child in node.children]
         elif kind in {'prefix', 'binary', 'member'}:
             value = node.value
             children = [convert(child) for child in node.children]
@@ -292,9 +296,16 @@ def _flat_tree(source, stdout, *, tokens=None):
                 expected = 1 if value == 'true' else 0
                 if value_code != expected:
                     raise AssertionError('Boolean literal value code disagrees with source spelling')
+        elif kind == 'cast':
+            if token[1] != 'as' or count != 1 or value_code or aux_index <= token_index:
+                raise AssertionError('Invalid cast node')
+            target = _type_text(tokens, token_index + 1, aux_index)
+            if type_code != TYPE_CODES.get(target, 16 if target.startswith('[]') else 15):
+                raise AssertionError('Cast type code disagrees with source spelling')
+            type_code = TYPE_CODES.get(target, target)
         elif kind in {'prefix', 'binary'}:
             value = tokens[token_index].text
-            if kind == 'prefix' and (value not in {'-', '!', 'try', 'mut', 'move', 'ref'}
+            if kind == 'prefix' and (value not in {'-', '!', '~', 'try', 'mut', 'move', 'ref'}
                                      or aux_index != token_index or type_code or value_code or count != 1):
                 raise AssertionError('Invalid prefix node')
         elif kind in {'member', 'index', 'slice'}:

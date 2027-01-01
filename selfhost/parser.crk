@@ -244,7 +244,7 @@ fn subscript(source: []u8, tokens: []Token, state: mut State, base: usize, depth
 
 fn prefix_operator(source: []u8, tokens: []Token, index: usize) -> bool {
     let tag = spelling(source, tokens[index])
-    if tag == 72057594037927981 or tag == 72057594037927969 or // - !
+    if tag == 72057594037927981 or tag == 72057594037927969 or tag == 72057594037928062 or // - ! ~
     tag == 216172782121742964 or tag == 216172782121416045 or tag == 288230377853972333 { return true } // try mut move
     if tag != 216172782120494450 { return false } // ref
     // A standalone ref can name a variable, including before and/or.
@@ -397,6 +397,16 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
                 let arg = try expr(source, tokens, mut state, 0, depth + 1)
                 try owned_list.push(usize, mut args, arg)
                 let after = current(tokens, mut state)
+                // A record literal can start in a call argument. A brace
+                // after a condition's name still opens its statement block.
+                if !state.failed and is_text(source, tokens, after, 72057594037928059) {
+                    let argument = owned_list.as_slice(Node, state.nodes)[arg]
+                    let initial = source[tokens[argument.token_index].start]
+                    if argument.kind == 8 and initial >= 'A' and initial <= 'Z' {
+                        mark_error(mut state, 9, argument.token_index)
+                        return 0
+                    }
+                }
                 if is_text(source, tokens, after, 72057594037927980) {
                     take(tokens, mut state)
                     if is_text(source, tokens, current(tokens, mut state), 72057594037927977) { break }
@@ -411,22 +421,41 @@ fn expr(source: []u8, tokens: []Token, state: mut State, minimum: i32, depth: us
             left_kind = 9
             continue
         }
-        if is_text(source, tokens, next, 144115188075885409) or is_text(source, tokens, next, 144115188075864188) or
-        is_text(source, tokens, next, 72057594037928030) or is_text(source, tokens, next, 72057594037927974) or
-        is_text(source, tokens, next, 144115188075871292) or is_text(source, tokens, next, 144115188075871806) or
-        is_text(source, tokens, next, 360288418534809955) {
+        if postfix == 144115188075885409 and 12 >= minimum { // as
+            take(tokens, mut state)
+            let start = current(tokens, mut state)
+            let last = qualified_type(source, tokens, mut state, 0)
+            if state.failed { return 0 }
+            let suffix = current(tokens, mut state)
+            if is_text(source, tokens, suffix, 72057594037927969) { mark_error(mut state, 9, suffix); return 0 }
+            let head = spelling(source, tokens[start])
+            mut code: u8 = 15
+            if head == 72057594037928027 { code = 16 }
+            else if start == last and scalar_code(head) != 0 { code = scalar_code(head) }
+            let first = owned_list.len(usize, state.edges)
+            try append_edge(mut state, left, next)
+            left = try append_node(mut state, 39, next, last, 0, code, first, 1)
+            left_kind = 39
+            continue
+        }
+        if postfix == 360288418534809955 { // catch
             mark_error(mut state, 9, next)
             return left
         }
+        // Match Parser.PRECEDENCE. Reuse the spelling already read for postfixes.
         mut precedence: i32 = -1
-        if is_text(source, tokens, next, 144115188075885167) { precedence = 2 }
-        else if is_text(source, tokens, next, 216172782120365665) { precedence = 3 }
-        else if is_text(source, tokens, next, 144115188075871549) or is_text(source, tokens, next, 144115188075871521) { precedence = 7 }
-        else if is_text(source, tokens, next, 72057594037927996) or is_text(source, tokens, next, 72057594037927998) or
-        is_text(source, tokens, next, 144115188075871548) or is_text(source, tokens, next, 144115188075871550) { precedence = 8 }
-        else if is_text(source, tokens, next, 72057594037927979) or is_text(source, tokens, next, 72057594037927981) { precedence = 10 }
-        else if is_text(source, tokens, next, 72057594037927978) or is_text(source, tokens, next, 72057594037927983) or
-        is_text(source, tokens, next, 72057594037927973) { precedence = 11 }
+        if postfix == 144115188075885167 { precedence = 2 } // or
+        else if postfix == 216172782120365665 { precedence = 3 } // and
+        else if postfix == 144115188075871549 or postfix == 144115188075871521 { precedence = 4 } // == !=
+        else if postfix == 72057594037927996 or postfix == 72057594037927998 or
+        postfix == 144115188075871548 or postfix == 144115188075871550 { precedence = 5 } // < > <= >=
+        else if postfix == 72057594037928060 { precedence = 6 } // |
+        else if postfix == 72057594037928030 { precedence = 7 } // ^
+        else if postfix == 72057594037927974 { precedence = 8 } // &
+        else if postfix == 144115188075871292 or postfix == 144115188075871806 { precedence = 9 } // << >>
+        else if postfix == 72057594037927979 or postfix == 72057594037927981 { precedence = 10 } // + -
+        else if postfix == 72057594037927978 or postfix == 72057594037927983 or
+        postfix == 72057594037927973 { precedence = 11 } // * / %
         if precedence < minimum { break }
         take(tokens, mut state)
         let right = try expr(source, tokens, mut state, precedence + 1, depth + 1)

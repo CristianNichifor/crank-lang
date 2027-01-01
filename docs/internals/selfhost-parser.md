@@ -6,7 +6,7 @@ results. Function bodies support `let` and `mut` bindings with inferred
 or scalar types, assignments, call statements, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
-`-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
+`-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
 fixed-width integers, `usize`, `f32`, `f64`, `bool`, `str` and `void` returns.
@@ -102,6 +102,13 @@ a prefix over a call, with another prefix on its argument. As in Python,
 `as`. Otherwise it is a name. Each prefix adds one expression level.
 The parser preserves the syntax without checking modes or error propagation.
 
+An `as` cast binds below prefixes and above multiplication. For example,
+`~x as u64 << 1` shifts the converted complement. Chained casts associate
+to the left. Cast targets use the scalar, named or slice type grammar.
+The parser records the target without checking that the conversion
+is legal. Between addition and comparisons, the binary operators in
+decreasing precedence are shifts (`<<`, `>>`), `&`, `^` and `|`.
+
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
 and binary integers such as `0b101`. The [lexer](selfhost-lexer.md) checks
@@ -147,7 +154,7 @@ number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
 using=29, named or slice success type=30, exported function=31, assignment=35,
-call statement=36, string literal=37 and intrinsic name=38. Type codes are
+call statement=36, string literal=37, intrinsic name=38 and cast=39. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters, optional
@@ -207,6 +214,10 @@ the namespace and member into one name. The driver uses node 38 for that
 name, with the member token first and namespace token in `aux_token_index`.
 For other qualified calls the callee is an ordinary member node.
 
+A cast (39) points to `as` and its `aux_token_index` marks the final
+token of the target type. The type code identifies a scalar, a named
+type (15) or a slice (16). Its only child is the expression being cast.
+
 A member (25) points to the field identifier and has one child, its base.
 An index (26) points to the opening bracket and contains the base and index.
 A slice (27) uses the same token and contains the base, start and explicit
@@ -216,6 +227,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.
