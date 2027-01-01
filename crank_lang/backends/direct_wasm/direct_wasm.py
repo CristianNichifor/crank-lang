@@ -791,7 +791,7 @@ class DirectWasmBackend:
                 emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
                 if emitter.word_sum:
-                    # Keep one copy of the word loop and its scalar tail.
+                    # Keep one copy of the word loop and its short-slice fallback.
                     word_sums.add(self.functions[name])
                 if self.audit_ir:
                     output_verify.frame(emitter, code)
