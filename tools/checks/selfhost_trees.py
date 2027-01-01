@@ -5,6 +5,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
+    100: 'where',
     78: 'test', 79: 'traps', 85: 'derived_equal',
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
@@ -49,6 +50,16 @@ def _type_text(tokens, start, end):
     """Normalize an inclusive type span to the frontend's Ty spelling."""
     if not 0 <= start <= end < len(tokens) or tokens[end].kind != 'id' and tokens[end].text != ')':
         raise AssertionError('Invalid type token range')
+    if any(t.text in {'+', '-', '*', '('} for t in tokens[start:end + 1]) and any(
+            t.text == '[' for t in tokens[start:end + 1]):
+        # A Ty stores normalized coefficients, including merged or cancelled terms.
+        # Apply the same normalization only to the worker's bounded type span.
+        parser = Parser(' '.join(t.text for t in tokens[start:end + 1]
+                                 if t.kind not in {'nl', 'space', 'comment'}))
+        annotation = parser.typ()
+        if parser.t.kind != 'eof':
+            raise AssertionError('Unconsumed array annotation')
+        return str(annotation)
     words = [str(integer_literal(t)) if t.kind == 'number' else t.text
              for t in tokens[start:end + 1] if t.kind not in {'nl', 'space', 'comment'}]
     # Ty omits an explicit void result even in a nested function type.
@@ -187,6 +198,9 @@ def canonical_tree(root):
                 children.append(('result_type', None, str(result), 0, ()))
             if node.attrs['using'] is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
+            if node.attrs.get('constraints'):
+                conditions = tuple(convert(item) for item in node.attrs['constraints'])
+                children.append(('where', None, None, 0, conditions))
             children.extend(convert(child) for child in _source_statements(node.children))
         elif kind in {'type', 'context'}:
             if node.attrs.keys() - {'export', 'type_params'}:
@@ -420,6 +434,10 @@ def _flat_tree(source, stdout, *, tokens=None):
                     raise AssertionError('Expected a string token for the error message')
                 message = Parser.string(tokens[aux_index]).value
             value = (token[1], message)
+        elif kind == 'where':
+            if token[1] != 'where' or aux_index != token_index or type_code or value_code or not 1 <= count <= 32:
+                raise AssertionError('Invalid where clause')
+            token = None
         elif kind in {'result_error', 'using', 'result_type'}:
             slice_result = kind == 'result_type' and token[1] == '['
             if value_code or type_code or count or (token[0] != 'id' and not slice_result):

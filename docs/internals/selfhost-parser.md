@@ -84,7 +84,22 @@ E210 for a different ABI or variadic parameters. External declarations
 without bodies, foreign types and allocators, and scoped visibility remain
 outside the subset.
 
-Fixed arrays accept one integer literal or identifier for the length.
+Fixed array lengths accept integer literals, identifiers, parentheses,
+unary minus, addition, subtraction and multiplication by a constant
+expression. For example, `[2 * N + 1]i32` retains its entire type span.
+The comparison tool normalizes that span to the frontend's affine type.
+
+The worker accepts at most 128 operands and operators in total and
+32 identifier occurrences per length. Each name contributes one to a
+conservative bound on the sum of absolute coefficients and the constant.
+An integer contributes its magnitude and a byte literal contributes 255.
+Unary minus leaves the bound unchanged, addition and subtraction add
+the two bounds, and multiplication multiplies them. An integer literal
+above 2⁶³ − 1 gives E180. An intermediate bound above that limit, a
+product with names on both sides or either count above its limit gives
+E900. This can exclude expressions that simplify by cancellation.
+Parentheses, unary operands and nested binary operands share the
+24-level type depth budget.
 Fields, parameters, results, casts and explicit local annotations can use
 nested arrays such as `[2][4]u8`. Each bracket pair uses one level of type
 depth. Array expressions list elements in source order, accept a trailing
@@ -97,7 +112,10 @@ Function results accept named error types such as `Error!void` and
 to the shared type depth limit. A bare `!T` gives E316 at the bang.
 A function may specify one `using` identifier after its return type or
 directly after its parameters. The parser records the context without
-checking capabilities. Mutable results and `where` clauses give E900.
+checking capabilities. Numeric `where` clauses accept up to 32 comma-separated
+conditions, for example `where N <= 1024`. The 33rd condition gives E004.
+The checker determines whether each expression is a valid affine
+comparison. Trait bounds and mutable results remain outside the subset.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -203,7 +221,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-computed array lengths, `repeat` initializers and foreign imports. Malformed supported syntax
+trait bounds, `repeat` initializers and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -270,7 +288,9 @@ The function declaration's type code identifies the success type. Error type nod
 (28) precede the success type node (30, for codes 15 through 18). Each spans
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
-do not count as parameters.
+do not count as parameters. A `where` clause (100) follows any result and
+`using` nodes before the body, points to its keyword and stores its
+conditions in source order.
 
 An ordinary enum (80) points to `enum` and the declaration name. Its
 visibility bit follows the record convention. It has one child (81)
@@ -412,5 +432,6 @@ python3 -m unittest -v \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
-  tests.test_selfhost_enums tests.test_selfhost_derived_equal
+  tests.test_selfhost_storage tests.test_selfhost_generic_data \
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths
 ```
