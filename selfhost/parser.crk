@@ -3266,42 +3266,348 @@ fn keypolicy_decl(source: []u8, tokens: []Token, state: mut State, visibility: u
     return try append_node(mut state, 230, keyword, name, visibility, 0, first, 3)
 }
 
-// Inspect only explicit scalar declarations. An application on an aggregate
-// can construct a variant, and aliases and imported names need resolution.
-fn invalid_initializer(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    start: usize, last: usize, value: usize) -> usize {
-    let code = scalar_code(spelling(source, tokens[last]))
-    let text = (start == last and code == 10) or (code == 3 and is_text(source, tokens, start, 72057594037928027)
-        and is_text(source, tokens, record_next(tokens, start), 72057594037928029)
-        and record_next(tokens, record_next(tokens, start)) == last)
-    if start != last and !text { return tokens.len }
-    if code == 0 or code == 7 or code == 8 or code == 11 { return tokens.len }
-    let node = nodes[value]
-    if node.kind == 9 { return node.token_index }
-    if node.kind == 10 and is_text(source, tokens, node.token_index, 72057594037927981) {
-        let operand = nodes[edges[node.first_child]]
-        if (text and operand.kind == 37) or (code == 9 and operand.kind == 7) { return node.token_index }
+// Alias declarations keep their target tokens. Follow local references only:
+// qualified names, type constructors and length expressions are not aliases.
+fn alias_target(tokens: []Token, declaration: Node) -> usize {
+    let name = record_next(tokens, declaration.token_index)
+    return record_next(tokens, record_next(tokens, name))
+}
+
+fn check_aliases(source: []u8, tokens: []Token, state: mut State, roots: []usize) -> ParserError!void {
+    let cycle = try alias_cycle(source, tokens, owned_list.as_slice(Node, state.nodes), roots)
+    if cycle != tokens.len { mark_error(mut state, 180, cycle) }
+}
+
+fn alias_cycle(source: []u8, tokens: []Token, nodes: []Node, roots: []usize) -> ParserError!usize {
+    mut count: usize = 0
+    for root in roots {
+        if nodes[root].kind == 180 { count += 1 }
+    }
+    if count == 0 { return tokens.len }
+    mut heap = system_allocator()
+    mut aliases = try map.new(usize, mut heap, count)
+    for root in roots {
+        if nodes[root].kind != 180 { continue }
+        let name = tokens[record_next(tokens, nodes[root].token_index)]
+        try map.set(mut aliases, source[name.start..name.end], root)
+    }
+    // A nonzero cursor is an open or finished search. Resume each parent at
+    // the token after the reference. Only a back edge closes a cycle.
+    mut cursors = try buffer(usize, mut heap, nodes.len)
+    mut stack = try buffer(usize, mut heap, count)
+    for root in roots {
+        if nodes[root].kind != 180 or cursors[root] != 0 { continue }
+        mut depth: usize = 1
+        stack[0] = root
+        cursors[root] = alias_target(tokens, nodes[root])
+        while depth != 0 {
+            let item = stack[depth - 1]
+            let at = cursors[item]
+            if at > nodes[item].aux_token_index {
+                cursors[item] = tokens.len
+                depth -= 1
+                continue
+            }
+            let next = record_next(tokens, at)
+            cursors[item] = next
+            if is_text(source, tokens, at, 72057594037928027) { // [
+                while !is_text(source, tokens, cursors[item], 72057594037928029) {
+                    cursors[item] = record_next(tokens, cursors[item])
+                }
+                cursors[item] = record_next(tokens, cursors[item])
+                continue
+            }
+            if tokens[at].kind != 5 { continue }
+            if is_text(source, tokens, next, 72057594037927982) { // .
+                cursors[item] = record_next(tokens, record_next(tokens, next))
+                continue
+            }
+            if is_text(source, tokens, next, 72057594037927976) or is_text(source, tokens, next, 72057594037927969) { continue }
+            let key = source[tokens[at].start..tokens[at].end]
+            if key == "ref" or key == "own" or key == "fn" { continue }
+            let child = map.get(aliases, key) catch continue
+            if cursors[child] == tokens.len { continue }
+            if cursors[child] != 0 { return nodes[item].token_index }
+            cursors[child] = alias_target(tokens, nodes[child])
+            stack[depth] = child
+            depth += 1
+        }
     }
     return tokens.len
 }
 
-fn constant_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize,
-    bad_constant: mut usize) -> ParserError!usize {
+// Return a scalar code, local aggregate (15), array (17), a declaration
+// error (178/179), or zero when resolution must stay with the frontend.
+fn constant_type(source: []u8, tokens: []Token, nodes: []Node, roots: []usize, declaration: Node) -> u8 {
+    mut at = record_next(tokens, record_next(tokens, declaration.token_index))
+    mut last = declaration.aux_token_index
+    mut array_type = false
+    mut byte_view = false
+    mut visits: usize = 0
+    while true {
+        let name = source[tokens[at].start..tokens[at].end]
+        if name == "[" {
+            if byte_view { return 178 }
+            at = record_next(tokens, at)
+            if is_text(source, tokens, at, 72057594037928029) { byte_view = true }
+            else {
+                array_type = true
+                while !is_text(source, tokens, at, 72057594037928029) { at = record_next(tokens, at) }
+            }
+            at = record_next(tokens, at)
+            continue
+        }
+        let code = scalar_code(spelling(source, tokens[at]))
+        if at == last and code != 0 {
+            if byte_view and code != 3 { return 178 }
+            if array_type { return 17 }
+            if byte_view { return 10 }
+            return code
+        }
+        if at != last {
+            let next = record_next(tokens, at)
+            if is_text(source, tokens, next, 72057594037927982) {
+                let member = source[tokens[last].start..tokens[last].end]
+                if name == "time" or (name == "task" and (member == "Cancel" or member == "Executor")) { return 178 }
+            } else if name == "ref" or name == "Buffer" or name == "Slab" or name == "Id" { return 178 }
+            if byte_view { return 178 }
+            if array_type { return 17 }
+            return 0
+        }
+        // Limit speculative name searches even in modules with many imports.
+        mut target = nodes.len
+        for root in roots {
+            visits += 1
+            if visits > 1024 { return 0 }
+            let node = nodes[root]
+            if node.kind == 180 {
+                let token = tokens[record_next(tokens, node.token_index)]
+                if source[token.start..token.end] == name { target = root; break }
+            }
+            if node.kind == 14 or node.kind == 80 {
+                let token = tokens[node.aux_token_index]
+                if source[token.start..token.end] == name { target = root }
+            }
+        }
+        if target != nodes.len and nodes[target].kind == 180 {
+            at = alias_target(tokens, nodes[target])
+            last = nodes[target].aux_token_index
+            continue
+        }
+        if byte_view { return 178 }
+        if name == "array" or name == "slice" { return 179 }
+        if name == "Arena" or name == "NativeAllocator" or name == "Allocator" or name == "SystemAllocator" or
+        name == "IO" or name == "buffer" or name == "ByteBuilder" { return 178 }
+        if array_type { return 17 }
+        if target != nodes.len { return 15 }
+        return 0
+    }
+}
+
+// Signed magnitude represents both the lowest i64 and the highest u64.
+// Status 0 is an integer, 1 is deferred to the compiler, 2 is unvisited,
+// 3 is visiting. A diagnostic status carries its original token index.
+type Fold {
+    status: u8
+    at: usize
+    negative: bool
+    magnitude: u64
+}
+
+type ConstantEntry {
+    code: u8
+    expression: usize
+    value: Fold
+}
+
+fn fold_status(status: u8, at: usize) -> Fold {
+    return Fold { status, at, negative: false, magnitude: 0 }
+}
+
+fn constant_bits(code: u8) -> u64 {
+    match code {
+        3, 12 { return 8 }
+        13, 14 { return 16 }
+        1, 4 { return 32 }
+        2, 5, 6 { return 64 }
+        _ { return 0 }
+    }
+}
+
+fn signed_constant(code: u8) -> bool {
+    return code == 1 or code == 2 or code == 12 or code == 13
+}
+
+fn checked_constant(code: u8, negative: bool, magnitude: u64, at: usize) -> Fold {
+    let sign = negative and magnitude != 0
+    let bits = constant_bits(code)
+    if bits == 0 { return fold_status(1, at) }
+    if signed_constant(code) {
+        let boundary = (1 as u64) << (bits - 1)
+        if magnitude > boundary or (magnitude == boundary and !sign) { return fold_status(153, at) }
+    } else if sign or (bits < 64 and magnitude >= ((1 as u64) << bits)) { return fold_status(153, at) }
+    return Fold { status: 0, at, negative: sign, magnitude }
+}
+
+fn constant_literal(raw: []u8, code: u8, negative: bool, at: usize) -> Fold {
+    if raw[0] == 39 {
+        mut byte = raw[1]
+        if raw.len == 6 { byte = hex_value(raw[3]) * 16 + hex_value(raw[4]) }
+        else if raw.len == 4 {
+            match raw[2] {
+                'n' { byte = 10 }
+                'r' { byte = 13 }
+                't' { byte = 9 }
+                '0' { byte = 0 }
+                _ { byte = raw[2] }
+            }
+        }
+        return checked_constant(code, negative, byte as u64, at)
+    }
+    mut base: u64 = 10
+    mut start: usize = 0
+    if raw.len > 2 and raw[1] == 'x' { base = 16; start = 2 }
+    if raw.len > 2 and raw[1] == 'b' { base = 2; start = 2 }
+    mut magnitude: u64 = 0
+    for byte in raw[start..] {
+        if byte == '_' { continue }
+        if !hex_digit(byte) { return fold_status(1, at) }
+        let digit = hex_value(byte) as u64
+        if digit >= base { return fold_status(1, at) }
+        if magnitude > (18446744073709551615 - digit) / base { return fold_status(153, at) }
+        magnitude = magnitude * base + digit
+    }
+    return checked_constant(code, negative, magnitude, at)
+}
+
+fn constant_binary(code: u8, op: []u8, left: Fold, right: Fold, at: usize) -> Fold {
+    let x = left.magnitude
+    let y = right.magnitude
+    let maximum: u64 = 18446744073709551615
+    match op {
+        "+", "-" {
+            let negative = right.negative != (op == "-")
+            if left.negative != negative {
+                if x < y { return checked_constant(code, negative, y - x, at) }
+                return checked_constant(code, left.negative, x - y, at)
+            }
+            if x > maximum - y { return fold_status(153, at) }
+            return checked_constant(code, negative, x + y, at)
+        }
+        "*" {
+            if y != 0 and x > maximum / y { return fold_status(153, at) }
+            return checked_constant(code, left.negative != right.negative, x * y, at)
+        }
+        "/", "%" {
+            if y == 0 { return fold_status(153, at) }
+            if op == "%" { return checked_constant(code, left.negative, x % y, at) }
+            return checked_constant(code, left.negative != right.negative, x / y, at)
+        }
+        "<<", ">>" {
+            if right.negative or y >= constant_bits(code) { return fold_status(153, at) }
+            if op == "<<" {
+                if x > (maximum >> y) { return fold_status(153, at) }
+                return checked_constant(code, left.negative, x << y, at)
+            }
+            if left.negative { return checked_constant(code, true, ((x - 1) >> y) + 1, at) }
+            return checked_constant(code, false, x >> y, at)
+        }
+        _ { return fold_status(1, at) }
+    }
+}
+
+fn constant_entry(entry: ref ConstantEntry) -> ConstantEntry { return entry }
+
+fn constant_reference(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    table: mut map.Map(ConstantEntry), at: usize, depth: usize) -> ParserError!Fold {
+    let key = source[tokens[at].start..tokens[at].end]
+    if !map.contains(table, key) { return fold_status(1, at) }
+    let entry = constant_entry(try map.get(table, key))
+    if entry.code == 15 { return fold_status(130, at) }
+    if constant_bits(entry.code) == 0 and entry.code != 9 and entry.code != 10 { return fold_status(1, at) }
+    if entry.value.status == 3 { return fold_status(154, at) }
+    if entry.value.status != 2 { return entry.value }
+    let code = entry.code
+    let expression = entry.expression
+    try map.set(mut table, key, ConstantEntry { code, expression, value: fold_status(3, at) })
+    let value = try fold_expression(source, tokens, nodes, edges, mut table, expression, code, depth)
+    try map.set(mut table, key, ConstantEntry { code, expression, value })
+    return value
+}
+
+fn fold_expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    table: mut map.Map(ConstantEntry), index: usize, code: u8, depth: usize) -> ParserError!Fold {
+    let node = nodes[index]
+    let at = node.token_index
+    if depth >= 24 { return fold_status(1, at) }
+    let raw = source[tokens[at].start..tokens[at].end]
+    if node.kind == 9 { return fold_status(130, at) }
+    if node.kind == 8 {
+        let value = try constant_reference(source, tokens, nodes, edges, mut table, at, depth + 1)
+        if value.status != 0 { return value }
+        return checked_constant(code, value.negative, value.magnitude, at)
+    }
+    if node.kind == 6 and constant_bits(code) != 0 { return constant_literal(raw, code, false, at) }
+    if node.kind == 10 and raw == "-" {
+        let child = edges[node.first_child]
+        let operand = nodes[child]
+        if (code == 10 and operand.kind == 37) or (code == 9 and operand.kind == 7) { return fold_status(130, at) }
+        // A minus and its literal are checked as one number.
+        if operand.kind == 6 and constant_bits(code) != 0 {
+            let token = tokens[operand.token_index]
+            return constant_literal(source[token.start..token.end], code, true, at)
+        }
+        let value = try fold_expression(source, tokens, nodes, edges, mut table, child, code, depth + 1)
+        if value.status != 0 { return value }
+        return checked_constant(code, !value.negative, value.magnitude, at)
+    }
+    if node.kind == 11 and constant_bits(code) != 0 {
+        let left = try fold_expression(source, tokens, nodes, edges, mut table, edges[node.first_child], code, depth + 1)
+        if left.status != 0 { return left }
+        let right = try fold_expression(source, tokens, nodes, edges, mut table, edges[node.first_child + 1], code, depth + 1)
+        if right.status != 0 { return right }
+        return constant_binary(code, raw, left, right, at)
+    }
+    return fold_status(1, at)
+}
+
+fn check_constants(source: []u8, tokens: []Token, state: mut State, roots: []usize) -> ParserError!void {
+    mut heap = system_allocator()
+    mut table = try map.new(ConstantEntry, mut heap, 0)
+    let nodes = owned_list.as_slice(Node, state.nodes)
+    let edges = owned_list.as_slice(usize, state.edges)
+    for root in roots {
+        let node = nodes[root]
+        if node.kind != 160 { continue }
+        let code = constant_type(source, tokens, nodes, roots, node)
+        let token = tokens[node.token_index]
+        let key = source[token.start..token.end]
+        let expression = edges[node.first_child]
+        try map.set(mut table, key, ConstantEntry { code, expression, value: fold_status(2, node.token_index) })
+    }
+    for root in roots {
+        let node = nodes[root]
+        if node.kind != 160 { continue }
+        let token = tokens[node.token_index]
+        let code = (try map.get(table, source[token.start..token.end])).code
+        if code == 178 or code == 179 { mark_error(mut state, code, node.token_index); return }
+        if constant_bits(code) == 0 and code != 9 and code != 10 { continue }
+        let result = try constant_reference(source, tokens, nodes, edges, mut table, node.token_index, 0)
+        if result.status >= 130 { mark_error(mut state, result.status, result.at); return }
+    }
+}
+
+fn constant_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
     take(tokens, mut state) // const
     let name = record_identifier(source, tokens, mut state)
     expect(source, tokens, mut state, 72057594037927994)
     if state.failed { return 0 }
-    let start = current(tokens, mut state)
-    let last = qualified_type(source, tokens, mut state, 0)
+    let last = type_span(source, tokens, mut state, 0)
     expect(source, tokens, mut state, 72057594037927997)
     if state.failed { return 0 }
     let value = try expr(source, tokens, mut state, 0, 0)
     if state.failed { return 0 }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
-    if bad_constant == tokens.len {
-        bad_constant = invalid_initializer(source, tokens, owned_list.as_slice(Node, state.nodes),
-            owned_list.as_slice(usize, state.edges), start, last, value)
-    }
     let first = owned_list.len(usize, state.edges)
     try append_edge(mut state, value, name)
     return try append_node(mut state, 160, name, last, visibility, 0, first, 1)
@@ -3315,7 +3621,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     mut has_impl = false
     mut has_traits = false
     mut private_list = tokens.len
-    mut bad_constant = tokens.len
+    mut has_constants = false
     mut bad_bound = tokens.len
     while !state.failed and tokens[current(tokens, mut state)].kind != 8 {
         let start = current(tokens, mut state)
@@ -3380,7 +3686,8 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             continue
         }
         if declaration_tag == 360288470342463331 { // const
-            let declaration = try constant_decl(source, tokens, mut state, visibility, mut bad_constant)
+            has_constants = true
+            let declaration = try constant_decl(source, tokens, mut state, visibility)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             count += 1
@@ -3447,7 +3754,12 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
     if state.failed { return 0 }
     // Visibility checks follow all syntax diagnostics, as in Parser.program.
     if private_list != tokens.len { mark_error(mut state, 92, private_list); return 0 }
-    if bad_constant != tokens.len { mark_error(mut state, 130, bad_constant); return 0 }
+    try check_aliases(source, tokens, mut state, owned_list.as_slice(usize, roots))
+    if state.failed { return 0 }
+    if has_constants {
+        try check_constants(source, tokens, mut state, owned_list.as_slice(usize, roots))
+        if state.failed { return 0 }
+    }
     if has_traits {
         try check_traits(source, tokens, mut state, owned_list.as_slice(usize, roots))
         if state.failed { return 0 }
