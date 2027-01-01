@@ -33,13 +33,24 @@ static ssize_t scripted_send(int socket, const void *data, size_t count, int fla
     return send(socket, data, count, flags);
 }
 /* Fail a socket option independently of the runner's TCP implementation. */
-static int option_error;
+static int option_error, option_width = -1, option_flag;
 static int scripted_set(int fd, int level, int option, const void *value, socklen_t size) {
     if (option_error) { errno = option_error; return -1; }
     return setsockopt(fd, level, option, value, size);
 }
 static int scripted_get(int fd, int level, int option, void *value, socklen_t *size) {
     if (option_error) { errno = option_error; return -1; }
+    if (option_width >= 0) {
+        /* A provider can return a short boolean. Leave unrelated bytes
+           nonzero so a disabled flag tests the reported width too. */
+        memset(value, 0xff, *size);
+        if (option_width && (socklen_t)option_width <= *size) {
+            memset(value, 0, (size_t)option_width);
+            ((unsigned char *)value)[option_width - 1] = (unsigned char)option_flag;
+        }
+        *size = (socklen_t)option_width;
+        return 0;
+    }
     return getsockopt(fd, level, option, value, size);
 }
 #define setsockopt scripted_set
@@ -86,6 +97,14 @@ static int peer_options(uni_u64 peer) {
         CHECK(ask(set, peer, 1) == -1);
         CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == -1);
         option_error = 0;
+        for (option_width = 0; option_width <= 5; ++option_width) {
+            int valid = option_width == 1 || option_width == 2 || option_width == 4;
+            option_flag = 0;
+            CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == (valid ? 0 : -1));
+            option_flag = 128;
+            CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == (valid ? 1 : -1));
+        }
+        option_width = -1;
         CHECK(untouched == 37);
     }
     return 0;

@@ -37,8 +37,14 @@ static int uni_serve_option(uni_listen_socket socket, int no_delay, int request)
     if (request < 0) {
         int enabled = 0;
         uni_listen_size size = sizeof enabled;
-        if (!getsockopt(socket, level, option, (void *)&enabled, &size))
-            return size == sizeof enabled ? enabled != 0 : -1;
+        if (!getsockopt(socket, level, option, (void *)&enabled, &size)) {
+            /* Winsock can return a short flag. Inspect only the bytes the
+               provider returned, regardless of byte order or padding. */
+            if (size != 1 && size != 2 && size != sizeof enabled) return -1;
+            const unsigned char *bytes = (const unsigned char *)&enabled;
+            for (uni_listen_size i = 0; i < size; ++i) if (bytes[i]) return 1;
+            return 0;
+        }
     } else if (!setsockopt(socket, level, option, (const void *)&request, sizeof request)) {
         return 0;
     }
