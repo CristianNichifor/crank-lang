@@ -201,14 +201,21 @@ class SameBuildTests(Case):
 @unittest.skipUnless(FORKS, "Workers need fork on Linux and a second CPU")
 class ApplicationTests(Case):
     def same(self, *options):
+        from crank_lang.incremental.parallel_parse import MIN_BYTES, scout
+        from crank_lang.support.parallel_budget import budget
+
         source = ROOT / "applications/kv/main.crk"
+        # KV's imports put it close enough to the parser threshold for a core edit to cross it.
+        modules = scout(source, target="native")
+        parse = sum(len(text) for _, text in modules) >= MIN_BYTES
         serial = self.build(source, *options)
         for jobs in (2, 4):
             with self.subTest(jobs=jobs):
                 found = self.build(source, *options, "--compiler-jobs", jobs)
                 self.assert_same(serial, found)
-                # Its source is below the size from which the parser starts workers.
-                self.assertEqual(found[2]["forks"], ["parallel_emit"] * (min(jobs, len(os.sched_getaffinity(0))) - 1))
+                workers = budget(jobs) - 1
+                parsers = min(workers, len(modules) - 1) if parse else 0
+                self.assertEqual(found[2]["forks"], ["parallel_parse"] * parsers + ["parallel_emit"] * workers)
 
     def test_kv_as_c(self): self.same("--emit", "c")
 
