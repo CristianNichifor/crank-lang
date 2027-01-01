@@ -108,6 +108,42 @@ class DerivedEqualTests(unittest.TestCase):
             'impl(comptime U:Type) Equal for Entry(U) where U: Equal from fields',
             steps=500000)
 
+    def test_invalid_derivations_report_the_source_member(self):
+        names = ('traits-derived-describe-trait', 'traits-from-fields-not-derivable',
+                 'traits-derived-generic-equal-concrete', 'traits-derived-mixed-fields',
+                 'traits-from-fields-field-without-equal', 'traits-from-fields-variant-without-equal')
+        sources = [(parser.ROOT / 'tests/reject' / (name + '.crk')).read_text() for name in names]
+        sources.extend((
+            'type A {} type B { x: []Buffer([2]A) } impl Equal for B from fields',
+            'type A {} type B { x: mut []A } impl Equal for B from fields',
+            'type A {} type B { x: ref A, y: A } impl Equal for B from fields',
+            'impl Equal for B from fields enum B { X, Y { a: i32, b: A } } type A {}',
+            'impl Wrong for A from fields type A {} fn malformed( {',
+        ))
+        for source in sources:
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                tree, error = _flat_tree(source, run.stdout)
+                self.assertIsNone(tree)
+                token = diagnostic.token
+                self.assertEqual((error[0], *map(int, error[2:])),
+                                 (diagnostic.code, token.start, token.end, token.line, token.col))
+
+    def test_derived_equal_leaves_other_types_to_checking(self):
+        for source in (
+            'type A {} type B { x: source.A, y: Unknown, z: ref A } impl Equal for B from fields',
+            'type A {} type B { x: []A } impl Equal for B from fields impl eq.Equal for A {}',
+            'type A {} type B { x: A } impl Equal for B from fields impl Equal for A from fields',
+            'type A {} type B { x: A } impl Ordered for B from fields',
+            'type T {} type B(comptime T: Type) { x:T } impl(comptime U:Type) Equal for B(U) from fields',
+            'type Box(comptime T:Type) { x:T } enum B { X(Box(i32)) } impl Equal for B from fields',
+        ):
+            with self.subTest(source=source):
+                self.assert_matches_frontend(source, steps=500000)
+
     def test_generic_targets_and_conflicts(self):
         declaration = 'type Item(comptime T:Type) { value: T } '
         derived = 'impl(comptime U:Type) Equal for Item(U) where U: Equal from fields '
