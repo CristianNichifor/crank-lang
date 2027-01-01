@@ -1820,7 +1820,12 @@ class FunctionEmitter:
         else:
             code += local_get(at) + last_word + local_tee(last)
             code += OP["i64.le_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
-        code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"] + local_set(pattern)
+        # A fused search can expose the literal separator directly here.
+        if args[1].kind == "literal":
+            code += const(args[1].value * low, "i64")
+        else:
+            code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"]
+        code += local_set(pattern)
         code += OP["loop"] + BLOCK_VOID
         code += address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)
         # A byte of hits has its high bit set where the word holds the byte. Bits

@@ -24,7 +24,7 @@ def bodies(zero_start=False):
     setup = const(0, "i64") + local_set(2) if zero_start else b""
     emitter = SimpleNamespace(backend=SimpleNamespace(layouts=layouts),
                               eager_slots=lambda args: (setup, (0, 1, 2)), local=allocate)
-    code = FunctionEmitter.find_byte(emitter, [SimpleNamespace(attrs={"resolved": None}), None, start])
+    code = FunctionEmitter.find_byte(emitter, [SimpleNamespace(attrs={"resolved": None}), SimpleNamespace(kind="name"), start])
     locals_ = tuple(slots)
     return (code, locals_), tidy(code, 3, 1, locals_, None)
 
