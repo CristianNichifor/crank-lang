@@ -473,6 +473,55 @@ its own scopes even when reached while validating an importer. The
 and compares edit and undo with fresh C. These scopes run only during
 the instrumented pass. Use the separate timing controls for elapsed costs.
 
+### Hosted #567 replay and changed-source work
+
+The [#567 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633347)
+compared `1b7353413aac` with `4ae907f0b79f` on Python 3.14.0. All 240
+requests per isolated arm passed correctness and coverage checks. The module
+worker peaked at 97.4 MiB RSS. KV retained 18.89 MB at peak. All 18
+sustained x64 store edits and undos missed 200 ms (median 226.0 ms,
+217.2–240.5). Instruction counts were unavailable.
+
+| Control host | Edit median ms | Undo median ms | ≤200 ms | Paired store change | Cold rounds ≤1% overhead | Cold sensitivity range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 195.90 | 194.31 | 29/36 | −0.16% | 5/6 | −3.43% to +2.93% |
+| ARM64 | 181.17 | 178.56 | 36/36 | −1.51% | 3/6 | −6.27% to +7.91% |
+
+Both bases met the same number of requests as their candidates. Paired
+store changes fell within same-revision variation. Cold overhead remains
+unresolved. The separate matched x64 job measured candidate store medians
+of 217.90 and 216.06 ms against 216.58 and 214.12 ms on its base. The
+difference from #565's sustained median alone cannot establish a regression.
+
+The new exclusive clocks in `paired-phases.md` split the module request
+on the instrumented x64 worker. Each cell gives candidate edit / undo ms.
+
+| File | Source and imports | Unit discovery | Dependency validation | Outer remainder |
+| --- | ---: | ---: | ---: | ---: |
+| main.crk | 11.883 / 10.801 | 7.400 / 6.623 | 0.260 / 0.271 | 0.665 / 0.627 |
+| store.crk | 11.882 / 12.337 | 8.205 / 8.523 | 3.098 / 3.011 | 0.120 / 0.115 |
+| commands.crk | 4.955 / 4.955 | 2.156 / 2.169 | 1.032 / 1.047 | 0.097 / 0.098 |
+
+The source and imports phase includes parsing changed files. Checking
+remained the largest separate cost on store edits (64.595 ms).
+
+The next change reuses identifier and operator classifications across
+4,096-character lexer stretches in the same parser invocation. At a
+stretch boundary it drops the table if more than 256 spellings accumulated.
+Each occurrence keeps its own location. No symbol ID crosses a parse.
+The [store source test](../../tests/test_lexer_stretches.py) reduces symbol
+lookups from 544 to 222 against clearing the table at every boundary
+and compares tokens, symbols and diagnostics to the reference lexer.
+A separate literal check skips the whole-program closure regex only when
+neither required spelling occurs. Files and import targets are still
+read and resolved on every request.
+
+The next hosted profile separates **source bytes and digest**, **module
+syntax** and **import targets** from the remaining source and import
+resolution time. Add the four rows when comparing against #567. Use
+paired elapsed times to assess speed and cold overhead. Lookup counts
+alone cannot predict either.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.

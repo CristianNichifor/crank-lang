@@ -6,6 +6,37 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #567
+
+The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633292)
+used Python 3.14.0 on an AMD EPYC 9V74. Each project ran six balanced
+orders of base `1b7353413`, candidate `4ae907f0b` and an identical candidate
+control. Opening includes entry and import diagnostics after initialization.
+Times are medians in ms. Ratios pair openings within each round before
+taking the median or range.
+
+| Project | Base → candidate opening | Control opening | Candidate/base | Control/candidate range | Candidate first navigation | Candidate undo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 2110.0 → 2100.0 | 2109.1 | 0.994 | 1.002–1.010 | 63.6 | 25.6 |
+| Build tool | 1684.5 → 1673.3 | 1677.9 | 0.992 | 0.985–1.020 | 88.4 | 71.7 |
+| KV | 971.5 → 971.9 | 970.8 | 1.000 | 0.988–1.008 | 58.8 | 37.0 |
+
+All 54 sessions matched fresh answers and met the 200 ms navigation and
+75 ms undo targets. None opened within 500 ms. The formatter's small
+improvement fell below its control range. Build tool and KV fell inside
+theirs. The paired KV slowdown from #565 did not recur. Different processors
+limit comparisons of absolute times between these runs.
+
+Two separate formatter entry traces spent 957–962 ms checking and
+889–890 ms lowering. Arena provenance took 170–171 ms and origins
+140–142 ms. Both can reject a program before any navigation request.
+Keep them on the diagnostics path. Native evidence took 16.7–17.1 ms.
+Formatter modules spell `extern`, `unsafe` and `NativeAllocator` inside
+strings. The follow-up filters those candidates using lexer spellings
+before importers inherit them. This removes both native evidence walks
+in the focused two-file editor fixture. Measure elapsed impact in a
+subsequent paired replay.
+
 ## Editor opening after #565
 
 The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53165887064)

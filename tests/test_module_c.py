@@ -74,7 +74,8 @@ class ModuleCTests(unittest.TestCase):
             costs = evidence._phase_costs(dict(events=profiler.events, counters=profiler.counters))
             self.assertEqual(sum(costs.values()), sum(event["inclusive_ns"] for event in profiler.events
                                                       if event["parent_id"] is None))
-            for label in ("module setup", "source and import resolution", "dependency validation",
+            for label in ("module setup", "source and import resolution", "source bytes and digest",
+                          "module syntax", "import targets", "dependency validation",
                           "module recheck", "unit discovery", "unit preparation", "interface declarations",
                           "interface inference", "interface retention", "program rules and warnings"):
                 self.assertIn(label, costs)

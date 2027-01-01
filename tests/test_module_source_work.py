@@ -34,6 +34,20 @@ class SourceIdentityTests(TemporarySource):
         self.store.held[self.entry] = record
         return record
 
+    def test_whole_program_prefilter_preserves_boundaries_comments_and_whitespace(self):
+        with mock.patch.object(module_store, "_WHOLE", wraps=module_store._WHOLE) as pattern:
+            self.entry.write_text("fn main() {}\n")
+            self.store.check_modules()
+            pattern.search.assert_not_called()
+        for spelling in ("own fn", "own\tfn", "own\nfn", "own\u2003fn", "closure_in"):
+            with self.subTest(spelling=spelling):
+                self.entry.write_text(f"// ignored closure_in\nfn main() {{ {spelling} }}\n")
+                with self.assertRaises(WholeProgram) as found:
+                    self.store.check_modules()
+                self.assertEqual(str(found.exception), spelling)
+        self.entry.write_text("// own fn and closure_in\nfn owner() {}\nfn closure_inside() {}\nfn main() {}\n")
+        self.store.check_modules()
+
     def test_digest_work_for_utf8_and_translated_sources(self):
         for text in ("", "one line", "π\n", "日本\n語\n"):
             with self.subTest(text=text):

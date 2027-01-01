@@ -9,7 +9,7 @@ from hashlib import sha256
 from crank_lang.frontend.frontend import _TASK_FORMS_PARSED, clone_ast
 from crank_lang.frontend.modules import ParseCache
 from crank_lang.incremental.module_faults import FaultStore, Refused
-from crank_lang.incremental.module_store import WORDS, WholeProgram
+from crank_lang.incremental.module_store import WholeProgram, source_words
 
 MAX_STORES = 4  # programs whose checked modules are kept: those of the entries that were edited last
 MAX_FACTS = 4096  # files whose text the stores of one session share: beyond it they are read as if new
@@ -225,7 +225,7 @@ class BufferStore(FaultStore):
         if known is not None and known[1] == text: return known
         digest = sha256(text.encode("utf-8")).hexdigest()
         if held is None or held[0] != digest:
-            held = digest, text, digest, frozenset(word for word in WORDS if word in text)
+            held = digest, text, digest, source_words(text)
         return self._known(path, True, held)
 
     def _known(self, path, buffer, held):
