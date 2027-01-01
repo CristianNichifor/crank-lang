@@ -407,6 +407,7 @@ def manifest_still_holds(manifest, resolved_entry):
 def _permissions_identity(entry, loader=None, *, invocation=None, collections=()):
     """Check roots, permissions, package and pins against one observation of the graph."""
     from crank_lang.frontend.lockfile import config_identity
+    from crank_lang.support.compiler_profile import phase
     from crank_lang.frontend.modules import ConfigError
     folders = {}
     roots = None
@@ -416,7 +417,8 @@ def _permissions_identity(entry, loader=None, *, invocation=None, collections=()
         # walks the graph independently before and after the snapshot copy.
         def resolve(document):
             nonlocal roots
-            roots = named_collections(entry, folders, entry_document=document)
+            with phase("semantic session collection graph"):
+                roots = named_collections(entry, folders, entry_document=document)
             return roots
 
         table = load_permissions(entry, seen=folders, resolve_transitive=resolve)
@@ -431,7 +433,9 @@ def _permissions_identity(entry, loader=None, *, invocation=None, collections=()
     else:
         table = loader.permissions
         if loader.transitive: roots = loader.named_collections()
-    try: extra = config_identity(entry, folders, roots=roots)
+    try:
+        with phase("semantic session policy pins"):
+            extra = config_identity(entry, folders, roots=roots)
     except ConfigError as error: raise ValueError(str(error)) from None
     return ("transitive:" if roots is not None else "") + ("" if table is None else table.identity) + extra
 

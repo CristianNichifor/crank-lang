@@ -1,4 +1,5 @@
 """Revalidate the entry's collection graph before reusing a check or build."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -93,6 +94,49 @@ class CollectionCacheTests(unittest.TestCase):
         inputs.unlink()
         self.assertTrue(dep.manifest_still_holds(manifest, entry))
         self.assertEqual(manifest, self.manifest())
+
+    def test_warm_hits_reread_the_lock_but_parse_identical_bytes_once(self):
+        manifest = self.manifest()
+        lock = self.entry.with_name("crank.lock")
+        original = lock.read_bytes()
+        stamp = lock.stat()
+        reads = []
+        read = Path.read_bytes
+
+        def observe(path):
+            if path == lock: reads.append(path)
+            return read(path)
+
+        lockfile._small_pin_identity.cache_clear()
+        self.addCleanup(lockfile._small_pin_identity.cache_clear)
+        with patch.object(Path, "read_bytes", observe), patch.object(
+                lockfile, "_parse_lock", wraps=lockfile._parse_lock) as parsed:
+            for _ in range(2):
+                self.assertTrue(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(len(reads), 2)
+            self.assertEqual(parsed.call_count, 1)
+            # Same size and timestamp, but the tree no longer matches the files.
+            stale = original.replace(b"item.crk", b"else.crk")
+            self.assertNotEqual(stale, original)
+            lock.write_bytes(stale)
+            os.utime(lock, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertFalse(dep.manifest_still_holds(manifest, str(self.entry)))
+            lock.write_bytes(original)
+            self.assertTrue(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(len(reads), 4)
+            self.assertEqual(parsed.call_count, 2)
+        self.assertEqual(self.manifest(), manifest)
+
+    def test_large_locks_are_verified_without_retaining_the_text(self):
+        lock = self.entry.with_name("crank.lock")
+        before = lockfile.config_identity(self.entry)
+        lock.write_bytes(lock.read_bytes() + b"#" + b"x" * 65536)
+        cached = lockfile._small_pin_identity.cache_info()
+        with patch.object(lockfile, "_parse_lock", wraps=lockfile._parse_lock) as parsed:
+            for _ in range(2):
+                self.assertEqual(lockfile.config_identity(self.entry), before)
+            self.assertEqual(parsed.call_count, 2)
+        self.assertEqual(lockfile._small_pin_identity.cache_info(), cached)
 
     def test_graph_changes_without_a_source_change(self):
         store = program_join.keep(ModuleStore(self.entry))
