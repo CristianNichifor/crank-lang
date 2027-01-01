@@ -1,9 +1,9 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, records and functions with scalar, named or slice
+lines, error declarations, records and functions with scalar, named, slice or fixed array
 results. Function bodies support `let` and `mut` bindings with inferred
-or scalar types, assignments, `with` blocks, `return`, branches and loops.
+or explicit scalar or fixed array types, assignments, `with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
@@ -64,6 +64,13 @@ An `export extern "C" fn` definition must have a body. The parser reports
 E210 for a different ABI or variadic parameters. External declarations
 without bodies, foreign types and allocators, and scoped visibility remain
 outside the subset.
+
+Fixed arrays accept one integer literal or identifier for the length.
+Fields, parameters, results, casts and explicit local annotations can use
+nested arrays such as `[2][4]u8`. Each bracket pair uses one level of type
+depth. Array expressions list elements in source order, accept a trailing
+comma and allow empty lists such as `[0]Item {}`. Length and element count
+agreement belongs to type checking.
 
 Function results accept named error types such as `Error!void` and
 `io.Error!u32`, including an applied success type as in
@@ -150,7 +157,7 @@ The parser preserves the syntax without checking modes or error propagation.
 
 An `as` cast binds below prefixes and above multiplication. For example,
 `~x as u64 << 1` shifts the converted complement. Chained casts associate
-to the left. Cast targets use the scalar, named or slice type grammar.
+to the left. Cast targets use the scalar, named, slice or fixed array type grammar.
 The parser records the target without checking that the conversion
 is legal. Between addition and comparisons, the binary operators in
 decreasing precedence are shifts (`<<`, `>>`), `&`, `^` and `|`.
@@ -170,7 +177,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-fixed-size arrays and foreign imports. Malformed supported syntax
+computed array lengths, `repeat` initializers and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -199,7 +206,7 @@ Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
-using=29, named or slice success type=30, exported function=31, assignment=35,
+using=29, named, slice or fixed array success type=30, exported function=31, assignment=35,
 expression statement=36, string literal=37, intrinsic name=38 and cast=39. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
@@ -215,7 +222,8 @@ has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
-type uses code 15 and a slice uses code 16. Both store the last significant
+type uses code 15, a slice uses code 16 and a fixed array uses code 17.
+All store the last significant
 type token in `aux_token_index`. The spelling follows the colon and any
 modifier, so nested applications and slices need no extra nodes. Parameters
 follow the same index convention, with a `value_code` of 0 for value
@@ -224,7 +232,7 @@ of these modes. Other nodes set both indices to
 their primary token.
 
 The function type code identifies the success type. Error type nodes
-(28) precede the success type node (30, for codes 15 and 16). Each spans
+(28) precede the success type node (30, for codes 15 through 17). Each spans
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters.
@@ -297,7 +305,7 @@ For other qualified calls the callee is an ordinary member node.
 
 A cast (39) points to `as` and its `aux_token_index` marks the final
 token of the target type. The type code identifies a scalar, a named
-type (15) or a slice (16). Its only child is the expression being cast.
+type (15), a slice (16) or a fixed array (17). Its only child is the expression being cast.
 
 A record literal (53) points to the type name and keeps the namespace
 token in `aux_token_index`, repeating the type name for a bare constructor.
@@ -316,3 +324,9 @@ Run the driver on source from stdin with
 checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.
+
+
+Array literals (64) point to the opening bracket and the last token of
+the element type. Their type code is 17 and their children are the listed
+expressions in order. An explicit fixed array binding stores the final
+type token in `aux_token_index` like an array parameter.

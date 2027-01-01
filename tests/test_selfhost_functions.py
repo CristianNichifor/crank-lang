@@ -36,8 +36,8 @@ class FunctionTests(unittest.TestCase):
 
     def test_unsupported_headers_do_not_lose_modifiers(self):
         for source, token in (('export extern "C" fn f();', ';'),
-                              ('pub fn f(x: mut [2]Token) {}', '['),
-                              ('export fn f(x: ref [2]u8) {}', '['),
+                              ('pub fn f(x: mut [2+1]Token) {}', '+'),
+                              ('export fn f(x: ref [2+1]u8) {}', '+'),
                               ('fn f(x: ref Buffer(u8)) {}', 'Buffer'),
                               ('fn f(x: Error!u8) {}', '!')):
             with self.subTest(source=source):

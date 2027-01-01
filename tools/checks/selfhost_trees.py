@@ -1,6 +1,6 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
 from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
-                                           Node, Parser, PORTABLE_TRAPS, lex)
+                                           Node, Parser, PORTABLE_TRAPS, integer_literal, lex)
 from crank_lang.integer_types import fixed_width
 
 
@@ -15,7 +15,7 @@ KIND_NAMES = {
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
-    61: 'return_catch', 62: 'destructure', 63: 'destructure_field',
+    61: 'return_catch', 62: 'destructure', 63: 'destructure_field', 64: 'array',
     73: 'context', 74: 'defer',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
@@ -32,11 +32,20 @@ def _token_key(token):
     return (token.kind, token.text, token.start, token.end, token.line, token.col)
 
 
+def _type_code(text):
+    if text.startswith('[]'):
+        return 16
+    if text.startswith('['):
+        return 17
+    return TYPE_CODES.get(text, 15)
+
+
 def _type_text(tokens, start, end):
     """Normalize an inclusive type span to the frontend's Ty spelling."""
     if not 0 <= start <= end < len(tokens) or tokens[end].kind != 'id' and tokens[end].text != ')':
         raise AssertionError('Invalid type token range')
-    return ''.join(', ' if t.text == ',' else t.text for t in tokens[start:end + 1]
+    return ''.join(', ' if t.text == ',' else str(integer_literal(t)) if t.kind == 'number' else t.text
+                   for t in tokens[start:end + 1]
                    if t.kind not in {'nl', 'space', 'comment'})
 
 
@@ -146,8 +155,8 @@ def canonical_tree(root):
             while result.name == 'error':
                 children.append(('result_error', None, str(result.size), 0, ()))
                 result = result.elem
-            type_code = 16 if result.name == 'slice' else TYPE_CODES.get(str(result), 15)
-            if type_code in {15, 16}:
+            type_code = _type_code(str(result))
+            if type_code in {15, 16, 17}:
                 children.append(('result_type', None, str(result), 0, ()))
             if node.attrs['using'] is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
@@ -184,7 +193,8 @@ def canonical_tree(root):
         elif kind == 'bind':
             value = (node.value, int(node.attrs['mutable']))
             if node.attrs.get('type') is not None:
-                type_code = TYPE_CODES[str(node.attrs['type'])]
+                annotation = str(node.attrs['type'])
+                type_code = TYPE_CODES.get(annotation, annotation)
             children = [convert(child) for child in node.children]
         elif kind == 'destructure':
             value = str(node.attrs['type'])
@@ -230,6 +240,12 @@ def canonical_tree(root):
             value = node.value
             children = [('initializer', None, field, 0, (convert(item),))
                         for field, item in node.attrs['fields'].items()]
+        elif kind == 'array':
+            if node.attrs.keys() != {'type'}:
+                raise AssertionError('Unsupported array initializer')
+            type_code = 17
+            value = str(node.attrs['type'])
+            children = [convert(child) for child in node.children]
         elif kind == 'cast':
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
@@ -303,10 +319,10 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = (tokens[aux_index].text, value_code)
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
-            if type_code in {15, 16}:
+            if type_code in {15, 16, 17}:
                 annotation = _annotation(tokens, token_index, aux_index)
-                if annotation.startswith('[]') != (type_code == 16):
-                    raise AssertionError('Mismatched slice annotation code')
+                if _type_code(annotation) != type_code:
+                    raise AssertionError('Mismatched annotation code')
                 type_code = annotation
             elif aux_index != token_index:
                 raise AssertionError('Invalid scalar annotation token range')
@@ -389,9 +405,19 @@ def _flat_tree(source, stdout, *, tokens=None):
             if (token[1] != '(' or aux_index != token_index or type_code or value_code
                     or not 1 <= count <= 257):
                 raise AssertionError('Invalid call node')
+        elif kind == 'array':
+            value = _type_text(tokens, token_index, aux_index)
+            if value_code or type_code != 17 or _type_code(value) != 17:
+                raise AssertionError('Invalid array literal')
         elif kind == 'bind':
-            if value_code not in (0, 1) or count != 1 or aux_index != token_index:
+            if value_code not in (0, 1) or count != 1:
                 raise AssertionError('Invalid binding')
+            if type_code == 17:
+                type_code = _annotation(tokens, token_index, aux_index)
+                if _type_code(type_code) != 17:
+                    raise AssertionError('Invalid array annotation')
+            elif aux_index != token_index:
+                raise AssertionError('Invalid binding token range')
             value = (tokens[token_index].text, value_code)
         elif kind == 'name':
             value = tokens[token_index].text
@@ -428,7 +454,7 @@ def _flat_tree(source, stdout, *, tokens=None):
             if token[1] != 'as' or count != 1 or value_code or aux_index <= token_index:
                 raise AssertionError('Invalid cast node')
             target = _type_text(tokens, token_index + 1, aux_index)
-            if type_code != TYPE_CODES.get(target, 16 if target.startswith('[]') else 15):
+            if type_code != _type_code(target):
                 raise AssertionError('Cast type code disagrees with source spelling')
             type_code = TYPE_CODES.get(target, target)
         elif kind in {'prefix', 'binary'}:

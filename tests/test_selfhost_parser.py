@@ -178,7 +178,7 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
             ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),
             ('fn comptime_type(comptime T:Type)->void where T:Item { return }', 'where'),
-            ('fn array()->[4]i32 { return 0 }', '['),
+            ('fn array()->[4+1]i32 { return 0 }', '+'),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
             ('fn borrowed(x:ref []Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
