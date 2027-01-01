@@ -26,6 +26,18 @@ on:
       - examples/error-context.crk
       - examples/owning-rows.crk
       - examples/storage-collections.crk
+      - base/cleanup.crk
+      - base/iter.crk
+      - base/task.crk
+      - core/host.crk
+      - core/map.crk
+      - core/file_read.crk
+      - core/format_digits.crk
+      - core/index_error.crk
+      - core/missing_key_error.crk
+      - core/room_error.crk
+      - core/text.crk
+      - core/utf8.crk
       - core/mem.crk
       - core/owned_list.crk
       - core/io.crk
@@ -57,6 +69,11 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
+      - name: Verify the explicit native imports and workflow paths
+        run: |
+          python -m unittest \
+            tests.test_selfhost_inventory.InventoryTests.test_explicit_imports_match_the_pinned_native_dependency_sets \
+            tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
       - name: Build both drivers with the reference compiler
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"

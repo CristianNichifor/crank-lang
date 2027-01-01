@@ -58,12 +58,27 @@ callback types with fallible operations. The pass cases `trait-call-on-ref`,
 `traits-concrete-associated` and `catch-owned-values` check trait calls,
 associated type projections and early exits from handlers.
 
-Four files are direct dependencies of the prototypes and drivers.
-`core/mem.crk` supplies the errors imported as `base:mem`. The prototype
-lexer and parser store data in `core/owned_list.crk`. The parser uses
-`core/json.crk` to validate strings. Both drivers read through
-`core/io.crk`. The other direct dependencies, `core/host.crk` and
-`core/map.crk`, remain outside the baseline.
+### Explicit imports
+
+The four prototypes and drivers import six bundled modules directly.
+Their imports reach twelve additional modules. The baseline pins each file
+once, even when several modules import it. Both drivers compare each file
+independently against Python.
+
+| Import path | Files |
+| --- | --- |
+| Direct | `core/host.crk`, `core/io.crk`, `core/json.crk`, `core/map.crk`, `core/mem.crk`, `core/owned_list.crk` |
+| Indirect, under `base/` | `cleanup.crk`, `iter.crk`, `task.crk` |
+| Indirect, under `core/` | `file_read.crk`, `format_digits.crk`, `index_error.crk`, `key_error.crk`, `missing_key_error.crk`, `option.crk`, `room_error.crk`, `text.crk`, `utf8.crk` |
+
+Before building, the workflow walks explicit imports with the Python
+frontend's native resolver. This resolves aliases and maps `base:mem` to
+`core/mem.crk`. A changed import graph that adds, removes or moves a file
+between these groups requires updating `DIRECT_IMPORTS` or `INDIRECT_IMPORTS`
+and checking the workflow path filters. The check excludes implicit
+compiler dependencies and the dependencies of unrelated example programs.
+
+### How to interpret coverage
 
 A missing required file, an excluded input, a limit reached or a matching
 diagnostic fails this gate. No prefix check can count as a complete file.

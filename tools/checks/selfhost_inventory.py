@@ -39,6 +39,13 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-arrays.crk",
             "tests/fixtures/selfhost-parser-variants.crk")
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
+# Pin both tiers so removing a dependency never silently reduces syntax coverage.
+DIRECT_IMPORTS = ("core/mem.crk", "core/owned_list.crk", "core/io.crk", "core/json.crk",
+                  "core/host.crk", "core/map.crk")
+INDIRECT_IMPORTS = ("base/cleanup.crk", "base/iter.crk", "base/task.crk", "core/file_read.crk",
+                    "core/format_digits.crk", "core/index_error.crk", "core/key_error.crk",
+                    "core/missing_key_error.crk", "core/option.crk", "core/room_error.crk",
+                    "core/text.crk", "core/utf8.crk")
 EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/direct-aggregates.crk", "examples/direct-ownership.crk",
             "examples/buffers.crk", "examples/comptime.crk", "examples/function-values.crk",
@@ -51,9 +58,9 @@ EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/closures-escaping-owned-callbacks.crk", "examples/closures-escaping-views.crk",
             "examples/config-location.crk", "examples/json-lines.crk", "examples/json-lines-stream.crk",
             "examples/error-context.crk", "examples/owning-rows.crk", "examples/storage-collections.crk",
-            "core/mem.crk", "core/owned_list.crk", "core/io.crk", "core/json.crk",
+            *DIRECT_IMPORTS, *INDIRECT_IMPORTS,
             "core/number.crk", "core/io_source.crk", "core/io_sink.crk", "core/watch.crk",
-            "core/key_error.crk", "core/fixed_buffers.crk", "core/option.crk", "core/search.crk",
+            "core/fixed_buffers.crk", "core/search.crk",
             "tests/pass/generic-data-bounds.crk", "tests/pass/trait-call-on-ref.crk",
             "tests/pass/traits-concrete-associated.crk", "tests/pass/catch-owned-values.crk")
 

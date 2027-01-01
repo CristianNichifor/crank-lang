@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Parser
+from crank_lang.frontend.modules import parse_import, resolve_import
 from tools.checks import selfhost_inventory as scan
 
 
@@ -26,8 +27,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("const Code: i32 = 42", b"ERR E900 0 0 5 1 1", "unsupported"),
-            ("const Code: i32 = 42", b"ERR E900 2 0 5 1 1", "mismatch"),
+            ("distinct type Code = i32", b"ERR E900 0 0 8 1 1", "unsupported"),
+            ("distinct type Code = i32", b"ERR E900 2 0 8 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -165,7 +166,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub const Fail: i32 = 42'
+        source = 'module tools\nimport "core:bytes"\n// note\npub distinct type Fail = i32'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -186,6 +187,31 @@ class InventoryTests(unittest.TestCase):
                     row[stage] = dict(status="match")
         report["files"] = [row for row in report["files"] if row["path"] not in scan.PROTOTYPES]
         self.assertEqual(len(list(scan.baseline_errors(report))), 4)
+
+    def test_explicit_imports_match_the_pinned_native_dependency_sets(self):
+        root = FIXTURE.parents[2]
+
+        def imports(path):
+            parser = Parser((root / path).read_text(encoding="utf-8"))
+            program = parser.program()
+            self.assertFalse(parser.diagnostics, path)
+            for item in program.children:
+                if item.kind == "import":
+                    name, _, _ = parse_import(item)
+                    source = resolve_import(root / path, name, target="native", token=item.token)
+                    yield source.relative_to(root).as_posix()
+
+        prototypes = set(scan.PROTOTYPES)
+        direct = {dep for path in prototypes for dep in imports(path)} - prototypes
+        self.assertCountEqual(direct, scan.DIRECT_IMPORTS)
+        visited = set(prototypes)
+        pending = direct.copy()
+        while pending:
+            path = pending.pop()
+            visited.add(path)
+            pending.update(set(imports(path)) - visited)
+        self.assertCountEqual(visited - prototypes - direct, scan.INDIRECT_IMPORTS)
+        self.assertTrue((visited - prototypes).issubset(scan.EXAMPLES))
 
     def test_hosted_paths_trigger_inventory_checks(self):
         workflow = (FIXTURE.parents[2] / ".github/workflows/selfhost-inventory.yml").read_text()
