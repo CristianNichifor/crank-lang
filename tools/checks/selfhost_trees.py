@@ -8,7 +8,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
-    130: 'impl', 151: 'impl', 160: 'const',
+    130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode',
     110: 'closure', 111: 'capture',
@@ -126,12 +126,15 @@ class SourceParser(Parser):
     """Keep declarations for comparison before trait expansion rewrites methods."""
 
     def program(self, **kwargs):
-        # Constant substitution rewrites uses even in earlier declarations.
-        self._constants = any(token.text == 'const' for token in self.tokens)
+        # Substitution can rewrite uses even before the alias or constant.
+        self._substitutions = any(
+            t.text == 'const' or t.text == 'type' and i + 2 < len(self.tokens) and self.tokens[i + 2].text == '='
+            for i, t in enumerate(self.tokens)
+        )
         self._source_items = []
         self._inside_item = False
         root = super().program(**kwargs)
-        if self._constants or any(item.kind in {'trait', 'impl'} for item in self._source_items):
+        if self._substitutions or any(item.kind in {'trait', 'impl'} for item in self._source_items):
             root.attrs['source_items'] = self._source_items
         return root
 
@@ -142,7 +145,7 @@ class SourceParser(Parser):
         try:
             item = super().decl()
             # expand() mutates impl methods in place and synthesizes dispatchers.
-            self._source_items.append(deepcopy(item) if self._constants or item.kind == 'impl' else item)
+            self._source_items.append(deepcopy(item) if self._substitutions or item.kind == 'impl' else item)
             return item
         finally:
             self._inside_item = False
@@ -285,7 +288,7 @@ def canonical_tree(root, *, spans=None):
             if 'traps' in node.attrs:
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
-        elif kind == 'const':
+        elif kind in {'const', 'type_alias'}:
             value = (node.value, visibility_code(node), str(node.attrs['type']))
             children = [convert(child) for child in node.children]
         elif kind == 'trait':
@@ -576,6 +579,15 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if token[1] != kind or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')
             value = (tokens[aux_index].text, value_code)
+        elif kind == 'type_alias':
+            if token[1] != 'type' or value_code not in (0, 1, 2) or type_code or count:
+                raise AssertionError('Invalid type alias metadata')
+            span = (i for i in range(token_index + 1, aux_index + 1)
+                    if tokens[i].kind not in {'nl', 'space', 'comment'})
+            name, equals, target = next(span, None), next(span, None), next(span, None)
+            if target is None or tokens[name].kind != 'id' or tokens[equals].text != '=':
+                raise AssertionError('Invalid type alias range')
+            value = (tokens[name].text, value_code, _type_text(tokens, target, aux_index))
         elif kind == 'const':
             if token[0] != 'id' or value_code not in (0, 1, 2) or type_code or count != 1:
                 raise AssertionError('Invalid constant declaration')
@@ -723,7 +735,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
         elif kind == 'bind':
             if value_code not in (0, 1) or count != 1:
                 raise AssertionError('Invalid binding')
-            if type_code in {15, 17, 18}:
+            if type_code in {15, 16, 17, 18}:
                 annotation = _annotation(tokens, token_index, aux_index)
                 if _type_code(annotation) != type_code:
                     raise AssertionError('Invalid binding annotation')

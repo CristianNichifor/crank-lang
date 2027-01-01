@@ -130,19 +130,17 @@ fn storage_type(head: u64) -> bool {
     return head == 432471344062821698 or head == 288230377802263635 or head == 144115188075881545 // Buffer, Slab, Id
 }
 
-fn binding_type_code(source: []u8, tokens: []Token, index: usize, state: mut State) -> u8 {
-    let token = tokens[index]
-    if is_unsupported_type_start(source, tokens, index) {
-        mark_error(mut state, 9, index)
-        return 0
+// A named alias uses the same source span as any other nominal type.
+// The parser need not know whether the name resolves locally or by import.
+fn annotation_code(source: []u8, tokens: []Token, at: usize, last: usize, state: mut State) -> u8 {
+    if is_text(source, tokens, at, 72057594037928027) { return bracket_type_code(source, tokens, at) }
+    if is_function_type(source, tokens, at) { return 18 }
+    if last == at {
+        let scalar = scalar_code(spelling(source, tokens[at]))
+        if scalar == 11 { mark_error(mut state, 9, at); return 0 }
+        if scalar != 0 { return scalar }
     }
-    if token.kind != 5 {
-        mark_error(mut state, 2, index)
-        return 0
-    }
-    let code = scalar_code(spelling(source, token))
-    if code == 0 or code == 11 { mark_error(mut state, 9, index); return 0 }
-    return code
+    return 15
 }
 
 fn scalar_code(name: u64) -> u8 {
@@ -1135,20 +1133,12 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, colon, 72057594037927994) {
             take(tokens, mut state)
             let typ = current(tokens, mut state)
-            if is_text(source, tokens, typ, 72057594037928027) and bracket_type_code(source, tokens, typ) == 17 {
-                declared = 17
-                aux = qualified_type(source, tokens, mut state, 0)
-            } else if storage_type(spelling(source, tokens[typ])) or
-            (tokens[typ].kind == 5 and is_text(source, tokens, record_next(tokens, typ), 72057594037927982)) {
-                declared = 15
-                aux = qualified_type(source, tokens, mut state, 0)
-            } else if is_function_type(source, tokens, typ) {
-                declared = 18
-                aux = qualified_type(source, tokens, mut state, 0)
-            } else {
-                declared = binding_type_code(source, tokens, typ, mut state)
-                take(tokens, mut state)
-            }
+            let last = qualified_type(source, tokens, mut state, 0)
+            if state.failed { return 0 }
+            declared = annotation_code(source, tokens, typ, last, mut state)
+            if declared >= 15 { aux = last }
+            let suffix = current(tokens, mut state)
+            if is_text(source, tokens, suffix, 72057594037927969) { mark_error(mut state, 9, suffix); return 0 }
         }
         expect(source, tokens, mut state, 72057594037927997)
         let value = try statement_operand(source, tokens, mut state, depth + 1)
@@ -1578,15 +1568,9 @@ fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, nam
     }
     let last = qualified_type(source, tokens, mut state, depth)
     if state.failed { return 0 }
-    mut code: u8 = 15
-    mut aux = last
-    if is_text(source, tokens, at, 72057594037928027) { code = bracket_type_code(source, tokens, at) }
-    else if is_function_type(source, tokens, at) { code = 18 }
-    else if last == at {
-        let scalar = scalar_code(spelling(source, tokens[at]))
-        if scalar == 11 { mark_error(mut state, 9, at); return 0 }
-        if scalar != 0 { code = scalar; aux = name }
-    }
+    let code = annotation_code(source, tokens, at, last, mut state)
+    mut aux = name
+    if code >= 15 { aux = last }
     let next = current(tokens, mut state)
     let suffix = spelling(source, tokens[next])
     if suffix == 72057594037927969 { // !
@@ -1714,19 +1698,36 @@ fn data_parameters(source: []u8, tokens: []Token, state: mut State) -> ParserErr
     }
 }
 
+// A transparent alias points to the original target. Defer substitution
+// to the same phase that folds module constants in the reference compiler.
+fn alias_decl(source: []u8, tokens: []Token, state: mut State, keyword: usize,
+    visibility: usize) -> ParserError!usize {
+    take(tokens, mut state) // =
+    mut depth: usize = 0
+    mut last = qualified_type(source, tokens, mut state, depth)
+    while !state.failed and is_text(source, tokens, current(tokens, mut state), 72057594037927969) {
+        let bang = take(tokens, mut state)
+        if tokens[last].kind != 5 { mark_error(mut state, 2, bang); return 0 }
+        depth += 1
+        last = qualified_type(source, tokens, mut state, depth)
+    }
+    if state.failed { return 0 }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    let first = owned_list.len(usize, state.edges)
+    return try append_node(mut state, 180, keyword, last, visibility, 0, first, 0)
+}
+
 fn record_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     let is_context = is_text(source, tokens, keyword, 537186632704356195)
     mut kind: u8 = 14
     if is_context { kind = 73 }
     let name = record_identifier(source, tokens, mut state)
+    if !is_context and is_text(source, tokens, current(tokens, mut state), 72057594037927997) {
+        return try alias_decl(source, tokens, mut state, keyword, visibility)
+    }
     let first = owned_list.len(usize, state.edges)
     if !is_context { try data_parameters(source, tokens, mut state) }
-    let next = current(tokens, mut state)
-    if !is_context and is_text(source, tokens, next, 72057594037927997) { // alias
-        mark_error(mut state, 9, next)
-        return 0
-    }
     expect(source, tokens, mut state, 72057594037928059)
     while !state.failed {
         let at = current(tokens, mut state)
