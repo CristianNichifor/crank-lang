@@ -1,13 +1,30 @@
-"""Pinned comparison outcomes for the bounded name resolver."""
+"""Pinned comparison outcomes for the bounded scalar checker."""
 
 CASES = {
+    "tests/fixtures/selfhost-semantic-add.crk": "match",
+    "tests/fixtures/selfhost-semantic-bool.crk": "match",
     "tests/fixtures/selfhost-semantic-chain.crk": "match",
+    "tests/fixtures/selfhost-semantic-comparisons.crk": "match",
     "tests/fixtures/selfhost-semantic-literal.crk": "match",
+    "tests/fixtures/selfhost-semantic-logic.crk": "match",
+    "tests/fixtures/selfhost-semantic-mixed.crk": "match",
     "tests/fixtures/selfhost-semantic-parameters.crk": "match",
+    "tests/fixtures/selfhost-semantic-precedence.crk": "match",
     "tests/fixtures/selfhost-semantic-scopes.crk": "match",
     "tests/fixtures/selfhost-semantic-cross-scope.crk": "E101",
     "tests/fixtures/selfhost-semantic-forward.crk": "E101",
+    "tests/fixtures/selfhost-semantic-unknown-operand.crk": "E101",
     "tests/fixtures/selfhost-semantic-unknown.crk": "E101",
-    "tests/fixtures/selfhost-semantic-add.crk": "unsupported",
-    "tests/fixtures/selfhost-semantic-bool.crk": "unsupported",
+    "tests/fixtures/selfhost-semantic-bool-arithmetic.crk": "E103",
+    "tests/fixtures/selfhost-semantic-bool-order.crk": "E103",
+    "tests/fixtures/selfhost-semantic-let-type.crk": "E103",
+    "tests/fixtures/selfhost-semantic-literal-overflow.crk": "E103",
+    "tests/fixtures/selfhost-semantic-mixed-operand.crk": "E103",
+    "tests/fixtures/selfhost-semantic-return-comparison.crk": "E103",
+    "tests/fixtures/selfhost-semantic-return-literal.crk": "E103",
+    "tests/fixtures/selfhost-semantic-constant-overflow.crk": "E382",
+    "tests/fixtures/selfhost-semantic-zero-divisor.crk": "E382",
+    "tests/fixtures/selfhost-semantic-bitwise.crk": "unsupported",
+    "tests/fixtures/selfhost-semantic-call.crk": "unsupported",
+    "tests/fixtures/selfhost-semantic-unsigned.crk": "unsupported",
 }

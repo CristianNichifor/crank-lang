@@ -1,0 +1,5 @@
+fn decide(a: bool, b: bool) -> bool {
+    let yes = true
+    let no: bool = false
+    return a == yes or b != no and a
+}

@@ -1,0 +1,9 @@
+fn within(low: i32, value: i32, high: i32) -> bool {
+    let exact: bool = value == low or value == high
+    let interior = value > low and value < high
+    return exact or interior
+}
+
+fn ordered(left: i32, right: i32) -> bool {
+    return left <= right and right >= left and left != right
+}
