@@ -140,6 +140,7 @@ FILE_INTRINSICS = {
 
 IO_INTRINSICS = {
     "fs": FILE_INTRINSICS["fs"] | {"host_file_write", "host_file_sync", "host_file_modified_ns", "host_file_size",
+                                  "host_file_writeback", "host_file_sync_data",
                                   "host_file_kind", "host_file_truncate"},
     "file_read": FILE_INTRINSICS["file_read"],
     "file_lock": {"host_dir_lock"},

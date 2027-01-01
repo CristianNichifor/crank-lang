@@ -648,6 +648,7 @@ HOST_NETWORK_LISTEN = 'host_net_listen'
 # Operations on the table of core/server.crk, which holds the sockets: anything but a transfer, a read, a write.
 HOST_NETWORK_SERVE = frozenset({'host_net_serve', 'host_net_serve_read', 'host_net_serve_write'})
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
+                                  "host_file_writeback", "host_file_sync_data",
                                   "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
                                   "host_dir_open", "host_dir_open_file", "host_dir_lock", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_process_stop", "host_process_wait_any", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
@@ -7341,6 +7342,7 @@ class Checker(ViewTypes):
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
             return self.read_into_view(name, args[3])
         arity = {"host_process_stop": 1, "host_process_wait_any": 1, "host_net_take": 0, "host_net_close": 1, "host_net_read": 1, "host_net_write": 1,
+                 "host_file_writeback": 3, "host_file_sync_data": 1,
                  "host_file_close": 1, "host_process_close": 1, "host_process_inherit": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
@@ -7360,6 +7362,11 @@ class Checker(ViewTypes):
             self.check_as(Ty("i32"), args[0])
             if name == "host_file_read_at": self.check_as(Ty("u64"), args[2])
             return self.read_into_view(name, args[1])
+        if name == "host_file_writeback":
+            self.check_as(Ty("i32"), args[0])
+            self.check_as(Ty("u64"), args[1])
+            self.check_as(Ty("u64"), args[2])
+            return Ty("i32")
         # The size of an open file, or a negative status; the size to cut or grow one to.
         if name in {"host_file_size", "host_file_truncate"}:
             self.check_as(Ty("i32"), args[0])

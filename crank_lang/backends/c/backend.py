@@ -3332,6 +3332,9 @@ class CBackend(NativeBoundsFacts):
             elif name == "host_stdin_read":
                 into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
                 call=f"uni_input({into}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length}))"
+            elif name == "host_file_writeback":
+                handle, offset, length = self.eager(args)
+                call=f"uni_file_writeback({handle},{offset},{length})"
             elif name == "host_file_truncate":
                 call=f"uni_file_truncate({self.expr(args[0])},{self.expr(args[1])})"
             elif name == "host_file_write":
@@ -5409,10 +5412,12 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
-            if timed_file or self.task_file_cancel_experiment or self.file_read_deadlines or (getattr(self, "reads_at", False)
-                                                         and search.has("uni_file_read_at_cancel(")):
+            nowait = (timed_file or self.task_file_cancel_experiment or self.file_read_deadlines
+                      or (getattr(self, "reads_at", False) and search.has("uni_file_read_at_cancel(")))
+            if nowait or search.has("uni_file_writeback("):
                 header = ("#if defined(__linux__) && !defined(__wasm__) && !defined(_GNU_SOURCE)\n"
                           "#define _GNU_SOURCE 1\n#endif\n" + header)
+            if nowait:
                 header += "\n" + self.runtime_text("c_nowait_read.h")
             if getattr(self, "reads_at", False) or getattr(self, "uses_file_time", False):
                 header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n"
@@ -5792,7 +5797,8 @@ class _BodySearch:
                "uni_stdin_read_cancel(", "uni_random_fill(", "uni_enlarge(",
                "uni_float(", *_SMALL_INTEGERS.values(), "uni_stream_write_cancel(",
                "uni_file_read_at_cancel(", "uni_process_pipeline(", "uni_process_inherit(",
-               "uni_process_start(", "uni_process_stop(", "uni_process_wait_any(")
+               "uni_process_start(", "uni_process_stop(", "uni_process_wait_any(",
+               "uni_file_writeback(")
 
     bits = {marker: 1 << index for index, marker in enumerate(markers)}
 
