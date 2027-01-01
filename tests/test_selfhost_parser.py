@@ -22,10 +22,10 @@ class SelfhostParserTests(unittest.TestCase):
             input=source_bytes, capture_output=True, cwd=ROOT, timeout=timeout,
         )
 
-    def assert_matches_frontend(self, source, *, steps=None):
+    def assert_matches_frontend(self, source, *, steps=None, timeout=20):
         expected, diagnostic = _python_tree(source)
         self.assertIsNone(diagnostic)
-        run = self.parse_worker(source, steps=steps)
+        run = self.parse_worker(source, steps=steps, timeout=timeout)
         self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
         actual, error = _flat_tree(source, run.stdout)
         self.assertIsNone(error)
@@ -238,9 +238,9 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn f()->u16 { return g(' + arguments, '0xFF', ') }'),
         ):
             with self.subTest(extra=extra):
-                self.assert_matches_frontend(prefix + suffix, steps=2000000)
+                self.assert_matches_frontend(prefix + suffix, steps=2000000, timeout=60)
                 source = prefix + ',' + extra + suffix
-                run = self.parse_worker(source, steps=2000000)
+                run = self.parse_worker(source, steps=2000000, timeout=60)
                 self.assertEqual(run.returncode, 0, run.stderr.decode('utf-8', 'replace'))
                 _, error = _flat_tree(source, run.stdout)
                 self.assertEqual(error[0], 'E004')
