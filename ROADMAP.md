@@ -199,8 +199,14 @@ four grouped 128-bit blocks won all 15 long cases on x64. Words won all
 the 128-bit scan beat words on packed log fields in 60 of 60 candidate
 pairs on x64 and 57 of 60 on ARM64. No log field reached 64 bytes.
 On synthetic tails, grouped loads beat words in 59 of 60 pairs on x64
-and none on ARM64. Time the 128-bit path in the full log-summary program
-before changing dispatch.
+and none on ARM64.
+
+The [#576 and #577 trials](docs/design/wider-simd.md#what-the-hosted-trials-found)
+found no consistent advantage over grouped 256-bit loads for newline
+counts. The original streaming log never reached a 64-byte service
+load. Even with 65,392 of 65,467 calls eligible in #577, the production
+word scan beat the 64-byte record on both hosts. Keep 512-bit vectors
+deferred.
 
 Use checked line-feed search for JSONL indexing. In the [#530 sustained trial](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
 it beat the byte loop in all 864 warm comparisons. With heavy records
@@ -218,7 +224,7 @@ and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/README.md). In #538 the SIMD variant won 3/12 large comparisons on x64 and 0/12 on ARM64. Trace the full parsing loop before revisiting dispatch. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/application.md). Compare bulk newline counts in [search](applications/search/README.md) with scalar, word and grouped controls. Measure actual gaps between matching lines and check complete output. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Use the [workspace scaling trial](docs/design/collection-graph-proposal.md#hosted-workspace-scaling-trial) to compare fresh and warm edits at three sizes. Keep direct mode for Git and registry changes. |
 | 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
