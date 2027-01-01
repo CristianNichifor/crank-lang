@@ -836,3 +836,19 @@ test "generic impl retains parameters, bounds and method declarations" {
     assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
     assert_equal(nodes[edges[declaration.first_child + 2]].kind, 2)
 }
+
+test "package constants preserve initializer and name uses" {
+    let result = try parse("pub(package) const WORKING: i32 = -1; fn get()->i32 { return WORKING }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let declaration = nodes[edges[program.first_child]]
+    assert_equal(declaration.kind, 160)
+    assert_equal(declaration.value_code, 2)
+    assert_equal(declaration.child_count, 1)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 10)
+    let function = nodes[edges[program.first_child + 1]]
+    let statement = nodes[edges[function.first_child]]
+    assert_equal(nodes[edges[statement.first_child]].kind, 8)
+}

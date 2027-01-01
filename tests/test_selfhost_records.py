@@ -41,7 +41,7 @@ class RecordTests(unittest.TestCase):
 
     def test_unsupported_record_forms(self):
         for source, spelling in (("type Id = u32", "="),
-                                 ("pub(package) type X {}", "pub"), ("type R { a: [N*M]u8 }", "*"),
+                                 ("type R { a: [N*M]u8 }", "*"),
                                  ("type R { align(16) tag:u8 }", "align"), ("type R { x:ref dyn Value }", "dyn")):
             with self.subTest(source=source):
                 run = self.parse_worker(source)
@@ -50,6 +50,14 @@ class RecordTests(unittest.TestCase):
                 self.assertEqual(error[0], "E900")
                 start = source.index(spelling)
                 self.assertEqual(tuple(map(int, error[2:4])), (start, start + len(spelling)))
+
+    def test_generic_implementation_with_a_borrowed_field(self):
+        self.assert_matches_frontend(
+            'pub(package) const START: usize = 0\n'
+            'pub(package) type Pair(comptime T: Type) { private source: ref T }\n'
+            'trait Read { type Item fn get(self: ref Self) -> ref Item }\n'
+            'impl(comptime T: Type) Read for Pair(T) { '
+            'fn get(self: ref Pair(T)) -> ref T { return ref self.source } }', steps=500000)
 
     def test_reference_fields_are_distinct_from_parameter_modes(self):
         for source in (
