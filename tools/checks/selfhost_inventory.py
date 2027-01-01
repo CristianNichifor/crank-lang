@@ -63,7 +63,11 @@ EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "core/fixed_buffers.crk", "core/search.crk",
             "tests/pass/generic-data-bounds.crk", "tests/pass/trait-call-on-ref.crk",
             "tests/pass/traits-concrete-associated.crk", "tests/pass/catch-owned-values.crk",
-            "tests/pass/const-alias.crk")
+            "tests/pass/const-alias.crk", "examples/direct-errors.crk", "core/sync.crk",
+            "tests/pass/text-str-bytes.crk", "tests/pass/str-bytes-view.crk",
+            "tests/pass/byte-escapes.crk", "tests/pass/string-literal-bytes.crk",
+            "tests/pass/path.crk", "tests/pass/grapheme.crk", "tests/pass/unicode.crk",
+            "tests/pass/config-detail.crk")
 
 
 def span(token):
@@ -156,6 +160,14 @@ def compare(executable, data, check):
         return dict(status="comparison_error", reason=type(error).__name__)
 
 
+def supported_spelling(token):
+    if token.text.isascii() or token.kind in {"comment", "string"}:
+        return True
+    # The reference lexer emits one bad token for a closed invalid byte
+    # literal. Compare its E001 span even when the contents are multibyte.
+    return token.kind == "bad" and token.text.startswith("'") and token.text.endswith("'")
+
+
 def inspect(path, lexer, parser):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -176,7 +188,7 @@ def inspect(path, lexer, parser):
     except UnicodeDecodeError:
         return excluded("invalid_utf8")
     python = SourceParser(source)
-    if not source.isascii() and any(t.kind != "comment" and not t.text.isascii() for t in python.lossless):
+    if not source.isascii() and not all(map(supported_spelling, python.lossless)):
         return excluded("non_ascii")
     spans = ByteSpans(source)
     row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out, spans=spans))

@@ -70,10 +70,25 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["parser"]["status"], "match")
 
     @patch.object(scan.subprocess, "run")
-    def test_comment_markers_inside_strings_do_not_admit_unicode(self, run):
+    def test_utf8_quotes_preserve_bad_byte_literal_diagnostics(self, run):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quoted.crk"
+            for text, tokens, error in (
+                ('"🙂"', b"4 0 6 1 1\n8 6 6 1 4\n", b"ERR E002 0 0 6 1 1"),
+                ("'é'", b"7 0 4 1 1\n8 4 4 1 4\n", b"ERR E001 0 0 4 1 1"),
+            ):
+                run.side_effect = [subprocess.CompletedProcess([], 0, stdout=data) for data in (tokens, error)]
+                path.write_bytes(text.encode("utf-8"))
+                row = scan.inspect(path, "lexer", "parser")
+                self.assertEqual(row["lexer"], dict(status="match", tokens=2))
+                self.assertEqual(row["parser"]["status"], "diagnostic_match")
+                self.assertEqual(run.call_args.kwargs["input"], text.encode("utf-8"))
+
+    @patch.object(scan.subprocess, "run")
+    def test_non_ascii_outside_closed_literals_and_comments_stays_excluded(self, run):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "code.crk"
-            for text in ('fn f(){ print("//é") }', '// ok\nfn café(){}', '// é\n"🙂"'):
+            for text in ('fn f(){ print("//é") } é', '// ok\nfn café(){}', '// é\n"🙂', "'é"):
                 path.write_bytes(text.encode("utf-8"))
                 row = scan.inspect(path, "lexer", "parser")
                 for stage in ("lexer", "parser"):
@@ -260,7 +275,7 @@ class InventoryTests(unittest.TestCase):
             self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns), path)
 
     def test_examples_are_checked_as_complete_files(self):
-        for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
+        for name in ("direct-errors", "direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
                      "buffers", "comptime", "function-values", "generic-data",
                      "fallible-views", "utf8-echo", "owning-buffer", "errors", "generic-functions",
                      "closures", "closures-values", "closures-escaping", "closures-escaping-callbacks",
@@ -270,10 +285,11 @@ class InventoryTests(unittest.TestCase):
                      "error-context", "owning-rows", "storage-collections"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
         for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
-                     "number", "io_source", "io_sink", "watch"):
+                     "number", "io_source", "io_sink", "watch", "sync"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
         for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated",
-                     "catch-owned-values", "const-alias"):
+                     "catch-owned-values", "const-alias", "text-str-bytes", "str-bytes-view", "byte-escapes",
+                     "string-literal-bytes", "path", "grapheme", "unicode", "config-detail"):
             self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")

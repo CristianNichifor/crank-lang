@@ -29,6 +29,7 @@ under `examples/`.
 | Programs | Syntax checked |
 | --- | --- |
 | `direct-scalar.crk`, `direct-capabilities.crk` | Exported C functions, contexts and test blocks |
+| `direct-errors.crk` | Typed errors, lazy fallbacks and UTF-8 literals with embedded NUL |
 | `direct-aggregates.crk`, `direct-ownership.crk` | Payload patterns, derived equality, deferred calls and fallback expressions |
 | `buffers.crk` | Buffer parameters, fallible buffer results and transfers |
 | `comptime.crk` | Integer parameters, array length expressions and numeric constraints |
@@ -58,7 +59,13 @@ callback types with fallible operations. The pass cases `trait-call-on-ref`,
 `traits-concrete-associated` and `catch-owned-values` check trait calls,
 associated type projections and early exits from handlers.
 `tests/pass/const-alias.crk` combines scalar aliases with an array alias
-whose length comes from a named constant.
+whose length comes from a named constant. `core/sync.crk` uses error
+unions as function parameters alongside type aliases and generic channels.
+
+Eight pass cases cover literal and byte handling in complete programs.
+`text-str-bytes`, `str-bytes-view`, `byte-escapes` and `string-literal-bytes`
+combine raw Unicode, escapes and byte views. `path`, `grapheme`, `unicode`
+and `config-detail` use these literals in paths, text processing and errors.
 
 ### Explicit imports
 
@@ -80,11 +87,12 @@ between these groups requires updating `DIRECT_IMPORTS` or `INDIRECT_IMPORTS`
 and checking the workflow path filters. The check excludes implicit
 compiler dependencies and the dependencies of unrelated example programs.
 
-The inventory sends UTF-8 comments unchanged, including the range
-punctuation in `core/utf8.crk`. All token and diagnostic spans use
+The inventory sends UTF-8 comments and string literals unchanged.
+A closed invalid byte literal such as `'é'` also reaches both drivers so
+exploratory runs can compare its E001 diagnostic. All token and diagnostic spans use
 zero-based UTF-8 byte offsets with an exclusive end. Lines and columns
 start at one. Columns count Unicode scalar values, so a four-byte character
-in a comment advances the column by one.
+in a comment or string advances the column by one.
 
 ### How to interpret coverage
 
@@ -137,7 +145,7 @@ Record the compiler revision separately. Counts are per file and per stage.
   parameters. Traits allow up to 32 supertraits and 256 body items.
   Before dispatch the inventory skips sources over 1 MiB (`source_limit`),
   malformed UTF-8 (`invalid_utf8`) and non-ASCII text outside line comments
-  (`non_ascii`), including non-ASCII string literals.
+  and closed quoted literals (`non_ascii`).
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
   per-call timeout), a comparison failure or a nonempty `baseline_errors`
   list. In exploratory runs, exclusions and limits alone leave the exit
