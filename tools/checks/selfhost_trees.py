@@ -5,6 +5,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
+    110: 'closure', 111: 'capture',
     100: 'where',
     78: 'test', 79: 'traps', 85: 'derived_equal',
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
@@ -186,23 +187,29 @@ def canonical_tree(root):
             if 'traps' in node.attrs:
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
-        elif kind == 'fn':
-            visibility = int(node.attrs.get('export', False))
-            if 'c_export' in node.attrs:
-                if not visibility or node.attrs['c_export'] != node.value:
-                    raise AssertionError('Invalid C export')
-                visibility = 2
-            value = (node.value, len(node.attrs['params']), visibility)
-            children = [convert(param) for param in node.attrs['params']]
+        elif kind == 'capture':
+            value = (node.value, node.attrs['mode'])
+        elif kind in {'fn', 'closure'}:
+            if kind == 'closure':
+                value = len(node.attrs['params'])
+                children = [convert(capture) for capture in node.attrs['captures']]
+            else:
+                visibility = int(node.attrs.get('export', False))
+                if 'c_export' in node.attrs:
+                    if not visibility or node.attrs['c_export'] != node.value:
+                        raise AssertionError('Invalid C export')
+                    visibility = 2
+                value = (node.value, len(node.attrs['params']), visibility)
+            children.extend(convert(param) for param in node.attrs['params'])
             # The frontend records these as attributes without source tokens.
             result = node.attrs['return']
-            while result.name == 'error':
+            while result is not None and result.name == 'error':
                 children.append(('result_error', None, str(result.size), 0, ()))
                 result = result.elem
-            type_code = _type_code(str(result))
+            type_code = 0 if result is None else _type_code(str(result))
             if type_code in {15, 16, 17, 18}:
                 children.append(('result_type', None, str(result), 0, ()))
-            if node.attrs['using'] is not None:
+            if node.attrs.get('using') is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
             if node.attrs.get('constraints'):
                 conditions = tuple(convert(item) for item in node.attrs['constraints'])
@@ -239,7 +246,7 @@ def canonical_tree(root):
             mode = 2 if node.attrs['mutable'] else int(node.attrs.get('readonly', False))
             value = (node.value, mode + 4 * node.attrs['comptime'])
             annotation = str(node.attrs['type'])
-            type_code = TYPE_CODES.get(annotation, annotation)
+            type_code = 0 if node.attrs['type'] is None else TYPE_CODES.get(annotation, annotation)
         elif kind == 'bind':
             value = (node.value, int(node.attrs['mutable']))
             if node.attrs.get('type') is not None:
@@ -389,6 +396,16 @@ def _flat_tree(source, stdout, *, tokens=None):
                     or type_code or value_code or count):
                 raise AssertionError('Invalid derived equality declaration')
             value = tokens[aux_index].text
+        elif kind == 'closure':
+            if token[1] != 'fn' or aux_index != token_index or not 0 <= value_code <= min(256, count):
+                raise AssertionError('Invalid closure literal')
+            value = value_code
+        elif kind == 'capture':
+            mode = tokens[aux_index].text
+            if (token[0] != 'id' or aux_index >= token_index or type_code or value_code or count
+                    or mode not in {'ref', 'copy', 'mut', 'move'}):
+                raise AssertionError('Invalid capture')
+            value = (token[1], mode)
         elif kind == 'fn':
             if token[1] != ('extern' if kind_code == 68 else 'fn'):
                 raise AssertionError('Invalid function keyword')

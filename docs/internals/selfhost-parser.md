@@ -291,6 +291,21 @@ to the callback type. In `Error!own fn(i32) -> io.Error!i32`, only
 in its result span. Each reference or error prefix inside the callback
 adds one level of type depth.
 
+Closure expressions accept an optional capture list and an optional result,
+as in `fn [copy k, ref limit](x) { return x * k <= limit }`. Each capture
+names a local after `copy`, `ref`, `mut` or `move`. Missing or unknown modes
+and missing names give E235. Parameters must all have annotations or all
+omit them. Mixing the forms gives E002 at the first untyped parameter.
+The 257th capture or parameter gives E004. A statement inside the closure
+adds one depth level relative to the closure expression.
+
+A closure node (110) points to `fn`. Its children are the captures,
+parameters, any result annotation nodes and then the body statements.
+Its `value_code` counts only parameters. Type code zero distinguishes
+an inferred result from an explicit `void`, and also marks an untyped
+parameter (3). Each capture (111) points to the local name and stores the
+mode token as its auxiliary index.
+
 The function declaration's type code identifies the success type. Error type nodes
 (28) precede the success type node (30, for codes 15 through 18). Each spans
 the first to last token of its type. A `using` node (29) follows these
@@ -439,7 +454,7 @@ python3 -m unittest -v \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
-  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types tests.test_selfhost_closures \
   tests.test_selfhost_storage tests.test_selfhost_generic_data \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths
 ```
