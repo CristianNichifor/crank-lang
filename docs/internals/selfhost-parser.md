@@ -3,9 +3,10 @@
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
 lines, error declarations, records and functions with scalar, named, slice, fixed array or function
 results. Function bodies support `let` and `mut` bindings with inferred
-or explicit scalar, fixed array or function types, assignments, `with` blocks, `return`, branches and loops.
+or explicit scalar, storage, fixed array or function types, assignments,
+`with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
-names, named calls, field access, indexing, slices, parentheses, unary
+names, closure literals, calls, field access, indexing, slices, parentheses, unary
 `-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
@@ -397,7 +398,7 @@ the block statements. The differential checker reconstructs this form
 from Python's temporary binding, error test and success extraction.
 An expression fallback such as `read() catch -1` uses an ordinary binary
 node (11). It has the lowest precedence, so `a catch b or c` groups as
-`a catch (b or c)`. Captures, immediate transfers such as `catch return 0`,
+`a catch (b or c)`. Bound error handlers, immediate transfers such as `catch return 0`,
 and block handlers outside direct returns give E900.
 
 An `if` or `while` node points to the keyword. Its first child is the
@@ -464,7 +465,7 @@ python3 -m unittest -v \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
-  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types tests.test_selfhost_closures \
-  tests.test_selfhost_storage tests.test_selfhost_generic_data \
-  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
+  tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths tests.test_selfhost_bounds
 ```
