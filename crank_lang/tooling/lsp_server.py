@@ -949,7 +949,7 @@ class Server:
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
         self.stores = Stores(stores, parse_cache=self.parse_cache)
-        self.initial_store = True    # allow one project entry to use a store before the first edit
+        self.initial_store = True    # allow checked project entries to open before the first edit
         # One repeatedly affected unopened importer, separate from edited entries.
         from crank_lang.tooling.lsp_index import ReferenceStore
         self.reference_stores = Stores(min(1, stores), ReferenceStore, parse_cache=self.parse_cache)
@@ -1304,16 +1304,23 @@ class Server:
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
-            # Offer only the first disk-backed project entry with core imports.
-            # The store performs discovery and parsing itself. No preflight or
-            # second copy of the parsed tree is needed on this cold path.
-            initial = (opening and self.initial_store and self.stores.limit and self.stores.refresh == 1
-                       and len(self.documents) == 1 and Path(path).name == "main.crk"
-                       and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
-                       and Path(path).with_name("crank.toml").is_file())
-            if initial:
+            # A later project may borrow an open project's bundled checks.
+            # Never evict an active entry to speculate on another opening.
+            initial = False
+            if (opening and self.initial_store and len(self.stores.held) < self.stores.limit
+                    and path not in self.stores.held and Path(path).name == "main.crk"
+                    and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
+                    and Path(path).with_name("crank.toml").is_file()):
                 from crank_lang.tooling.lsp_index import OpeningStore
-                first_factory = OpeningStore
+                if self.stores.refresh == 1 and len(self.documents) == 1:
+                    initial, first_factory = True, OpeningStore
+                else:
+                    from functools import partial
+                    project = next((store for store, _ in reversed(self.stores.held.values())
+                                    if isinstance(store, OpeningStore) and store.modules_checked
+                                    and Path(path) not in store.modules), None)
+                    if project is not None:
+                        initial, first_factory = True, partial(OpeningStore, bundled_donor=project)
             importer = self._opening_importer(path) if opening and self.initial_store else None
             if importer is not None:
                 # Promote the file to entry zero. Its own tests and permissions
