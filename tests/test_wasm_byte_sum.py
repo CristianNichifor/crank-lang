@@ -40,7 +40,7 @@ export extern "C" fn twice(data: []u8, repeats: u32) -> u64 {
 
 
 class ByteSumTests(unittest.TestCase):
-    def test_hot_calls_share_one_word_loop_and_scalar_tail(self):
+    def test_hot_calls_share_one_word_loop_and_short_slice_fallback(self):
         chunks = []
         define = Module.define_function
 
@@ -58,6 +58,37 @@ class ByteSumTests(unittest.TestCase):
         with patch.object(wasm_byte_count, 'count_prefix', return_value=b''):
             baseline = emit(TWICE).encode()
         self.assertLessEqual(len(candidate) - len(baseline), 120)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required')
+    def test_partial_words_do_not_enter_the_short_slice_loop(self):
+        # Instrument the scalar load only. A seven-byte view must hit it,
+        # whereas all eight alignments of longer views must avoid it.
+        define = Module.define_function
+
+        def trap_scalar(module, index, slots, code, *args, **kwargs):
+            if const(0x0001000100010001, 'i64') in code:
+                code = b''.join(OP['unreachable'] if raw == memory_op('i64.load8_u') else raw
+                                for _, _, raw in decode(code))
+            return define(module, index, slots, code, *args, **kwargs)
+
+        with patch.object(Module, 'define_function', trap_scalar):
+            module = emit(SUM)
+        test_wasm_binary.EngineTests().run_module(module, """
+e.memory.grow(1);
+const end = e.memory.buffer.byteLength;
+assert.throws(() => e.entry(end - 7, 7, 0n), WebAssembly.RuntimeError);
+assert.equal(e.entry(end, 0, 7n), 7n);
+for (const base of [8, 16, 256, 4096]) {
+    for (let size = base; size < base + 8; ++size) {
+        const input = new Uint8Array(e.memory.buffer, end - size);
+        input.fill(255);
+        // Distinguish the eight lanes of the first word on every alignment.
+        for (let i = 0; i < 8; ++i) input[i] = 1 << i;
+        const expected = BigInt((size - 8) * 255 + 255);
+        assert.equal(e.entry(end - size, size, -1n), expected - 1n);
+    }
+}
+""")
 
     def test_changed_data_control_flow_and_debug_stay_scalar(self):
         for source in (

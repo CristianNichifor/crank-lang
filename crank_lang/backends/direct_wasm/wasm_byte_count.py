@@ -1,4 +1,4 @@
-"""Count matches or sum bytes in complete words before the scalar slice loop."""
+"""Count matches and sum bytes using word loads within the slice."""
 from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, OP, const, local_get, local_set, local_tee, memory_op, uleb,
 )
@@ -59,8 +59,38 @@ def reduction(loop):
     return target.value, None if needle is None else needle.value
 
 
+def _sum_words(count, mask, word, cursor, end, length):
+    """Sum a slice of at least eight bytes, then exit the outer byte loop.
+
+    Start with 1..8 bytes so the remainder is a multiple of eight. Read
+    one full word at the original cursor, keeping only those first bytes.
+    A Wasm i64 shift uses the low six bits, so -8 * length shifts out
+    exactly the overlap with the next word, including zero for multiples
+    of eight. Every subsequent load ends at or before the slice end.
+    """
+    code = local_get(cursor) + memory_op("i64.load", 0)
+    code += local_get(length) + const(-8, "i64") + OP["i64.mul"] + OP["i64.shl"] + local_set(word)
+    # Round length - 1 down to the remaining number of whole bytes in
+    # eight-byte groups. This distance fits in i32 even for a 4 GiB view.
+    # Subtract it modulo 2**32 in case the one-past address is zero.
+    code += local_get(end) + local_get(length) + OP["i32.wrap_i64"]
+    code += const(1, "i32") + OP["i32.sub"] + const(-8, "i32") + OP["i32.and"]
+    code += OP["i32.sub"] + local_set(cursor)
+    code += const(0x00ff00ff00ff00ff, "i64") + local_set(mask) + OP["loop"] + BLOCK_VOID
+    # Each 16-bit lane gets two adjacent bytes, at most 510. Multiplication
+    # sums the lanes into the high lane. Even 8 * 255 cannot carry.
+    code += local_get(count) + local_get(word) + local_get(mask) + OP["i64.and"]
+    code += local_get(word) + const(8, "i64") + OP["i64.shr_u"] + local_get(mask) + OP["i64.and"]
+    code += OP["i64.add"] + const(0x0001000100010001, "i64") + OP["i64.mul"]
+    code += const(48, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(count)
+    code += local_get(cursor) + local_get(end) + OP["i32.eq"] + OP["br_if"] + uleb(2)
+    code += local_get(cursor) + memory_op("i64.load", 0) + local_set(word)
+    code += local_get(cursor) + const(8, "i32") + OP["i32.add"] + local_set(cursor)
+    return code + OP["br"] + uleb(0) + OP["end"] + OP["end"]
+
+
 def count_prefix(emitter, loop, cursor, end, length):
-    """Consume whole words in a stable byte slice, leaving 0..7 bytes.
+    """Consume a stable byte slice in words. Only counts need a scalar tail.
 
     Called inside the scalar loop's outer block, after its empty check.
     The cursor and exclusive end are wasm32 addresses. After the first
@@ -79,28 +109,20 @@ def count_prefix(emitter, loop, cursor, end, length):
 
     mask, word = emitter.local(Ty("u64")), emitter.local(Ty("u64"))
     code = local_get(length) + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
-    low = 0x00ff00ff00ff00ff if byte is None else 0x7f7f7f7f7f7f7f7f
-    code += const(low, "i64") + local_set(mask) + OP["loop"] + BLOCK_VOID
-    code += local_get(count) + local_get(cursor) + memory_op("i64.load", 0)
     if byte is None:
-        # Each 16-bit lane gets two adjacent bytes, at most 510.
-        # Multiplication sums those four lanes into the high lane.
-        # Even 8 * 255 cannot carry between lanes.
         emitter.word_sum = True
-        code += local_tee(word) + local_get(mask) + OP["i64.and"]
-        code += local_get(word) + const(8, "i64") + OP["i64.shr_u"] + local_get(mask) + OP["i64.and"]
-        code += OP["i64.add"] + const(0x0001000100010001, "i64") + OP["i64.mul"]
-        code += const(48, "i64") + OP["i64.shr_u"]
-    else:
-        if byte:
-            code += const(byte * 0x0101010101010101, "i64") + OP["i64.xor"]
-        # For each XOR byte x, (x & 127) + 127 never carries into its
-        # neighbor. Its high bit detects any nonzero low seven bits. OR in
-        # the original high bit and set the low seven bits before inverting.
-        # This leaves exactly one bit per match, even for adjacent 0 and 1.
-        code += local_tee(word) + local_get(mask) + OP["i64.and"] + local_get(mask) + OP["i64.add"]
-        code += local_get(word) + OP["i64.or"] + local_get(mask) + OP["i64.or"] + const(-1, "i64")
-        code += OP["i64.xor"] + OP["i64.popcnt"]
+        return code + _sum_words(count, mask, word, cursor, end, length)
+    code += const(0x7f7f7f7f7f7f7f7f, "i64") + local_set(mask) + OP["loop"] + BLOCK_VOID
+    code += local_get(count) + local_get(cursor) + memory_op("i64.load", 0)
+    if byte:
+        code += const(byte * 0x0101010101010101, "i64") + OP["i64.xor"]
+    # For each XOR byte x, (x & 127) + 127 never carries into its
+    # neighbor. Its high bit detects any nonzero low seven bits. OR in
+    # the original high bit and set the low seven bits before inverting.
+    # This leaves exactly one bit per match, even for adjacent 0 and 1.
+    code += local_tee(word) + local_get(mask) + OP["i64.and"] + local_get(mask) + OP["i64.add"]
+    code += local_get(word) + OP["i64.or"] + local_get(mask) + OP["i64.or"] + const(-1, "i64")
+    code += OP["i64.xor"] + OP["i64.popcnt"]
     code += OP["i64.add"] + local_set(count)
     code += local_get(end) + local_get(cursor) + const(8, "i32") + OP["i32.add"] + local_tee(cursor)
     code += OP["i32.sub"] + const(8, "i32") + OP["i32.ge_u"] + OP["br_if"] + uleb(0) + OP["end"]

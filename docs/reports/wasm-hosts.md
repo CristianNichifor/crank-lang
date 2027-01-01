@@ -270,3 +270,37 @@ executed 190,161,515 instructions and 1,602,193 stores. The caller immediately
 matches its optional index. Test keeping that index and the checked slice
 length in locals across the match. Compare both hosts and check module
 size before attributing any time savings to this change.
+
+## Immediate byte search matches on #561
+
+The [#561 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53156428061)
+compared `eadc5c595` with `8462dae07` on an AMD EPYC 7763. The inputs and
+Direct base module hashes for all seven workloads matched the
+[#558 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53149892758).
+Only the Direct log-summary module changed. All Clang hashes matched.
+
+| Log-summary, large | Base | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Module bytes | 36,734 | 36,757 | +23 |
+| Executed instructions | 1,237,236,820 | 1,213,215,621 | −24,021,199 |
+| Calls | 4,802,835 | 4,002,104 | −800,731 |
+| Loads | 76,643,303 | 73,441,110 | −3,202,193 |
+| Stores | 32,832,917 | 28,027,800 | −4,805,117 |
+
+Keeping the search position and length in locals removed all 800,731
+calls to `index_of_from`. The reader now includes the search loop.
+`parse_line_from` remained the largest function by work at 577,632,842
+instructions. These counts come from separate instrumented executions.
+
+Each run also compared its candidate against Clang on Node 24.11.1
+with `--no-wasm-lazy-compilation`. The median Direct / Clang guest-time
+ratio over four fresh-instance pairs moved from 1.241 to 1.118 for
+log-summary and from 1.126 to 1.222 for byte-identical split-once.
+The two runs do not establish a timing gain over the parent.
+
+Split-once still spent 4,579,404 of its 15,051,227 instructions in
+`checksum` across 54,612 calls. The next experiment uses a partial
+first word and complete words thereafter, avoiding the scalar tail for
+views of at least eight bytes. Measure short inputs and both host
+architectures, including the cost of the additional setup on aligned
+lengths. Keep the sort byte-count loop as a control.
