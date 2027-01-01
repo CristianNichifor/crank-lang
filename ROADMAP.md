@@ -40,6 +40,14 @@ now works one cache at a time without rewriting the lock (#451).
 
 ### Recent implementation work
 
+[Strict replacement](docs/reference/file-replacement.md) reports whether a
+rename became visible before a sync failure. Hosted writers can request
+a kernel lock with `file_lock.try_lock` on Linux and macOS. Optional
+[range writeback and data sync](docs/reference/file-writeback.md) preserve
+the need for final publication barriers. Servers can set and read back
+[accepted socket options](docs/reference/server.md#accepted-socket-options)
+without changing the default accept policy.
+
 The compiler [reuses verified call edges](docs/reports/python-compiler-priorities.md)
 during lowering and module checks (#499). Direct Wasm [reuses decoded
 instructions](https://github.com/CristianNichifor/crank-lang/pull/500) across
@@ -107,23 +115,21 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. The [#522 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
-   measured 1,624, 1,272 and 719 ms on x64 and 1,812, 1,381 and 821 ms
-   on ARM64. All 36 candidate sessions met the first navigation and undo
-   targets. None met the opening target. The [#534 x64 replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
-   also missed it in all 18 sessions. After indexing enum constructors and
-   shortening editor field searches, [#537 on x64](https://github.com/CristianNichifor/crank-lang/actions/runs/53042665527)
-   measured 1,742, 1,356 and 778 ms respectively against same-host base
-   medians of 1,749, 1,392 and 791 ms. All 18 sessions met navigation
-   and undo targets. Profile checking and lowering
-   separately and preserve fresh diagnostics and repeated close behavior.
+   and KV. In the [#565 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-565)
+   x64 medians were 1,387, 1,081 and 629 ms. All 54 sessions met navigation
+   and undo targets. Repeat the paired KV measurement. Separate checking
+   outside function bodies from lowering on the formatter and verify
+   fresh diagnostics and repeated close behavior.
 2. Profile generated `quick_sort` checks and the remaining module request
-   work before caching more instances. In the [#528 KV replay](docs/design/private-edit-design.md#callback-checks-and-edit-latency-after-528),
-   the sustained median was 150.8 ms. Seven of 18 edits and undos met
-   150 ms. One x64 control runner still missed 200 ms on both revisions.
-   Repeat paired timings on both architectures, verify fresh IR and C
-   parity and check the 1% cold overhead limit.
+   costs before caching more instances. In the [#565 KV replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs)
+   the sustained median was 147.9 ms. Thirteen of 18 edits and undos met
+   150 ms. One x64 control runner missed 200 ms on both revisions. Check
+   the 1% cold overhead limit on both architectures and keep comparing
+   edits with fresh IR and C.
 3. Compare Direct Wasm against Clang Wasm on split-once and log-summary.
+   [Immediate byte search matches](docs/reports/wasm-hosts.md#immediate-byte-search-matches-on-561)
+   removed 800,731 calls on log-summary. Compare guest times on matched
+   hosts before inferring a speedup from instruction counts.
    The [#523 trials](docs/reports/wasm-hosts.md#cursor-replacement-and-checked-scans-on-523)
    removed two loads and two stores per cursor update. Timing gains were
    inconclusive. The shorter log-summary loop ran more slowly at the median
