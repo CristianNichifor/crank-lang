@@ -171,39 +171,68 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks nine separate fixtures against the Python
-frontend and saves `selfhost-semantics.json` alongside the syntax reports.
-Reproduce this check from the same revision.
+The hosted workflow checks 26 fixtures against Python and saves
+`selfhost-semantics.json` alongside the syntax reports. Reproduce the
+comparison with the checker driver and the Python frontend from the same
+revision.
 
 ```sh
 ./crank build selfhost/checker-driver.crk --target native -o out/selfhost-checker
 python3 -m tools.checks.selfhost_semantics --checker out/selfhost-checker/program
 ```
 
-The [Crank checker](../../selfhost/checker.crk) walks the flat tree once
-to collect function names, then visits each function with a separate
-local scope. It resolves a `let` initializer before adding its name.
-The supported bodies contain plain `i32` parameters, immutable local
-bindings and a final return. Operands are names or nonnegative decimal
-literals in the `i32` range. The [Python comparison](../../tools/checks/selfhost_semantics.py)
-observes resolved declarations and inferred types through the reference
-checker’s index callbacks. Neither driver executes the fixture.
+The [Crank checker](../../selfhost/checker.crk) collects function names
+from the flat tree, then checks each function in a separate local scope.
+It resolves a `let` initializer before introducing the name. The subset
+covers plain functions with `i32` or `bool` parameters, immutable local
+bindings and a final return. Expressions can use names, nonnegative
+decimal literals, booleans, parentheses and these binary operators.
+
+| Operands | Operators | Result |
+| --- | --- | --- |
+| `i32` | `+`, `-`, `*`, `/`, `%` | `i32` |
+| `i32` | `<`, `<=`, `>`, `>=` | `bool` |
+| Two of the same scalar type | `==`, `!=` | `bool` |
+| `bool` | `and`, `or` | `bool` |
+
+The [comparison tool](../../tools/checks/selfhost_semantics.py)
+observes resolved declarations and types through Python's index callbacks
+and checked syntax tree. Neither checker executes the fixture. The checker
+reports E382 for a trapping operation on constant integer operands. For
+example, `1 / 0` is a constant error, while `x / 0` with an `i32` parameter
+is type checked without evaluating it. The comparison does not certify
+runtime behavior.
 
 The checker driver reads one source file on stdin. All spans are zero-based,
-half-open UTF-8 byte ranges. Successful output starts with `OK count`, then
-one `use_start use_end declaration_start declaration_end i32` row per use
-in source order. The first unresolved name gives `ERR E101 start end`.
-Unsupported input gives `UNSUPPORTED start end`, even if the checker
-encountered an unresolved name earlier. Syntax errors also take this path.
-No partial use list accompanies a failure.
+half-open UTF-8 byte ranges. Successful output starts with
+`OK use_count expression_count`, followed by the rows below. The JSON
+report uses format `crank.selfhost.semantics.v2`.
 
-Four programs require matching use and declaration byte spans and an
-`i32` type for each use. They cover typed and inferred lets, repeated uses,
-separate functions with the same local names and a literal with zero uses.
-Three require E101 at the same byte span for a missing name, a forward use
-and a reference across functions. UTF-8 comments exercise byte offsets.
-Two valid programs pin the unsupported boundary for addition and boolean
-signatures. Neither counts as semantic parity. Keep the fixture set in
+| Row | Fields |
+| --- | --- |
+| Name use | `use_start use_end declaration_start declaration_end type` |
+| Literal | `start end type` |
+| Binary expression | `operator_start operator_end left_start left_end right_start right_end type` |
+
+Name uses come first. Literal and operator rows follow in postorder.
+The two operand spans identify the immediate child tokens. In `x + y * z`
+the right operand of `+` points to `*`, so a different grouping fails
+even when every type matches. The comparison requires both counts and
+all facts in order. A failure returns a single `ERR code start end` or
+`UNSUPPORTED start end` line. The driver never reports partial facts.
+Unrecognized constructs, syntax errors and expression nesting reaching
+24 levels from a zero-based root return `UNSUPPORTED`.
+
+| Expected outcome | Files | Required evidence |
+| --- | ---: | --- |
+| Match | 10 | Types, bindings, literal locations and operator operands |
+| E101 | 4 | First unresolved name and exact byte span |
+| E103 | 7 | First type mismatch or out-of-range literal and exact span |
+| E382 | 2 | Overflow or division by zero at the same operator |
+| Unsupported | 3 | Python accepts bitwise operations, a call or a `u32` signature and Crank identifies a source token |
+
+Only explicitly pinned unsupported cases pass this last check. They count
+separately from semantic matches. Keep the fixture set in
 `tools/checks/selfhost_semantic_cases.py` synchronized with
 `tests/fixtures/selfhost-semantic-*.crk`.
 

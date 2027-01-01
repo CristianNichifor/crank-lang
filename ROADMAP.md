@@ -497,14 +497,20 @@ driver, plus the bound `catch` expression in
 [task error handling](tests/pass/task-error-void.crk). Keep surveying
 new Python parser rejects separately before adding them to the required set.
 
-The first [semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
-checks local name resolution against Python on nine fixtures. Four require
-the same binding targets and `i32` types for nine name uses in total.
-Three require E101 at the same byte span. Two explicitly require an
-unsupported result for addition and boolean signatures. Count these
-separately from semantic matches. Next, add scalar expression checks
-and nested scopes with differential tests for type mismatches and scope
-boundaries before extending resolution to imported names.
+The [#575 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53204919838)
+matched **174 complete syntax inputs and 111 parser diagnostics**.
+The first semantic comparison matched four programs with nine `i32`
+name uses and three E101 errors. Addition and boolean signatures were
+explicitly unsupported in that run.
+
+The [bounded semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
+now covers integer arithmetic, ordering, scalar equality and boolean
+logic. Ten programs require matching declaration and use spans, literal
+types, operand sources and result types. Thirteen require the same first
+E101, E103 or E382 diagnostic and byte span as Python. Three valid programs
+must report unsupported constructs. Track those separately from matches.
+Next, compare branch-local bindings, shadowing, use before declaration
+and return types across independent branches before trying imported names.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.
