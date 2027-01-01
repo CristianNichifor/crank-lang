@@ -57,6 +57,44 @@ class ByteSumTests(unittest.TestCase):
         self.call.children[0].value = "int.wrapping_mul"
         self.assertIsNone(self.backend.wrapping_byte_sum(self.loop))
 
+    def test_complete_blocks_use_both_lanes_before_the_overlapping_tail(self):
+        backend = self.backend
+        backend.counter = backend.indent = 0
+        backend.lines = []
+        backend.byte_sum_prefix("seed", "slice", "n", "i")
+        source = "\n".join(backend.lines)
+        self.assertIn("#if defined(__SSE2__) && defined(__has_builtin)", source)
+        self.assertIn("if (n >= 16) {", source)
+        block = source.split("do {", 1)[1].split("} while (n - i >= 16);", 1)[0]
+        self.assertIn("(slice).data + i, 16);", block)
+        self.assertIn("i += 16;", block)
+        self.assertEqual(block.count("__builtin_ia32_psadbw128"), 1)
+        self.assertNotIn("seed", block)
+        self.assertRegex(source, r"typedef uni_u64 u_lanes_\d+ __attribute__")
+        self.assertRegex(source, r"seed \+= (u_sums_\d+)\[0\] \+ \1\[1\];")
+        tail = source.split("if (n >= 8 && i < n) {", 1)[1]
+        self.assertIn("i += 8;", tail)
+        self.assertIn("i = n;", tail)
+        self.assertEqual(backend.indent, 0)
+
+    def test_full_blocks_and_overlapping_tail_cover_each_position_once(self):
+        for size in [*range(513), 4095, 4096, 4097]:
+            taken = []
+            at = 0
+            while size - at >= 16:
+                taken.extend(range(at, at + 16))
+                at += 16
+            if size >= 8 and at < size:
+                last = size - 8
+                if at < last:
+                    taken.extend(range(at, at + 8))
+                    at += 8
+                self.assertIn(8 * (at - last), range(0, 64, 8))
+                taken.extend(list(range(last, size))[at - last:])
+                at = size
+            taken.extend(range(at, size))
+            self.assertEqual(taken, list(range(size)))
+
     @unittest.skipUnless(shutil.which("clang") and platform.machine().lower() in {"x86_64", "amd64"}, "x64 Clang")
     def test_unaligned_prefixes_tails_and_wrap(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -73,7 +111,7 @@ fn smaller(data: []u8) -> u32 {
     return sum
 }
 fn main() {
-    mut bytes = [70]u8 { repeat 255 }
+    mut bytes = [194]u8 { repeat 255 }
     bytes[0] = 0
     for end in 1..bytes.len + 1 {
         assert_equal(total(bytes[1..end]), int.wrapping_sub(((end - 1) as u64) * 255, 1))
@@ -81,7 +119,7 @@ fn main() {
     }
     // Distinct bytes expose a shift that retains the wrong side of an overlap.
     for i in 0..bytes.len { bytes[i] = (i + 1) as u8 }
-    for start in 0..8 {
+    for start in 0..16 {
         for end in start..bytes.len + 1 {
             let count = (end - start) as u64
             let expected = count * ((start + end + 1) as u64) / 2
@@ -95,5 +133,7 @@ fn main() {
             subprocess.run([sys.executable, Path(__file__).resolve().parents[1] / "crank", "build", source,
                             "--target", "native", "--release", "--native-artifact", "exe", "-o", out],
                            check=True, timeout=90)
-            self.assertEqual((out / "module.c").read_text().count("__has_builtin(__builtin_ia32_psadbw128)"), 2)
+            emitted = (out / "module.c").read_text()
+            self.assertEqual(emitted.count("__has_builtin(__builtin_ia32_psadbw128)"), 2)
+            self.assertEqual(emitted.count("typedef uni_u64 u_lanes_"), 2)
             subprocess.run([out / host_target().program_name], check=True, timeout=30)
