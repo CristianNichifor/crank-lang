@@ -1,6 +1,6 @@
 module selfhost.checker_driver
 
-import checker.{Use, Expression, check, CheckError}
+import checker.{Use, Expression, Flow, check, CheckError}
 import parser.{ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
@@ -37,12 +37,15 @@ fn drive() -> Error!void using IO {
         match result.error_code {
             101 { print("ERR", "E101", at.start, at.end) }
             103 { print("ERR", "E103", at.start, at.end) }
+            104 { print("ERR", "E104", at.start, at.end) }
+            105 { print("ERR", "E105", at.start, at.end) }
             182 { print("ERR", "E382", at.start, at.end) }
             _ { print("UNSUPPORTED", at.start, at.end) }
         }
         return
     }
-    print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions))
+    print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions),
+        owned_list.len(Flow, result.flow))
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
@@ -60,6 +63,14 @@ fn drive() -> Error!void using IO {
             let right = stream[item.right_token]
             print(at.start, at.end, left.start, left.end, right.start, right.end, scalar(item.type_code))
         }
+    }
+    // Conditions precede their arms, including the nested if in an else if.
+    for site in owned_list.as_slice(Flow, result.flow) {
+        let keyword = stream[site.token_index]
+        let root = stream[site.expression_token]
+        mut kind: str = "return"
+        if site.condition { kind = "if" }
+        print(kind, keyword.start, keyword.end, root.start, root.end, scalar(site.type_code))
     }
     return
 }

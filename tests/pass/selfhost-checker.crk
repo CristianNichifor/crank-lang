@@ -50,7 +50,7 @@ fn outside(source: []u8) -> Error!void {
 test "unsupported input cannot masquerade as an unresolved local" {
     try outside("fn f()->i32 { let x = missing return x << 1 }")
     try outside("fn f()->i32 { return other } fn other()->i32 { return 1 }")
-    try outside("fn f(x:i32)->i32 { let x = x return x }")
+    try outside("fn f(x:i32)->i32 { if x == 0 { return x } else { return x << 1 } }")
     try outside("fn f()->i32 { return i32 }")
     try outside("fn print()->i32 { return 1 }")
     try outside("fn f()->i32 { return 0x7F }")
@@ -103,4 +103,63 @@ test "boolean operands and return context determine the diagnostic site" {
 
 test "left nested binary chains reach the checker depth limit" {
     try outside("fn f()->i32 { return 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1 }")
+}
+
+test "the initializer sees the previous declaration and leaving a branch restores it" {
+    let result = try inspect("fn f(x:i32)->i32 { let x=x+1 if x>0 { let x=x+1 return x } return x }")
+    assert_equal(result.error_code, 0)
+    let uses = owned_list.as_slice(result.uses)
+    assert_equal(uses.len, 5)
+    assert_equal(uses[0].declaration_token, 4)
+    assert_equal(uses[1].declaration_token, 15)
+    assert_equal(uses[2].declaration_token, 15)
+    assert_equal(uses[3].declaration_token, 31)
+    assert_equal(uses[4].declaration_token, 15)
+    let flow = owned_list.as_slice(result.flow)
+    assert_equal(flow.len, 3)
+    assert(flow[0].condition)
+    assert_equal(flow[0].token_index, 21)
+    assert_equal(flow[0].expression_token, 24)
+    assert_equal(flow[0].type_code, 9)
+    assert(!flow[1].condition)
+    assert_equal(flow[1].expression_token, 39)
+    assert_equal(flow[2].expression_token, 45)
+}
+
+test "all alternatives must return unless a later statement does" {
+    let paired = try inspect("fn f(x:i32)->bool { if x<0 { return false } else if x==0 { return true } else { return false } }")
+    assert_equal(paired.error_code, 0)
+    assert_equal(owned_list.len(paired.flow), 5)
+    let partial = try inspect("fn f(x:i32)->bool { if x<0 { return false } else if x==0 { return true } }")
+    assert_equal(partial.error_code, 105)
+    assert_equal(partial.error_token, 0)
+    let nested = try inspect("fn f(x:i32)->i32 { if x>0 { if x>1 { return 2 } return 1 } return 0 }")
+    assert_equal(nested.error_code, 0)
+}
+
+test "sibling branches cannot read each other's declarations" {
+    let result = try inspect("fn f(b:bool)->i32 { if b { let x=1 return x } else { return x } }")
+    assert_equal(result.error_code, 101)
+}
+
+test "duplicates point to the second name after checking its initializer" {
+    let params = try inspect("fn f(x:i32,x:i32)->i32{return x}")
+    assert_equal(params.error_code, 104)
+    assert_equal(params.error_token, 8)
+    let bindings = try inspect("fn f()->i32 { let x=1 let x=2 return x }")
+    assert_equal(bindings.error_code, 104)
+    assert_equal(bindings.error_token, 18)
+    let missing = try inspect("fn f()->i32 { let x=1 let x=absent return x }")
+    assert_equal(missing.error_code, 101)
+}
+
+test "condition and return diagnostics precede a missing path" {
+    let condition = try inspect("fn f()->i32 { if 1 { return 1 } }")
+    assert_equal(condition.error_code, 103)
+    assert_equal(condition.error_token, 12)
+    let empty = try inspect("fn f()->i32 { if true { return } }")
+    assert_equal(empty.error_code, 103)
+    assert_equal(empty.error_token, 16)
+    let trailing = try inspect("fn f()->i32 { return 1 return false }")
+    assert_equal(trailing.error_code, 103)
 }

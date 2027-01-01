@@ -59,6 +59,22 @@ class SemanticDriverTests(unittest.TestCase):
                 report = semantics.compare(source, self.reply(source.encode()))
                 self.assertEqual(report["status"], "match", report)
 
+    def test_else_if_chain_does_not_consume_one_scope_per_arm(self):
+        # A chain can be longer than the nesting budget. Each condition
+        # refers to the same parameter and every path returns.
+        arms = " else ".join(f"if gate {{ return {i} }}" for i in range(25))
+        source = "fn choose(gate:bool) -> i32 { " + arms + " else { return 25 } }"
+        report = semantics.compare(source, self.reply(source.encode()))
+        self.assertEqual(report["status"], "match", report)
+        self.assertEqual(len(report["worker"]["flow"]), 51)
+        self.assertEqual(len(report["worker"]["uses"]), 25)
+
+    def test_unsupported_statement_after_a_bad_branch_suppresses_partial_results(self):
+        source = b"fn f(flag:bool) -> i32 { if flag { return missing } mut value = 0 return value }"
+        reply = self.reply(source)
+        self.assertEqual(reply.split()[0], b"UNSUPPORTED")
+        self.assertEqual(len(reply.splitlines()), 1)
+
     def test_integer_type_names_are_never_unresolved_locals(self):
         for name in INTEGER_TYPES:
             with self.subTest(name=name):
