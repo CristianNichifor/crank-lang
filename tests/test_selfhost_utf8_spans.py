@@ -1,4 +1,4 @@
-"""Lossless offsets for the self-hosted parser's UTF-8 comment subset."""
+"""Lossless offsets for the self-hosted parser's UTF-8 comments and literals."""
 import unittest
 
 from crank_lang.frontend.frontend import lex
@@ -65,3 +65,17 @@ class CommentSpansTests(unittest.TestCase):
                 token = diagnostic.token
                 self.assertEqual(int(error[1]), tokens.index(token))
                 self.assertEqual(list(map(int, error[2:])), ByteSpans(source)(token))
+
+    def test_error_union_after_multibyte_message_and_escaped_nul(self):
+        source = (r'error Read { Missing = "é\0🙂" }' '\n'
+                  'fn describe(result: Read!void) -> str { '
+                  'result catch |why| { return "空" }\nreturn "ok" }')
+        data = source.encode()
+        expected, diagnostic = _python_tree(source)
+        self.assertIsNone(diagnostic)
+        run = self.parse_worker(data, steps=500000)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        actual, error = _flat_tree(source, run.stdout)
+        self.assertIsNone(error)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual[-1][1][1][2:4], (data.index(b'fn'), data.index(b'fn') + 2))

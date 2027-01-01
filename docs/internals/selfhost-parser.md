@@ -577,7 +577,7 @@ Run the parser differential checks with
 ```sh
 python3 -m unittest -v \
   tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_utf8_literals tests.test_selfhost_records tests.test_selfhost_record_literals \
-  tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix \
+  tests.test_selfhost_errors tests.test_selfhost_error_types tests.test_selfhost_control_flow tests.test_selfhost_postfix \
   tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \

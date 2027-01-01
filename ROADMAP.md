@@ -322,10 +322,11 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 
 **Current decision.** Keep Python authoritative. The
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of
-source. It accepts UTF-8 comments and requires ASCII elsewhere. The [parser](docs/internals/selfhost-parser.md) handles module and
+source. It accepts UTF-8 comments and string literals. Identifiers remain
+ASCII. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
 subset includes qualified generic, fixed array and slice types, exported
-functions with `ref` and `mut` parameters, typed error returns and `using`
+functions with `ref` and `mut` parameters, error-union parameters, typed error returns and `using`
 clauses. It accepts context declarations, `defer`, `comptime` parameters,
 exported C functions with bodies and named test blocks. It also handles
 ordinary enums with positional payloads, variant matches, derived
@@ -411,7 +412,11 @@ and three more core modules. They exercise borrowed, fallible and owned
 function types, typed and inferred closure parameters, explicit captures,
 and trait bounds on functions, records and enums.
 
-The [inventory](docs/internals/selfhost-inventory.md) requires **85
+The [#564 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53163914051)
+matched Python on **85 of 85 complete files** for both lexer and parser
+with zero errors.
+
+The [inventory](docs/internals/selfhost-inventory.md) now requires **95
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
@@ -426,10 +431,16 @@ additional files are transitive imports. CI resolves the imports and
 checks the file lists before comparing complete token streams and syntax
 trees with Python. Spans use byte offsets and columns count Unicode scalars.
 
-Next, cover UTF-8 string literals. In [direct errors](examples/direct-errors.crk),
-`strings` combines multibyte characters and an escaped zero byte.
-Compare source positions, byte lengths and malformed escapes before
-including this file. The Python compiler still builds both drivers and
+The ten new inputs include [direct errors](examples/direct-errors.crk),
+where `strings` combines multibyte characters and an escaped zero byte,
+eight pass cases for UTF-8 and escapes, and [sync](core/sync.crk), where
+handlers accept `Error!void` and `BlockError!void`. The comparison checks
+decoded byte lengths as well as quoted spelling for string expressions.
+
+Next, parse [distinct types](tests/pass/distinct-generic.crk). The prototype
+currently reports E002 at `distinct`. Compare the declaration and its
+`wrap` and `unwrap` uses before adding the whole file to the inventory.
+The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.
 
 Check the current sources before reusing work from
