@@ -12,6 +12,7 @@ KIND_NAMES = {
     25: 'member', 26: 'index', 27: 'slice',
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name',
+    52: 'with',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -115,6 +116,10 @@ def canonical_tree(root):
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in node.attrs['body'])
             children.extend(convert(child) for child in node.attrs.get('else', ()))
+        elif kind == 'with':
+            value = node.value
+            children = [convert(node.children[0])]
+            children.extend(convert(child) for child in node.attrs['body'])
         elif kind == 'assign':
             value = node.value
             children = [convert(child) for child in node.children]
@@ -259,8 +264,17 @@ def _flat_tree(source, stdout, *, tokens=None):
                 value = tokens[token_index].text
                 if count != 2 or value not in ASSIGNMENTS:
                     raise AssertionError('Invalid assignment')
-            elif count != 1 or nodes[edges[first]][0] != 9:
-                raise AssertionError('Invalid call statement')
+            else:
+                if count != 1:
+                    raise AssertionError('Invalid expression statement')
+                child_kind, child_token = nodes[edges[first]][:2]
+                if child_kind != 9 and not (child_kind == 10 and tokens[child_token].text == 'try'):
+                    raise AssertionError('Expected a call or try statement')
+        elif kind == 'with':
+            if (token[1] != 'with' or aux_index <= token_index or tokens[aux_index].kind != 'id'
+                    or type_code or count != value_code + 1):
+                raise AssertionError('Invalid with header or body')
+            value = tokens[aux_index].text
         elif kind == 'literal':
             value = tokens[token_index].text
             if kind_code == 37 and (tokens[token_index].kind != 'string' or type_code != TYPE_CODES['str']):

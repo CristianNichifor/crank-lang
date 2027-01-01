@@ -506,9 +506,16 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         return node
     }
     let branch = is_text(source, tokens, start, 144115188075882089) // if
-    if branch or is_text(source, tokens, start, 360288405800183927) { // while
+    let has_context = binding == 288230377904171383 // with
+    if branch or has_context or binding == 360288405800183927 { // while
         take(tokens, mut state)
-        let condition = try expr(source, tokens, mut state, 0, depth + 1)
+        mut auxiliary = start
+        if has_context {
+            auxiliary = record_identifier(source, tokens, mut state)
+            expect(source, tokens, mut state, 72057594037927997)
+            if state.failed { return 0 }
+        }
+        let header = try expr(source, tokens, mut state, 0, depth + 1)
         if state.failed { return 0 }
         mut heap = system_allocator()
         mut items = try owned_list.with_capacity(usize, mut heap, 0)
@@ -516,6 +523,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if state.failed { return 0 }
         let body_count = owned_list.len(usize, items)
         mut kind: u8 = 18
+        if has_context { kind = 52 }
         if branch {
             kind = 17
             if is_text(source, tokens, current(tokens, mut state), 288230377853774949) { // else
@@ -532,14 +540,14 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         }
         if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
         let first = owned_list.len(usize, state.edges)
-        try append_edge(mut state, condition, start)
+        try append_edge(mut state, header, start)
         for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, start) }
-        return try append_node(mut state, kind, start, start, body_count, 0, first, 1 + owned_list.len(usize, items))
+        return try append_node(mut state, kind, start, auxiliary, body_count, 0, first, 1 + owned_list.len(usize, items))
     }
     // Keep unsupported statement keywords out of the expression grammar.
     if is_text(source, tokens, start, 288230377970557286) or is_text(source, tokens, start, 216172782121283430) or
     is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
-    is_text(source, tokens, start, 288230377904171383) or is_text(source, tokens, start, 432457054623592053) {
+    is_text(source, tokens, start, 432457054623592053) {
         mark_error(mut state, 9, start)
         return 0
     }
@@ -558,9 +566,12 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
             anchor = take(tokens, mut state)
             rhs = try expr(source, tokens, mut state, 0, depth + 1)
             if state.failed { return 0 }
-        } else if owned_list.as_slice(Node, state.nodes)[expression].kind != 9 {
-            mark_error(mut state, 9, start)
-            return 0
+        } else {
+            let root = owned_list.as_slice(Node, state.nodes)[expression]
+            if root.kind != 9 and !(root.kind == 10 and is_text(source, tokens, root.token_index, 216172782121742964)) {
+                mark_error(mut state, 9, start)
+                return 0
+            }
         }
         let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, expression, anchor)
