@@ -321,8 +321,8 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 ### Before self-hosting
 
 **Current decision.** Keep Python authoritative. The
-[lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
-source. The [parser](docs/internals/selfhost-parser.md) handles module and
+[lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of
+source. It accepts UTF-8 comments and requires ASCII elsewhere. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
 subset includes qualified generic, fixed array and slice types, exported
 functions with `ref` and `mut` parameters, typed error returns and `using`
@@ -333,7 +333,7 @@ equality and `catch` fallback expressions. It recognizes generic records
 and enums, applied constructors, function types, storage types, affine
 array lengths and numeric `where` constraints. It supports trait bounds, closure
 literals and owned and fallible callback types. It also handles trait declarations,
-concrete and generic implementations, package visibility, constants,
+concrete and generic implementations, package visibility, constants, type aliases,
 reference fields, shared and mutable results, repeated array initializers
 and bound error handlers.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
@@ -411,25 +411,26 @@ and three more core modules. They exercise borrowed, fallible and owned
 function types, typed and inferred closure parameters, explicit captures,
 and trait bounds on functions, records and enums.
 
-The [inventory](docs/internals/selfhost-inventory.md) requires **84
-complete file matches** at each stage. It includes typed handlers in
-[error context](examples/error-context.crk), traits in [number](core/number.crk)
-and concrete implementations in [IO sources](core/io_source.crk). The four
-prototype and driver files now have their entire explicit native import
-graph in the inventory. Six direct imports include [host](core/host.crk)
-with constants and package visibility and [map](core/map.crk) with borrowed
-fields, generic implementations and alias returns. Twelve more files are
-transitive imports. CI resolves the imports and checks the file lists
-before comparing each complete token stream and syntax tree with Python.
+The [inventory](docs/internals/selfhost-inventory.md) requires **85
+complete file matches** at each stage. It covers typed handlers in
+[error context](examples/error-context.crk), traits in [number](core/number.crk),
+concrete implementations in [IO sources](core/io_source.crk) and
+[aliases with constant lengths](tests/pass/const-alias.crk). The
+comparison preserves alias spellings and initializers before substitution.
 
-Next, compare aliases such as `pub type Channel = TypedChannel(u64)`
-in [sync](core/sync.crk), where a focused interpreter probe reaches the
-`=` token. Add cases for malformed aliases and check whether alias names
-and source positions survive Python's substitution. Source containing
-non-ASCII bytes remains outside the inventory. Before expanding that
-scope, test UTF-8 byte offsets and diagnostic columns against Python.
-The Python compiler still builds both drivers and handles name resolution,
-type checking, lowering and code generation.
+The inventory includes all explicit native imports of the four prototype
+and driver files. Seven direct imports include [host](core/host.crk)
+and [map](core/map.crk). The lexer now imports [UTF-8](core/utf8.crk)
+directly and accepts the original comments in that module. Eleven
+additional files are transitive imports. CI resolves the imports and
+checks the file lists before comparing complete token streams and syntax
+trees with Python. Spans use byte offsets and columns count Unicode scalars.
+
+Next, cover UTF-8 string literals. In [direct errors](examples/direct-errors.crk),
+`strings` combines multibyte characters and an escaped zero byte.
+Compare source positions, byte lengths and malformed escapes before
+including this file. The Python compiler still builds both drivers and
+handles name resolution, type checking, lowering and code generation.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
