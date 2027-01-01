@@ -69,6 +69,25 @@ class DecimalAccumulator(unittest.TestCase):
         self.assertLess(len(candidate), len(original))
         self.assertIn(CHECK, emit(SCAN.replace("digits == 10", "digits == 11")).encode())
 
+    def test_zero_initializers_in_the_opposite_arm_do_not_dominate_the_loop(self):
+        # Keep a conditional exit so the block survives earlier cleanup.
+        body = loop(prefix=local_get(0) + b"\x0d\x01")
+        block = OP["block"] + b"\x40"
+        code = (number(-1) + local_set(1) + local_get(0) + IF
+                + body.replace(block, OP["else"] + block, 1)
+                + OP["drop"] + OP["end"] + local_get(1))
+        self.assertEqual(rewrite(code), code)
+        actual, slots = wasm_tidy.tidy(code, 1, 1, ("i64",) * 3, lambda _: (0, 0))
+        self.assertIn(CHECK, actual)
+        if shutil.which("node"):
+            module = Module()
+            index = module.declare_function(("i32",), "i64", export="conditional")
+            module.define_function(index, slots, actual)
+            test_wasm_binary.EngineTests().run_module(module, """
+assert.equal(e.conditional(1), 0n);
+assert.throws(() => e.conditional(0), WebAssembly.RuntimeError);
+""")
+
     def test_missing_proofs_leave_all_checks(self):
         for code in (
             loop(limit=11), loop(seed=1),

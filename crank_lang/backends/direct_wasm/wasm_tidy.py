@@ -674,6 +674,9 @@ def _hoist_distance(code, byte_budget):
     return code
 
 
+# A zero store must dominate entry to the loop. In particular, a store
+# before ELSE belongs to the opposite arm, even if no END intervenes.
+_CONTROL_BOUNDARIES = _STRUCTURE | {ELSE, RETURN, UNREACHABLE}
 _TEN = const(10, "i64")
 _TENTH_MAX = const(((1 << 64) - 1) // 10, "i64")
 _TRAP_IF = b"\x04\x40\x00\x0b"
@@ -722,7 +725,7 @@ def _bounded_accumulator(code):
         initial = set()
         for pos in range(loop - 2, max(0, loop - 18), -1):
             kind, slot, _ = code[pos]
-            if kind in _STRUCTURE:
+            if kind in _CONTROL_BOUNDARIES:
                 break
             if kind in (LOCAL_SET, LOCAL_TEE) and slot in state:
                 if kind != LOCAL_SET or code[pos - 1][2] != _ZERO[1]:
@@ -735,7 +738,7 @@ def _bounded_accumulator(code):
         guard = loop + 1
         while guard < at and code[guard][0] != IF:
             kind, slot, _ = code[guard]
-            if (kind in _STRUCTURE and not (kind == BR_IF and slot > 0)
+            if (kind in _CONTROL_BOUNDARIES and not (kind == BR_IF and slot > 0)
                     or kind in (LOCAL_SET, LOCAL_TEE) and slot in state):
                 break
             guard += 1
@@ -749,7 +752,7 @@ def _bounded_accumulator(code):
         tail = at + 26
         while tail < min(len(code), at + 48):
             kind, slot, _ = code[tail]
-            if kind in _STRUCTURE or kind in (LOCAL_SET, LOCAL_TEE) and slot in state:
+            if kind in _CONTROL_BOUNDARIES or kind in (LOCAL_SET, LOCAL_TEE) and slot in state:
                 break
             tail += 1
         if tail + 1 >= len(code) or code[tail][:2] != [BR, 0] or code[tail + 1][0] != END:
