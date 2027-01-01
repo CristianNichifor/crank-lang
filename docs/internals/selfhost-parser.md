@@ -44,6 +44,19 @@ Qualified `Vector` and the specialized `int` and `time` namespaces remain
 outside this subset. Explicit alignment remains unsupported.
 The parser does no field type checking or layout.
 
+A `keypolicy` declaration accepts a key type and exactly two operations,
+`hash` and `equal`. Either can appear first and can name a function
+in another module, as in `keypolicy K(text.Text) { equal: text.same, hash: h }`.
+Omitting an operation gives E184 at the policy name. A duplicate or
+unknown operation gives E184 at the member (driver code 101). The
+compiler checks key storage and function signatures after resolution.
+
+Node 230 points to the keyword and policy name, with the usual visibility
+code. Its first child (231) spans the key type. The two remaining children
+(232) span each operation name through the final identifier of its
+function path in source order. The comparison groups the paths by name
+because the frontend stores these as attributes on a type declaration.
+
 Plain and public traits can be empty, as in `pub trait Integer {}`, or
 declare associated types, required methods and default methods. A trait
 can list up to 32 simple or qualified supertraits after a colon, separated
@@ -584,7 +597,7 @@ python3 -m unittest -v \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_bound_catches tests.test_selfhost_comptime \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
-  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_impls \
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_keypolicy tests.test_selfhost_impls \
   tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds \
   tests.test_selfhost_generic_impls tests.test_selfhost_constants tests.test_selfhost_aliases
 ```

@@ -904,3 +904,25 @@ test "error union parameters preserve the full type span and passing mode" {
     assert_equal(item.value_code, 1)
     assert_equal(item.aux_token_index, item.token_index + 7)
 }
+
+test "key policies keep the key type and operation paths in source order" {
+    let result = try parse("pub keypolicy K(m.Text) { equal: m.same, hash: hash_key }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let policy = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(policy.kind, 230)
+    assert_equal(policy.value_code, 1)
+    assert_equal(policy.child_count, 3)
+    let key = nodes[edges[policy.first_child]]
+    assert_equal(key.kind, 231)
+    assert(key.aux_token_index > key.token_index)
+    let comparison = nodes[edges[policy.first_child + 1]]
+    let hasher = nodes[edges[policy.first_child + 2]]
+    assert_equal(comparison.kind, 232)
+    assert_equal(hasher.kind, 232)
+    assert(comparison.aux_token_index < hasher.token_index)
+    let duplicate = try parse("keypolicy K(i32) { hash: h hash: h }")
+    assert(!duplicate.ok)
+    assert_equal(duplicate.error_code, 101)
+}
