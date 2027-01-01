@@ -70,6 +70,18 @@ the subset. An identifier immediately following either transfer on its
 line gives E900 because it could be a label. A semicolon or newline
 separates the next statement.
 
+Literal `match` statements accept integers, byte literals, inclusive
+integer ranges, booleans and strings. One arm can group several patterns
+with commas, as in `1, 3..=5 { return true }`. A wildcard `_` stands
+alone and comes last (E700). E701 covers invalid literal bounds, mixing
+text with numeric or boolean patterns, and a variant after a literal.
+A borrowed literal match gives E704. Empty and variant-led matches
+remain unsupported (E900). The driver maps codes 12, 13 and 14 to
+E700, E701 and E704. Type compatibility, exhaustiveness and overlapping
+ranges belong to checking. The subject and arm statements use one
+more level of depth than the match. Arms and patterns share the node
+and edge limits.
+
 String literals use the same JSON escape validation as error messages.
 The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
 escape gives E001 at the literal. The tree preserves the quoted spelling.
@@ -200,6 +212,16 @@ source order. A `value_code` of 1 means a mutable collection element or
 an inclusive upper bound. Bare `break` (44) and `continue` (45) point to
 their keywords and have no children.
 
+A literal match (46) points to `match`. Its first child is the subject,
+followed by arms in source order. Each arm (47) points to its first
+pattern. Its `value_code` counts the patterns before its body statements,
+with zero for a wildcard. Each pattern (48) holds its first and last
+significant token indices, including a leading minus when present.
+Its `value_code` is one for an inclusive range and zero for a single
+literal. The differential checker recovers these source arms from
+Python's synthetic binding and conditional chain. Python omits the
+wildcard token, so the comparison checks its presence and body only.
+
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
@@ -227,6 +249,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

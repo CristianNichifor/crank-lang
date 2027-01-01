@@ -370,3 +370,26 @@ test "cast follows the prefix and precedes a shift" {
     assert_equal(converted.child_count, 1)
     assert_equal(nodes[edges[converted.first_child]].kind, 10)
 }
+
+test "literal matches keep grouped patterns and an empty wildcard" {
+    let result = try parse("fn f(){ match x { 1, 2..=4 { return 1 } _ {} } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let selection = nodes[edges[function.first_child]]
+    assert_equal(selection.kind, 46)
+    assert_equal(selection.child_count, 3)
+    let arm = nodes[edges[selection.first_child + 1]]
+    assert_equal(arm.kind, 47)
+    assert_equal(arm.value_code, 2)
+    assert_equal(arm.child_count, 3)
+    let interval = nodes[edges[arm.first_child + 1]]
+    assert_equal(interval.kind, 48)
+    assert_equal(interval.token_index, 16)
+    assert_equal(interval.aux_token_index, 19)
+    assert_equal(interval.value_code, 1)
+    let wildcard = nodes[edges[selection.first_child + 2]]
+    assert_equal(wildcard.value_code, 0)
+    assert_equal(wildcard.child_count, 0)
+}

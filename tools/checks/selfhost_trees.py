@@ -14,6 +14,7 @@ KIND_NAMES = {
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with',
+    46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -57,6 +58,40 @@ def _python_tree(source):
         return None, parser.diagnostics[0]
 
     return canonical_tree(root), None
+
+
+def _literal_match(node, convert):
+    """Project Python's synthetic binding and if chain onto source arms."""
+    def pattern(test):
+        if test.value == 'and':
+            bounds = [side.children[1] for side in test.children]
+        else:
+            bounds = [test.children[1]]
+        spellings = []
+        for bound in bounds:
+            spellings.append(_token_key(bound.token))
+            if bound.kind == 'prefix':
+                spellings.append(_token_key(bound.children[0].token))
+        return ('pattern', _token_key(test.token), (len(bounds) - 1, tuple(spellings)), 0, ())
+
+    binding, *chain = node.attrs['body']
+    children = [convert(binding.children[0])]
+    while len(chain) == 1 and chain[0].attrs.get('literal_arm'):
+        arm = chain[0]
+        condition = arm.children[0]
+        patterns = []
+        while condition.value == 'or':
+            patterns.append(pattern(condition.children[1]))
+            condition = condition.children[0]
+        patterns.append(pattern(condition))
+        patterns.reverse()
+        body = [convert(item) for item in arm.attrs['body']]
+        children.append(('arm', _token_key(arm.token), len(patterns), 0, (*patterns, *body)))
+        chain = arm.attrs['else']
+    if node.attrs['literal_match']['wildcard']:
+        # The frontend records no wildcard column or token.
+        children.append(('arm', None, 0, 0, tuple(convert(item) for item in chain)))
+    return ('literal_match', _token_key(node.token), None, 0, tuple(children))
 
 
 def canonical_tree(root):
@@ -112,6 +147,8 @@ def canonical_tree(root):
             if node.attrs.get('type') is not None:
                 type_code = TYPE_CODES[str(node.attrs['type'])]
             children = [convert(child) for child in node.children]
+        elif kind == 'if' and node.attrs.get('match_scope'):
+            return _literal_match(node, convert)
         elif kind in {'if', 'while'}:
             value = len(node.attrs['body'])
             children = [convert(node.children[0])]
@@ -308,6 +345,20 @@ def _flat_tree(source, stdout, *, tokens=None):
             if kind == 'prefix' and (value not in {'-', '!', '~', 'try', 'mut', 'move', 'ref'}
                                      or aux_index != token_index or type_code or value_code or count != 1):
                 raise AssertionError('Invalid prefix node')
+        elif kind == 'literal_match':
+            if token[1] != 'match' or count < 2 or aux_index != token_index or value_code or type_code:
+                raise AssertionError('Invalid literal match')
+        elif kind == 'arm':
+            if aux_index != token_index or type_code or not 0 <= value_code <= count or (token[1] == '_') != (value_code == 0):
+                raise AssertionError('Invalid match arm')
+            if not value_code:
+                token = None
+            value = value_code
+        elif kind == 'pattern':
+            if aux_index < token_index or type_code or count or value_code not in (0, 1):
+                raise AssertionError('Invalid pattern')
+            value = (value_code, tuple(_token_key(t) for t in tokens[token_index:aux_index + 1]
+                                       if t.kind not in {'nl', 'space', 'comment'} and t.text not in {'..', '='}))
         elif kind in {'member', 'index', 'slice'}:
             if (aux_index != token_index or type_code != 0
                     or (kind == 'member' and (tokens[token_index].kind != 'id' or count != 1))
