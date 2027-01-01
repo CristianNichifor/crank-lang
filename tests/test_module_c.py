@@ -54,6 +54,36 @@ class ModuleCTests(unittest.TestCase):
 
     def wrong(self, result): return module_c.difference(result, module_c.clean(self.store))
 
+    def test_module_profile_splits_rechecks_and_restores_methods(self):
+        from crank_lang.incremental.module_unit import CheckedModule
+        from crank_lang.support.compiler_profile import CompilerProfiler
+        from tools.bench import benchmark_private_edits as private, private_edit_evidence as evidence
+
+        self.request()
+        original = CheckedModule.check
+        for state in (1, 0):
+            self.write("lib.crk", STATES["lib.crk"][state])
+            with CompilerProfiler() as profiler:
+                with private._module_scopes(self.store, profiler), profiler.scope("module request"):
+                    program_join.check_program(self.store)
+                self.assertIs(CheckedModule.check, original)
+                self.assertNotIn("_check", vars(self.store))
+                with profiler.scope("C emission"):
+                    result = module_c.emit(self.store)
+            self.assertIsNone(self.wrong(result))
+            costs = evidence._phase_costs(dict(events=profiler.events, counters=profiler.counters))
+            self.assertEqual(sum(costs.values()), sum(event["inclusive_ns"] for event in profiler.events
+                                                      if event["parent_id"] is None))
+            for label in ("module setup", "source and import resolution", "dependency validation",
+                          "module recheck", "unit discovery", "unit preparation", "interface declarations",
+                          "interface inference", "interface retention", "program rules and warnings"):
+                self.assertIn(label, costs)
+        with self.assertRaisesRegex(ValueError, "abort replay"):
+            with CompilerProfiler() as profiler, private._module_scopes(self.store, profiler):
+                raise ValueError("abort replay")
+        self.assertIs(CheckedModule.check, original)
+        self.assertNotIn("_check", vars(self.store))
+
     def test_a_store_keeps_no_text_unless_asked(self):
         store = program_join.keep(ModuleStore(self.folder / "main.crk"))
         program_join.check_program(store)

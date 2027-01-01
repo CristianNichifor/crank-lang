@@ -333,3 +333,17 @@ instructions. Its successful path still checked the right slice against
 the same length that had already established a valid separator position.
 Check the emitted code after all passes and retain the trap for missing
 or invalidated bounds evidence.
+
+## Split-once suffix checks on #566
+
+The [#566 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53168638133)
+compared `5325a72ca` with `a4dc107a6`. All seven inputs and Direct base
+module hashes matched the [#563 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53161414368).
+Only the Direct split-once module changed. It shrank from 2,980 to 2,971
+bytes and executed 14,691,963 instructions, down from 14,801,187. Each
+of 27,306 successful splits saved two local operations, one comparison
+and one trap guard. Calls, loads and stores were unchanged.
+
+The median paired Direct / Clang guest-time ratio over four pairs was
+1.082 on the EPYC 9V74, versus 1.034 on the Xeon 6975P-C in #563.
+The host change precludes a timing conclusion about the suffix check.

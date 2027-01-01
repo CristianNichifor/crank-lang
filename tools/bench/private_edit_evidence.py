@@ -367,7 +367,9 @@ def describe_paired_profiles(report):
     lines = ["## Paired KV phase costs", "",
              "Instrumented replay in exclusive milliseconds. Change is candidate minus base. "
              "Repeated phases are summed. Totals use unrounded times. Per-fragment clock coverage can vary by "
-             "revision. Use the separate uninstrumented comparison for elapsed time.", ""]
+             "revision. Module setup excludes source and import resolution. Dependency validation excludes "
+             "nested rechecks. Module request is the remainder after the named phases. Use the separate "
+             "uninstrumented comparison for elapsed time.", ""]
     for turn in range(rounds):
         order = arms[::-1] if turn % 2 else arms
         pair = []

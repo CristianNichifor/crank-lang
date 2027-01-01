@@ -871,3 +871,105 @@ test "alias keeps the original type range and a named local keeps the alias" {
     assert_equal(binding.type_code, 15)
     assert_equal(binding.aux_token_index, binding.token_index + 3)
 }
+
+test "byte escapes preserve the decoded string length" {
+    let result = try parse("fn f(){ return \"h\\xC3\\xA9\\0\\ud83d\\ude42\" }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let returned = nodes[edges[function.first_child]]
+    let literal = nodes[edges[returned.first_child]]
+    assert_equal(literal.kind, 37)
+    assert_equal(literal.type_code, 10)
+    assert_equal(literal.value_code, 8)
+    let invalid = try parse("fn f(){ return \"\\xC3\" }")
+    assert(!invalid.ok)
+    assert_equal(invalid.error_code, 1)
+}
+
+test "error union parameters preserve the full type span and passing mode" {
+    let result = try parse("fn f(result: io.Error!void, item: ref E!T) {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.child_count, 2)
+    let outcome = nodes[edges[function.first_child]]
+    assert_equal(outcome.type_code, 15)
+    assert_equal(outcome.value_code, 0)
+    assert_equal(outcome.aux_token_index, outcome.token_index + 7)
+    let item = nodes[edges[function.first_child + 1]]
+    assert_equal(item.type_code, 15)
+    assert_equal(item.value_code, 1)
+    assert_equal(item.aux_token_index, item.token_index + 7)
+}
+
+test "key policies keep the key type and operation paths in source order" {
+    let result = try parse("pub keypolicy K(m.Text) { equal: m.same, hash: hash_key }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let policy = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(policy.kind, 230)
+    assert_equal(policy.value_code, 1)
+    assert_equal(policy.child_count, 3)
+    let key = nodes[edges[policy.first_child]]
+    assert_equal(key.kind, 231)
+    assert(key.aux_token_index > key.token_index)
+    let comparison = nodes[edges[policy.first_child + 1]]
+    let hasher = nodes[edges[policy.first_child + 2]]
+    assert_equal(comparison.kind, 232)
+    assert_equal(hasher.kind, 232)
+    assert(comparison.aux_token_index < hasher.token_index)
+    let duplicate = try parse("keypolicy K(i32) { hash: h hash: h }")
+    assert(!duplicate.ok)
+    assert_equal(duplicate.error_code, 101)
+}
+
+test "distinct types retain exported operations and explicitly empty lists" {
+    let result = try parse("pub distinct type Tag = Buffer(u8) { base, wrap, } pub distinct type Key = u64 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let tag = nodes[edges[root.first_child]]
+    assert_equal(tag.kind, 210)
+    assert_equal(tag.value_code, 5)
+    assert_equal(tag.child_count, 3)
+    let base = nodes[edges[tag.first_child]]
+    assert_equal(base.kind, 211)
+    assert_equal(base.aux_token_index, base.token_index + 3)
+    assert_equal(nodes[edges[tag.first_child + 1]].kind, 212)
+    assert_equal(nodes[edges[tag.first_child + 2]].kind, 212)
+    let key = nodes[edges[root.first_child + 1]]
+    assert_equal(key.value_code, 5)
+    assert_equal(key.child_count, 1)
+}
+
+test "aligned fields retain visibility and mutability, including explicit align one" {
+    let result = try parse("type T { private align(64) x: mut i32 } extern \"C\" type C { align(1) align:u8 }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    let ordinary = nodes[edges[program.first_child]]
+    let foreign = nodes[edges[program.first_child + 1]]
+    assert_equal(ordinary.kind, 14)
+    assert_equal(foreign.kind, 220)
+    assert_equal(nodes[edges[ordinary.first_child]].value_code, 259)
+    assert_equal(nodes[edges[foreign.first_child]].value_code, 4)
+}
+
+test "generic equality keeps the target application and bounds without generated methods" {
+    let result = try parse("type Box(comptime T:Type) { value:T } impl(comptime A:Type) Equal for Box(A) where A: Equal from fields")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child + 1]]
+    assert_equal(declaration.kind, 241)
+    assert_equal(declaration.child_count, 2)
+    assert_equal(declaration.aux_token_index, declaration.value_code + 3)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
+}

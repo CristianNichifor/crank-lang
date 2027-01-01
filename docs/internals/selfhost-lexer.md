@@ -19,11 +19,15 @@ forms one `bad` token (7).
 The lexer source limit is 1 MiB. The stdin example driver buffers the input
 before it calls the lexer, so this limit does not bound the driver's initial
 stdin allocation. The lexer accepts UTF-8 in line comments and
-requires ASCII elsewhere. A `//` inside a closed string or byte literal
-belongs to that literal. The comment scanner uses `core:utf8.decode` to
-validate each non-ASCII scalar. Invalid sequences report their starting
-byte through `lex_at`, which also reports the first non-ASCII byte outside
-a comment. The parser uses that offset for E001. The 1 MiB limit is in
+closed string literals. Inside quotes a backslash consumes one scalar.
+A closed byte literal containing a non-ASCII scalar, such as `'é'`, forms
+one `bad` token with the full literal span. An unclosed quote consumes
+only the opener, so a later `//` can still start a comment.
+
+The scanner uses `core:utf8.decode` to validate non-ASCII scalars.
+Invalid sequences report their starting byte through `lex_at`, which
+also reports the first non-ASCII byte outside comments and literals.
+The parser uses that offset for E001. The 1 MiB limit is in
 bytes and takes precedence over scanning.
 
 Token values contain only kind and scalar span/position fields. The
@@ -40,7 +44,7 @@ and the caller-owned input.
 Run the token driver with `./crank run selfhost/driver.crk`; it reads
 source from stdin and prints kind code, byte start/end, line, and column.
 The focused oracle test compares the actual interpreter output to
-`frontend.lex` on valid and malformed ASCII input and UTF-8 comments:
+`frontend.lex` on ASCII input, UTF-8 comments and quoted literals:
 
 ```sh
 python3 -m unittest tests.test_selfhost_lexer -v

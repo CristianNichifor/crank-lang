@@ -40,6 +40,14 @@ now works one cache at a time without rewriting the lock (#451).
 
 ### Recent implementation work
 
+[Strict replacement](docs/reference/file-replacement.md) reports whether a
+rename became visible before a sync failure. Hosted writers can request
+a kernel lock with `file_lock.try_lock` on Linux and macOS. Optional
+[range writeback and data sync](docs/reference/file-writeback.md) preserve
+the need for final publication barriers. Servers can set and read back
+[accepted socket options](docs/reference/server.md#accepted-socket-options)
+without changing the default accept policy.
+
 The compiler [reuses verified call edges](docs/reports/python-compiler-priorities.md)
 during lowering and module checks (#499). Direct Wasm [reuses decoded
 instructions](https://github.com/CristianNichifor/crank-lang/pull/500) across
@@ -107,23 +115,21 @@ interface with borrowed slices and bounded buffers.
 ## Next work
 
 1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. The [#522 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-517-519-and-522)
-   measured 1,624, 1,272 and 719 ms on x64 and 1,812, 1,381 and 821 ms
-   on ARM64. All 36 candidate sessions met the first navigation and undo
-   targets. None met the opening target. The [#534 x64 replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
-   also missed it in all 18 sessions. After indexing enum constructors and
-   shortening editor field searches, [#537 on x64](https://github.com/CristianNichifor/crank-lang/actions/runs/53042665527)
-   measured 1,742, 1,356 and 778 ms respectively against same-host base
-   medians of 1,749, 1,392 and 791 ms. All 18 sessions met navigation
-   and undo targets. Profile checking and lowering
-   separately and preserve fresh diagnostics and repeated close behavior.
+   and KV. In the [#565 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-565)
+   x64 medians were 1,387, 1,081 and 629 ms. All 54 sessions met navigation
+   and undo targets. Repeat the paired KV measurement. Separate checking
+   outside function bodies from lowering on the formatter and verify
+   fresh diagnostics and repeated close behavior.
 2. Profile generated `quick_sort` checks and the remaining module request
-   work before caching more instances. In the [#528 KV replay](docs/design/private-edit-design.md#callback-checks-and-edit-latency-after-528),
-   the sustained median was 150.8 ms. Seven of 18 edits and undos met
-   150 ms. One x64 control runner still missed 200 ms on both revisions.
-   Repeat paired timings on both architectures, verify fresh IR and C
-   parity and check the 1% cold overhead limit.
+   costs before caching more instances. In the [#565 KV replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs)
+   the sustained median was 147.9 ms. Thirteen of 18 edits and undos met
+   150 ms. One x64 control runner missed 200 ms on both revisions. Check
+   the 1% cold overhead limit on both architectures and keep comparing
+   edits with fresh IR and C.
 3. Compare Direct Wasm against Clang Wasm on split-once and log-summary.
+   [Immediate byte search matches](docs/reports/wasm-hosts.md#immediate-byte-search-matches-on-561)
+   removed 800,731 calls on log-summary. Compare guest times on matched
+   hosts before inferring a speedup from instruction counts.
    The [#523 trials](docs/reports/wasm-hosts.md#cursor-replacement-and-checked-scans-on-523)
    removed two loads and two stores per cursor update. Timing gains were
    inconclusive. The shorter log-summary loop ran more slowly at the median
@@ -322,10 +328,11 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 
 **Current decision.** Keep Python authoritative. The
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of
-source. It accepts UTF-8 comments and requires ASCII elsewhere. The [parser](docs/internals/selfhost-parser.md) handles module and
+source. It accepts UTF-8 comments and string literals. Identifiers remain
+ASCII. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
 subset includes qualified generic, fixed array and slice types, exported
-functions with `ref` and `mut` parameters, typed error returns and `using`
+functions with `ref` and `mut` parameters, error-union parameters, typed error returns and `using`
 clauses. It accepts context declarations, `defer`, `comptime` parameters,
 exported C functions with bodies and named test blocks. It also handles
 ordinary enums with positional payloads, variant matches, derived
@@ -334,6 +341,7 @@ and enums, applied constructors, function types, storage types, affine
 array lengths and numeric `where` constraints. It supports trait bounds, closure
 literals and owned and fallible callback types. It also handles trait declarations,
 concrete and generic implementations, package visibility, constants, type aliases,
+distinct types, key policies, C records, field alignment, `unsafe` blocks,
 reference fields, shared and mutable results, repeated array initializers
 and bound error handlers.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
@@ -411,7 +419,11 @@ and three more core modules. They exercise borrowed, fallible and owned
 function types, typed and inferred closure parameters, explicit captures,
 and trait bounds on functions, records and enums.
 
-The [inventory](docs/internals/selfhost-inventory.md) requires **85
+The [#564 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53163914051)
+matched Python on **85 of 85 complete files** for both lexer and parser
+with zero errors.
+
+The [inventory](docs/internals/selfhost-inventory.md) now requires **150
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
@@ -426,10 +438,38 @@ additional files are transitive imports. CI resolves the imports and
 checks the file lists before comparing complete token streams and syntax
 trees with Python. Spans use byte offsets and columns count Unicode scalars.
 
-Next, cover UTF-8 string literals. In [direct errors](examples/direct-errors.crk),
-`strings` combines multibyte characters and an escaped zero byte.
-Compare source positions, byte lengths and malformed escapes before
-including this file. The Python compiler still builds both drivers and
+The expansion to 95 inputs included [direct errors](examples/direct-errors.crk),
+where `strings` combines multibyte characters and an escaped zero byte,
+eight pass cases for UTF-8 and escapes, and [sync](core/sync.crk), where
+handlers accept `Error!void` and `BlockError!void`. The comparison checks
+decoded byte lengths as well as quoted spelling for string expressions.
+
+Sixteen further inputs cover [distinct types](tests/pass/distinct-generic.crk)
+and explicit [operation lists](tests/pass/distinct-types/ids.crk), aligned
+[record fields](tests/pass/field-alignment.crk), [key policies](examples/owning-key-policies.crk)
+and four freestanding examples. The parser compares syntax in `unsafe` blocks.
+The inventory does not execute those blocks or check memory layout.
+
+The inventory now covers **all 69 top-level example files**. CI checks the
+list against `examples/*.crk`. The [typed ID trial](tests/pass/checker-tagged-ids.crk)
+covers generic equality derived from fields, including the applied target
+`Place(Tag)`. The comparison keeps the type parameters and trait bounds.
+It also covers the checker’s [IDs](applications/type_checker/checker/ids.crk)
+and [pass sequence](applications/type_checker/checker/check.crk), plus the
+lexer, parser and evaluator of the [compiler workload](examples/compiler-workload/parser.crk).
+
+Two measured gaps guide the next steps.
+
+- Parse named variant payloads and their matching patterns. The checker’s
+  [tree](applications/type_checker/checker/tree.crk) stops at the opening
+  brace of `Expr.Field` with E900. Verify the field names, order and types
+  before adding that file and the [resolver](applications/type_checker/checker/resolve.crk).
+- Parse long `else if` chains iteratively while preserving the nesting
+  budget for expressions and blocks. The compiler workload’s
+  [main file](examples/compiler-workload/main.crk) reaches E003 in fixture 20.
+  Check the complete tree and the existing depth-limit diagnostics.
+
+The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.
 
 Check the current sources before reusing work from

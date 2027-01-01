@@ -3,14 +3,17 @@ from array import array
 from copy import deepcopy
 
 from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
-                                           Node, Parser, PORTABLE_TRAPS, integer_literal, lex)
+                                           Fault, Node, Parser, PORTABLE_TRAPS, integer_literal, lex)
 from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
+    210: 'distinct', 211: 'distinct_base', 212: 'distinct_operation',
+    230: 'keypolicy', 231: 'policy_type', 232: 'policy_member',
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
-    170: 'result_mode',
+    170: 'result_mode', 220: 'type', 221: 'type',
+    240: 'unsafe', 241: 'generic_derived_equal',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -94,7 +97,7 @@ def _type_text(tokens, start, end):
     # Ty omits an explicit void result even in a nested function type.
     parts = []
     for index, word in enumerate(words):
-        if word == 'ref' and (not index or words[index - 1] in {'(', ',', '->', '!', 'ref'}):
+        if word == 'ref' and (not index or words[index - 1] in {'(', ',', '->', '!', 'ref', ']'}):
             parts.append('ref ')
             continue
         if word == 'own' and index + 1 < len(words) and words[index + 1] == 'fn':
@@ -271,11 +274,13 @@ def canonical_tree(root, *, spans=None):
         token = token_key(node.token)
         type_code = 0
         children = []
-        if kind == 'impl' and node.attrs.get('from_fields') and node.value == 'Equal':
-            return ('derived_equal', token, str(node.attrs['self_type']), 0, ())
-        elif kind == 'impl':
+        if kind == 'impl':
             if node.attrs.get('from_fields'):
-                raise AssertionError('Unsupported implementation')
+                if node.value != 'Equal':
+                    raise AssertionError('Unsupported implementation')
+                if not node.attrs['generics']:
+                    return ('derived_equal', token, str(node.attrs['self_type']), 0, ())
+                kind = 'generic_derived_equal'
             value = (node.value, str(node.attrs['self_type']))
             children = [('data_parameter', token_key(p), (p.text, 'Type'), 0, ())
                         for p in node.attrs['generics']]
@@ -288,6 +293,13 @@ def canonical_tree(root, *, spans=None):
             if 'traps' in node.attrs:
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'type' and node.attrs.get('distinct'):
+            kind = 'distinct'
+            base, = node.children
+            value = (node.value, visibility_code(node), 'distinct_exports' in node.attrs)
+            children = [('distinct_base', None, str(base.attrs['type']), 0, ())]
+            children.extend(('distinct_operation', None, name, 0, ())
+                            for name in node.attrs.get('distinct_exports', ()))
         elif kind in {'const', 'type_alias'}:
             value = (node.value, visibility_code(node), str(node.attrs['type']))
             children = [convert(child) for child in node.children]
@@ -337,15 +349,23 @@ def canonical_tree(root, *, spans=None):
                 conditions.extend(convert(item) for item in node.attrs['constraints'])
                 children.append(('where', None, None, 0, tuple(conditions)))
             children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'type' and 'key_policy_type' in node.attrs:
+            kind = 'keypolicy'
+            value = (node.value, visibility_code(node), str(node.attrs['key_policy_type']),
+                     node.attrs['key_policy_hash'], node.attrs['key_policy_equal'])
         elif kind in {'type', 'context'}:
-            if node.attrs.keys() - {'export', 'export_core', 'type_params', 'bounds'}:
+            if node.attrs.keys() - {'export', 'export_core', 'type_params', 'bounds', 'c_layout', 'c_opaque'}:
                 raise AssertionError('Unsupported record attributes')
             value = (node.value, visibility_code(node))
+            if node.attrs.get('c_layout'):
+                value += ('c_opaque' if node.attrs.get('c_opaque') else 'c_layout',)
             children = data_children(node)
         elif kind == 'field':
-            if node.attrs.keys() - {'type', 'private', 'mutable'}:
+            if node.attrs.keys() - {'type', 'private', 'mutable', 'align'}:
                 raise AssertionError('Unsupported field attributes')
             value = (node.value, int(node.attrs['private']) + 2 * node.attrs['mutable'])
+            if 'align' in node.attrs:
+                value += (node.attrs['align'],)
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
@@ -401,6 +421,8 @@ def canonical_tree(root, *, spans=None):
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in body)
             children.extend(convert(child) for child in _source_statements(node.attrs.get('else', ())))
+        elif kind == 'unsafe':
+            children = [convert(child) for child in _source_statements(node.attrs['body'])]
         elif kind in {'with', 'catch_handler'}:
             value = node.value
             if kind == 'catch_handler' and value is not None:
@@ -522,7 +544,22 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
         kind = KIND_NAMES[kind_code]
         token = token_key(tokens[token_index])
         value, children = None, []
-        if kind == 'impl':
+        if kind == 'keypolicy':
+            if (token[1] != 'keypolicy' or aux_index <= token_index or tokens[aux_index].kind != 'id'
+                    or type_code or value_code not in (0, 1, 2) or count != 3):
+                raise AssertionError('Invalid key policy declaration')
+        elif kind == 'policy_type':
+            if count or type_code or value_code:
+                raise AssertionError('Invalid key policy type')
+            value = _type_text(tokens, token_index, aux_index)
+        elif kind == 'policy_member':
+            path = [t for t in tokens[token_index + 1:aux_index + 1] if t.kind not in {'nl', 'space', 'comment'}]
+            if (token[1] not in {'hash', 'equal'} or count or type_code or value_code
+                    or len(path) not in (2, 4) or path[0].text != ':' or path[1].kind != 'id'
+                    or len(path) == 4 and (path[2].text != '.' or path[3].kind != 'id')):
+                raise AssertionError('Invalid key policy member')
+            value = (token[1], ''.join(t.text for t in path[1:]))
+        elif kind in {'impl', 'generic_derived_equal'}:
             if token[1] != 'impl' or not token_index < value_code <= aux_index or type_code:
                 raise AssertionError('Invalid implementation metadata')
             trivia = {'space', 'nl', 'comment'}
@@ -530,18 +567,21 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             target = [t for t in tokens[value_code:aux_index + 1] if t.kind not in trivia]
             if not trait or trait.pop().text != 'for':
                 raise AssertionError('Missing implementation target')
-            if kind_code == 151:
+            if kind_code in (151, 241):
                 if not trait or trait[0].text != '(' or not count or nodes[edges[first]][0] != 95:
                     raise AssertionError('Missing generic implementation parameters')
                 close = next((i for i, t in enumerate(trait) if t.text == ')'), None)
                 if close is None or not target or target[-1].text != ')':
                     raise AssertionError('Invalid generic implementation span')
                 trait = trait[close + 1:]
-            for path in ((trait,) if kind_code == 151 else (trait, target)):
+            for path in ((trait,) if kind_code in (151, 241) else (trait, target)):
                 if (len(path) not in (1, 3) or any(t.kind != 'id' for t in path[::2])
                         or len(path) == 3 and path[1].text != '.'):
                     raise AssertionError('Invalid implementation path')
             value = (''.join(t.text for t in trait), _type_text(tokens, value_code, aux_index))
+            if kind_code == 241 and (value[0] != 'Equal' or any(
+                    nodes[child][0] not in {95, 105} for child in edges[first:first + count])):
+                raise AssertionError('Invalid generic derived equality declaration')
         elif kind == 'derived_equal':
             if (token[1] != 'impl' or aux_index <= token_index or tokens[aux_index].kind != 'id'
                     or type_code or value_code or count):
@@ -576,9 +616,32 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                 raise AssertionError('Invalid function keyword')
             value = (tokens[aux_index].text, value_code, {31: 1, 68: 2, 122: 3, 150: 4}.get(kind_code, 0))
         elif kind in {'type', 'context'}:
-            if token[1] != kind or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
+            keyword = 'extern' if kind_code in (220, 221) else kind
+            if token[1] != keyword or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')
             value = (tokens[aux_index].text, value_code)
+            if keyword == 'extern':
+                prefix = [t.text for t in tokens[token_index + 1:aux_index]
+                          if t.kind not in {'space', 'nl', 'comment'}]
+                if prefix != ['"C"', 'type'] or kind_code == 221 and count:
+                    raise AssertionError('Invalid C record declaration')
+                value += ('c_opaque' if kind_code == 221 else 'c_layout',)
+        elif kind == 'distinct':
+            if (token[1] != 'distinct' or tokens[aux_index].kind != 'id' or aux_index <= token_index
+                    or type_code or value_code not in (0, 1, 2, 5, 6) or not 1 <= count <= 4
+                    or count > 1 and not value_code & 4 or nodes[edges[first]][0] != 211
+                    or any(nodes[edge][0] != 212 for edge in edges[first + 1:first + count])):
+                raise AssertionError('Invalid distinct declaration')
+            value = (tokens[aux_index].text, value_code & 3, bool(value_code & 4))
+        elif kind == 'distinct_base':
+            if type_code or value_code or count:
+                raise AssertionError('Invalid distinct base')
+            token, value = None, _type_text(tokens, token_index, aux_index)
+        elif kind == 'distinct_operation':
+            if (token[1] not in {'wrap', 'unwrap', 'base'} or token_index != aux_index
+                    or type_code or value_code or count):
+                raise AssertionError('Invalid distinct operation')
+            token, value = None, token[1]
         elif kind == 'type_alias':
             if token[1] != 'type' or value_code not in (0, 1, 2) or type_code or count:
                 raise AssertionError('Invalid type alias metadata')
@@ -594,6 +657,11 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = (token[1], value_code, _annotation(tokens, token_index, aux_index))
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
+            if kind == 'field' and value_code >= 4:
+                alignment, flags = divmod(value_code, 4)
+                if alignment > 4096 or alignment & (alignment - 1):
+                    raise AssertionError('Invalid field alignment')
+                value = (tokens[token_index].text, flags, alignment)
             if type_code in {15, 16, 17, 18}:
                 annotation = _annotation(tokens, token_index, aux_index, field=kind == 'field')
                 if _type_code(annotation) != type_code:
@@ -736,7 +804,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if value_code not in (0, 1) or count != 1:
                 raise AssertionError('Invalid binding')
             if type_code in {15, 16, 17, 18}:
-                annotation = _annotation(tokens, token_index, aux_index)
+                annotation = _annotation(tokens, token_index, aux_index, field=True)
                 if _type_code(annotation) != type_code:
                     raise AssertionError('Invalid binding annotation')
                 type_code = annotation
@@ -745,6 +813,9 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = (tokens[token_index].text, value_code)
         elif kind == 'name':
             value = tokens[token_index].text
+        elif kind == 'unsafe':
+            if token[1] != 'unsafe' or aux_index != token_index or type_code or value_code:
+                raise AssertionError('Invalid unsafe block')
         elif kind == 'defer':
             if token[1] != 'defer' or aux_index != token_index or count != 1 or type_code or value_code:
                 raise AssertionError('Invalid defer statement')
@@ -768,8 +839,15 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = tokens[aux_index].text
         elif kind == 'literal':
             value = tokens[token_index].text
-            if kind_code == 37 and (tokens[token_index].kind != 'string' or type_code != TYPE_CODES['str']):
-                raise AssertionError('Invalid string literal')
+            if kind_code == 37:
+                if token[0] != 'string' or type_code != TYPE_CODES['str'] or aux_index != token_index or count:
+                    raise AssertionError('Invalid string literal')
+                try:
+                    decoded = Parser.string(tokens[token_index]).value
+                except Fault as fault:
+                    raise AssertionError('Worker accepted invalid string literal') from fault
+                if value_code != len(decoded.encode('utf-8')):
+                    raise AssertionError('Incorrect decoded string byte length')
             if kind_code == 7:
                 expected = 1 if value == 'true' else 0
                 if value_code != expected:
@@ -852,6 +930,14 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = value_code
         for child in edges[first:first + count]:
             children.append(convert(child, value[0] if kind == 'enum' else None))
+        if kind == 'keypolicy':
+            if [c[0] for c in children] != ['policy_type', 'policy_member', 'policy_member']:
+                raise AssertionError('Invalid key policy children')
+            members = dict(c[2] for c in children[1:])
+            if len(members) != 2:
+                raise AssertionError('Duplicate key policy member')
+            value = (tokens[aux_index].text, value_code, children[0][2], members['hash'], members['equal'])
+            children = []
         if kind_code == 96:
             application = children.pop(0)
             if application[4][0][1] != token:
@@ -866,7 +952,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             children = [item for item in children if item[0] == 'fn']
         if kind == 'where':
             children = _group_bounds(children)
-        if kind_code in (14, 80, 151):
+        if kind_code in (14, 80, 151, 241):
             before = 0
             while before < len(children) and children[before][0] == 'data_parameter':
                 before += 1

@@ -48,10 +48,65 @@ class DerivedEqualTests(unittest.TestCase):
     def test_other_impl_forms_stay_outside_the_subset(self):
         for suffix, stop in (('impl Hash for Item from fields', 'impl'),
                              ('impl eq.Equal for Item from fields', 'impl'),
-                             ('impl(comptime T: Type) Equal for Item(T) from fields', 'impl')):
+                             ('impl(comptime T: Type) Hash for Item(T) from fields', 'impl')):
             with self.subTest(suffix=suffix):
                 source = 'type Item {} ' + suffix
                 run = self.parse_worker(source)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 _, error = _flat_tree(source, run.stdout)
                 self.assertEqual((error[0], int(error[2])), ('E900', source.rindex(stop)))
+
+    def test_checker_tagged_ids(self):
+        source = (parser.ROOT / 'tests/pass/checker-tagged-ids.crk').read_text()
+        expected, diagnostic = _python_tree(source)
+        self.assertIsNone(diagnostic)
+        run = self.parse_worker(source, steps=3000000, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        tree, error = _flat_tree(source, run.stdout)
+        self.assertIsNone(error)
+        self.assertEqual(tree, expected)
+        declaration, = [item for item in tree[4] if item[0] == 'generic_derived_equal']
+        self.assertEqual(declaration[2], ('Equal', 'Place(Tag)'))
+        self.assertEqual([item[0] for item in declaration[4]], ['data_parameter'])
+
+    def test_generic_derivation_is_distinct_from_an_empty_impl(self):
+        source = ('pub distinct type ExprTag = u8 { wrap, unwrap } '
+                  'type Slot(comptime T:Type) { align(8) tag: T } '
+                  'impl(comptime Tag:Type) Equal for Slot(Tag) where Tag: Equal from fields')
+        expected, diagnostic = _python_tree(source)
+        self.assertIsNone(diagnostic)
+        run = self.parse_worker(source, steps=500000)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(_flat_tree(source, run.stdout), (expected, None))
+        changed = run.stdout.replace(b'N 241 ', b'N 151 ', 1)
+        ordinary, error = _flat_tree(source, changed)
+        self.assertIsNone(error)
+        self.assertNotEqual(ordinary, expected)
+
+    def test_generic_forward_targets_and_bound_order(self):
+        self.assert_matches_frontend(
+            'impl(comptime X:Type, comptime Y:Type) Equal for Pair(Y, X) where X: Equal, Y: Equal from fields; '
+            'type Pair(comptime A:Type, comptime B:Type) { first: A, second: B } '
+            'enum Entry(comptime T:Type) { Empty, Value(T) } '
+            'impl(comptime U:Type) Equal for Entry(U) where U: Equal from fields',
+            steps=500000)
+
+    def test_generic_targets_and_conflicts(self):
+        declaration = 'type Item(comptime T:Type) { value: T } '
+        derived = 'impl(comptime U:Type) Equal for Item(U) where U: Equal from fields '
+        written = 'impl(comptime A:Type) Equal for Item(A) {} '
+        for source in (derived, 'type Item {} ' + derived, declaration + 'impl Equal for Item from fields',
+                       declaration + derived + derived, declaration + derived + written, declaration + written + derived,
+                       declaration + derived.replace('Item(U)', 'Item(V)'),
+                       declaration + derived.replace('where U:', 'where V:'),
+                       declaration + derived.replace('from fields', 'from unknown')):
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                tree, error = _flat_tree(source, run.stdout)
+                self.assertIsNone(tree)
+                self.assertEqual((error[0], *map(int, error[2:])),
+                                 (diagnostic.code, diagnostic.token.start, diagnostic.token.end,
+                                  diagnostic.token.line, diagnostic.token.col))

@@ -1,10 +1,9 @@
 """Corpus classification and protocol checks without invoking a compiler."""
 import contextlib
-from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import tempfile
 import unittest
@@ -27,8 +26,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("distinct type Code = i32", b"ERR E900 0 0 8 1 1", "unsupported"),
-            ("distinct type Code = i32", b"ERR E900 2 0 8 1 1", "mismatch"),
+            ('extern "C" fn probe() -> i32;', b"ERR E900 0 0 6 1 1", "unsupported"),
+            ('extern "C" fn probe() -> i32;', b"ERR E900 2 0 6 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -70,10 +69,25 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["parser"]["status"], "match")
 
     @patch.object(scan.subprocess, "run")
-    def test_comment_markers_inside_strings_do_not_admit_unicode(self, run):
+    def test_utf8_quotes_preserve_bad_byte_literal_diagnostics(self, run):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quoted.crk"
+            for text, tokens, error in (
+                ('"🙂"', b"4 0 6 1 1\n8 6 6 1 4\n", b"ERR E002 0 0 6 1 1"),
+                ("'é'", b"7 0 4 1 1\n8 4 4 1 4\n", b"ERR E001 0 0 4 1 1"),
+            ):
+                run.side_effect = [subprocess.CompletedProcess([], 0, stdout=data) for data in (tokens, error)]
+                path.write_bytes(text.encode("utf-8"))
+                row = scan.inspect(path, "lexer", "parser")
+                self.assertEqual(row["lexer"], dict(status="match", tokens=2))
+                self.assertEqual(row["parser"]["status"], "diagnostic_match")
+                self.assertEqual(run.call_args.kwargs["input"], text.encode("utf-8"))
+
+    @patch.object(scan.subprocess, "run")
+    def test_non_ascii_outside_closed_literals_and_comments_stays_excluded(self, run):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "code.crk"
-            for text in ('fn f(){ print("//é") }', '// ok\nfn café(){}', '// é\n"🙂"'):
+            for text in ('fn f(){ print("//é") } é', '// ok\nfn café(){}', '// é\n"🙂', "'é"):
                 path.write_bytes(text.encode("utf-8"))
                 row = scan.inspect(path, "lexer", "parser")
                 for stage in ("lexer", "parser"):
@@ -205,7 +219,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub distinct type Fail = i32'
+        source = 'module tools\nimport "core:bytes"\n// note\npub enum Result { Value { item: i32 } }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -257,23 +271,29 @@ class InventoryTests(unittest.TestCase):
         filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
         patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
         for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES):
-            self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns), path)
+            self.assertTrue(any(PurePosixPath(path).match(pattern) for pattern in patterns), path)
+
+    def test_top_level_examples_match_the_pinned_inventory(self):
+        root = FIXTURE.parents[2]
+        files = sorted((root / "examples").glob("*.crk"), key=lambda path: path.stem)
+        paths = [path.relative_to(root).as_posix() for path in files if path.is_file()]
+        self.assertEqual(list(scan.TOP_LEVEL_EXAMPLES), paths)
+        self.assertEqual([path for path in scan.EXAMPLES if Path(path).parent == Path("examples")], paths)
 
     def test_examples_are_checked_as_complete_files(self):
-        for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
-                     "buffers", "comptime", "function-values", "generic-data",
-                     "fallible-views", "utf8-echo", "owning-buffer", "errors", "generic-functions",
-                     "closures", "closures-values", "closures-escaping", "closures-escaping-callbacks",
-                     "closures-escaping-dispatch", "closures-escaping-exhausted", "closures-escaping-fields",
-                     "closures-escaping-move", "closures-escaping-nested", "closures-escaping-owned-callbacks",
-                     "closures-escaping-views", "config-location", "json-lines", "json-lines-stream",
-                     "error-context", "owning-rows", "storage-collections"):
-            self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
+        for name in ("lexer", "parser", "evaluator"):
+            self.assertIn(f"examples/compiler-workload/{name}.crk", scan.EXAMPLES)
+        for name in ("ids", "check"):
+            self.assertIn(f"applications/type_checker/checker/{name}.crk", scan.EXAMPLES)
         for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
-                     "number", "io_source", "io_sink", "watch"):
+                     "number", "io_source", "io_sink", "watch", "sync", "path"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
         for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated",
-                     "catch-owned-values", "const-alias"):
+                     "catch-owned-values", "const-alias", "text-str-bytes", "str-bytes-view", "byte-escapes",
+                     "string-literal-bytes", "path", "grapheme", "unicode", "config-detail",
+                     "distinct-generic", "new-value-before-mut", "distinct-types/ids", "distinct-types/main",
+                     "field-alignment", "field-alignment-heap", "key-policy", "key-policy-qualified",
+                     "map-set-owning", "module-errors", "checker-tagged-ids"):
             self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")

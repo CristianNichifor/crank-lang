@@ -39,7 +39,7 @@ class FunctionTests(unittest.TestCase):
                               ('pub fn f(x: mut [N*M]Token) {}', '*'),
                               ('export fn f(x: ref [N*M]u8) {}', '*'),
                               ('fn f(x: ref Buffer(own u8)) {}', 'own'),
-                              ('fn f(x: Error!u8) {}', '!')):
+                              ('fn f(x: Error!dyn View) {}', 'dyn')):
             with self.subTest(source=source):
                 run = self.parse_worker(source)
                 self.assertEqual(run.returncode, 0, run.stderr)

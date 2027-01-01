@@ -6,6 +6,41 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #565
+
+The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53165887064)
+used Python 3.14.0 on an AMD EPYC 9V45. Each project ran six balanced
+orders of base `c7638d653`, candidate `0d7bd8288` and the same candidate
+as control. Opening covers entry and import diagnostics after initialization.
+Times are medians in ms. Ratios pair openings within each round before
+taking the median or range.
+
+| Project | Base → candidate opening | Control opening | Candidate/base | Control/candidate range | Candidate first navigation | Candidate undo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1382.0 → 1387.0 | 1386.4 | 1.001 | 0.990–1.020 | 39.6 | 15.7 |
+| Build tool | 1087.0 → 1081.4 | 1082.8 | 0.996 | 0.959–1.037 | 56.9 | 46.0 |
+| KV | 615.1 → 628.5 | 613.9 | 1.029 | 0.922–1.015 | 37.3 | 23.3 |
+
+All 54 sessions matched fresh answers and met the 200 ms navigation and
+75 ms undo targets. None opened within 500 ms. Formatter and build tool
+opening ratios fell inside their control ranges. KV opened more slowly
+in five of six pairs and its ratio exceeded the control range. The
+identical control's opening median was 1.2 ms below base. Repeat the
+paired KV run before attributing the difference to the compiler changes.
+
+The two separate formatter entry traces spent 628–642 ms checking and
+574–583 ms lowering 46 modules. Arena provenance took 118.9–119.7 ms
+on the candidate and 120.1–124.6 ms on base. These traces cannot isolate
+the effect of the projection change or establish an opening speedup.
+
+Next, split the remaining 309–316 ms in the checker’s `checking` category
+after function blocks, generic data, early headers and trait indexing
+are accounted for. Just four modules contributed 139–142 ms, about 45%
+of that remainder, in both traces. Start with `core/fs.crk`,
+`core/host.crk`, `syntax/constants.crk` and `syntax/messages.crk`. Measure
+declaration validation and signature checks separately before deciding
+what can safely be reused across importers.
+
 ## Editor opening after #562
 
 The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53158584824)

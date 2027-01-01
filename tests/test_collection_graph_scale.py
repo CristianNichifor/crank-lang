@@ -1,4 +1,5 @@
 """Work and ordering invariants for the offline collection graph."""
+import os
 from pathlib import Path, PureWindowsPath
 import tempfile
 import unittest
@@ -75,6 +76,42 @@ class CollectionGraphScaleTests(unittest.TestCase):
         self.assertEqual(conflict.root, self.root / "a/local")
         self.assertEqual(conflict.other_root, self.root / "b/local")
         self.assertEqual(conflict.other_chain[-1].config, self.root / "b/crank.toml")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX sibling resolution")
+    def test_sibling_target_resolves_once_but_every_edge_is_watched_and_retargeted(self):
+        names = [f"carrier{i:02}" for i in range(64)]
+        app = self.manifest("app", **{name: f"../{name}" for name in names})
+        paths = [self.manifest(name, shared="../tariff") / "../tariff" for name in names]
+        link = self.root / "tariff"
+        observed, resolved, real = [], [], Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path.name == "tariff": resolved.append(path)
+            return real(path, *args, **kwargs)
+
+        with patch.object(modules, "asked", observed.append), patch.object(Path, "resolve", resolve):
+            for target in ("first", "second"):
+                folder = self.root / target
+                folder.mkdir()
+                link.symlink_to(folder)
+                result = graph.collection_graph(app)
+                self.assertEqual(result.roots["shared"], folder)
+                self.assertEqual(resolved, paths[:1])
+                self.assertEqual([path for path in observed if path.name == "tariff"], paths)
+                resolved.clear()
+                observed.clear()
+                link.unlink()
+            self.assertEqual(graph.collection_graph(app).missing[0].root, link)
+
+    def test_sibling_targets_keep_their_distinct_parent_directories(self):
+        app = self.manifest("app", a="../left/a", b="../right/b")
+        for area, name in (("left", "a"), ("right", "b")):
+            (self.root / area).mkdir()
+            self.manifest(f"{area}/{name}", tariff="../tariff")
+            (self.root / area / "tariff").mkdir()
+        conflict, = graph.collection_graph(app).conflicts
+        self.assertEqual(conflict.root, self.root / "left/tariff")
+        self.assertEqual(conflict.other_root, self.root / "right/tariff")
 
     def test_many_missing_directories_validate_once_and_keep_native_absolute_path(self):
         local = self.root / "folder with spaces"

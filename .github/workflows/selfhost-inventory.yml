@@ -6,26 +6,24 @@ on:
     paths:
       - .github/workflows/selfhost-inventory.yml
       - selfhost/**
-      - examples/direct-scalar.crk
-      - examples/direct-aggregates.crk
-      - examples/direct-ownership.crk
-      - examples/direct-capabilities.crk
-      - examples/buffers.crk
-      - examples/comptime.crk
-      - examples/function-values.crk
-      - examples/generic-data.crk
-      - examples/fallible-views.crk
-      - examples/utf8-echo.crk
-      - examples/owning-buffer.crk
-      - examples/errors.crk
-      - examples/generic-functions.crk
-      - examples/closures*.crk
-      - examples/config-location.crk
-      - examples/json-lines.crk
-      - examples/json-lines-stream.crk
-      - examples/error-context.crk
-      - examples/owning-rows.crk
-      - examples/storage-collections.crk
+      - examples/*.crk
+      - examples/compiler-workload/lexer.crk
+      - examples/compiler-workload/parser.crk
+      - examples/compiler-workload/evaluator.crk
+      - applications/type_checker/checker/ids.crk
+      - applications/type_checker/checker/check.crk
+      - tests/pass/checker-tagged-ids.crk
+      - core/path.crk
+      - tests/pass/distinct-generic.crk
+      - tests/pass/distinct-types/ids.crk
+      - tests/pass/distinct-types/main.crk
+      - tests/pass/field-alignment-heap.crk
+      - tests/pass/field-alignment.crk
+      - tests/pass/key-policy-qualified.crk
+      - tests/pass/key-policy.crk
+      - tests/pass/map-set-owning.crk
+      - tests/pass/module-errors.crk
+      - tests/pass/new-value-before-mut.crk
       - base/cleanup.crk
       - base/iter.crk
       - base/task.crk
@@ -46,10 +44,19 @@ on:
       - core/io_source.crk
       - core/io_sink.crk
       - core/watch.crk
+      - core/sync.crk
       - core/key_error.crk
       - core/fixed_buffers.crk
       - core/option.crk
       - core/search.crk
+      - tests/pass/text-str-bytes.crk
+      - tests/pass/str-bytes-view.crk
+      - tests/pass/byte-escapes.crk
+      - tests/pass/string-literal-bytes.crk
+      - tests/pass/path.crk
+      - tests/pass/grapheme.crk
+      - tests/pass/unicode.crk
+      - tests/pass/config-detail.crk
       - tests/pass/const-alias.crk
       - tests/pass/generic-data-bounds.crk
       - tests/pass/trait-call-on-ref.crk
@@ -70,10 +77,11 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
-      - name: Verify the explicit native imports and workflow paths
+      - name: Verify the pinned examples, native imports and workflow paths
         run: |
           python -m unittest \
             tests.test_selfhost_inventory.InventoryTests.test_explicit_imports_match_the_pinned_native_dependency_sets \
+            tests.test_selfhost_inventory.InventoryTests.test_top_level_examples_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
       - name: Build both drivers with the reference compiler
         run: |

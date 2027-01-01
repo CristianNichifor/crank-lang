@@ -187,11 +187,12 @@ must sum to the measured total for each request. Medians across requests
 can differ from that sum. Use the uninstrumented run for latency and the
 profile replay to locate costs.
 
-### Warm workspace costs through #562
+### Warm workspace costs through #565
 
 The parcel runs for [#551](https://github.com/CristianNichifor/crank-lang/actions/runs/53126856512),
-[#559](https://github.com/CristianNichifor/crank-lang/actions/runs/53151766267)
-and [#562](https://github.com/CristianNichifor/crank-lang/actions/runs/53158584833)
+[#559](https://github.com/CristianNichifor/crank-lang/actions/runs/53151766267),
+[#562](https://github.com/CristianNichifor/crank-lang/actions/runs/53158584833)
+and [#565](https://github.com/CristianNichifor/crank-lang/actions/runs/53165887110)
 each used eight members and 64 carriers per region. The session column is
 the uninstrumented median over all hits, including unaffected members
 (136 large, 34 tariff). Each remaining column is the median exclusive
@@ -202,16 +203,20 @@ cost per hit in a separate 34-hit replay. All values are milliseconds.
 | #551 | large | 43.34 | 11.40 | 11.07 | 9.00 | 7.88 |
 | #559 | large | 35.87 | 11.40 | 6.66 | 5.54 | 9.78 |
 | #562 | large | 39.67 | 12.28 | 6.91 | 6.54 | 12.19 |
+| #565 | large | 52.47 | 17.38 | 9.58 | 10.12 | 16.78 |
 | #551 | tariff | 44.73 | 11.44 | 11.32 | 9.10 | 14.21 |
 | #559 | tariff | 38.90 | 11.49 | 6.76 | 5.61 | 13.98 |
 | #562 | tariff | 43.57 | 12.24 | 6.97 | 6.59 | 16.88 |
+| #565 | tariff | 60.38 | 17.19 | 9.49 | 10.10 | 20.16 |
 
-Identity and verification were cheaper in both later runs. Graph cost
-stayed close across inputs while copying grew with the larger tariff
-bodies. The runs lack paired controls, so differences between revisions
-cannot establish a speedup or regression.
+Graph cost stayed close across inputs while copying grew with the larger
+tariff bodies. The runner changed from an AMD EPYC 9V45 in #562 to a
+7763 in #565, both using Python 3.14.0. Across the same hit rows, fresh
+compilation rose from 315.35 to 531.76 ms on large and from 365.50 to
+619.93 ms on tariff. The different hosts and lack of paired controls
+prevent attributing the session time changes to the compiler edits.
 
-The next change targets repeated manifest parsing. Within each walk the
+The #565 compiler shares parsed directory declarations. Within each walk the
 reader retains one set of directory declarations and the exact bytes that
 produced them. It reads every manifest, resolves each declaration relative
 to its owner and checks each directory. Only the entry needs an ancestor
@@ -219,5 +224,15 @@ search. The [work-count test](../../tests/test_collection_graph_scale.py)
 requires one parse of 64 identical carrier manifests per walk, checks
 conflicts between owners and repeats the walk after an invalid edit and
 repair. This removes 126 carrier parses across the two walks on a hit
-when the declarations repeat consecutively. Rerun the parcel workflow
-to measure the effect on both graph time and total session latency.
+when the declarations repeat consecutively.
+
+The next change targets the two graph walks, together about 17 ms
+per hit in #565. Each carrier declares just one sibling directory,
+`../tariff`. On POSIX, the walk knows the canonical directory of a
+dependency before reading its manifest. Two such owners with the same
+parent and sibling name can share the resolved target. The walk keeps
+one answer, still records every original path for file watching and
+checks the target directory on every edge. Entry mappings and paths
+with intervening links follow normal resolution. The 64-carrier test
+requires one resolution per walk and a fresh answer after retargeting
+the link. The latency effect awaits a hosted run.
