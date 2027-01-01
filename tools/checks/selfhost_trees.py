@@ -94,7 +94,7 @@ def _type_text(tokens, start, end):
     # Ty omits an explicit void result even in a nested function type.
     parts = []
     for index, word in enumerate(words):
-        if word == 'ref' and (not index or words[index - 1] in {'(', ',', '->', '!', 'ref'}):
+        if word == 'ref' and (not index or words[index - 1] in {'(', ',', '->', '!', 'ref', ']'}):
             parts.append('ref ')
             continue
         if word == 'own' and index + 1 < len(words) and words[index + 1] == 'fn':
@@ -736,7 +736,7 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             if value_code not in (0, 1) or count != 1:
                 raise AssertionError('Invalid binding')
             if type_code in {15, 16, 17, 18}:
-                annotation = _annotation(tokens, token_index, aux_index)
+                annotation = _annotation(tokens, token_index, aux_index, field=True)
                 if _type_code(annotation) != type_code:
                     raise AssertionError('Invalid binding annotation')
                 type_code = annotation

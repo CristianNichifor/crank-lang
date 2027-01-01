@@ -684,10 +684,8 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
         if postfix == 144115188075885409 and 12 >= minimum { // as
             take(tokens, mut state)
             let start = current(tokens, mut state)
-            let last = qualified_type(source, tokens, mut state, 0)
+            let last = type_span(source, tokens, mut state, 0)
             if state.failed { return 0 }
-            let suffix = current(tokens, mut state)
-            if is_text(source, tokens, suffix, 72057594037927969) { mark_error(mut state, 9, suffix); return 0 }
             let head = spelling(source, tokens[start])
             mut code: u8 = 15
             if head == 72057594037928027 { code = bracket_type_code(source, tokens, start) }
@@ -1133,12 +1131,10 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, colon, 72057594037927994) {
             take(tokens, mut state)
             let typ = current(tokens, mut state)
-            let last = qualified_type(source, tokens, mut state, 0)
+            let last = type_span(source, tokens, mut state, 0)
             if state.failed { return 0 }
             declared = annotation_code(source, tokens, typ, last, mut state)
             if declared >= 15 { aux = last }
-            let suffix = current(tokens, mut state)
-            if is_text(source, tokens, suffix, 72057594037927969) { mark_error(mut state, 9, suffix); return 0 }
         }
         expect(source, tokens, mut state, 72057594037927997)
         let value = try statement_operand(source, tokens, mut state, depth + 1)
@@ -1328,14 +1324,14 @@ fn is_function_type(source: []u8, tokens: []Token, at: usize) -> bool {
         is_text(source, tokens, record_next(tokens, at), 144115188075884134))
 }
 
-// A callback's error prefixes belong to the function type span. They do
-// not contribute result_error children to the enclosing function.
-fn callback_type_span(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
+// Keep error and reference prefixes inside the annotation. Only the
+// outer function result emits separate result_error nodes.
+fn type_span(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
     let at = current(tokens, mut state)
     if is_text(source, tokens, at, 216172782120494450) { // ref
         if depth >= 24 { mark_error(mut state, 3, at); return at }
         take(tokens, mut state)
-        return callback_type_span(source, tokens, mut state, depth + 1)
+        return type_span(source, tokens, mut state, depth + 1)
     }
     let last = qualified_type(source, tokens, mut state, depth)
     if state.failed { return last }
@@ -1343,7 +1339,7 @@ fn callback_type_span(source: []u8, tokens: []Token, state: mut State, depth: us
     if !is_text(source, tokens, next, 72057594037927969) { return last }
     if tokens[last].kind != 5 { mark_error(mut state, 2, next); return last }
     take(tokens, mut state)
-    return callback_type_span(source, tokens, mut state, depth + 1)
+    return type_span(source, tokens, mut state, depth + 1)
 }
 
 // A function value has unnamed parameter types and an optional result.
@@ -1357,7 +1353,7 @@ fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: us
         while !state.failed {
             let start = current(tokens, mut state)
             if count >= 256 { mark_error(mut state, 4, start); return start }
-            callback_type_span(source, tokens, mut state, depth + 1)
+            type_span(source, tokens, mut state, depth + 1)
             if state.failed { return start }
             count += 1
             let next = current(tokens, mut state)
@@ -1368,7 +1364,7 @@ fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: us
     let close = expect(source, tokens, mut state, 72057594037927977)
     if state.failed or !is_text(source, tokens, current(tokens, mut state), 144115188075871789) { return close }
     take(tokens, mut state)
-    return callback_type_span(source, tokens, mut state, depth + 1)
+    return type_span(source, tokens, mut state, depth + 1)
 }
 
 // Keep the type's original token span. Bound the sum of absolute coefficients
@@ -1489,10 +1485,7 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
         }
         expect(source, tokens, mut state, 72057594037928029)
         if state.failed { return at }
-        let last = qualified_type(source, tokens, mut state, depth + 1)
-        let next = current(tokens, mut state)
-        if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next) }
-        return last
+        return type_span(source, tokens, mut state, depth + 1)
     }
     if head == 72057594037927969 { mark_error(mut state, 11, at); return at } // bare !
     if head == 216172782120494450 or // ref
@@ -1508,10 +1501,8 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
         !is_text(source, tokens, current(tokens, mut state), 72057594037927982)) {
         expect(source, tokens, mut state, 72057594037927976)
         if state.failed { return at }
-        qualified_type(source, tokens, mut state, depth + 1)
+        type_span(source, tokens, mut state, depth + 1)
         if state.failed { return at }
-        let close = current(tokens, mut state)
-        if is_text(source, tokens, close, 72057594037927969) { mark_error(mut state, 9, close); return at }
         return expect(source, tokens, mut state, 72057594037927977)
     }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927982) { // .
@@ -1542,11 +1533,10 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
     while !state.failed {
         let start = current(tokens, mut state)
         if count >= 256 { mark_error(mut state, 4, start); return start }
-        qualified_type(source, tokens, mut state, depth + 1)
+        type_span(source, tokens, mut state, depth + 1)
         if state.failed { return start }
         count += 1
         let next = current(tokens, mut state)
-        if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next); return next }
         if !is_text(source, tokens, next, 72057594037927980) { break }
         take(tokens, mut state)
     }
@@ -1556,27 +1546,13 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
 // Record fields and parameters share scalar codes and nominal token ranges.
 fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, name: usize, flags: usize) -> ParserError!usize {
     let at = current(tokens, mut state)
-    // A field keeps its reference prefix in the type span. A parameter
-    // has already consumed its mode and stores it in the flags instead.
-    mut depth: usize = 0
-    if kind == 15 {
-        while is_text(source, tokens, current(tokens, mut state), 216172782120494450) {
-            if depth >= 24 { let extra = current(tokens, mut state); mark_error(mut state, 3, extra); return 0 }
-            take(tokens, mut state)
-            depth += 1
-        }
-    }
-    let last = qualified_type(source, tokens, mut state, depth)
+    // Parameter modes are already consumed. A reference inside the
+    // remaining type belongs to its span, just as on a record field.
+    let last = type_span(source, tokens, mut state, 0)
     if state.failed { return 0 }
     let code = annotation_code(source, tokens, at, last, mut state)
     mut aux = name
     if code >= 15 { aux = last }
-    let next = current(tokens, mut state)
-    let suffix = spelling(source, tokens[next])
-    if suffix == 72057594037927969 { // !
-        mark_error(mut state, 9, next)
-        return 0
-    }
     let first = owned_list.len(usize, state.edges)
     return try append_node(mut state, kind, name, aux, flags, code, first, 0)
 }
@@ -1703,14 +1679,7 @@ fn data_parameters(source: []u8, tokens: []Token, state: mut State) -> ParserErr
 fn alias_decl(source: []u8, tokens: []Token, state: mut State, keyword: usize,
     visibility: usize) -> ParserError!usize {
     take(tokens, mut state) // =
-    mut depth: usize = 0
-    mut last = qualified_type(source, tokens, mut state, depth)
-    while !state.failed and is_text(source, tokens, current(tokens, mut state), 72057594037927969) {
-        let bang = take(tokens, mut state)
-        if tokens[last].kind != 5 { mark_error(mut state, 2, bang); return 0 }
-        depth += 1
-        last = qualified_type(source, tokens, mut state, depth)
-    }
+    let last = type_span(source, tokens, mut state, 0)
     if state.failed { return 0 }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
     let first = owned_list.len(usize, state.edges)
@@ -1854,10 +1823,8 @@ fn enum_variant(source: []u8, tokens: []Token, state: mut State) -> ParserError!
     if is_text(source, tokens, next, 72057594037927976) {
         take(tokens, mut state)
         let at = current(tokens, mut state)
-        last = qualified_type(source, tokens, mut state, 0)
+        last = type_span(source, tokens, mut state, 0)
         if state.failed { return }
-        let suffix = current(tokens, mut state)
-        if is_text(source, tokens, suffix, 72057594037927969) { mark_error(mut state, 9, suffix); return }
         expect(source, tokens, mut state, 72057594037927977)
         if state.failed { return }
         if at == last and scalar_code(spelling(source, tokens[at])) == 11 {
