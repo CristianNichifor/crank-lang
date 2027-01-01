@@ -25,8 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_lsp as bench
 
 ARMS = ("base", "candidate", "control")
-STAGES = ("open_entry_ms", "open_import_ms", "open_ms", "edit_ms", "navigation_ms",
-          "undo_edit_ms", "undo_navigation_ms")
+OPENINGS = (("first_entry_ms", "open_entry_ms"), ("first_import_ms", "open_import_ms"),
+            ("first_reopen_ms", "reopen_ms"))
+STAGES = (*OPENINGS[0], *OPENINGS[1], "open_ms", "edit_ms", "navigation_ms",
+          "undo_edit_ms", "undo_navigation_ms", *OPENINGS[2], "reopen_navigation_ms")
 TARGETS = {"open_ms": 500, "navigation_ms": 200, "undo_edit_ms": 75}
 
 
@@ -42,7 +44,7 @@ def orders(samples):
 def session(tree, inputs):
     factory = partial(bench.Client, cwd=tree, command=[sys.executable, str(tree / "crank"), "lsp"])
     return bench.edit_before_navigation(*inputs, timeout=60, client_factory=factory,
-                                        references_first=True, undo=True)
+                                        references_first=True, undo=True, opening_detail=True)
 
 
 def oracle(root):
@@ -53,7 +55,8 @@ def oracle(root):
     original = bench.fresh_answers(initialize, (entry, imported), navigation)
     expected = bench.fresh_answers(initialize, (entry, bench.open_document(edited["uri"], changed)), navigation)
     definitions, references = (original[1][method] for method in bench.NAVIGATION)
-    if (original != expected or original[0] or not definitions or definitions[0]["uri"] != edited["uri"]
+    if (original != bench.fresh_answers(initialize, (entry,), navigation)
+            or original != expected or original[0] or not definitions or definitions[0]["uri"] != edited["uri"]
             or not references or definitions[0] not in references
             or not any(site["uri"] == entry["textDocument"]["uri"] for site in references)):
         raise AssertionError(f"{root.name}: semantic edit must preserve clean diagnostics and cross-file answers")
@@ -62,12 +65,20 @@ def oracle(root):
 
 def summarize(rounds):
     schedule = orders(len(rounds))
+    previews = {}
     for order, group in zip(schedule, rounds, strict=True):
         if tuple(group) != order:
             raise ValueError("incomplete or out-of-order editor comparison")
         for arm, row in group.items():
             bench._cold_timings(arm, row, "paired", split=True, order=bench.NAVIGATION[::-1])
-            if (any(not isfinite(row[key]) or row[key] <= 0 for key in STAGES)
+            preview = row.get("syntax_preview")
+            if (type(preview) is not bool or previews.setdefault(arm, preview) != preview
+                    or (arm != "base" and not preview)):
+                raise ValueError(f"{arm}: missing or inconsistent syntax preview negotiation")
+            if (any(type(row.get(key)) not in (int, float) or not isfinite(row[key]) or row[key] <= 0
+                    for key in STAGES)
+                    or any(row[first] > row[full] or (not preview and row[first] != row[full])
+                           for first, full in OPENINGS)
                     or not isclose(row["open_entry_ms"] + row["open_import_ms"], row["open_ms"],
                                    rel_tol=0, abs_tol=.0010001)):
                 raise ValueError(f"{arm}: inconsistent editor timing")
@@ -105,7 +116,7 @@ def compare(base, candidate, samples):
             inputs = oracle(root)
             rounds = [{arm: session(trees[arm], inputs) for arm in order} for order in schedule]
             projects[name] = {"rounds": rounds, "summary": summarize(rounds)}
-    return {"format": "crank.editor-pairs.v1", "commits": commits, "samples": samples,
+    return {"format": "crank.editor-pairs.v2", "commits": commits, "samples": samples,
             "targets_ms": TARGETS, "projects": projects}
 
 
@@ -113,6 +124,12 @@ def report(result):
     print("### Interleaved editor sessions")
     print(f"Each arm uses {result['samples']} fresh servers per project. The control repeats the candidate.")
     print("Times are medians in ms. Ratios pair sessions before taking the median. Targets are advisory.")
+    print("First entry, import and reopen end at syntax feedback when negotiated, otherwise full diagnostics.")
+    print("Reopen keeps the entry open and excludes close and its navigation barrier.")
+    for project, data in result["projects"].items():
+        sources = ["syntax" if data["rounds"][0][arm]["syntax_preview"] else "full" for arm in ARMS]
+        print(f"- {project} first response (base/candidate/control) — {'/'.join(sources)}")
+    print()
     print("Through first navigation sums opening, editing and both lookups within each session.")
     print("Repeat comparisons within the observed control range before attributing a speedup.")
     print()

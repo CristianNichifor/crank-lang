@@ -633,3 +633,33 @@ tool identity, dependency discovery, object validation and compilation,
 linking, cache publication, installation and receipts. Recovery saves also
 record these stages. Some intervals overlap or run inside the object build.
 Compare a stage across revisions without adding it to its parent.
+
+## First editor feedback and warm reopening
+
+The hosted `editor-pairs.json` artifact (`crank.editor-pairs.v2`) rotates
+base, candidate and an independent candidate control on one runner. Each
+arm starts six fresh servers per project. The client asks every revision
+for `experimental.crankSyntaxDiagnostics`. Candidate and control must
+negotiate it. If the base lacks the capability, its first response is
+the full publication. Each session records `syntax_preview`, and the
+summary identifies the response source for each arm.
+
+| Starting event | First response | Full diagnostics |
+| --- | --- | --- |
+| Open entry after initialization | `first_entry_ms` | `open_entry_ms` |
+| Open import after entry diagnostics | `first_import_ms` | `open_import_ms` |
+| Reopen import on the same server | `first_reopen_ms` | `reopen_ms` |
+
+Both columns start when the client sends the same open notification.
+Each preview must match the URI and document version and report clean
+syntax. A clean preview still leaves semantic checking outstanding. Use
+`open_ms` for full opening of both files and compare the existing total
+through edit and navigation to detect work deferred until a later request.
+
+After undo, the client leaves the entry open, closes the import and checks
+both navigation answers to drain close notifications. It then reopens the
+original import at version 4. The warm interval excludes close and its
+navigation checks. `reopen_navigation_ms` measures references and definition
+after full publication. Diagnostics and both answers must match fresh
+analysis after reopening. Compare the warm import with the initial import
+within the same session, keeping in mind that the entry remains loaded.

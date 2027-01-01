@@ -5,7 +5,7 @@ from itertools import count, permutations
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from crank_lang.frontend.frontend import Checker
 from crank_lang.incremental.module_unit import ModuleUnit
@@ -15,6 +15,8 @@ from tools.bench import editor_pairs as pairs, profile_lsp_cold as cold
 
 def sample(opened=500, edit=40):
     return dict(parity="passed", server_exit=0, samples=1, open_ms=opened, open_entry_ms=opened - 10,
+                syntax_preview=True, first_entry_ms=40, first_import_ms=3,
+                first_reopen_ms=2, reopen_ms=30, reopen_navigation_ms=25,
                 open_import_ms=10, edit_ms=edit, navigation_order=list(pairs.bench.NAVIGATION[::-1]),
                 definition_ms=10, references_ms=190, navigation_ms=200, undo_edit_ms=75, undo_navigation_ms=20)
 
@@ -48,12 +50,25 @@ class EditorPairs(unittest.TestCase):
             else: rows[1]["control"].update(change)
             with self.assertRaises(ValueError): pairs.summarize(rows)
 
+    def test_preview_source_and_order_are_checked_before_comparing(self):
+        rows = [{arm: sample() for arm in order} for order in pairs.orders(3)]
+        for row in rows:
+            row["base"].update(syntax_preview=False, first_entry_ms=490, first_import_ms=10, first_reopen_ms=30)
+        result = pairs.summarize(rows)
+        self.assertAlmostEqual(result["first_reopen_ms"]["candidate_over_base"], 2 / 30)
+        self.assertEqual(result["reopen_ms"]["candidate_over_base"], 1)
+        for arm, change in (("base", dict(first_import_ms=9)), ("base", dict(syntax_preview=True)),
+                            ("control", dict(first_reopen_ms=31)), ("candidate", dict(syntax_preview=False)),
+                            ("control", dict(first_entry_ms=True)), ("candidate", dict(reopen_ms=None))):
+            with self.subTest(change=change), patch.dict(rows[1][arm], change), self.assertRaises(ValueError):
+                pairs.summarize(rows)
+
     def test_sessions_bind_both_command_and_cwd_to_selected_compiler(self):
         tree = Path.cwd() / "other"
         with patch.object(pairs.bench, "Client") as client, patch.object(pairs.bench, "edit_before_navigation") as run:
             pairs.session(tree, ())
             options = run.call_args.kwargs
-            self.assertTrue(options["references_first"] and options["undo"])
+            self.assertTrue(options["references_first"] and options["undo"] and options["opening_detail"])
             options["client_factory"](timeout=60)
             client.assert_called_once_with(cwd=tree, command=[pairs.sys.executable, str(tree / "crank"), "lsp"], timeout=60)
 
@@ -64,7 +79,7 @@ class EditorPairs(unittest.TestCase):
         valid = dict(zip(pairs.bench.NAVIGATION, ([definition], [definition, use])))
         empty = dict.fromkeys(pairs.bench.NAVIGATION, [])
         for before, after in ((valid, empty), (empty, empty)):
-            with patch.object(pairs.bench, "fresh_answers", side_effect=[({}, before), ({}, after)]):
+            with patch.object(pairs.bench, "fresh_answers", side_effect=[({}, before), ({}, after), ({}, before)]):
                 with self.assertRaises(AssertionError): pairs.oracle(project)
 
     def test_control_repeats_candidate_in_independent_sessions_using_one_project(self):
@@ -82,6 +97,57 @@ class EditorPairs(unittest.TestCase):
         with redirect_stdout(StringIO()) as output:
             pairs.report(result)
         self.assertIn("≤500 ms · 6/6/6", output.getvalue())
+
+
+class OpeningProtocol(unittest.TestCase):
+    def replay(self, preview=True, bad=None):
+        bench = pairs.bench
+        client = object.__new__(bench.Client)
+        client.next_id, client.timeout, client.messages, client.published = 0, 1, bench.Queue(), {}
+        client.write, client.close, client.stop = Mock(), Mock(return_value=0), Mock()
+        capabilities = {"experimental": {"crankSyntaxDiagnostics": True}} if preview else {}
+        send = client.messages.put
+        send({"id": 1, "result": {"capabilities": capabilities}})
+
+        def publish(uri, version=None):
+            if preview and version and not (bad == "missing" and version == 4):
+                params = {"uri": uri, "version": version, "diagnostics": []}
+                if version == 4 and isinstance(bad, dict):
+                    params.update(bad)
+                send({"method": "crank/syntaxDiagnostics", "params": params})
+            errors = ["error"] if bad == "full" and version == 4 else []
+            send({"method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": errors}})
+
+        publish("entry", 1)
+        publish("import", 1)
+        for i in range(4):  # edit, undo, close barrier, reopen
+            publish("import", 4 if i == 3 else None)
+            send({"id": 2 + i * 2, "result": [2]})
+            send({"id": 3 + i * 2, "result": [9 if bad == "navigation" and i == 3 else 1]})
+        expected = ({}, dict(zip(bench.NAVIGATION, ([1], [2]))))
+        document = bench.open_document("import", "base")
+        with patch.object(bench.time, "perf_counter", side_effect=count()):
+            result = bench.edit_before_navigation(
+                {"capabilities": {}}, bench.open_document("entry", ""), document, "changed", {}, expected, 1,
+                client_factory=lambda **kw: client, references_first=True, undo=True, opening_detail=True)
+        sent = [call.args[0] for call in client.write.call_args_list]
+        self.assertTrue(sent[0]["params"]["capabilities"]["experimental"]["crankSyntaxDiagnostics"])
+        self.assertEqual(sent[-3]["params"]["textDocument"]["version"], 4)
+        self.assertEqual(document["textDocument"]["version"], 1)
+        self.assertTrue(client.messages.empty())
+        return result
+
+    def test_negotiated_preview_and_legacy_full_only(self):
+        for preview in (True, False):
+            row = self.replay(preview)
+            self.assertIs(row["syntax_preview"], preview)
+            for first, full in pairs.OPENINGS:
+                self.assertEqual((row[first], row[full]), (1000, 2000 if preview else 1000))
+
+    def test_reopen_requires_both_diagnostics_and_clean_navigation(self):
+        for bad in ("missing", {"version": 1}, {"uri": "entry"}, {"diagnostics": ["error"]}, "full", "navigation"):
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                self.replay(bad=bad)
 
 
 class OpeningStages(unittest.TestCase):
