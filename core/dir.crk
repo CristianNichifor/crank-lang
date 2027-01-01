@@ -116,12 +116,8 @@ fn failed(outcome: fs.Error!void) -> bool {
 // same holds without a failure on a host that cannot sync a directory; dir.sync
 // tells (SyncUnsupported).
 export fn replace_file(dir: ref host.DirectoryAccess, at: ref path.Path, bytes: []u8) -> fs.Error!void {
-    replace(dir, at, bytes, false) catch |why| {
-        match why {
-            ReplaceError.BeforeRename { cause } { fail cause }
-            ReplaceError.Visible { cause } { if cause != fs.Error.SyncUnsupported { fail cause } }
-        }
-    }
+    mut published = false
+    return replace(dir, at, bytes, false, mut published)
 }
 
 pub error ReplaceError {
@@ -134,30 +130,33 @@ pub error ReplaceError {
 /// On Visible, the new bytes are already published. With exclusive writer
 /// access, retry the same path and bytes until the final barrier succeeds.
 export fn replace_file_strict(dir: ref host.DirectoryAccess, at: ref path.Path, bytes: []u8) -> ReplaceError!void {
-    return replace(dir, at, bytes, true)
+    mut published = false
+    replace(dir, at, bytes, true, mut published) catch |why| {
+        if published { fail ReplaceError.Visible { cause: why } }
+        fail ReplaceError.BeforeRename { cause: why }
+    }
 }
 
-fn replace(dir: ref host.DirectoryAccess, at: ref path.Path, bytes: []u8, strict: bool) -> ReplaceError!void {
-    if !host.dir_can_write(dir) { fail ReplaceError.BeforeRename { cause: fs.Error.NoWriteRight } }
+fn replace(dir: ref host.DirectoryAccess, at: ref path.Path, bytes: []u8, strict: bool, published: mut bool) -> fs.Error!void {
+    if !host.dir_can_write(dir) { fail fs.Error.NoWriteRight }
     let whole = path.as_bytes(at)
     let last = path.last(whole)
     mut end = whole.len - last.len
-    if end == 0 and !is_working(dir) { return replace_in(dir, last, bytes, strict) }
+    if end == 0 and !is_working(dir) { return replace_in(dir, last, bytes, strict, mut published) }
     if end > 0 { end -= 1 }
     // One open folder for every step, so that all of them meet the same one.
-    let folder = open_beneath(dir, whole[0..end]) catch |why| {
-        fail ReplaceError.BeforeRename { cause: why }
-    }
+    let folder = try open_beneath(dir, whole[0..end])
     defer discard(move folder)
-    return replace_in(folder, last, bytes, strict)
+    return replace_in(folder, last, bytes, strict, mut published)
 }
 
-fn replace_in(folder: ref host.DirectoryAccess, text: []u8, bytes: []u8, strict: bool) -> ReplaceError!void {
-    if strict {
-        sync_names(folder) catch |why| { fail ReplaceError.BeforeRename { cause: why } }
+fn replace_in(folder: ref host.DirectoryAccess, text: []u8, bytes: []u8, strict: bool, published: mut bool) -> fs.Error!void {
+    if strict { try sync_names(folder) }
+    try write_and_rename(folder, text, bytes)
+    published = true
+    sync_names(folder) catch |why| {
+        if strict or why != fs.Error.SyncUnsupported { fail why }
     }
-    write_and_rename(folder, text, bytes) catch |why| { fail ReplaceError.BeforeRename { cause: why } }
-    sync_names(folder) catch |why| { fail ReplaceError.Visible { cause: why } }
 }
 
 fn write_and_rename(folder: ref host.DirectoryAccess, text: []u8, bytes: []u8) -> fs.Error!void {
