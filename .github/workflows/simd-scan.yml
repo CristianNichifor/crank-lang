@@ -14,6 +14,10 @@ on:
         description: Compare word and 128-bit scans in native log-summary
         type: boolean
         default: false
+      wide:
+        description: Compare portable 64-byte newline scans and log-summary variants
+        type: boolean
+        default: false
       base:
         description: Optional base revision for an additional 12-pass matched record trial
         type: string
@@ -23,13 +27,24 @@ on:
     paths:
       - .github/workflows/simd-scan.yml
       - benchmarks/simd-scan/main.crk
+      - benchmarks/simd-scan/service.crk
+      - benchmarks/simd-wide/main.crk
+      - tools/bench/simd_scan_wide.py
+      - tools/bench/simd_timing.py
+      - tools/bench/simd_scan_logs.py
+      - tools/bench/simd_scan_app.py
+      - tests/test_simd_scan_wide.py
+      - tests/test_simd_scan_logs.py
+      - tests/test_simd_scan_app.py
       - crank_lang/backends/c/backend.py
       - crank_lang/backends/c/simd_mask.py
       - crank_lang/backends/c/simd_count.py
+      - crank_lang/backends/c/simd_slice.py
       - tests/test_simd_count.py
       - tools/checks/simd_native_probe/masks.py
       - tools/checks/simd_native_probe/masks.c
       - core/simd_mask.crk
+      - core/simd_slice.crk
       - tests/test_simd_native_masks.py
       - applications/log_summary/*.crk
       - applications/log_summary/oracle.py
@@ -56,7 +71,7 @@ jobs:
       matrix:
         arch: [x64, arm64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -94,6 +109,13 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then options+=(--smoke); fi
           python3 -m tools.bench.simd_scan_log "${options[@]}" \
             --output simd-scan-code/log-summary.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Compare portable wide scans and log-summary on the same host
+        if: github.event_name == 'pull_request' || inputs.wide
+        env:
+          CRANK_TASK_RUNNER: ${{ runner.environment }}
+        run: |
+          python3 -m tools.bench.simd_scan_wide --output simd-scan-code/wide --summary "$GITHUB_STEP_SUMMARY"
+          python3 -m tools.bench.simd_scan_app --output simd-scan-code/app --summary "$GITHUB_STEP_SUMMARY"
       - name: Check out the comparison compiler
         if: github.event_name == 'pull_request' || inputs.base != ''
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -151,3 +173,7 @@ jobs:
         run: |
           ./crank fmt --check benchmarks/simd-scan/main.crk
           ./crank test benchmarks/simd-scan/main.crk --backend all
+          ./crank fmt --check benchmarks/simd-wide/main.crk
+          ./crank test benchmarks/simd-wide/main.crk --backend all
+          ./crank fmt --check benchmarks/simd-scan/service.crk
+          ./crank test benchmarks/simd-scan/service.crk --backend all
