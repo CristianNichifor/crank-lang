@@ -10,6 +10,10 @@ on:
       - examples/direct-aggregates.crk
       - examples/direct-ownership.crk
       - examples/direct-capabilities.crk
+      - examples/buffers.crk
+      - examples/comptime.crk
+      - examples/function-values.crk
+      - examples/generic-data.crk
       - core/key_error.crk
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk

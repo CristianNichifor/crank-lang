@@ -187,14 +187,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(list(scan.baseline_errors(report))), 4)
 
     def test_examples_are_checked_as_complete_files(self):
-        for name in ("aggregates", "ownership", "scalar", "capabilities"):
-            self.assertIn(f"examples/direct-{name}.crk", scan.EXAMPLES)
+        for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
+                     "buffers", "comptime", "function-values", "generic-data"):
+            self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")
-            scan.inventory(list(map(Path, scan.EXAMPLES)), "lexer", "parser")
+            lexer, parser = Path(__file__).resolve(), FIXTURE.resolve()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(scan.main(["--lexer", str(lexer), "--parser", str(parser), "--baseline"]), 0)
+            report = json.loads(output.getvalue())
+            paths = [row["path"] for row in report["files"]]
+            self.assertTrue(set(scan.EXAMPLES).issubset(paths))
             self.assertEqual([(call.args[0], call.args[1]) for call in compare.call_args_list],
-                             [(stage, Path(path).read_bytes()) for path in sorted(scan.EXAMPLES)
-                              for stage in ("lexer", "parser")])
+                             [(stage, Path(path).read_bytes()) for path in paths
+                              for stage in (lexer, parser)])
 
     def test_arena_counts_only_for_whole_tree_matches(self):
         source = "module x\n" + SOURCE
