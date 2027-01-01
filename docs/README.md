@@ -327,7 +327,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Network capabilities, first slices](design/network-capabilities.md)
 - [Numerics: integers, floats, conversions and SIMD](design/numerics-design.md)
 - [Kind of an open file](design/open-file-kind.md)
-- [Open-file lock prototype](design/open-file-locks.md)
+- [Kernel writer locks and open-file experiments](design/open-file-locks.md)
 - [Modification time of an open file](design/open-file-timestamps.md)
 - [Optional references: `Option(ref T)`](design/optional-references-design.md)
 - [Parts of one slice for several tasks](design/parallel-parts-design.md)

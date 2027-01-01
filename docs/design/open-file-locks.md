@@ -1,11 +1,66 @@
-# Open-file lock prototype
+# Kernel writer locks and open-file experiments
 
-Status: parked.
+Status: partly built.
 
-- Not built: a public API. The private helpers and their tests exist (`tests/test_file_locks.py`).
+- Built: linear locks on dedicated local files through [core/file_lock.crk](../../core/file_lock.crk)
+  on Linux and macOS with the interpreter and native backends.
+- Not built: public operations to lock existing guest handles, update files
+  under lock, or acquire a kernel lock on Windows or Wasm.
 
-Programs use [`core:file_lock`](../reference/file-lock.md) (#289), a lock by a marker file that all
-writers agree on. It is another mechanism than the one below.
+## Public contract
+
+[`core:file_lock`](../reference/file-lock.md) supports a persistent lock file
+on Linux and macOS with the interpreter and native backends. Its earlier
+marker protocol remains available. The protocols need separate names and
+an explicit choice by all cooperating writers.
+
+A marker gives ownership to the writer that created the name. A killed
+writer leaves that name occupied. Timestamps cannot distinguish a slow
+writer from a dead one. For applications that need automatic release,
+`try_lock` instead ties ownership to an open file description. This changes
+the recovery procedure. A fresh process attempts the same lock on the same
+file. Only after success may it inspect and repair an interrupted update.
+It never infers liveness from the file's existence, contents or age.
+
+### Acquisition and release
+
+1. Borrow the directory capability and parsed path. Check the write right
+   before lookup. Use the ordinary directory walk that refuses links.
+2. Open or create a dedicated file for writing without truncation. Set
+   close-on-exec and nonblocking flags and verify that the opened file is
+   regular. A failed operation can still leave a newly created file.
+3. On a supported local filesystem request `flock(LOCK_EX | LOCK_NB)`.
+   Retry interruption. Contention returns `LockBusy` immediately. An
+   unsupported operation returns `LockUnsupported`. On failure close any
+   candidate handle and preserve the original error. Never remove the name.
+4. Only success produces a linear `Lock`. Its private `FileAccess` can
+   neither be extracted by application code nor replaced with an ordinary
+   file. `unlock` and `discard_lock` consume it by closing exactly once.
+   Close errors can be observed through `unlock`. Retrying a failed close
+   could act on a reused descriptor number.
+
+The last reference controls release. Process death closes the holder's
+descriptors even when no deferred call ran. Close-on-exec prevents an
+ordinary executed child from retaining the lock. A descriptor duplicated
+or inherited across a fork without exec can extend that lifetime. The
+lock API exposes no duplication or explicit descriptor transfer.
+
+Every acquisition opens a fresh description, so two acquisitions contend
+even within one process. Keep the dedicated file stable while replacing
+the actual data. Renaming or deleting the lock file and recreating the
+name permits a second lock on a different file. This protocol coordinates
+cooperating writers on local filesystems. It provides no network filesystem
+guarantee, mandatory exclusion, write ordering or durability barrier.
+
+Windows and Wasm return `LockUnsupported` for writable grants. There is no
+fallback to exclusive marker creation. See the [host contract](../../HOST-ABI.md)
+and [compile-time ownership tests](../../tests/test_file_lock_ownership.py).
+
+## Private descriptor experiments
+
+The lower-level experiments below act on existing descriptors or open
+data files for updates. They remain private. The public operation opens
+a dedicated lock file and provides no data access through the lock.
 
 The prototype attempts one exclusive, advisory whole-file lock on a regular
 file. It uses the held descriptor and does not reopen a path, move the cursor,
@@ -58,11 +113,10 @@ retried. Contention returns immediately. A missing provider returns
 the same open description, then verify contention and final-close release.
 This subprocess is a test provider only. No Wasm or WASI import is installed.
 
-The adapters are intentionally not emitted by the compiler or exposed in
-`core:fs`. This permits testing the descriptor contract and cross-process
-contention before committing to a guest API, effects or a new import. A future
-API should express contention separately from denial and unavailability and
-should preserve the consuming close/discard rules of `FileAccess`.
+The public directory operation reuses the POSIX locking mechanism and
+translates these private outcomes into a handle or directory status.
+The private result values above are not directory statuses. There is no
+public `core:fs` operation to lock an existing guest file handle.
 
 The private C fallback also builds as a freestanding wasm32 probe with zero
 imports. It returns failure for negative handles and unavailable otherwise.

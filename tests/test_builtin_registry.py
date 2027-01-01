@@ -68,6 +68,16 @@ class BuiltinRegistryTests(unittest.TestCase):
                 self.assertEqual(sorted(set(names) - set(BUILTINS)), [])
                 self.assertEqual(sorted(name for name in names if '.' not in name and 'reserved' not in BUILTINS[name]), [])
 
+    def test_directory_lock_requires_core_and_file_authority(self):
+        name = 'host_dir_lock'
+        self.assertIn(name, RESERVED_DECLARATIONS)
+        self.assertIn(name, having('io'))
+        self.assertIn(name, having('profile_host'))
+        self.assertEqual(host_uses.HOST_FUNCTIONS[name], 'files')
+        self.assertNotIn(name, task_forms.TASK_SAFE_INTRINSICS)
+        _, _, _, diagnostics = frontend.compile_source('fn main() { print(host_dir_lock(-1, view("held"))) }')
+        self.assertEqual([diagnostic.code for diagnostic in diagnostics], ['E204'])
+
     def test_file_kind_is_a_reserved_host_effect(self):
         name = 'host_file_kind'
         self.assertIn(name, RESERVED_DECLARATIONS)

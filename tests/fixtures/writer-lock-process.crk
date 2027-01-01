@@ -1,0 +1,54 @@
+import "core:dir"
+import "core:file_lock"
+import "core:host"
+import "core:io"
+import "core:path"
+
+error Failure { include file_lock.Error, include path.Error, include io.Error }
+
+fn check_reader(folder: ref host.DirectoryAccess, name: ref path.Path) -> file_lock.Error!void {
+    let reader = try dir.read_only(folder)
+    defer dir.discard(move reader)
+    let unexpected = file_lock.try_lock(reader, name) catch |why| {
+        assert(why == file_lock.Error.NoWriteRight)
+        return
+    }
+    file_lock.discard_lock(move unexpected)
+    assert(false)
+}
+
+// Close the directory before the supervisor tests the returned lock.
+fn acquire(root: ref host.DirectoryAccess) -> Failure!file_lock.Lock {
+    mut heap = system_allocator()
+    let database = try path.parse(mut heap, "database")
+    let folder = try dir.open_dir(root, database)
+    defer dir.discard(move folder)
+    let denied = try path.parse(mut heap, "denied")
+    try check_reader(folder, denied)
+    let name = try path.parse(mut heap, "locks/WRITER")
+    return try file_lock.try_lock(folder, name)
+}
+
+// One-byte rendezvous. EOF runs the normal unlock path without waiting.
+fn signal_and_wait(system: ref host.Host, status: []u8) -> io.Error!u8 {
+    try io.write_stream(system.stderr, status)
+    mut byte = [1]u8 { 0 }
+    let count = try io.read(system.stdin, mut byte)
+    if count == 0 { return 0 }
+    return byte[0]
+}
+
+fn main(system: host.Host) -> Failure!void {
+    let held = acquire(system.files) catch |why| {
+        print(error_name(why))
+        return
+    }
+    let mode = signal_and_wait(system, "H") catch |why| {
+        file_lock.discard_lock(move held)
+        fail why
+    }
+    if mode == 'd' { file_lock.discard_lock(move held) }
+    else { try file_lock.unlock(move held) }
+    let _ = try signal_and_wait(system, "R")
+    print("ok")
+}
