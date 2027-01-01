@@ -3,7 +3,7 @@
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
 lines, error declarations, records and functions with scalar, named, slice, fixed array or function
 results. Function bodies support `let` and `mut` bindings with inferred
-or explicit scalar, storage, fixed array or function types, assignments,
+or explicit scalar, named, slice, fixed array or function types, assignments,
 `with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
 names, closure literals, calls, field access, indexing, slices, parentheses, unary
@@ -41,7 +41,7 @@ binding with a storage annotation retains its full type span (code 15).
 The parser recognizes `task.Cancel`, `task.Executor` and `task.Error`.
 An unknown type in this namespace gives E309 at the member (driver code 60).
 Qualified `Vector` and the specialized `int` and `time` namespaces remain
-outside this subset. Aliases and explicit alignment remain unsupported.
+outside this subset. Explicit alignment remains unsupported.
 The parser does no field type checking or layout.
 
 Plain and public traits can be empty, as in `pub trait Integer {}`, or
@@ -110,11 +110,21 @@ expressions again, so `if check(Row { x }) {}` accepts the inner literal.
 A `with` initializer may construct a record before the body, as in
 `with IO = io.Writer { fd } { flush() }`.
 
+A transparent alias such as `pub type Channel = TypedChannel(u64)`
+retains its name and the original target type. The target uses the type
+grammar above and can include error prefixes as in `io.Error!u32`.
+An alias cannot declare type parameters. A trailing semicolon is
+optional. Annotations on local bindings can use an alias, applied name
+or slice directly. The comparison tool preserves these spellings even
+if the alias follows its first use. Alias substitution, name collisions
+and cycle checks (E709) remain with the reference compiler. A target
+starting with `ref` remains outside this subset.
+
 Module constants such as `const WORKING: i32 = -1` preserve the declared
 type and initializer expression. The checker compares source declarations
 before Python substitutes constant names, including forward references.
 Constant evaluation and validity checks remain with the reference compiler.
-Records, contexts, enums, errors, traits and constants accept `pub(package)`.
+Records, aliases, contexts, enums, errors, traits and constants accept `pub(package)`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
 set the same visibility flag in the Python frontend. A `pub(package) fn`
@@ -333,8 +343,9 @@ has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 0 for a private declaration, 1 for
 `pub` and 2 for `pub(package)`. A constant (160) uses the same visibility
 codes and points to its name and final type token. Its only child is the
-initializer. The record's children
-are the fields in declaration order. A field points to its name and
+initializer. A type alias (180) uses the same visibility codes, spans
+the `type` keyword through the final target type token and has no
+children. The record's children are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
 type uses code 15, a slice uses code 16, a fixed array uses code 17 and a
 function type uses code 18.

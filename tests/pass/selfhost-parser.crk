@@ -852,3 +852,22 @@ test "package constants preserve initializer and name uses" {
     let statement = nodes[edges[function.first_child]]
     assert_equal(nodes[edges[statement.first_child]].kind, 8)
 }
+
+test "alias keeps the original type range and a named local keeps the alias" {
+    let result = try parse("pub type Row = Pair(i32); fn f(a:Row) { let item: Row = a }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let declaration = nodes[edges[root.first_child]]
+    assert_equal(declaration.kind, 180)
+    assert_equal(declaration.token_index, 2)
+    assert_equal(declaration.aux_token_index, 11)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 0)
+    let function = nodes[edges[root.first_child + 1]]
+    let binding = nodes[edges[function.first_child + 1]]
+    assert_equal(binding.kind, 4)
+    assert_equal(binding.type_code, 15)
+    assert_equal(binding.aux_token_index, binding.token_index + 3)
+}
