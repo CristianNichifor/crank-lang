@@ -51,6 +51,7 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.lockfile import bytes_digest, check_pinned
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, builtin_module_name, named_collections, resolve_import
 from crank_lang.frontend.target_files import file_target, other_files
+from crank_lang.tooling.lsp_freshness import stale_entries, track_inputs
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, EditorParseCache, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -941,6 +942,7 @@ class Server:
     def __init__(self, output, *, stores=MAX_STORES):
         self.output = output
         self.documents = {}          # resolved path -> buffer text
+        self.entry_inputs = {}  # disk and overlay inputs of each published entry
         self.transitive_entries = {}  # open entries that consult dependency manifests
         self.parse_cache = EditorParseCache()
         self.published = {}          # entry path -> diagnostics by target path
@@ -1297,6 +1299,7 @@ class Server:
                 return store
         return None
 
+    @track_inputs
     def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False, first_factory=None):
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
@@ -2552,7 +2555,7 @@ class Server:
         for entry in self.documents:
             if entry in edited:
                 continue
-            if rediscover or reads(entry, changed):
+            if rediscover or entry in changed or reads(entry, changed):
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
@@ -2632,8 +2635,10 @@ class Server:
                     "textDocument/documentSymbol": self.document_symbols,
                     "textDocument/formatting": self.formatting}
         if method in requests:
-            if self.transitive_entries and method not in _WITHOUT_A_CHECK:
-                self._refresh_graphs()
+            if method not in _WITHOUT_A_CHECK:
+                if self.transitive_entries: self._refresh_graphs()
+                stale = stale_entries(self)
+                if stale: self._refresh_entries(stale)
             while True:
                 try: result = requests[method](params)
                 except NeedsWhole as asked:
@@ -2684,6 +2689,7 @@ class Server:
                 return None
             elif method == "textDocument/didClose":
                 self.documents.pop(path, None)
+                self.entry_inputs.pop(path, None)
                 self.transitive_entries.pop(path, None)
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
