@@ -87,10 +87,23 @@ type Local { declaration: usize, type_code: u8 }
 
 // Only integer literals and arithmetic entirely on them are evaluated.
 // The wider accumulator holds every intermediate product of two valid i32s.
-type Checked { type_code: u8, constant: bool, value: i64 }
+// Keep the first fault in typed, left-to-right arithmetic as well as the
+// diagnostic from untyped inference. A later peer can supply i32 context.
+type Checked {
+    type_code: u8
+    constant: bool
+    value: i64
+    typed_code: u8
+    typed_token: usize
+}
+
+fn constant_fault(code: u8, at: usize, result: mut CheckResult) -> Checked {
+    diagnostic(mut result, code, at)
+    return Checked { type_code: 0, constant: true, value: 0, typed_code: code, typed_token: at }
+}
 
 fn dynamic_value(code: u8) -> Checked {
-    return Checked { type_code: code, constant: false, value: 0 }
+    return Checked { type_code: code, constant: false, value: 0, typed_code: 0, typed_token: 0 }
 }
 
 fn scalar(code: u8) -> bool { return code == 1 or code == 9 }
@@ -116,11 +129,8 @@ fn decimal_i32(raw: []u8, at: usize, result: mut CheckResult) -> Checked {
         }
         if value <= 2147483647 { value = value * 10 + (byte - '0') as i64 }
     }
-    if value > 2147483647 {
-        diagnostic(mut result, 103, at)
-        return Checked { type_code: 0, constant: true, value: 0 }
-    }
-    return Checked { type_code: 1, constant: true, value }
+    if value > 2147483647 { return constant_fault(103, at, mut result) }
+    return Checked { type_code: 1, constant: true, value, typed_code: 0, typed_token: 0 }
 }
 
 fn arithmetic(op: []u8, x: i64, y: i64, at: usize, result: mut CheckResult) -> Checked {
@@ -130,19 +140,13 @@ fn arithmetic(op: []u8, x: i64, y: i64, at: usize, result: mut CheckResult) -> C
         "-" { value = x - y }
         "*" { value = x * y }
         _ {
-            if y == 0 {
-                diagnostic(mut result, 182, at)
-                return dynamic_value(0)
-            }
+            if y == 0 { return constant_fault(182, at, mut result) }
             if op == "/" { value = x / y }
             else { value = x % y }
         }
     }
-    if value < -2147483648 or value > 2147483647 {
-        diagnostic(mut result, 182, at)
-        return dynamic_value(0)
-    }
-    return Checked { type_code: 1, constant: true, value }
+    if value < -2147483648 or value > 2147483647 { return constant_fault(182, at, mut result) }
+    return Checked { type_code: 1, constant: true, value, typed_code: 0, typed_token: 0 }
 }
 
 fn arithmetic_operator(op: []u8) -> bool {
@@ -243,6 +247,10 @@ fn expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         return try direct_call(source, tokens, nodes, edges, node, functions, scopes, mut result, depth)
     }
     if node.kind == 8 {
+        // The frontend resolves these before looking in lexical scopes.
+        // Unused declarations with the same spelling are still legal.
+        if name == "context" { diagnostic(mut result, 140, at); return dynamic_value(0) }
+        if name == "IO" { diagnostic(mut result, 130, at); return dynamic_value(0) }
         if type_word(name) { unsupported(mut result, at); return dynamic_value(0) }
         mut remaining = scopes.len
         while remaining != 0 {
@@ -266,31 +274,40 @@ fn expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         let b = nodes[edges[node.first_child + 1]]
         left_token = a.token_index
         right_token = b.token_index
-        let integer_context = typed and arithmetic_operator(name)
+        let peer_context = name != "and" and name != "or"
         let clean = result.error_code == 0
         let left = try expression(source, tokens, nodes, edges, a, functions, scopes,
-            mut result, depth + 1, integer_context)
+            mut result, depth + 1, false)
         if result.error_code == 9 { return dynamic_value(0) }
         // Literal arithmetic may need the right operand's type. Keep the
         // facts in postorder but defer its error while checking the peer.
         let pending = clean and left.constant and result.error_code != 0 and
-        (a.kind == 6 or (name != "and" and name != "or"))
+        (a.kind == 6 or peer_context)
         let saved_code = result.error_code
         let saved_token = result.error_token
         if pending { result.error_code = 0 }
         let right = try expression(source, tokens, nodes, edges, b, functions, scopes,
-            mut result, depth + 1, integer_context)
+            mut result, depth + 1, peer_context and !left.constant and left.type_code == 1)
         if result.error_code == 9 { return dynamic_value(0) }
         if pending {
             if a.kind == 6 and right.type_code == 9 {
                 diagnostic(mut result, 103, right_token)
-            } else if result.error_code == 0 or (right.constant and (integer_context or a.kind != 6 or b.kind == 6)) {
+            } else if result.error_code == 0 and peer_context and !right.constant and right.type_code == 1 {
+                diagnostic(mut result, left.typed_code, left.typed_token)
+            } else if result.error_code == 0 or (right.constant and (a.kind != 6 or b.kind == 6)) {
                 result.error_code = saved_code
                 result.error_token = saved_token
             }
         }
         value = binary(name, at, left_token, right_token, left, right, mut result)
-        value.constant = left.constant and right.constant and arithmetic_operator(name)
+        if left.constant and right.constant and arithmetic_operator(name) {
+            if left.typed_code != 0 { value = left }
+            else if right.typed_code != 0 { value = right }
+            if clean and typed and value.typed_code != 0 {
+                result.error_code = value.typed_code
+                result.error_token = value.typed_token
+            }
+        }
     } else if node.kind != 7 { unsupported(mut result, at); return dynamic_value(0) }
     if result.error_code == 0 {
         try owned_list.push(Expression, mut result.expressions,
@@ -423,6 +440,7 @@ pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError
     let nodes = owned_list.as_slice(Node, tree.nodes)
     let edges = owned_list.as_slice(usize, tree.edges)
     let program = nodes[tree.root]
+    if program.child_count == 0 { unsupported(mut result, program.token_index); return move result }
     let roots = edges[program.first_child..program.first_child + program.child_count]
     // Index every supported signature before checking the first body.
     mut functions = try map.new(usize, mut heap, roots.len)

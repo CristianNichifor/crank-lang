@@ -222,3 +222,29 @@ test "intrinsics, qualified calls, indirect calls and unsupported arguments stay
     try outside("fn f(x:i32)->i32{return f(x << 1)}")
     try outside("fn f(x:i32)->i32{return print(x)}")
 }
+
+test "special operands take precedence over lexical bindings only at use" {
+    let parameter = try inspect("fn f(context:i32)->i32{return context}")
+    assert_equal(parameter.error_code, 140)
+    assert_equal(parameter.error_token, 13)
+    let local = try inspect("fn f()->i32{let IO=1 return IO}")
+    assert_equal(local.error_code, 130)
+    assert_equal(local.error_token, 16)
+    let bare = try inspect("fn f()->i32{return IO}")
+    assert_equal(bare.error_code, 130)
+    assert_equal(bare.error_token, 10)
+    let unused = try inspect("fn f(context:i32)->i32{let IO=1 return 2}")
+    assert_equal(unused.error_code, 0)
+}
+
+test "an integer peer supplies context to nested literal arithmetic on either side" {
+    let right = try inspect("fn f(x:i32)->i32{let y=x+(2147483648+(1/0)) return y}")
+    assert_equal(right.error_code, 103)
+    assert_equal(right.error_token, 18)
+    let left = try inspect("fn f(x:i32)->bool{return (2147483648+(1/0))==x}")
+    assert_equal(left.error_code, 103)
+    assert_equal(left.error_token, 14)
+    let untyped = try inspect("fn f()->i32{let y=2147483648+(1/0) return y}")
+    assert_equal(untyped.error_code, 182)
+    assert_equal(untyped.error_token, 16)
+}
