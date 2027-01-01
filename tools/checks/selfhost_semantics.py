@@ -33,6 +33,18 @@ class _Names:
     def return_annotation(self, token, name, declarations): pass
 
 
+def _expressions(node, spans):
+    """Emit checked nodes in postorder. Child roots distinguish different operand groupings."""
+    for child in node.children:
+        yield from _expressions(child, spans)
+    if node.kind == "literal":
+        yield dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"]))
+    elif node.kind == "binary":
+        left, right = node.children
+        yield dict(operator=spans(node.token)[:2], left=spans(left.token)[:2], right=spans(right.token)[:2],
+                   type=str(node.attrs["resolved"]))
+
+
 def reference(source):
     """Run the standalone frontend for the single-file, import-free comparison corpus."""
     parser = Parser(source)
@@ -47,13 +59,19 @@ def reference(source):
     if diagnostics:
         first = diagnostics[0]
         return dict(code=first.code, span=names.spans(first.token)[:2])
-    return dict(uses=names.uses)
+    return dict(uses=names.uses, expressions=list(_expressions(checker.program, names.spans)))
 
 
 def _number(text):
     if not text.isdecimal():
         raise ValueError("expected an unsigned decimal")
     return int(text)
+
+
+def _scalar(text):
+    if text not in {"i32", "bool"}:
+        raise ValueError("invalid scalar type")
+    return text
 
 
 def _reply(output):
@@ -66,13 +84,26 @@ def _reply(output):
             return dict(unsupported=list(map(_number, head[1:])))
         if len(head) == 4 and head[0] == "ERR" and re.fullmatch(r"E[0-9]{3}", head[1]):
             return dict(code=head[1], span=list(map(_number, head[2:])))
-    if len(head) != 2 or head[0] != "OK" or _number(head[1]) != len(lines) - 1:
-        raise ValueError("invalid checker header or use count")
-    uses = []
-    for line in lines[1:]:
+    if len(head) != 3 or head[0] != "OK":
+        raise ValueError("invalid checker header")
+    use_count, expression_count = map(_number, head[1:])
+    if use_count + expression_count != len(lines) - 1:
+        raise ValueError("invalid fact counts")
+    uses, expressions = [], []
+    for line in lines[1:1 + use_count]:
         start, end, target, stop, ty = line.split()
-        uses.append(dict(use=[_number(start), _number(end)], declaration=[_number(target), _number(stop)], type=ty))
-    return dict(uses=uses)
+        uses.append(dict(use=[_number(start), _number(end)], declaration=[_number(target), _number(stop)],
+                         type=_scalar(ty)))
+    for line in lines[1 + use_count:]:
+        fields = line.split()
+        if len(fields) == 3:
+            start, end, ty = fields
+            expressions.append(dict(literal=[_number(start), _number(end)], type=_scalar(ty)))
+        else:
+            start, end, a, b, c, d, ty = fields
+            expressions.append(dict(operator=[_number(start), _number(end)], left=[_number(a), _number(b)],
+                                    right=[_number(c), _number(d)], type=_scalar(ty)))
+    return dict(uses=uses, expressions=expressions)
 
 
 def compare(source, output):
@@ -107,7 +138,7 @@ def inventory(checker, cases):
         rows.append(dict(path=path, expected=expected, sha256=hashlib.sha256(data).hexdigest(), **result))
     if not rows:
         raise ValueError("empty semantic corpus")
-    return dict(format="crank.selfhost.semantics.v1", counts=Counter(row["status"] for row in rows),
+    return dict(format="crank.selfhost.semantics.v2", counts=Counter(row["status"] for row in rows),
                 files=rows, errors=errors)
 
 

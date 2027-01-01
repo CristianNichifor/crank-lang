@@ -67,16 +67,53 @@ class SemanticComparisonTests(unittest.TestCase):
             for use, declaration in ((argument, parameter), (result, local)):
                 rows.append(f"{use} {use + 1} {declaration} {declaration + 1} i32")
                 facts.append(dict(use=[use, use + 1], declaration=[declaration, declaration + 1], type="i32"))
-        self.assertEqual(semantics.reference(source), dict(uses=facts))
+        self.assertEqual(semantics.reference(source), dict(uses=facts, expressions=[]))
 
         def reply(items):
-            return ("OK " + str(len(items)) + "\n" + "\n".join(items)).encode()
+            return ("OK " + str(len(items)) + " 0\n" + "\n".join(items)).encode()
 
         self.assertEqual(semantics.compare(source, reply(rows))["status"], "match")
         for changed in (rows[:-1], rows[::-1], rows + rows[:1], [rows[0].replace("i32", "u32"), *rows[1:]],
                         [*rows[:3], " ".join(rows[3].split()[:2] + rows[1].split()[2:])]):
             with self.subTest(rows=changed):
                 self.assertEqual(semantics.compare(source, reply(changed))["status"], "mismatch")
+
+    def test_typed_literals_and_binary_operand_roots_in_postorder(self):
+        source = "// π\nfn f() -> bool { return 1 + 2 * 3 <= 4 }"
+        data = source.encode()
+
+        def span(token):
+            start = data.index(token.encode(), data.index(b"return"))
+            return f"{start} {start + len(token)}"
+
+        rows = [f"{span(number)} i32" for number in ("1", "2", "3")]
+        rows.extend([
+            f"{span('*')} {span('2')} {span('3')} i32",
+            f"{span('+')} {span('1')} {span('*')} i32",
+            f"{span('4')} i32",
+            f"{span('<=')} {span('+')} {span('4')} bool",
+        ])
+
+        def check(lines):
+            reply = (f"OK 0 {len(lines)}\n" + "\n".join(lines)).encode()
+            return semantics.compare(source, reply)["status"]
+
+        self.assertEqual(check(rows), "match")
+        wrong_right = rows[4].replace(span("*"), span("2"))
+        for bad in (rows[1:], rows[::-1], [rows[0].replace("i32", "bool"), *rows[1:]],
+                    [*rows[:4], wrong_right, *rows[5:]], [*rows[:-1], rows[-1].replace("bool", "i32")]):
+            with self.subTest(rows=bad):
+                self.assertEqual(check(bad), "mismatch")
+
+    def test_type_and_constant_diagnostics_are_at_the_reference_token(self):
+        for expression, code, token in (("4 + true", "E103", "true"), ("1 == 2", "E103", "=="),
+                                        ("2147483648", "E103", "2147483648"), ("1 / 0", "E382", "/")):
+            with self.subTest(expression=expression):
+                source = "// π\nfn f() -> i32 { return " + expression + " }"
+                start = source.encode().rindex(token.encode())
+                reply = f"ERR {code} {start} {start + len(token)}".encode()
+                self.assertEqual(semantics.compare(source, reply)["status"], "diagnostic_match")
+                self.assertEqual(semantics.compare(source, b"UNSUPPORTED 6 8")["status"], "mismatch")
 
     def test_first_unresolved_use_and_error_location(self):
         source = "// é\nfn f() -> i32 { let x = absent return other }"
@@ -91,8 +128,9 @@ class SemanticComparisonTests(unittest.TestCase):
 
     def test_malformed_replies_never_pass_for_an_empty_use_list(self):
         source = "fn f() -> i32 { return 1 }"
-        self.assertEqual(semantics.compare(source, b"OK 0\n")["status"], "match")
-        for output in (b"", b" ", b"OK", b"OK -0", b"OK 1", b"OK 0\n1 2 3 4 i32", b"OK 1\n1 2 3 4",
+        self.assertEqual(semantics.compare(source, b"OK 0 1\n23 24 i32\n")["status"], "match")
+        for output in (b"", b" ", b"OK", b"OK -0 1\n23 24 i32", b"OK 1", b"OK 0 0\n23 24 i32",
+                       b"OK 0 1\n23 24 u32", b"OK 1 0\n23 24 i32", b"OK 0 1\n23 24 23 24 i32",
                        f"UNSUPPORTED {len(source)} {len(source)}".encode(), b"UNSUPPORTED 0 1", b"UNSUPPORTED -1 0", b"ERR E101 0", b"\xff"):
             with self.subTest(output=output):
                 self.assertEqual(semantics.compare(source, output)["status"], "mismatch")
