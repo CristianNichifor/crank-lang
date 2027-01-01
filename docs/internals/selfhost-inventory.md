@@ -180,6 +180,23 @@ Reproduce this check from the same revision.
 python3 -m tools.checks.selfhost_semantics --checker out/selfhost-checker/program
 ```
 
+The [Crank checker](../../selfhost/checker.crk) walks the flat tree once
+to collect function names, then visits each function with a separate
+local scope. It resolves a `let` initializer before adding its name.
+The supported bodies contain plain `i32` parameters, immutable local
+bindings and a final return. Operands are names or nonnegative decimal
+literals in the `i32` range. The [Python comparison](../../tools/checks/selfhost_semantics.py)
+observes resolved declarations and inferred types through the reference
+checker’s index callbacks. Neither driver executes the fixture.
+
+The checker driver reads one source file on stdin. All spans are zero-based,
+half-open UTF-8 byte ranges. Successful output starts with `OK count`, then
+one `use_start use_end declaration_start declaration_end i32` row per use
+in source order. The first unresolved name gives `ERR E101 start end`.
+Unsupported input gives `UNSUPPORTED start end`, even if the checker
+encountered an unresolved name earlier. Syntax errors also take this path.
+No partial use list accompanies a failure.
+
 Four programs require matching use and declaration byte spans and an
 `i32` type for each use. They cover typed and inferred lets, repeated uses,
 separate functions with the same local names and a literal with zero uses.

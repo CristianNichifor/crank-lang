@@ -434,6 +434,12 @@ as `!` errors. Syntax errors return `ParseResult` records so the driver can
 report their code and source span separately. Partial arenas remain owned by
 the result and are released when the caller leaves scope.
 
+`parse_with_tokens(source)` returns a `ParsedSource` that owns the tree and
+the exact tokens used by the parser. The parser and checker drivers use
+the same token indices without scanning the input twice. A direct source
+error, such as malformed UTF-8, carries its own byte range and an empty
+token list. Callers that need only the tree can still use `parse(source)`.
+
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
