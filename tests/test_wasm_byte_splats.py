@@ -108,6 +108,8 @@ assert.equal(e.entry(-1n), 99n);
         self.assertEqual(self.rewrite(prefix + BODY), prefix + self.rewrite())
 
     def test_private_split_in_a_loop(self):
+        # Keep a stored option so the immediate-match shortcut cannot
+        # bypass the private function whose separator we want to inspect.
         source = """
 import "core:bytes"
 import "core:option"
@@ -116,7 +118,8 @@ export extern "C" fn entry() -> usize {
     let rows = bytes.split("abc|a/b|c/d|e|long/path/with/slashes", '|')
     mut total: usize = 0
     for row in rows {
-        match bytes.split_once(row, '/') {
+        let found = bytes.split_once(row, '/')
+        match found {
             option.Option.Some(parts) { total += parts.right.len }
             option.Option.None { total += 1 }
         }

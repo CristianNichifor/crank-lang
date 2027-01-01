@@ -625,12 +625,16 @@ def cacheable_buffer_parameter(fn, binding, index, *, read_iteration=False):
 
 
 def matched_byte_search(ir, source):
-    """Recognize the complete checked bytes.index_of_from wrapper in typed IR."""
+    """Recognize the complete checked index_of_from or split_once wrapper."""
     if source.kind != "call" or "bytes_find" in ir.functions:
         return None
     name, args = ir.call_parts(source)
-    if (not name.endswith("__index_of_from") or len(args) != 3 or args[0].kind != "slice"
-            or args[1].kind != "literal" or args[2].kind != "name"):
+    split = name.endswith("__split_once")
+    if split:
+        if len(args) != 2 or args[0].kind != "name" or args[1].kind != "literal":
+            return None
+    elif (not name.endswith("__index_of_from") or len(args) != 3 or args[0].kind != "slice"
+          or args[1].kind != "literal" or args[2].kind != "name"):
         return None
     from crank_lang.frontend.frontend import core_module_path
     fn = ir.functions.get(name)
@@ -638,31 +642,50 @@ def matched_byte_search(ir, source):
             or fn.attrs.get("using") or len(fn.children) != 3):
         return None
     params = fn.attrs["params"]
-    types = [Ty("slice", Ty("u8")), Ty("u8"), Ty("usize")]
+    view = Ty("slice", Ty("u8"))
+    types = [view, Ty("u8")] if split else [view, Ty("u8"), Ty("usize")]
     if ([a.attrs["resolved"] for a in args] != types or [p.attrs["type"] for p in params] != types
             or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
         return None
     result = ir.records.get(source.attrs["resolved"].name)
-    if (not result or result.kind != "enum" or
-            [(v.value, v.attrs["type"]) for v in result.children] != [("None", VOID), ("Some", Ty("usize"))]):
+    if not result or result.kind != "enum" or len(result.children) != 2:
         return None
-    # Match bindings, including the argument order, rather than trusting a
-    # library name. Any extra statement or different test keeps the call.
+    payload = result.children[1].attrs["type"] if split else Ty("usize")
+    if [(v.value, v.attrs["type"]) for v in result.children] != [("None", VOID), ("Some", payload)]:
+        return None
+    # Match bindings, including argument and field order. An edited library
+    # with a different check, slice boundary or effect keeps the call.
     bind, guard, found = fn.children
+
     def shape(n):
         if n.attrs.get("else"):
             return None
         value = n.attrs.get("binding", n.value) if n.kind == "name" else n.attrs.get("tag", n.value)
-        return (n.kind, value, *map(shape, n.children), *map(shape, n.attrs.get("body", ())))
+        fields = ((key, shape(item)) for key, item in n.attrs.get("fields", {}).items())
+        return (n.kind, value, *map(shape, n.children), *map(shape, n.attrs.get("body", ())), *fields)
 
-    data, byte, start = [("name", p.attrs["binding"]) for p in params]
+    data, byte = [("name", p.attrs["binding"]) for p in params[:2]]
     at = ("name", bind.attrs.get("binding"))
+    length = ("member", "len", data)
+    start = ("literal", 0) if split else ("name", params[2].attrs["binding"])
     if (shape(bind) != ("bind", bind.value, ("call", None, ("name", "bytes_find"), data, byte, start))
-            or shape(guard) != ("if", None, ("binary", ">=", at, ("member", "len", data)),
-                                ("return", None, ("variant", 1)))
-            or shape(found) != ("return", None, ("variant", 2, at))):
+            or shape(guard) != ("if", None, ("binary", ">=", at, length), ("return", None, ("variant", 1)))):
         return None
-    return args
+    value = at
+    if split:
+        pair = ir.records.get(payload.name)
+        if (not pair or pair.kind != "type" or
+                [(f.value, f.attrs["type"]) for f in pair.children] != [("left", view), ("right", view)]):
+            return None
+        value = ("record", payload.name,
+                 ("left", ("slice", None, data, ("literal", 0), at)),
+                 ("right", ("slice", None, data, ("binary", "+", at, ("literal", 1)), length)))
+    if shape(found) != ("return", None, ("variant", 2, value)):
+        return None
+    if split:
+        # Reuse the checked literal zero of the intrinsic call.
+        args = [*args, bind.children[0].children[3]]
+    return args, split
 
 
 def searched_slices(fn, index, shared):
@@ -848,7 +871,9 @@ class MemoryEmitter(FunctionEmitter):
         # The persistent query only leaves places out, so nothing taken means nothing blocks.
         self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True) if self.address_taken else set()
         self.slice_fields = {}
-        self.search_lengths = {}
+        # Synthetic match binding -> (length, optional split data pointer).
+        self.search_views = {}
+        self.call_uses = index.uses
         if self.backend.audit_ir:
             self.checked_slice_fields = {}
         # (slice, index, k) triples with `index + k` known below the length,
@@ -2201,22 +2226,54 @@ class MemoryEmitter(FunctionEmitter):
         if (not self.loop_depths or self.backend.trap_reports or self.backend.line_table
                 or self.backend.no_trap or self.owns(binding.attrs["resolved"])):
             return None
-        args = matched_byte_search(self.backend.ir, source)
-        if args is None:
+        match = matched_byte_search(self.backend.ir, source)
+        if match is None:
             return None
-        view = self.byte_view(args[0])
-        if view is None:
-            return None
-        # The checked subslice has already evaluated its bounds. No later
-        # operand can change its pointer or length. Keep both until the scan.
-        code, data, length = view
-        pointer, base = self.reuse(data, Ty("u32"))
-        count, size = self.reuse(length, Ty("usize"))
+        args, split = match
+        if split:
+            # Do not duplicate the word loop across several static sites.
+            name = source.attrs["callee"]
+            if binding.attrs.get("field_pattern") or sum(
+                    use.attrs.get("callee") == name for use in self.call_uses) != 1:
+                return None
+            layout = self.layout(args[0].attrs["resolved"])
+            if layout.offset("data") != 0 or layout.offset("len") != 8 or layout.size != 16:
+                return None
+            # Snapshot the named input before either arm runs. The separator
+            # and zero offset are literals, so no argument can rebind it.
+            code, (base, size) = self.snapshot_descriptor(args[0].attrs["resolved"], self.place(args[0]))
+        else:
+            view = self.byte_view(args[0])
+            if view is None:
+                return None
+            code, data, length = view
+            pointer, base = self.reuse(data, Ty("u32"))
+            count, size = self.reuse(length, Ty("usize"))
+            code += pointer + count
         scan = super().find_byte(args, fields=(base, size))
         part, position = self.capture(scan, Ty("usize"))
         self.env[binding.value] = position
-        self.search_lengths[binding.attrs["binding"]] = size
-        return code + pointer + count + part
+        self.search_views[binding.attrs["binding"]] = size, base if split else None
+        return code + part
+
+    def bind_split_pair(self, binding, source, base, size):
+        """Only a successful Some binding needs the two ordinary slice descriptors."""
+        ty = binding.attrs["resolved"]
+        pair = self.slot(ty)
+        self.env[binding.value] = pair
+        layout = self.layout(ty)
+        position = local_get(self.name_storage(source.value))
+        # The arm implies position < size. Adding one cannot wrap, and
+        # position + 1 == size is a valid empty right-hand slice.
+        code, first = self.capture(position + const(1, "i64") + OP["i64.add"], Ty("usize"))
+        right = local_get(base) + local_get(first) + OP["i32.wrap_i64"] + OP["i32.add"]
+        remaining = local_get(size) + local_get(first) + OP["i64.sub"]
+        for field, pointer, count in (("left", local_get(base), position), ("right", right, remaining)):
+            offset = layout.offset("f_" + field)
+            # Store the wasm32 pointer and its padding in one word.
+            code += pair + pointer + OP["i64.extend_i32_u"] + memory_op("i64.store", offset=offset)
+            code += pair + count + memory_op("i64.store", offset=offset + 8)
+        return code
 
     def cached_descriptor(self, node, ty):
         if ty.name == "buffer" and node.kind == "name":
@@ -3124,8 +3181,9 @@ class MemoryEmitter(FunctionEmitter):
             if source.kind == "name" and type(tag) is int:
                 word = self.name_storage(source.value)
                 if isinstance(word, int):
-                    length = self.search_lengths.get(source.attrs.get("binding"))
-                    if length is not None:
+                    search = self.search_views.get(source.attrs.get("binding"))
+                    if search is not None:
+                        length, _ = search
                         # bytes_find returns the view length on a miss.
                         if k == "enum_is":
                             return local_get(word) + local_get(length) + OP["i64.lt_u" if tag == 2 else "i64.ge_u"]
@@ -4463,6 +4521,13 @@ class MemoryEmitter(FunctionEmitter):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.bind_address(n, pointer)
                 return code
+            if source.kind == "enum_take" and self.search_views:
+                scrutinee = source.children[0]
+                search = self.search_views.get(scrutinee.attrs.get("binding"))
+                if search is not None:
+                    length, base = search
+                    if base is not None:
+                        return self.bind_split_pair(n, scrutinee, base, length)
             if n.attrs.get("match_scrutinee") and source.kind == "call":
                 search = self.search_match(n, source)
                 if search is not None:
