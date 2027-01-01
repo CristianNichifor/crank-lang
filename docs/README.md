@@ -363,6 +363,7 @@ How the compiler works, for contributors.
 - [Direct Wasm immediate try-push fusion](internals/direct-try-push.md)
 - [C Emission Reuse Contract](internals/emission-reuse-contract.md)
 - [Emitted C body reuse](internals/emitted-c-reuse.md)
+- [Restoring editor state across restarts](internals/editor-restart.md)
 - [Reusable frontend parsing](internals/frontend-cache.md)
 - [Immutable analysis pilot](internals/immutable-analysis-pilot.md)
 - [Incremental scalar-call reuse](internals/incremental-pass-reuse.md)

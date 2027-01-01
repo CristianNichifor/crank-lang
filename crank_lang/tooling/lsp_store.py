@@ -174,6 +174,7 @@ class BufferStore(FaultStore):
     # Edits replace Later before either entry has necessarily built an
     # index. Keep the donor hint with the graph, without retaining it.
     opening_importer = None
+    refreshed_inputs = ()  # disk modules rechecked before workspace references
     # Stores.facts: (file, whether a buffer) -> what read_file last made of
     # it in any store of the session. A new store starts with an empty held.
     facts = None
@@ -197,6 +198,7 @@ class BufferStore(FaultStore):
 
     def check_modules(self):
         self.turn += 1
+        self.refreshed_inputs = ()
         return super().check_modules()
 
     def exists(self, path): return str(path) in self.buffers or super().exists(path)

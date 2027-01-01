@@ -429,6 +429,61 @@ class OpeningStore(_CaptureStore):
     opening_parts = None
     prior_entry = None
 
+    def __init__(self, entry, buffers, *, bundled_donor=None):
+        super().__init__(entry, buffers)
+        self.bundled_donor = bundled_donor
+
+    def _start(self):
+        project, self.bundled_donor = self.bundled_donor, None
+        super()._start()
+        if (project is None or not project.modules_checked or self.found is not None
+                or self.pins_differ or self.keeps_calls != project.keeps_calls):
+            return
+        self._borrow_bundled(project)
+
+    def _borrow_bundled(self, project):
+        """Reuse only a closed set of bundled modules after fresh discovery.
+
+        This project's own parser, permissions, lockfile, overlays and import
+        resolutions have already run. Keep its file numbers unchanged. A
+        changed or implicitly discovered dependency makes its users miss too.
+        """
+        from crank_lang.frontend.modules import in_bundled_folder
+        from crank_lang.ir.stable_names import StableNames
+        names = self.checked_names
+        for path in project.modules[project.entry].reach:
+            slot = self.numbers.get(path)
+            if (not slot or project.numbers[path] != slot or not in_bundled_folder(path)
+                    or project.names()[slot] != names[slot]):
+                continue
+            original = project.modules[path]
+            if (original.source != self.texts[path] or project.sources[path] != self.sources[path]
+                    or original.targets != self.targets[path][1]
+                    or any(dep not in self.modules or project.modules[dep] is not used
+                           for dep, used in original.used.items())):
+                continue
+            # A matching capture or finished part avoids shifting the body
+            # check to first navigation. Keep overlay references and mutable
+            # relocation cursors private, as for a sibling entry.
+            opening = project.opening_parts.get(path) if project.opening_parts else None
+            part = project.index.sound.get(str(path)) if project.index is not None else None
+            if opening and opening[0] is original.graph_version:
+                sink, forms, generic, reach = opening[1]
+                sink = copy(sink)
+                sink._resolved = {}
+                self.captured[path] = sink, forms, generic, reach
+            elif part is None or part.module is not original:
+                continue
+            module = self.modules[path] = copy(original)
+            module.used = {dep: self.modules[dep] for dep in original.used}
+            module.placed, module._digests, module._declarations = {}, {}, {}
+            module.files = [str(file) for file in self.files]
+            module.names = StableNames((*names[:slot], "", *names[slot + 1:]))
+            self.parsed.pop(path, None)
+        if self.modules and project.index is not None:
+            self.index = IndexStore()
+            self.index.borrow_opening(self, project.index, self.stop)
+
     def clear_capture(self):
         super().clear_capture()
         self.prior_entry = None
@@ -570,6 +625,17 @@ class SiblingStore(BufferStore):
 
 class SiblingReferenceStore(SiblingStore, ReferenceStore):
     """Reuse an open entry's dependencies for a closed importer's first index."""
+
+    def _start(self):
+        sibling = self.sibling
+        super()._start()
+        if sibling is None: return
+        # The donor just refreshed these disk inputs for its own entry.
+        # Check them under this importer's graph too. Unchanged dependencies
+        # retain their checked modules and private index cursors.
+        for path in sibling.refreshed_inputs:
+            self.modules.pop(path, None)
+            if self.index is not None: self.index.sound.pop(str(path), None)
 
 
 class FirstEditStore(SiblingStore, _CaptureStore):

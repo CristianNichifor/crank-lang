@@ -134,6 +134,8 @@ class Client:
             remember_diagnostics(message, self.published)
             if matches(message):
                 return message
+            if message.get("method") == "crank/syntaxDiagnostics":
+                raise AssertionError("unexpected syntax diagnostics outside negotiated opening")
         raise TimeoutError(f"LSP server did not send {description} in {self.timeout} s")
 
     def request(self, method, params):
@@ -277,30 +279,70 @@ def timing_summary(timings, *, series="edits_ms"):
             "later": distribution(timings[1:])}
 
 
-def time_project_open(client, entry, imported):
-    """Split one continuous interval at the first entry diagnostics."""
-    start = time.perf_counter()
-    client.notify("textDocument/didOpen", entry)
-    first = client.diagnostics_for(entry["textDocument"]["uri"])
-    split = time.perf_counter()
-    client.notify("textDocument/didOpen", imported)
-    second = client.diagnostics_for(imported["textDocument"]["uri"])
+def _open_clean(client, params, syntax):
+    doc = params["textDocument"]
+    uri = doc["uri"]
+    client.notify("textDocument/didOpen", params)
+    if syntax:
+        # Never skip a full publication while waiting for the earlier preview.
+        first = client._wait_for(
+            lambda m: m.get("method") == "crank/syntaxDiagnostics"
+            or (m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri),
+            f"syntax diagnostics for {uri}")
+        preview = time.perf_counter()
+        data = first["params"]
+        if (first["method"] != "crank/syntaxDiagnostics" or data["uri"] != uri
+                or data["version"] != doc["version"] or data["diagnostics"] != []):
+            raise AssertionError(f"unexpected syntax diagnostics for {uri}: {first!r}")
+    diagnostics = client.diagnostics_for(uri)
     end = time.perf_counter()
-    # Both original documents are clean in the fresh analysis. Catch a
-    # transient error even if opening the import immediately clears it.
-    if first or second:
-        raise AssertionError(f"unexpected open diagnostics: {first!r}, {second!r}")
-    return {"open_entry_ms": round((split - start) * 1000, 3),
-            "open_import_ms": round((end - split) * 1000, 3),
-            "open_ms": round((end - start) * 1000, 3)}
+    if diagnostics != []:
+        raise AssertionError(f"unexpected open diagnostics for {uri}: {diagnostics!r}")
+    return preview if syntax else end, end
 
 
-def start_project(client, initialize, entry, imported):
+def time_project_open(client, entry, imported, *, syntax=None):
+    """Split one continuous interval at the first full entry diagnostics."""
+    start = time.perf_counter()
+    first, split = _open_clean(client, entry, syntax)
+    second, end = _open_clean(client, imported, syntax)
+    timings = {"open_entry_ms": round((split - start) * 1000, 3),
+               "open_import_ms": round((end - split) * 1000, 3),
+               "open_ms": round((end - start) * 1000, 3)}
+    if syntax is not None:
+        timings.update(syntax_preview=syntax, first_entry_ms=round((first - start) * 1000, 3),
+                       first_import_ms=round((second - split) * 1000, 3))
+    return timings
+
+
+def start_project(client, initialize, entry, imported, *, preview=False):
+    if preview:
+        initialize = {**initialize, "capabilities": {**initialize["capabilities"],
+                      "experimental": {"crankSyntaxDiagnostics": True}}}
     initialized = client.request("initialize", initialize)
     if "error" in initialized:
         raise AssertionError(initialized["error"])
+    syntax = None
+    if preview:
+        capabilities = initialized["result"]["capabilities"]
+        syntax = (capabilities.get("experimental") or {}).get("crankSyntaxDiagnostics") is True
     client.notify("initialized", {})
-    return time_project_open(client, entry, imported)
+    return time_project_open(client, entry, imported, syntax=syntax)
+
+
+def _reopen_import(client, imported, navigation, expected, syntax):
+    doc = {**imported["textDocument"], "version": 4}
+    uri = doc["uri"]
+    client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+    # Drain close publications before timing the next open of this same URI.
+    require_parity(client, navigation, expected, f"{uri} close", references_first=True)
+    params = {"textDocument": doc}
+    start = time.perf_counter()
+    first, end = _open_clean(client, params, syntax)
+    queries = require_parity(client, navigation, expected, f"{uri} reopen", references_first=True)
+    return {"first_reopen_ms": round((first - start) * 1000, 3),
+            "reopen_ms": round((end - start) * 1000, 3),
+            "reopen_navigation_ms": round(queries * 1000, 3)}
 
 
 def time_change(client, uri, version, text):
@@ -314,11 +356,11 @@ def time_change(client, uri, version, text):
 
 
 def edit_before_navigation(initialize, entry, imported, moved, navigation, expected, timeout, *,
-                           client_factory=None, references_first=False, undo=False):
+                           client_factory=None, references_first=False, undo=False, opening_detail=False):
     """Use a fresh server once, with no request to warm the importer after opening."""
     client = (client_factory or Client)(timeout=timeout)
     try:
-        opened = start_project(client, initialize, entry, imported)
+        opened = start_project(client, initialize, entry, imported, preview=opening_detail)
         uri = imported["textDocument"]["uri"]
         edit = time_change(client, uri, 2, moved)
         requests_ms = {}
@@ -333,6 +375,8 @@ def edit_before_navigation(initialize, entry, imported, moved, navigation, expec
                                    references_first=references_first)
             following = {"undo_edit_ms": round(restored * 1000, 3),
                          "undo_navigation_ms": round(again * 1000, 3)}
+        if opening_detail:
+            following.update(_reopen_import(client, imported, navigation, expected, opened["syntax_preview"]))
         exit_code = client.close()
     finally:
         client.stop()

@@ -161,6 +161,36 @@ class InitialStoreTests(unittest.TestCase):
         self.assertEqual(expected[0]["range"]["start"]["line"], 1)
         self.assertEqual(server.definition(params), expected)
 
+    def test_reopening_dependency_after_navigation_rechecks_only_its_entry(self):
+        helper = self.worker.with_name("helper.crk")
+        helper.write_text("pub fn amount() -> i32 { return 7 }\n")
+        self.worker.write_text('import "project:helper"\npub fn value() -> i32 { return helper.amount() }\n')
+        server = Server(io.BytesIO(), stores=2)
+        for file in (self.main, self.worker): self.open(server, file)
+        original = self.worker.read_text()
+        for source in ("// edit\n" + original, original):
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": source}]}})
+            self.assertTrue(self.query(server, "references"))
+        for change in (False, True):
+            server.handle({"method": "textDocument/didClose", "params": {
+                "textDocument": {"uri": self.worker.as_uri()}}})
+            self.assertNotIn(str(self.worker), server.stores.held)
+            self.assertTrue(self.query(server, "references"))
+            if change: helper.write_text("// moved\n" + helper.read_text())
+            self.open(server, self.worker)
+            worker = server.stores.held[str(self.worker)][0]
+            self.assertEqual(set(worker.rechecked), {str(self.worker), str(helper)} if change else {str(self.worker)})
+            fresh = Server(io.BytesIO(), stores=0)
+            for file in (self.main, self.worker): self.open(fresh, file)
+            self.assertEqual(server.published, fresh.published)
+            self.assertEqual(self.query(server, "references"), self.query(fresh, "references"))
+            query = {"method": "textDocument/definition", "params": {
+                "textDocument": {"uri": self.worker.as_uri()}, "position": {"line": 1, "character": 39}}}
+            result = server.handle(query)
+            self.assertEqual(result, fresh.handle(query))
+            self.assertEqual(result[0]["range"]["start"]["line"], int(change))
+
     def test_resident_edit_and_undo_parse_once_but_check_both_graphs(self):
         from crank_lang.incremental import module_store
         original = 'import "core:bytes"\n' + self.worker.read_text()

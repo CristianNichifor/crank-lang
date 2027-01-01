@@ -34,6 +34,29 @@ it, the task fails and says so. Leave the prompt empty to run every test.
 Copy the template's `inputs` entry along with the task: the prompt is
 defined there.
 
+## Show syntax diagnostics while the project loads
+
+Clients can set `capabilities.experimental.crankSyntaxDiagnostics` to
+`true` in the `initialize` request. Check that the response also sets
+`capabilities.experimental.crankSyntaxDiagnostics` to `true`. Otherwise
+continue with standard LSP notifications alone.
+
+For each Crank source opened with `textDocument/didOpen`, the server can
+send a `crank/syntaxDiagnostics` notification before checking imports. Its
+`params` contain the opening document's `uri`, `version` and a list of
+`diagnostics` using the negotiated position encoding. An empty list means
+the buffer parsed. Names, types, ownership and project permissions still
+need checking. The parser can skip the preview if it reaches a recursion
+limit. Clients should always accept the full result without a preview.
+
+Display the preview separately from project diagnostics, only for the
+currently open URI and matching document version. Discard it on edit,
+close or receipt of `textDocument/publishDiagnostics` for that URI. Use the
+standard notification for the complete result and for code actions.
+An immediate edit or save can replace the pending opening check with a
+check of the latest text. A request between them still sees the text
+current at that request.
+
 ## Projects and live diagnostics
 
 The editor treats each open
@@ -49,6 +72,19 @@ discards that store and runs the ordinary analysis. Enabling
 `initializationOptions.checkItemDocs` also selects the ordinary analysis.
 The first navigation request can still need to build an index. See the
 [opening and navigation measurements](../reports/build-watch.md#editing-before-navigation-in-453).
+
+With that project still open, reopening a sibling import can reuse its
+checked dependencies. The server checks the reopened file as a separate
+entry, including its tests. A second project can also reuse matching
+bundled modules after resolving its own imports, permissions and lockfile.
+Both optimizations work with standard clients. They require space in the
+current server's store and do not persist across server restarts.
+
+Before semantic requests the server rechecks recorded disk inputs, including
+paths where an import or target variant was missing. This also handles
+changes made without a file watcher notification. Unsaved source buffers
+continue to supply their text. Saving a new file can still affect which
+target variant the compiler selects.
 
 After an edit the server checks the modules that the edit can reach and
 publishes the result. Edits that arrive faster than that are checked together,

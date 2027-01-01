@@ -51,6 +51,7 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.lockfile import bytes_digest, check_pinned
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, builtin_module_name, named_collections, resolve_import
 from crank_lang.frontend.target_files import file_target, other_files
+from crank_lang.tooling.lsp_freshness import stale_entries, track_inputs
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, EditorParseCache, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -941,13 +942,15 @@ class Server:
     def __init__(self, output, *, stores=MAX_STORES):
         self.output = output
         self.documents = {}          # resolved path -> buffer text
+        self.entry_inputs = {}  # disk and overlay inputs of each published entry
+        self.saved_entries = set()  # repeat save-level checks until this buffer changes or closes
         self.transitive_entries = {}  # open entries that consult dependency manifests
         self.parse_cache = EditorParseCache()
         self.published = {}          # entry path -> diagnostics by target path
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
         self.stores = Stores(stores, parse_cache=self.parse_cache)
-        self.initial_store = True    # allow one project entry to use a store before the first edit
+        self.initial_store = True    # allow checked project entries to open before the first edit
         # One repeatedly affected unopened importer, separate from edited entries.
         from crank_lang.tooling.lsp_index import ReferenceStore
         self.reference_stores = Stores(min(1, stores), ReferenceStore, parse_cache=self.parse_cache)
@@ -961,6 +964,8 @@ class Server:
         self.encoding = "utf-16"
         self.check_item_docs = False
         self.related_information = False
+        self.syntax_diagnostics = False  # opt-in, separate from published project diagnostics
+        self.open_followup = lambda uri: None
         self.shutdown_requested = False
         self.workspace_roots = []    # resolved folders the client opened, from initialize
         self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
@@ -1281,36 +1286,42 @@ class Server:
         return item
 
     def _opening_importer(self, path):
-        """Reuse the first project during an uninterrupted sequence of dependency opens."""
-        count = len(self.documents)
-        # Each preceding open must have kept its store. Never evict an
-        # existing entry or continue after an edit, close or failed check.
-        if (count < 2 or self.stores.refresh != count or self.stores.limit < count
-                or len(self.stores.held) != count - 1 or path in self.stores.held):
+        """Borrow a resident project's checked dependencies, including after a close."""
+        # Leave every active store in place. SiblingStore re-reads current
+        # inputs and validates permissions, pins and module slots before use.
+        if len(self.stores.held) >= self.stores.limit or path in self.stores.held:
             return None
         from crank_lang.tooling.lsp_index import OpeningStore
-        store, _ = next(iter(self.stores.held.values()))
         file = Path(path)
-        if (isinstance(store, OpeningStore) and store.modules_checked and file.parent == store.entry.parent
-                and file in store.modules and store.modules[file].reach
-                and store.sources[file] == self.documents[path]):
-            return store
+        for store, _ in reversed(self.stores.held.values()):
+            if (isinstance(store, OpeningStore) and store.modules_checked and file.parent == store.entry.parent
+                    and file in store.modules and store.modules[file].reach
+                    and store.sources.get(file) == self.documents[path]):
+                return store
         return None
 
+    @track_inputs
     def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False, first_factory=None):
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
-            # Offer only the first disk-backed project entry with core imports.
-            # The store performs discovery and parsing itself. No preflight or
-            # second copy of the parsed tree is needed on this cold path.
-            initial = (opening and self.initial_store and self.stores.limit and self.stores.refresh == 1
-                       and len(self.documents) == 1 and Path(path).name == "main.crk"
-                       and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
-                       and Path(path).with_name("crank.toml").is_file())
-            if initial:
+            # A later project may borrow an open project's bundled checks.
+            # Never evict an active entry to speculate on another opening.
+            initial = False
+            if (opening and self.initial_store and len(self.stores.held) < self.stores.limit
+                    and path not in self.stores.held and Path(path).name == "main.crk"
+                    and any(m[1] == "core" for m in _QUALIFIED_IMPORT.finditer(self.documents[path]))
+                    and Path(path).with_name("crank.toml").is_file()):
                 from crank_lang.tooling.lsp_index import OpeningStore
-                first_factory = OpeningStore
+                if self.stores.refresh == 1 and len(self.documents) == 1:
+                    initial, first_factory = True, OpeningStore
+                else:
+                    from functools import partial
+                    project = next((store for store, _ in reversed(self.stores.held.values())
+                                    if isinstance(store, OpeningStore) and store.modules_checked
+                                    and Path(path) not in store.modules), None)
+                    if project is not None:
+                        initial, first_factory = True, partial(OpeningStore, bundled_donor=project)
             importer = self._opening_importer(path) if opening and self.initial_store else None
             if importer is not None:
                 # Promote the file to entry zero. Its own tests and permissions
@@ -1347,6 +1358,22 @@ class Server:
         else:
             analysis = self.analyse(path, check_ownership=True) if saved else self.analyse(path)
         self._remember_diagnostics(path, analysis, targets)
+
+    def _preview_open(self, path, document):
+        """Report only the current buffer's syntax. Never replace an entry's diagnostics."""
+        diagnostics = []
+        try:
+            self.parse_cache.preflight(Path(path), document["text"])
+        except Fault as fault:
+            lines = LineIndex(document["text"])
+            diagnostics = [self._diagnostic(lines, d) for d in fault.diagnostics]
+        except RecursionError:
+            # Leave unusually deep inputs to the ordinary check. An empty
+            # preview would incorrectly claim the parse succeeded.
+            return
+        self.send({"jsonrpc": "2.0", "method": "crank/syntaxDiagnostics",
+                   "params": {"uri": document["uri"], "version": document.get("version"),
+                              "diagnostics": diagnostics}})
 
     def _parses(self, path):
         """Whether the buffer of path has no fault that its own text shows. The tree stays in the cache for the analysis."""
@@ -2332,6 +2359,8 @@ class Server:
         self.encoding = "utf-32" if "utf-32" in offered else "utf-16"
         document = (params.get("capabilities") or {}).get("textDocument") or {}
         self.related_information = (document.get("publishDiagnostics") or {}).get("relatedInformation") is True
+        experimental = (params.get("capabilities") or {}).get("experimental")
+        self.syntax_diagnostics = isinstance(experimental, dict) and experimental.get("crankSyntaxDiagnostics") is True
         options = params.get("initializationOptions")
         self.check_item_docs = isinstance(options, dict) and options.get("checkItemDocs") is True
         folders = [folder.get("uri") for folder in params.get("workspaceFolders") or []] or [params.get("rootUri")]
@@ -2354,6 +2383,8 @@ class Server:
             "inlayHintProvider": True,
             "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
             "documentSymbolProvider": True}
+        if self.syntax_diagnostics:
+            capabilities["experimental"] = {"crankSyntaxDiagnostics": True}
         if _formatter() is not None:
             capabilities["documentFormattingProvider"] = True
         return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
@@ -2465,6 +2496,8 @@ class Server:
 
     def _refresh_affected(self, changed, edited, rediscover, saved, typed, opening):
         self.stores.begin_refresh()
+        if saved: self.saved_entries.update(path for path in edited if path in self.documents)
+        else: self.saved_entries.difference_update(edited)
         # Only one recently navigated open importer can benefit from
         # collecting spans during a cold check. Drop unclaimed spans before
         # another refresh, even if a different document changed.
@@ -2532,7 +2565,7 @@ class Server:
         for entry in self.documents:
             if entry in edited:
                 continue
-            if rediscover or reads(entry, changed):
+            if rediscover or entry in changed or reads(entry, changed):
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
@@ -2541,13 +2574,14 @@ class Server:
                     first_factory = partial(FirstEditStore, sibling=sibling)
                 elif (not navigated and sibling and entry not in self.stores.held
                       and sibling.entry.parent == Path(entry).parent):
-                    if self._reuse_open_importer(entry, sibling, targets):
+                    if entry not in self.saved_entries and self._reuse_open_importer(entry, sibling, targets):
                         sibling = None
                         continue
                     donor = self._resident_importer(entry, sibling.entry) or sibling
                     first_factory = partial(SiblingStore, sibling=donor)
                     sibling = None
-                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
+                self._update_diagnostics(entry, targets, saved=saved or entry in self.saved_entries,
+                                         can_start_store=start_store, opening=opening and entry not in self.saved_entries,
                                          first_factory=first_factory)
         self._publish_targets(targets)
 
@@ -2612,8 +2646,20 @@ class Server:
                     "textDocument/documentSymbol": self.document_symbols,
                     "textDocument/formatting": self.formatting}
         if method in requests:
-            if self.transitive_entries and method not in _WITHOUT_A_CHECK:
-                self._refresh_graphs()
+            if method not in _WITHOUT_A_CHECK:
+                if self.transitive_entries: self._refresh_graphs()
+                stale = stale_entries(self)
+                if stale:
+                    self._refresh_entries(stale)
+                    # A definition can discover disk edits before the first
+                    # workspace scan. Keep those inputs outside the snapshot
+                    # lent to a new, independently checked closed importer.
+                    for entry in stale:
+                        held = self.stores.held.get(entry)
+                        if held and held[1] == self.stores.refresh:
+                            store = held[0]
+                            store.refreshed_inputs = tuple(Path(file) for file in store.rechecked
+                                                           if file not in self.documents)
             while True:
                 try: result = requests[method](params)
                 except NeedsWhole as asked:
@@ -2643,8 +2689,16 @@ class Server:
                 self.documents[path] = document["text"]
             elif method == "textDocument/didChange":
                 old = self.text_of(path)
-                changes = params["contentChanges"]
-                self.documents[path] = self.apply_changes(old, changes)
+                try:
+                    changes = params["contentChanges"]
+                    updated = self.apply_changes(old, changes)
+                    if not isinstance(updated, str): raise TypeError("expected document text")
+                except (KeyError, TypeError, ValueError, IndexError):
+                    # An invalid follow-up must not strand the previous version
+                    # after a preview or a burst of coalesced edits.
+                    if path in self.unchecked: self._check_edits()
+                    raise
+                self.documents[path] = updated
                 if (not self.unchecked and not self.young_at and not self.deferred_young
                         and len(changes) == 1 and "range" not in changes[0]):
                     # One full-buffer replacement might immediately be undone.
@@ -2656,6 +2710,7 @@ class Server:
                 return None
             elif method == "textDocument/didClose":
                 self.documents.pop(path, None)
+                self.entry_inputs.pop(path, None)
                 self.transitive_entries.pop(path, None)
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
@@ -2665,6 +2720,18 @@ class Server:
                 self.stores.facts.clear()
             # A missing import has no source dependency until its buffer opens.
             created = method == "textDocument/didOpen" and not Path(path).is_file()
+            if self.syntax_diagnostics and method == "textDocument/didOpen":
+                self._preview_open(path, document)
+                # The next edit/save already checks this buffer and its
+                # importers. Never look beyond a request or lose the graph
+                # rediscovery required for a newly created file.
+                if not created:
+                    followup = self.open_followup(document["uri"])
+                    if followup == "textDocument/didChange":
+                        self.unchecked[path] = None
+                        return None
+                    if followup in ("textDocument/didSave", "textDocument/didClose"):
+                        return None
             self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave",
                                   opening=method == "textDocument/didOpen" and not created)
         elif method == "workspace/didChangeWatchedFiles":
@@ -2748,6 +2815,16 @@ class Inbox:
         except IndexError: return False
         return not isinstance(first, dict) or first.get("method") in _CHANGES
 
+    def open_followup(self, uri):
+        """Only the immediately following notification may supersede this open."""
+        with self.arrived:
+            message = self.messages[0] if self.messages else None
+            if not isinstance(message, dict) or "id" in message: return None
+            params = message.get("params")
+            document = params.get("textDocument") if isinstance(params, dict) else None
+            if isinstance(document, dict) and document.get("uri") == uri:
+                return message.get("method")
+
     def edit_waiting(self):
         with self.arrived:
             return any(isinstance(message, dict) and message.get("method") in {"textDocument/didChange", "textDocument/didSave"}
@@ -2776,6 +2853,7 @@ def run(server, inbox):
     hard bound on analyses between full collections."""
     from crank_lang.incremental.program_join import session_request
     server.edit_waiting, server.superseded = inbox.edit_waiting, inbox.superseded
+    server.open_followup = inbox.open_followup
     with session_request():
         try: return _run(server, inbox)
         finally:
@@ -2810,6 +2888,11 @@ def _idle(server, inbox):
     """Finish what the next request may need, until a message arrives that makes it useless."""
     previous = inbox.current
     inbox.current = None
+    # A queued edit can be ignored (project settings) or malformed. Never
+    # leave earlier valid changes waiting for a notification that won't come.
+    if server.unchecked and not inbox.messages:
+        try: server._check_edits()
+        except Exception: pass  # same failure policy as a didChange notification
     if (server.collection_due or server.uncollected >= _COLLECT_LATEST
             or (server.young_at and isinstance(previous, dict) and previous.get("method") == "textDocument/didClose")):
         server.collect()
