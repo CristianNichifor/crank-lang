@@ -324,8 +324,10 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
 source. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
-subset includes qualified generic and slice types, exported functions
-with `ref` and `mut` parameters, typed error returns and `using` clauses.
+subset includes qualified generic, fixed array and slice types, exported
+functions with `ref` and `mut` parameters, typed error returns and `using`
+clauses. It accepts context declarations, `defer`, `comptime` parameters,
+exported C functions with bodies and named test blocks.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
 literal `match` arms, member access, indexing, slices, scalar casts and
 bitwise operations. It handles `with` blocks, record literals,
@@ -372,21 +374,22 @@ imports. Both drivers stopped at the first `mut` binding in `drive`. The lexer
 stopped at the `[]u8` parameter in `has` and the parser at `[]Token` in
 `prepare`.
 
-The current inventory requires 20 complete fixture trees and all four
-prototype files to match Python, including the lexer and parser sources
-themselves. Track node and edge counts against the 65,536 limits.
-Full syntax coverage of this small corpus still leaves type checking,
-lowering and code generation in Python.
+The [#557 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53148117160)
+matched Python on **24 of 24 complete files** for both lexer and parser.
+That includes twenty fixtures, the lexer and parser sources themselves,
+and both stdin drivers. Python still handles type checking, lowering and
+code generation.
 
-Beyond the prototype corpus, a focused interpreter comparison matched
-[shared error declarations](core/key_error.crk). Three ASCII examples
-give concrete next syntax targets. The parser reports E900 at `comptime`
-in [direct-scalar](examples/direct-scalar.crk), at the array type in
-[direct-aggregates](examples/direct-aggregates.crk) and at `context` in
-[direct-capabilities](examples/direct-capabilities.crk). Compare each
-newly supported declaration with Python and include malformed cases to
-check the first diagnostic code and span. Keep non-ASCII inputs outside
-these counts until the lexer supports them.
+The next inventory requires 28 complete parser matches. It adds a fixed
+array fixture, [shared error declarations](core/key_error.crk),
+[direct-scalar](examples/direct-scalar.crk) and
+[direct-capabilities](examples/direct-capabilities.crk). It also checks
+the entire token stream and 20 declarations in three separate sections
+of [direct-aggregates](examples/direct-aggregates.crk). The first gap
+there is `enum Choice`. Follow with variant patterns in `read_choice`
+and derived `impl Equal` declarations. Track partial declarations
+separately from complete files. Keep non-ASCII inputs outside these
+counts until the lexer supports them.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).

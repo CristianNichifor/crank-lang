@@ -319,14 +319,33 @@ end. For an omitted end, `value_code` is 1 and the node holds only the
 base and start. The differential checker reconstructs Python's implicit
 `base.len` from the existing base tuple without duplicating arena nodes.
 
-Run the driver on source from stdin with
-`./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime -v`.
-The [corpus inventory](selfhost-inventory.md) records unsupported forms
-and resource limits separately from mismatched answers.
-
-
 Array literals (64) point to the opening bracket and the last token of
 the element type. Their type code is 17 and their children are the listed
 expressions in order. An explicit fixed array binding stores the final
 type token in `aux_token_index` like an array parameter.
+
+A test declaration (78) points to `test` and uses the quoted label as its
+auxiliary token. The first `value_code` children are parameters, followed by
+an optional trap expectation (79) and the body statements in source order.
+The trap node spans `traps` and its name. An unknown portable trap name gives
+E717 (driver code 17). The inventory compares the body syntax without
+executing the test.
+
+For small inputs, run `./crank run selfhost/parser-driver.crk` on stdin.
+The interpreter CLI stops printing at 64 KiB, so use the native
+[corpus inventory](selfhost-inventory.md) to compare large trees such as
+the parser's own source. It records unsupported forms and resource limits
+separately from mismatched answers.
+
+Run the parser differential checks with
+
+```sh
+python3 -m unittest -v \
+  tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals \
+  tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix \
+  tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
+  tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
+  tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
+  tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks
+```

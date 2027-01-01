@@ -10,6 +10,17 @@ class TestBlockTests(unittest.TestCase):
     parse_worker = parser.SelfhostParserTests.parse_worker
     assert_matches_frontend = parser.SelfhostParserTests.assert_matches_frontend
 
+    def test_array_context_and_generic_call_in_export(self):
+        self.assert_matches_frontend(
+            'context Counter { count: mut i32 }\n'
+            'fn identity(comptime T: Type, x: T) -> T { return x }\n'
+            'fn read() -> i32 using Counter { return context.count }\n'
+            'export extern "C" fn total() -> i32 { '
+            'let values = [2]i32 { 3, 5 } '
+            'with Counter = Counter { count: identity(i32, values[0]) } { '
+            'return read() + values[1] } }\n'
+            'test "array sum" { assert_equal(total(), 8) }')
+
     def test_examples_keep_test_bodies_and_order(self):
         for name in ('direct-scalar', 'direct-capabilities'):
             source = (parser.ROOT / 'examples' / (name + '.crk')).read_text()
