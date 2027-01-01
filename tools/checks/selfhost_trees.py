@@ -7,7 +7,7 @@ KIND_NAMES = {
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
-    17: 'if', 18: 'while',
+    17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -52,6 +52,17 @@ def canonical_tree(root):
                 raise AssertionError('Unsupported field attributes')
             value = (node.value, int(node.attrs['private']) + 2 * node.attrs['mutable'])
             type_code = TYPE_CODES[str(node.attrs['type'])]
+        elif kind == 'enum':
+            if not node.attrs.get('error_enum') or node.attrs.keys() - {'error_enum', 'export'}:
+                raise AssertionError('Expected an error enum')
+            value = (node.value, int(node.attrs.get('export', False)))
+            children = [convert(child) for child in node.children]
+        elif kind == 'include':
+            value = str(node.attrs['type'])
+        elif kind == 'variant_decl':
+            if str(node.attrs['type']) != 'void':
+                raise AssertionError('Unsupported variant payload')
+            value = (node.value, node.attrs['message'])
         elif kind == 'param':
             value = node.value
             type_code = TYPE_CODES[str(node.attrs['type'])]
@@ -124,7 +135,7 @@ def _flat_tree(source, stdout, *, tokens=None):
 
     seen = set()
 
-    def convert(index):
+    def convert(index, owner=None):
         if index in seen:
             raise AssertionError("Repeated parser node")
         seen.add(index)
@@ -138,6 +149,25 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = (tokens[aux_index].text, value_code)
         elif kind == 'field':
             value = (tokens[token_index].text, value_code)
+        elif kind == 'enum':
+            if token[1] != 'error' or value_code not in (0, 1) or not count:
+                raise AssertionError('Invalid error declaration')
+            value = (tokens[aux_index].text, value_code)
+        elif kind == 'include':
+            if token[1] != 'include' or aux_index <= token_index or tokens[aux_index].kind != 'id':
+                raise AssertionError('Invalid include token range')
+            value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
+                            if t.kind not in {'space', 'nl', 'comment'})
+        elif kind == 'variant_decl':
+            if owner is None or aux_index < token_index:
+                raise AssertionError('Invalid error variant')
+            if aux_index == token_index:
+                message = f'{owner}.{token[1]}'
+            else:
+                if tokens[aux_index].kind != 'string':
+                    raise AssertionError('Expected a string token for the error message')
+                message = Parser.string(tokens[aux_index]).value
+            value = (token[1], message)
         elif kind in {'module', 'import'}:
             trivia = {'space', 'nl', 'comment'}
             if (aux_index < token_index or tokens[aux_index].kind in trivia | {'eof'}
@@ -161,7 +191,7 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError('Invalid control-flow child range or keyword')
             value = value_code
         for child in edges[first:first + count]:
-            children.append(convert(child))
+            children.append(convert(child, value[0] if kind == 'enum' else None))
         return (kind, token, value, type_code, tuple(children))
 
     tree = convert(root)

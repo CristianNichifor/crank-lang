@@ -1,7 +1,7 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, scalar record declarations and functions with scalar parameters and
+lines, error declarations, scalar records and functions with scalar parameters and
 returns. Function bodies support immutable `let` declarations, `return`,
 branches and loops. Expressions include numeric and boolean literals,
 names, named calls, parentheses, unary `-` and `!`, arithmetic, comparisons,
@@ -34,6 +34,17 @@ scalar expressions and nested statements as the function body. Blocks
 may be empty. Conditions are parsed without checking their type. Mutable
 bindings, assignments, `break`, `continue`, labelled loops and `for` remain
 outside the supported subset.
+
+Plain and `pub error` declarations support named cases and includes such
+as `include LexerError` and `include mem.Error`. A type must start on the
+same line as `include` or the word names a case. Each case defaults to
+`Type.Case` for its message. An explicit message is a quoted string with
+JSON escapes. Invalid JSON escapes give E001. Crank-specific `\xNN` and
+`\0` escapes, payload fields and generic includes remain outside the
+subset (E900). The driver maps internal code 10 to E310 for duplicate
+names or decoded messages, empty error enums, positional payloads and
+non-string scalar messages. The driver checks syntax only and does not
+expand included enums.
 
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
@@ -75,7 +86,8 @@ the result and are released when the caller leaves scope.
 
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
-type=14, field=15, if=17 and while=18. Type codes are
+type=14, field=15, if=17, while=18, error enum=19, include=20 and
+error variant=21. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters followed by body
@@ -91,6 +103,12 @@ are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. Other nodes
 set both indices to their primary token.
 
+An error enum points to the `error` keyword and its name. Its visibility
+bit follows the record convention. Children preserve declaration order.
+An include points to `include` and the last token of the type. A variant
+points to its identifier and its explicit message token, or twice to its
+identifier for a default message.
+
 A control-flow node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
@@ -100,6 +118,6 @@ Each condition, nested statement and recursive expression adds one level.
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_control_flow -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.
