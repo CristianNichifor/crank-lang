@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Node, Ty
+from crank_lang.ir import stable_names
+from crank_lang.semantics import module_interface
 from crank_lang.incremental import module_unit
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, names_in
@@ -33,6 +35,18 @@ class DiscoveryMentions(unittest.TestCase):
         for name, form in checked.forms.items():
             self.assertEqual(checked.mentions[name], names_in(form))
         return checked
+
+    def test_import_scan_keeps_embedded_generated_names_and_nested_values(self):
+        class EmptyAttrs(dict):
+            def values(self):
+                raise AssertionError("empty attribute scan")
+
+        plain = Node("name", None, "local", attrs=EmptyAttrs())
+        nested = Node("call", None, [Ty("slice", Ty("m1__Key")), {"m2__tag": "@constant_2_X"}],
+                      [plain, Node("name", None, "pair(m2__a,m3__b)")],
+                      {"type": Ty("Record", args=(Ty("@template_1_R"),))})
+        self.assertEqual(names_in(nested), {"m1__Key", "m2__tag", "@constant_2_X", "pair(m2__a,m3__b)",
+                                            "m2__a", "m3__b", "@template_1_R"})
 
     def test_generic_walk_feeds_discovery_and_private_interface_closure(self):
         generic = function("m1__map", "m1__inner")
@@ -67,3 +81,39 @@ class DiscoveryMentions(unittest.TestCase):
         old.children[0].value = "m2__updated"
         self.unit._own_names([old])
         self.assertIn("m2__updated", self.declare([old]).mentions[old.value])
+
+
+class StableInterfaceNames(unittest.TestCase):
+    def test_repeat_word_and_plain_fields_skip_retokenization(self):
+        names = stable_names.StableNames(("", "dep"))
+        with patch.object(stable_names, "_WORD", wraps=stable_names._WORD) as words:
+            self.assertEqual(names.text("fn (m1__Item) -> i32"), "fn (dep::Item) -> i32")
+            for name in ("local", "[]u8", "size_22", "π"):
+                self.assertEqual(names.text(name), name)
+            self.assertEqual(names.text("m1__Item"), "dep::Item")
+            self.assertEqual(words.sub.call_count, 1)
+        self.assertEqual(stable_names.StableNames(("", "other")).text("m1__Item"), "other::Item")
+
+    def test_repeated_and_generated_words_match_the_full_rewrite(self):
+        class FullScan(stable_names.StableNames):
+            def text(self, text):
+                return stable_names._WORD.sub(lambda match: self._word(match[0]), text)
+
+        values = ("", "value", "value(π)", "size_3", "m0__main", "m1__Id", "@template_1_Item",
+                  "@constant_1_S", "__destroy_m1__Key", "m99__user", "@data_1", "@data_2",
+                  "fn (m1__Id, []@data_1) -> value", "prefix_m1__Item", "__destroy_")
+        for made in ({}, {"value": "m1__Result", "@data_1": "m1__Box(value)", "π": "m1__pi"}):
+            names = stable_names.StableNames(("", "dep"), made)
+            reference = FullScan(("", "dep"), made)
+            for value in (*values, *reversed(values)):
+                self.assertEqual(names.text(value), reference.text(value), value)
+
+    def test_placed_values_keep_canonical_order_with_made_names(self):
+        data = module_interface.PlainData()
+        data.names = stable_names.StableNames(("", "dep"), {"local": "m1__Key"})
+        data.placed = {}
+        values = ["local", "length_1", "@tmp_221_35", "loop__cursor_38", "@tmp_221_35", "m1__Key"]
+        with patch.object(module_interface, "_PLACED", wraps=module_interface._PLACED) as placed:
+            self.assertEqual(data.data(values), ["dep::Key", "length_1", "@tmp_0", "loop__cursor_1",
+                                                "@tmp_0", "dep::Key"])
+            self.assertEqual(placed.fullmatch.call_count, 4)

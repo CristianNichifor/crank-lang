@@ -62,6 +62,13 @@ class StableNames:
 
     def text(self, text):
         """text with every numbered name replaced by a stable one; different texts stay different."""
+        # Module interfaces have no generated-name map. Their ordinary
+        # fields, local identifiers and scalar types have nothing to rewrite.
+        if not text or (not self.made and "__" not in text and "@" not in text): return text
+        # A complete word already translated inside a signature needs no
+        # second token scan. Composite text still goes through _WORD.
+        known = self._words.get(text)
+        if known is not None: return known
         return _WORD.sub(lambda match: self._word(match[0]), text)
 
     def _word(self, word):

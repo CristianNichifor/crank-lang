@@ -522,6 +522,45 @@ resolution time. Add the four rows when comparing against #567. Use
 paired elapsed times to assess speed and cold overhead. Lookup counts
 alone cannot predict either.
 
+### Hosted #568 replay and repeated names
+
+The [#568 sustained x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53178067221)
+passed correctness and coverage checks on 240 requests per isolated arm.
+KV store edits and reversals through hosted C took a median 145.3 ms
+(139.1–157.1). All 18 met 200 ms and 17 met 150 ms. Retained Python
+allocations peaked at 18.89 MB. Module worker peak RSS was 98.9 MiB.
+This sustained job alone cannot establish the 1% cold overhead limit
+or attribute a speedup to the lexer change.
+
+The separate Python 3.14 profile compared `56ef87c2fc34` with
+`0c312bc8828d`. Exclusive times for the KV store request are in ms.
+
+| Phase | Base edit | Candidate edit | Base undo | Candidate undo |
+| --- | ---: | ---: | ---: | ---: |
+| Module syntax | 5.563 | 5.466 | 5.525 | 5.439 |
+| Source bytes and digest | 0.530 | 0.517 | 0.521 | 0.543 |
+| Import targets | 0.991 | 1.045 | 1.009 | 0.990 |
+| Remaining source and import resolution | 0.660 | 0.378 | 0.646 | 0.393 |
+| Unit discovery | 5.278 | 5.293 | 5.273 | 5.396 |
+| Dependency validation | 2.093 | 2.079 | 2.171 | 2.171 |
+| Checking | 42.669 | 42.212 | 43.261 | 42.334 |
+
+The next change targets repeated name scans during discovery and
+interface comparison. Plain local spellings cannot name imported
+declarations. The discovery walk skips queueing them and still follows
+nested values, type arguments and generated names. Interface text without
+numbered markers can pass through unchanged when there is no generated
+name mapping. A complete word already translated inside a signature can
+use the same module's cached answer. Composite text still resolves word
+by word. [Differential checks](../../tests/test_module_discovery_mentions.py)
+cover renumbering, generated locals, nested spellings and Unicode.
+
+In the next paired profile, add **local declaration mentions** and
+**imported declaration copies** to the remaining **unit discovery**
+time, and **interface comparison** to **dependency validation**, for
+comparisons with #568. These scopes run only during the pass replay.
+Check the elapsed controls separately before claiming a latency gain.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
