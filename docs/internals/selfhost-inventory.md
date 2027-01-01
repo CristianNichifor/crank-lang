@@ -146,8 +146,8 @@ counts for each prototype and example and saves the report even on failure.
 
 ## Parser diagnostics
 
-Use the same prebuilt drivers to check the 11 pinned malformed sources
-in `tests/reject/`.
+Use the same prebuilt drivers to check the 81 pinned malformed sources
+in `tests/reject/`. They cover 25 first diagnostic codes.
 
 ```sh
 python3 -m tools.checks.selfhost_diagnostics \
@@ -161,7 +161,7 @@ syntax and resource limits all fail this check. CI saves the results in
 
 Append `--survey` to include every top-level rejection fixture that Python
 rejects during parsing. The command exits unsuccessfully on any mismatch
-in that expanded set. The hosted workflow reports the remaining 100 cases
+in that expanded set. The hosted workflow reports the remaining 30 cases
 separately in `selfhost-survey.json`. Those results help prioritize work
 without affecting the pinned requirements. Files that fail only in
 type checking or lowering are outside the survey.

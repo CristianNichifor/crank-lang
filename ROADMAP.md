@@ -465,12 +465,24 @@ grouped match arms and ordering derived from record fields. The parser now
 handles long `else if` chains iteratively while preserving the nesting
 limit for expressions and blocks.
 
-CI also requires **11 malformed sources** to match the full token stream
-and first parser diagnostic, including its byte span, line and column.
-The [diagnostic survey](docs/internals/selfhost-inventory.md#parser-diagnostics)
-tracks the remaining 100 parser rejects separately. Next, group mismatches by
-grammar rule, fix the earliest diagnostic and its span, then promote verified
-cases to the required set. Keep unsupported syntax and limit failures visible.
+The [#569 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53180767971)
+matched **171 of 171 complete files** and all 11 pinned malformed files.
+Of 100 additional parser rejects, 50 already matched. The remaining cases
+included 25 diagnostic mismatches, 21 unsupported forms and four inputs
+excluded for non-ASCII text outside comments and literals.
+
+The [diagnostic check](docs/internals/selfhost-inventory.md#parser-diagnostics)
+now requires **81 malformed sources across 25 codes**. It compares tokens
+and the first diagnostic’s code, byte span, line and column. The new
+requirements include the 50 surveyed matches plus 20 fixes covering
+handler placement, labels, invalid array lengths, constant initializers,
+match patterns, variadic C imports, closure syntax and unknown time types.
+
+The separate survey tracks the remaining 30 cases. Next, address
+non-ASCII digits in numeric tokens, then classify constant evaluation,
+alias cycles and trait diagnostics by which compiler pass has enough
+information to produce them. Keep these cases separate from the syntax
+requirements until both the first code and its location agree.
 
 The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.

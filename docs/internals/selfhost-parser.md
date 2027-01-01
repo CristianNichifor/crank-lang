@@ -43,10 +43,10 @@ depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
 The constructors `Buffer`, `Slab` and `Id` take one element type. A local
 binding with a storage annotation retains its full type span (code 15).
-The parser recognizes `task.Cancel`, `task.Executor` and `task.Error`.
-An unknown type in this namespace gives E309 at the member (driver code 60).
-Qualified `Vector` and the specialized `int` and `time` namespaces remain
-outside this subset.
+The parser recognizes `task.Cancel`, `task.Executor`, `task.Error`,
+`time.Clock`, `time.Instant` and `time.Duration`. Unknown types in the
+`task` or `time` namespace give E309 at the member (driver code 60).
+Qualified `Vector` and specialized `int` types remain outside this subset.
 The parser does no field type checking or layout.
 
 A `keypolicy` declaration accepts a key type and exactly two operations,
@@ -275,9 +275,11 @@ Range loops accept `for i in lo..hi` and `for i in lo..=hi`. A mutable
 range index gives E002 at the variable. Both bounds, the iterable and
 each body statement use one more level of depth than the loop itself.
 Bare `break` and `continue` are supported. Labelled loops remain outside
-the subset. An identifier immediately following either transfer on its
-line gives E900 because it could be a label. A semicolon or newline
-separates the next statement.
+the subset. A label before any statement other than a loop gives E114
+at the label. A name immediately after a transfer on the same line can
+name a label. If more tokens follow it on that line before a terminator,
+the parser reports E109 at the transfer keyword. Otherwise such a label
+remains unsupported (E900). A semicolon or newline separates statements.
 
 Literal `match` statements accept integers, byte literals, inclusive
 integer ranges, booleans and strings. One arm can group several patterns
@@ -356,6 +358,11 @@ and take precedence over syntax errors.
 Numeric nodes retain the original spelling, including leading zeros.
 A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
+
+The internal closure names `EnvPtr`, `closure_env_read` and
+`closure_env_address` give E236 at the first identifier after the lexer
+has checked the whole input. Comments and strings do not count. An
+`own fn` type in expression position gives E130 at `own`.
 
 Unsupported forms return E900 at the first unsupported construct, including
 trait objects and foreign imports. Malformed supported syntax
