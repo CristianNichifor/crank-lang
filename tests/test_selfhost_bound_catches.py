@@ -30,6 +30,35 @@ class BoundCatchTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assert_matches_frontend('fn f(){ ' + body + ' }', steps=500000)
 
+    def test_complete_void_task_error_fallbacks(self):
+        source = (parser.ROOT / 'tests/pass/task-error-void.crk').read_text()
+        self.assert_matches_frontend(source, steps=1000000)
+
+    def test_bound_expression_source_operands_and_precedence(self):
+        for body in (
+            'let x = read() catch |e| recover(e) return x',
+            'return (ref x) + (read() catch |e| 1)',
+            'return read() catch |why| error_message(why).len as i32 + 3',
+            'print(read() catch |why| code(why))',
+            'total += read() catch |e| code(e)',
+            'read() catch |e| print(error_message(e))',
+            'if read() catch |e| allowed(e) or ready { return 1 }',
+            'return read() catch |e| recover(e) catch |why| handle(why)',
+            'return read() catch |e| { return backup() catch |inner| code(inner) }',
+        ):
+            with self.subTest(body=body):
+                self.assert_matches_frontend('fn f(){ ' + body + ' }')
+
+    def test_unused_binding_preserves_name_and_exact_token(self):
+        source = 'fn f(){return read() catch | // name\n unused | 0}'
+        self.assert_matches_frontend(source)
+        tree, _ = _python_tree(source)
+        caught = tree[4][0][4][0][4][0]
+        self.assertEqual(caught[0], 'catch_fallback')
+        self.assertEqual(caught[2][0], 'unused')
+        self.assertEqual(caught[2][1][2], source.index('unused'))
+        self.assertEqual([operand[0] for operand in caught[4]], ['call', 'literal'])
+
     def test_immediate_exits(self):
         for body in (
             'let x = read() catch return -1; return x',

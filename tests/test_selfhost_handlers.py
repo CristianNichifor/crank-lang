@@ -72,10 +72,8 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual((error[0], int(error[2]), int(error[3])),
                          (diagnostic.code, diagnostic.token.start, diagnostic.token.end))
 
-    def test_nested_handlers_and_bound_expression_fallbacks_remain_unsupported(self):
-        for body in ('let x = read() catch |e| recover(e)', 'return get(read() catch { return 0 })',
-                     'for i in 0..limit() catch return {}',
-                     'return (ref x) + (read() catch |e| 1)'):
+    def test_nested_block_and_leave_handlers_remain_unsupported(self):
+        for body in ('return get(read() catch { return 0 })', 'for i in 0..limit() catch return {}'):
             with self.subTest(body=body):
                 source = 'fn f(){ ' + body + ' }'
                 run = self.parse_worker(source)
