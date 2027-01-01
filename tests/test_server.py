@@ -404,6 +404,30 @@ class _Readiness:
         finally:
             for peer in peers: peer.close()
 
+    def test_accepted_socket_policy_and_readback(self):
+        # Compare with an actual accept on this host. Listener option
+        # inheritance need not agree across Winsock, Linux and macOS.
+        family, address, _ = _listen.local_endpoint(f"{LOCAL}:0")
+        with _listen.bound_listener(family, address, 0, 2) as listener:
+            listener.settimeout(LONG)
+            with connect(listener.getsockname()[1]), listener.accept()[0] as peer:
+                defaults = " ".join(str(bool(peer.getsockopt(level, option))).lower() for level, option in (
+                    (socket.IPPROTO_TCP, socket.TCP_NODELAY), (socket.SOL_SOCKET, socket.SO_KEEPALIVE)))
+        with ExitStack() as peers:
+            def queued(port):
+                for _ in range(5):
+                    peers.enter_context(connect(port))
+
+            with served("probe", "options", places=2, before=queued) as (child, _):
+                lines = said(child)
+                self.assertEqual(child.returncode, 0, lines)
+                self.assertEqual(lines, [
+                    HIDDEN, "open: 2", f"plain: {defaults}", f"default: {defaults}",
+                    "enabled: true true", f"other: {defaults}", "delay: false true", "disabled: false false",
+                    "reused: true", "fresh: true false", "stale reads: true true", "stale writes: true true",
+                    "unchanged: true false", "opposite: false true", f"restored: {defaults}", "open: 0",
+                ])
+
     def test_an_old_event_of_the_same_list_does_nothing(self):
         gone = "the name is not that of an open connection"
         lines, got = self.probed("stale", 3, 4, replacement=True)
@@ -735,6 +759,21 @@ class MacOSQueue(unittest.TestCase):
 @unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
 class Names(unittest.TestCase):
     """Checks for the Linux C runtime below the public server API."""
+
+    def test_second_option_failure_releases_the_only_place(self):
+        BUILDS["rollback"] = compiled("probe", "-O1", "-g", "-fsanitize=address,undefined",
+                                      "-fno-sanitize-recover=all", "-Wl,--wrap=setsockopt",
+                                      ROOT / "tests/support/server-options.c")
+        with ExitStack() as peers:
+            def queued(port):
+                for _ in range(3):
+                    peers.enter_context(connect(port))
+
+            with served("rollback", "rollback", places=1, before=queued) as (child, _):
+                lines = said(child)
+                self.assertEqual(child.returncode, 0, lines)
+                self.assertEqual(lines, [HIDDEN, "open: 1", "failed: Error.UnsupportedOption open: 0",
+                                         "failed: Error.OptionFailed open: 0", "retry: true true"])
 
     def test_the_runtime_checks_names_and_tables_itself(self):
         """What core:server never does: another turn, another table, a system that fails."""

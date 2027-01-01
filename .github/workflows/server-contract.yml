@@ -142,7 +142,7 @@ jobs:
           else
             lscpu
           fi
-      - name: Require server cases, private POSIX cancellation and Darwin queue and descriptor probes
+      - name: Require server cases, accepted socket policy, POSIX cancellation and Darwin probes
         id: contract
         shell: python
         run: |
@@ -154,7 +154,7 @@ jobs:
 
           cases = [test_server.ServerContract]
           if sys.platform == "linux":
-              cases.append(test_server.LinuxQuota)
+              cases.extend([test_server.LinuxQuota, test_server.Names])
           if sys.platform == "darwin":
               from tests.test_server_capacity import DarwinDescriptorProbe
               cases.extend([test_server.MacOSQueue, DarwinDescriptorProbe])
@@ -305,7 +305,7 @@ jobs:
       - name: Use the preinstalled LLVM
         shell: bash
         run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-      - name: Check Windows readiness, opt-in and ungranted behavior
+      - name: Check Windows readiness, accepted socket policy, opt-in and ungranted behavior
         shell: python
         run: |
           import sys
