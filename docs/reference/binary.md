@@ -37,6 +37,26 @@ test "network header with a version and payload length" {
 }
 ```
 
+When the field offsets are fixed, write each call as a statement with
+`try`. This propagates a write error and discards the returned offset.
+In a function returning `i32`, use `catch { return 1 }` after each call
+to return a failure status instead.
+
+```crk test
+import "core:binary"
+
+fn write_header(out: mut []u8) -> binary.Error!void {
+    try binary.write_u16(mut out, 0, 1, binary.Endian.Little)
+    try binary.write_u16(mut out, 2, 513, binary.Endian.Little)
+}
+
+test "fixed offsets" {
+    mut header = [4]u8 { repeat 0 }
+    try write_header(mut header)
+    assert_equal(try binary.read_u16(view(header), 2, binary.Endian.Little), 513)
+}
+```
+
 If the offset is past the end or too few bytes remain, reads fail with
 `binary.Error.IntegerTruncated` and writes fail with `binary.Error.NoRoom`.
 A failed write leaves the entire slice unchanged. Earlier successful

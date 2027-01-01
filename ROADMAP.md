@@ -163,8 +163,10 @@ interface with borrowed slices and bounded buffers.
    the server returned all 98,304 replies. Parallel arrivals shortened
    the runs from minutes to seconds. In #544 four six-minute trials
    showed private commit growth of 388–464 KiB with serial arrivals and
-   66–68 KiB with 32 simultaneous arrivals. Match idle time and compare
-   longer runs for a plateau before considering a larger table.
+   66–68 KiB with 32 simultaneous arrivals. In the 48-round [#548 trials](docs/reference/server.md#windows-trial)
+   handle counts returned to baseline after each drain. Private commit
+   continued to rise in the serial run. Repeat with matched connection
+   lifetimes before considering a larger table.
 
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
@@ -359,8 +361,9 @@ matched all 12 lexer inputs and eight complete fixture trees, including
 access, indexing and slices. It also checked the complete declarations
 before the first unsupported token in each prototype.
 
-The current inventory requires 11 matching fixture trees and four
-matching prototype prefixes. The prefixes cover 18 declarations after
+The [#549 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53120712584)
+matched all 15 lexer inputs, 11 complete fixture trees and four
+prototype prefixes. The prefixes cover 18 declarations after
 imports. Both drivers reach the first `mut` binding in `drive`. The lexer
 reaches the `[]u8` parameter in `has` and the parser reaches `[]Token`
 in `prepare`. Next, compare slice types, mutable parameters, bindings

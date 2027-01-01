@@ -220,19 +220,19 @@ _references = sys.getrefcount
 
 
 class _TemplateMemo(dict):
-    """For the checker's pristine ref fn templates only. Source positions are read-only."""
+    """For private syntax snapshots whose source positions are read-only."""
 
 
-def _snapshot_template(fn):
-    """Keep syntax for specialization before checking writes into the function.
+def _snapshot_template(declaration):
+    """Keep separate syntax before checking writes into a declaration.
 
-    The checker shares plain lexer tokens with this private snapshot. Each
-    specialization still gets its own tokens via clone_ast. A generated token
-    with a made_at link or other extra state uses the ordinary graph copier.
+    Closure templates and editor-private generic expansion can share plain
+    lexer tokens. Generated tokens with a made_at link or extra state still
+    take the ordinary graph copier. Specializations get their own tokens.
     """
     if not (_COPY_ATOMICS_IGNORE_MEMO and _PRIVATE_REFERENCES):
-        return clone_ast(fn)
-    return _copy_owned(fn, _TemplateMemo())
+        return clone_ast(declaration)
+    return _copy_owned(declaration, _TemplateMemo())
 
 
 def _copy_owned(value, memo):
@@ -3068,7 +3068,7 @@ class Binding:
     alias_mutable: bool = False
     # For a local that holds views, the names it borrows from; none means static bytes. None: not known here.
     view_sources: frozenset | None = None
-    # The declaring node, recorded only for an index sink (editor tooling).
+    # The declaring node for editor indexing and string-literal repair hints.
     site: object = field(default=None, compare=False, repr=False)
     # The index of a range loop: only the loop's own step changes it.
     loop_index: bool = False
@@ -3261,6 +3261,7 @@ class Checker(ViewTypes):
         self._analysis_reuse = _analysis_reuse
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
+        self._share_source_tokens = False
         # The program came out of lowering, so a checker already rewrote the forms of its source.
         self._lowered = _lowered
         self.functions, self.records, self.contexts = {}, {}, {}
@@ -4346,7 +4347,8 @@ class Checker(ViewTypes):
                 from crank_lang.frontend.reserved_names import set_aside
                 self.diagnostics.extend(set_aside(self.program, RESERVED_DECLARATIONS))
             self.data = GenericData(self.program)
-            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
+            self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data,
+                                                         _share_source_tokens=self._share_source_tokens)
             self.chains = InstanceChains(self.data, _function_spelling(self))
         except Fault as error:
             self.diagnostics.append(error.diagnostic)
@@ -5307,7 +5309,12 @@ class Checker(ViewTypes):
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
-            if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+            if n.value in self.scopes[-1]:
+                hint = ""
+                if n.value == "_":
+                    hint = "In a let or mut binding, _ is a local name. Use a different name in this scope."
+                    if want.name == "error": hint += " Handle a fallible call with try or catch."
+                self.fail("E104", f"Duplicate local binding {n.value}", n, hint)
             if want.name == "slice" and init.kind in {"slice", "member", "index"} and self.argument_field_path(init): init.attrs["field_place"] = True
             sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else None
             # Resolve the source before introducing a potentially shadowing name.
@@ -5316,6 +5323,7 @@ class Checker(ViewTypes):
             bound = Binding(want, n.attrs["mutable"] and not moves, moves=moves, view_sources=sources,
                             view_declaration=n.token if sources is not None else None,
                             exclusive_slot=bool(init.attrs.get("exclusive_slot")))
+            if want.name == "str" and not bound.mutable and _string_literal(init): bound.site = n
             if not bound.mutable and want.name in RAW_POINTER_TYPES:
                 from crank_lang.frontend.unsafe_advice import address
                 bound.raw_span = address(self, init)
@@ -5920,7 +5928,12 @@ class Checker(ViewTypes):
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True); idx = self.expr(n.children[1])
             if idx.name == "ref" and idx.elem.name in LANGUAGE_INTEGERS: idx = self.read_through(n.children[1], idx)
             if self.distinct: self.reject_distinct_operand(base, n, "indexing")
-            if base.name not in {"array", "slice", "buffer"}: self.fail("E103", "Indexing requires an array or slice", n)
+            if base.name not in {"array", "slice", "buffer"}:
+                hint = ""
+                if base == STRING:
+                    from crank_lang.frontend.repair_hints import string_index
+                    hint = string_index(self, source, n.children[1])
+                self.fail("E103", "Indexing requires an array or slice", n, hint)
             lowered = n.children[1].kind == "cast" and n.children[1].attrs.get("id_index")
             if is_slab(base):
                 if not lowered:

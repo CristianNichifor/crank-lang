@@ -809,7 +809,7 @@ class GenericData(ViewTypes):
         result.invalid_cells = self.invalid_cells.copy()
         return result
 
-    def run(self, reserved_names, *, _owned=False):
+    def run(self, reserved_names, *, _owned=False, _share_source_tokens=False):
         if not self.templates and not self.program.attrs.get("has_simd"):
             return self.program, ()
         # Reject cycles before following references through applied template fields.
@@ -824,6 +824,10 @@ class GenericData(ViewTypes):
         # boundary, and keep foreign/capability functions on copying. A generic
         # function is consumed too: what the source declared is asked only for the
         # kind and the name of a function, never for its parameters or its body.
+        snapshot = clone_ast
+        if _share_source_tokens:
+            from crank_lang.frontend.frontend import _snapshot_template
+            snapshot = _snapshot_template
         program = copy.copy(self.program)
         program.children = []
         self.storage_slots = slots = []
@@ -836,7 +840,7 @@ class GenericData(ViewTypes):
                             and not node.attrs.get("foreign")
                             and not node.attrs.get("constraints")
                             and node.attrs.get("using") is None)
-                concrete = node if transfer else clone_ast(node)
+                concrete = node if transfer else snapshot(node)
                 self.rewrite(concrete)
                 program.children.append(concrete)
         finally:
