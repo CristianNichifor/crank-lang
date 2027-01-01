@@ -12,7 +12,8 @@ KIND_NAMES = {
     230: 'keypolicy', 231: 'policy_type', 232: 'policy_member',
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
-    170: 'result_mode', 240: 'unsafe',
+    170: 'result_mode', 220: 'type', 221: 'type',
+    240: 'unsafe',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -351,14 +352,18 @@ def canonical_tree(root, *, spans=None):
             value = (node.value, visibility_code(node), str(node.attrs['key_policy_type']),
                      node.attrs['key_policy_hash'], node.attrs['key_policy_equal'])
         elif kind in {'type', 'context'}:
-            if node.attrs.keys() - {'export', 'export_core', 'type_params', 'bounds'}:
+            if node.attrs.keys() - {'export', 'export_core', 'type_params', 'bounds', 'c_layout', 'c_opaque'}:
                 raise AssertionError('Unsupported record attributes')
             value = (node.value, visibility_code(node))
+            if node.attrs.get('c_layout'):
+                value += ('c_opaque' if node.attrs.get('c_opaque') else 'c_layout',)
             children = data_children(node)
         elif kind == 'field':
-            if node.attrs.keys() - {'type', 'private', 'mutable'}:
+            if node.attrs.keys() - {'type', 'private', 'mutable', 'align'}:
                 raise AssertionError('Unsupported field attributes')
             value = (node.value, int(node.attrs['private']) + 2 * node.attrs['mutable'])
+            if 'align' in node.attrs:
+                value += (node.attrs['align'],)
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
@@ -606,9 +611,16 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
                 raise AssertionError('Invalid function keyword')
             value = (tokens[aux_index].text, value_code, {31: 1, 68: 2, 122: 3, 150: 4}.get(kind_code, 0))
         elif kind in {'type', 'context'}:
-            if token[1] != kind or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
+            keyword = 'extern' if kind_code in (220, 221) else kind
+            if token[1] != keyword or value_code not in (0, 1, 2) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')
             value = (tokens[aux_index].text, value_code)
+            if keyword == 'extern':
+                prefix = [t.text for t in tokens[token_index + 1:aux_index]
+                          if t.kind not in {'space', 'nl', 'comment'}]
+                if prefix != ['"C"', 'type'] or kind_code == 221 and count:
+                    raise AssertionError('Invalid C record declaration')
+                value += ('c_opaque' if kind_code == 221 else 'c_layout',)
         elif kind == 'distinct':
             if (token[1] != 'distinct' or tokens[aux_index].kind != 'id' or aux_index <= token_index
                     or type_code or value_code not in (0, 1, 2, 5, 6) or not 1 <= count <= 4
@@ -640,6 +652,11 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = (token[1], value_code, _annotation(tokens, token_index, aux_index))
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
+            if kind == 'field' and value_code >= 4:
+                alignment, flags = divmod(value_code, 4)
+                if alignment > 4096 or alignment & (alignment - 1):
+                    raise AssertionError('Invalid field alignment')
+                value = (tokens[token_index].text, flags, alignment)
             if type_code in {15, 16, 17, 18}:
                 annotation = _annotation(tokens, token_index, aux_index, field=kind == 'field')
                 if _type_code(annotation) != type_code:

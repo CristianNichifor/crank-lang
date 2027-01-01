@@ -1564,20 +1564,54 @@ fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, nam
     return try append_node(mut state, kind, name, aux, flags, code, first, 0)
 }
 
-fn record_field(source: []u8, tokens: []Token, state: mut State, is_context: bool) -> ParserError!void {
+// The frontend reads align(N) independently of expression literals. It
+// strips separators and accepts either case of the binary and hex prefixes.
+fn field_alignment(raw: []u8) -> usize {
+    mut base: usize = 10
+    mut start: usize = 0
+    if raw.len > 1 and raw[0] == '0' {
+        if raw[1] == 'x' or raw[1] == 'X' { base = 16 }
+        else if raw[1] == 'b' or raw[1] == 'B' { base = 2 }
+        else { return 0 }
+        start = 2
+    }
+    mut value: usize = 0
+    for byte in raw[start..] {
+        if byte == '_' { continue }
+        if !hex_digit(byte) { return 0 }
+        let digit = hex_value(byte) as usize
+        if digit >= base { return 0 }
+        value = value * base + digit
+        if value > 4096 { return 0 }
+    }
+    if value == 0 or (value & (value - 1)) != 0 { return 0 }
+    return value
+}
+
+fn record_field(source: []u8, tokens: []Token, state: mut State, owner: u8) -> ParserError!void {
     mut flags: usize = 0
     let start = current(tokens, mut state)
     // A field named private or align has a colon immediately after its name.
-    if is_text(source, tokens, start, 532960092860543600) and tokens[record_next(tokens, start)].kind == 5 {
-        if is_context { mark_error(mut state, 20, start); return }
+    if owner != 220 and is_text(source, tokens, start, 532960092860543600) and
+    tokens[record_next(tokens, start)].kind == 5 {
+        if owner == 73 { mark_error(mut state, 20, start); return }
         take(tokens, mut state)
         flags = 1
     }
     let field_start = current(tokens, mut state)
     if is_text(source, tokens, field_start, 360288444371004513) and
     is_text(source, tokens, record_next(tokens, field_start), 72057594037927976) {
-        mark_error(mut state, 9, field_start)
-        return
+        if owner == 73 { mark_error(mut state, 96, field_start); return }
+        take(tokens, mut state)
+        take(tokens, mut state)
+        let at = take(tokens, mut state)
+        let token = tokens[at]
+        if token.kind != 3 { mark_error(mut state, 96, at); return }
+        let alignment = field_alignment(source[token.start..token.end])
+        if alignment == 0 { mark_error(mut state, 96, at); return }
+        expect(source, tokens, mut state, 72057594037927977)
+        if state.failed { return }
+        flags += 4 * alignment
     }
     let name = record_identifier(source, tokens, mut state)
     expect(source, tokens, mut state, 72057594037927994)
@@ -1741,22 +1775,37 @@ fn distinct_decl(source: []u8, tokens: []Token, state: mut State, visibility: us
     return try append_node(mut state, 210, keyword, name, flags, 0, first, count)
 }
 
-fn record_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
+fn record_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize, start: usize) -> ParserError!usize {
     let keyword = take(tokens, mut state)
     let is_context = is_text(source, tokens, keyword, 537186632704356195)
     mut kind: u8 = 14
     if is_context { kind = 73 }
+    if is_text(source, tokens, keyword, 432467001835026533) { // extern "C" type
+        let abi = take(tokens, mut state)
+        if !is_text(source, tokens, abi, 216172782116029218) { mark_error(mut state, 16, abi); return 0 }
+        if !is_text(source, tokens, current(tokens, mut state), 288230377853581684) {
+            mark_error(mut state, 9, start)
+            return 0
+        }
+        take(tokens, mut state)
+        kind = 220
+    }
     let name = record_identifier(source, tokens, mut state)
-    if !is_context and is_text(source, tokens, current(tokens, mut state), 72057594037927997) {
+    if state.failed { return 0 }
+    if kind == 220 and is_text(source, tokens, current(tokens, mut state), 72057594037927995) {
+        take(tokens, mut state)
+        return try append_node(mut state, 221, keyword, name, visibility, 0, owned_list.len(usize, state.edges), 0)
+    }
+    if kind == 14 and is_text(source, tokens, current(tokens, mut state), 72057594037927997) {
         return try alias_decl(source, tokens, mut state, keyword, visibility)
     }
     let first = owned_list.len(usize, state.edges)
-    if !is_context { try data_parameters(source, tokens, mut state) }
+    if kind == 14 { try data_parameters(source, tokens, mut state) }
     expect(source, tokens, mut state, 72057594037928059)
     while !state.failed {
         let at = current(tokens, mut state)
         if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
-        try record_field(source, tokens, mut state, is_context)
+        try record_field(source, tokens, mut state, kind)
     }
     expect(source, tokens, mut state, 72057594037928061)
     if state.failed { return 0 }
@@ -2305,7 +2354,7 @@ fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots:
     let nodes = owned_list.as_slice(Node, state.nodes)
     for root in roots {
         let node = nodes[root]
-        if node.kind == 14 or node.kind == 19 or node.kind == 80 or node.kind == 210 or node.kind == 230 {
+        if node.kind == 14 or node.kind == 19 or node.kind == 80 or node.kind == 220 or node.kind == 221 or node.kind == 230 {
             let name = tokens[node.aux_token_index]
             try map.set(mut targets, source[name.start..name.end], false)
         }
@@ -2666,8 +2715,9 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             count += 1
             continue
         }
-        if declaration_tag == 288230377853581684 or declaration_tag == 537186632704356195 { // type or context
-            let declaration = try record_decl(source, tokens, mut state, visibility)
+        if declaration_tag == 288230377853581684 or declaration_tag == 537186632704356195 or
+        declaration_tag == 432467001835026533 { // type, context or extern
+            let declaration = try record_decl(source, tokens, mut state, visibility, start)
             if state.failed { break }
             try owned_list.push(usize, mut roots, declaration)
             count += 1

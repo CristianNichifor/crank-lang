@@ -49,6 +49,7 @@ fn drive() -> Error!void using IO {
             60 { code_name = "E309" }
             91 { code_name = "E402" }
             92 { code_name = "E403" }
+            96 { code_name = "E350" }
             101 { code_name = "E184" }
             _ {}
         }
