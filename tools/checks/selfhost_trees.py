@@ -7,7 +7,7 @@ from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
-    130: 'impl',
+    130: 'impl', 151: 'impl',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode',
     110: 'closure', 111: 'capture',
@@ -242,10 +242,13 @@ def canonical_tree(root):
         if kind == 'impl' and node.attrs.get('from_fields') and node.value == 'Equal':
             return ('derived_equal', token, str(node.attrs['self_type']), 0, ())
         elif kind == 'impl':
-            if node.attrs.get('generics') or node.attrs.get('bounds') or node.attrs.get('from_fields'):
+            if node.attrs.get('from_fields'):
                 raise AssertionError('Unsupported implementation')
             value = (node.value, str(node.attrs['self_type']))
-            children = [convert(child) for child in node.children]
+            children = [('data_parameter', _token_key(p), (p.text, 'Type'), 0, ())
+                        for p in node.attrs['generics']]
+            children.extend(_bound_nodes(node.attrs['bounds']))
+            children.extend(convert(child) for child in node.children)
         elif kind == 'test':
             params = node.attrs.get('params', ())
             value = (node.value, len(params))
@@ -489,11 +492,18 @@ def _flat_tree(source, stdout, *, tokens=None):
             target = [t for t in tokens[value_code:aux_index + 1] if t.kind not in trivia]
             if not trait or trait.pop().text != 'for':
                 raise AssertionError('Missing implementation target')
-            for path in (trait, target):
+            if kind_code == 151:
+                if not trait or trait[0].text != '(' or not count or nodes[edges[first]][0] != 95:
+                    raise AssertionError('Missing generic implementation parameters')
+                close = next((i for i, t in enumerate(trait) if t.text == ')'), None)
+                if close is None or not target or target[-1].text != ')':
+                    raise AssertionError('Invalid generic implementation span')
+                trait = trait[close + 1:]
+            for path in ((trait,) if kind_code == 151 else (trait, target)):
                 if (len(path) not in (1, 3) or any(t.kind != 'id' for t in path[::2])
                         or len(path) == 3 and path[1].text != '.'):
                     raise AssertionError('Invalid implementation path')
-            value = (''.join(t.text for t in trait), ''.join(t.text for t in target))
+            value = (''.join(t.text for t in trait), _type_text(tokens, value_code, aux_index))
         elif kind == 'derived_equal':
             if (token[1] != 'impl' or aux_index <= token_index or tokens[aux_index].kind != 'id'
                     or type_code or value_code or count):
@@ -805,7 +815,7 @@ def _flat_tree(source, stdout, *, tokens=None):
             children = [item for item in children if item[0] == 'fn']
         if kind == 'where':
             children = _group_bounds(children)
-        if kind_code in (14, 80):
+        if kind_code in (14, 80, 151):
             before = 0
             while before < len(children) and children[before][0] == 'data_parameter':
                 before += 1
