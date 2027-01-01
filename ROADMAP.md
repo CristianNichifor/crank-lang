@@ -471,18 +471,23 @@ Of 100 additional parser rejects, 50 already matched. The remaining cases
 included 25 diagnostic mismatches, 21 unsupported forms and four inputs
 excluded for non-ASCII text outside comments and literals.
 
-The [diagnostic check](docs/internals/selfhost-inventory.md#parser-diagnostics)
-now requires **81 malformed sources across 25 codes**. It compares tokens
-and the first diagnostic’s code, byte span, line and column. The new
-requirements include the 50 surveyed matches plus 20 fixes covering
-handler placement, labels, invalid array lengths, constant initializers,
-match patterns, variadic C imports, closure syntax and unknown time types.
+The [#570 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53183817563)
+matched **171 complete files and 81 malformed sources**. The separate
+survey found 23 diagnostic mismatches, three unsupported forms and four
+cases previously excluded for non-ASCII input.
 
-The separate survey tracks the remaining 30 cases. Next, address
-non-ASCII digits in numeric tokens, then classify constant evaluation,
-alias cycles and trait diagnostics by which compiler pass has enough
-information to produce them. Keep these cases separate from the syntax
-requirements until both the first code and its location agree.
+The [diagnostic check](docs/internals/selfhost-inventory.md#parser-diagnostics)
+now pins **111 malformed sources across 33 codes**. It compares tokens
+and the first diagnostic’s code, byte span, line and column. The remaining
+30 cases matched in local interpreter comparisons after adding Unicode
+digit handling, task expressions and bounded checks for local aliases,
+constant expressions, trait methods and derived equality. Unknown names
+and external declarations still require the reference compiler.
+
+Keep surveying new Python parser rejects separately before adding them
+to the required set. Extend valid-input comparisons to bound catch
+expressions such as the fallback in `tests/pass/task-error-void.crk`.
+These comparisons measure source trees and first diagnostics only.
 
 The Python compiler still builds both drivers and
 handles name resolution, type checking, lowering and code generation.

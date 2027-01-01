@@ -118,8 +118,11 @@ order or bounds differ. Generic equality can be derived with
 `impl(comptime Tag: Type) Equal for Place(Tag) from fields`. The target
 must be a local generic record or enum. A concrete derivation targeting
 a generic declaration, or the reverse, gives E220. The parser preserves
-parameter order and optional bounds. The reference compiler checks field
-comparability, expands the method and handles trait conformance. Other
+parameter order and optional bounds. After parsing, the prototype checks
+local field and variant payload
+types against known equality implementations and reports E237 for a
+missing implementation. Imported or unresolved names defer to the
+reference compiler, which expands the method and checks conformance. Other
 generic traits with `from fields` remain unsupported.
 
 A generic implementation (151) uses the same token span and target index
@@ -161,8 +164,8 @@ grammar above and can include error prefixes as in `io.Error!u32`.
 An alias cannot declare type parameters. A trailing semicolon is
 optional. Annotations on local bindings can use an alias, applied name
 or slice directly. The comparison tool preserves these spellings even
-if the alias follows its first use. Alias substitution, name collisions
-and cycle checks (E709) remain with the reference compiler.
+if the alias follows its first use. Alias substitution and name collisions
+remain with the reference compiler.
 
 A distinct type retains its name, base and optional operation list, as
 in `pub distinct type UserId = u64 { wrap, unwrap }`. The word `distinct`
@@ -284,6 +287,13 @@ capability name, initializer and nested statements. An `unsafe` block
 (node 240) points to the keyword and contains its statements in order.
 Empty and nested blocks keep their boundaries. The compiler still checks
 capabilities and whether operations require an enclosing `unsafe` block.
+
+A `task_scope name = initializer { ... }` expression (250) records the
+keyword and scope name. Its first child is the initializer, followed by
+the body statements counted in `value_code`. A `spawn name, operand`
+expression (251) uses the same token positions and has one operand child.
+Both keywords are contextual. Ordinary variables and calls retain their
+meaning without the scope name and matching separator.
 
 A `context` or `pub context` declaration (73) shares the record field
 layout, keyword and name token positions and visibility code. A private
