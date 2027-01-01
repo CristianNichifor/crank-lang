@@ -354,13 +354,17 @@ class ModuleStore:
             if layouts is None: return False
         return all(self.admits_import(node, layouts) for node in declarations)
 
+    def _known_imports(self, path):
+        """A previous check that can supply this file's import syntax only."""
+        return self.modules.get(path)
+
     def _read(self, path, loader):
         asked(path)
         if not self.exists(path): raise WholeProgram("missing module")
         # The files of one module are compared with each other (E299), and a unit sees one of them.
         if file_target(path): raise WholeProgram("file for one target")
         source, text = self._text(path)
-        known = self.modules.get(path)
+        known = self._known_imports(path)
         interface = None
         if known is not None and known.source == text: spellings = known.spellings
         else:

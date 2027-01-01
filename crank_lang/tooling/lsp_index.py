@@ -433,9 +433,26 @@ class OpeningStore(_CaptureStore):
         super().__init__(entry, buffers)
         self.bundled_donor = bundled_donor
 
+    def _known_imports(self, path):
+        project = self.bundled_donor
+        if project is None or not project.modules_checked or self.keeps_calls != project.keeps_calls:
+            return super()._known_imports(path)
+        # Reuse syntax only. _follow still resolves all spellings under the
+        # new project, and _check parses on demand for any semantic miss.
+        from crank_lang.frontend.modules import in_bundled_folder
+        original = project.modules.get(path)
+        if (original is None or path == self.entry or path == project.entry or not in_bundled_folder(path)
+                or original.source != self.texts[path] or project.sources[path] != self.sources[path]):
+            return None
+        if original.tasks: self.tasks.add(path)
+        helpers = project.parsed_helpers.get(path)
+        if helpers and helpers[0] == original.source: self.parsed_helpers[path] = helpers
+        return original
+
     def _start(self):
-        project, self.bundled_donor = self.bundled_donor, None
-        super()._start()
+        project = self.bundled_donor
+        try: super()._start()
+        finally: self.bundled_donor = None
         if (project is None or not project.modules_checked or self.found is not None
                 or self.pins_differ or self.keeps_calls != project.keeps_calls):
             return
@@ -444,7 +461,7 @@ class OpeningStore(_CaptureStore):
     def _borrow_bundled(self, project):
         """Reuse only a closed set of bundled modules after fresh discovery.
 
-        This project's own parser, permissions, lockfile, overlays and import
+        This project's own permissions, lockfile, overlays and import
         resolutions have already run. Keep its file numbers unchanged. A
         changed or implicitly discovered dependency makes its users miss too.
         """

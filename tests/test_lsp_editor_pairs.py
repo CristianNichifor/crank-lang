@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from crank_lang.frontend.frontend import Checker
 from crank_lang.incremental.module_unit import ModuleUnit
 from crank_lang.tooling import lsp_server
-from tools.bench import editor_pairs as pairs, profile_lsp_cold as cold
+from tools.bench import editor_pairs as pairs, profile_lsp_cold as cold, profile_lsp_open as profile
 
 
 def sample(opened=500, edit=40):
@@ -50,6 +50,18 @@ class EditorPairs(unittest.TestCase):
             else: rows[1]["control"].update(change)
             with self.assertRaises(ValueError): pairs.summarize(rows)
 
+    def test_ordinary_arm_rejects_preview_and_reports_slowest_sample_of_six(self):
+        rows = [{arm: sample() for arm in order} for order in pairs.orders(6)]
+        with self.assertRaisesRegex(ValueError, "preview"):
+            pairs.summarize(rows, ordinary=True)
+        for row in rows:
+            for data in row.values():
+                data.update(syntax_preview=False, first_entry_ms=490, first_import_ms=10, first_reopen_ms=30)
+        rows[1]["candidate"].update(first_reopen_ms=80, reopen_ms=80)
+        summary = pairs.summarize(rows, ordinary=True)["reopen_ms"]
+        self.assertEqual(summary["median_ms"]["candidate"], 30)
+        self.assertEqual(summary["p95_ms"]["candidate"], 80)
+
     def test_preview_source_and_order_are_checked_before_comparing(self):
         rows = [{arm: sample() for arm in order} for order in pairs.orders(3)]
         for row in rows:
@@ -85,22 +97,41 @@ class EditorPairs(unittest.TestCase):
     def test_control_repeats_candidate_in_independent_sessions_using_one_project(self):
         target = pairs.bench.ROOT
         base = target / "base"
+        trace = {"inputs": [{"method": "textDocument/didOpen", "timings": {}, "stores": [],
+                             "files": {"test": {"stat": {"calls": 4}}}}] * 3}
+
+        def session(tree, inputs, preview):
+            if preview:
+                return sample()
+            return dict(sample(480), syntax_preview=False, first_entry_ms=470, first_import_ms=10, first_reopen_ms=30)
+
         with (patch.dict(pairs.bench.PROJECTS, {"formatter": ("options.crk", "options.parse(")}, clear=True),
               patch.object(pairs.shutil, "copytree"), patch.object(pairs, "oracle", return_value=("shared",)) as oracle,
               patch.object(pairs.subprocess, "check_output", side_effect=["old", "new", "new"]),
-              patch.object(pairs, "session", side_effect=lambda *_: sample()) as sessions):
-            result = pairs.compare(base, target, 6)
+              patch.object(pairs, "session", side_effect=session) as sessions,
+              patch.object(pairs, "profile", return_value=trace) as traced):
+            result = pairs.compare(base, target, 6, profile_open=True)
         oracle.assert_called_once()
         trees = [base if arm == "base" else target for order in pairs.orders(6) for arm in order]
-        self.assertEqual([call.args for call in sessions.call_args_list], [(tree, ("shared",)) for tree in trees])
+        modes = [(True, False), (False, True)] * 3
+        self.assertEqual([call.args for call in sessions.call_args_list],
+                         [(tree, ("shared",), preview) for i, tree in enumerate(trees) for preview in modes[i // 3]])
+        self.assertEqual([(call.args[0], call.args[3]) for call in traced.call_args_list],
+                         [(tree, mode) for tree in (base, target) for mode in (False, True)])
+        data = result["projects"]["formatter"]
+        self.assertEqual(data["mode_order"][:2], [["requested", "ordinary"], ["ordinary", "requested"]])
+        self.assertEqual(data["requested_over_ordinary"]["open_ms"]["candidate"],
+                         {"median_delta_ms": 20, "median_ratio": 500 / 480})
+        self.assertEqual(data["ordinary_summary"]["open_ms"]["p95_ms"]["control"], 480)
         self.assertEqual(result["commits"], dict(base="old", candidate="new", control="new"))
         with redirect_stdout(StringIO()) as output:
             pairs.report(result)
         self.assertIn("≤500 ms · 6/6/6", output.getvalue())
+        self.assertIn("candidate | ordinary | reopen | 0.00 | 0/4 |", output.getvalue())
 
 
 class OpeningProtocol(unittest.TestCase):
-    def replay(self, preview=True, bad=None):
+    def replay(self, preview=True, bad=None, *, request_preview=True):
         bench = pairs.bench
         client = object.__new__(bench.Client)
         client.next_id, client.timeout, client.messages, client.published = 0, 1, bench.Queue(), {}
@@ -129,9 +160,14 @@ class OpeningProtocol(unittest.TestCase):
         with patch.object(bench.time, "perf_counter", side_effect=count()):
             result = bench.edit_before_navigation(
                 {"capabilities": {}}, bench.open_document("entry", ""), document, "changed", {}, expected, 1,
-                client_factory=lambda **kw: client, references_first=True, undo=True, opening_detail=True)
+                client_factory=lambda **kw: client, references_first=True, undo=True, opening_detail=True,
+                request_preview=request_preview)
         sent = [call.args[0] for call in client.write.call_args_list]
-        self.assertTrue(sent[0]["params"]["capabilities"]["experimental"]["crankSyntaxDiagnostics"])
+        capabilities = sent[0]["params"]["capabilities"]
+        if request_preview:
+            self.assertTrue(capabilities["experimental"]["crankSyntaxDiagnostics"])
+        else:
+            self.assertNotIn("experimental", capabilities)
         self.assertEqual(sent[-3]["params"]["textDocument"]["version"], 4)
         self.assertEqual(document["textDocument"]["version"], 1)
         self.assertTrue(client.messages.empty())
@@ -144,6 +180,11 @@ class OpeningProtocol(unittest.TestCase):
             for first, full in pairs.OPENINGS:
                 self.assertEqual((row[first], row[full]), (1000, 2000 if preview else 1000))
 
+    def test_ordinary_client_omits_opt_in_and_keeps_reopen_parity(self):
+        self.assertFalse(self.replay(False, request_preview=False)["syntax_preview"])
+        with self.assertRaisesRegex(AssertionError, "ordinary client"):
+            self.replay(True, request_preview=False)
+
     def test_reopen_requires_both_diagnostics_and_clean_navigation(self):
         for bad in ("missing", {"version": 1}, {"uri": "entry"}, {"diagnostics": ["error"]}, "full", "navigation"):
             with self.subTest(bad=bad), self.assertRaises(AssertionError):
@@ -151,6 +192,88 @@ class OpeningProtocol(unittest.TestCase):
 
 
 class OpeningStages(unittest.TestCase):
+    def test_both_traces_share_a_single_entry_parse_with_and_without_preview(self):
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            main = root / "main.crk"
+            (root / "crank.toml").write_text("")
+            source = 'import "core:bytes"\nimport "project:worker"\nfn main() { print(worker.value()) }\n'
+            main.write_text(source)
+            (root / "worker.crk").write_text("pub fn value() -> i32 { return 7 }\n")
+            for preview in (False, True):
+                server = lsp_server.Server(BytesIO())
+                server.handle({"method": "initialize", "params": {"capabilities": {
+                    "experimental": {"crankSyntaxDiagnostics": preview}}}})
+                with (patch.object(cold, "perf_counter_ns", side_effect=count()),
+                      patch.object(profile, "perf_counter_ns", side_effect=count()),
+                      cold.trace_opens(root) as opens, profile.trace_inputs(root) as inputs):
+                    server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
+                        "uri": main.as_uri(), "version": 1, "text": source}}})
+                self.assertFalse(any(server.published[str(main)].values()))
+                self.assertEqual(len(opens), 1)
+                self.assertEqual(len(inputs), 1)
+                event = inputs[0]
+                self.assertEqual("_preview_open" in event["timings"], preview)
+                self.assertEqual(event["files"]["main.crk"]["program"]["calls"], 1)
+                self.assertNotIn("read_bytes", event["files"]["worker.crk"])
+                self.assertIn("worker.crk", event["stores"][0]["rechecked"])
+                self.assertIn("worker.crk", opens[0]["checks"]["notification"]["modules"])
+
+    def test_idle_collection_after_navigation_is_separate_from_reopen(self):
+        message = {"method": "textDocument/definition"}
+        inbox = lsp_server.Inbox()
+        inbox.current = message
+        inbox.put({"method": "textDocument/didOpen"})
+
+        def idle(server, inbox):
+            lsp_server.gc.collect()
+
+        with (patch.object(lsp_server.Server, "handle"), patch.object(lsp_server, "_idle", idle),
+              patch.object(lsp_server.gc, "collect"),
+              patch.object(profile, "perf_counter_ns", side_effect=count(0, 10**6)),
+              profile.trace_inputs(Path.cwd()) as rows):
+            lsp_server.Server.handle(None, message)
+            lsp_server._idle(None, inbox)
+            lsp_server.Server.handle(None, inbox.take())
+        self.assertEqual(rows[0]["following_idle"]["timings"]["collect"], {"calls": 1, "ms": 1})
+        self.assertEqual(rows[0]["following_idle"]["total_ms"], 3)
+        for row in rows:
+            self.assertNotIn("collect", row["timings"])
+            self.assertEqual(row["total_ms"], 1)
+
+    def test_trace_separates_freshness_io_from_other_reads_and_counts_validated_reuse(self):
+        from crank_lang.tooling import lsp_freshness
+        root = Path.cwd() / "project"
+        entry, imported = root / "main.crk", root / "lib.crk"
+        store = SimpleNamespace(entry=entry, rechecked=[str(entry)], done={entry, imported})
+
+        def probe(file, documents):
+            file.stat()
+            file.read_bytes()
+
+        def handle(server, request):
+            imported.read_bytes()  # loader read, outside the freshness probe
+            lsp_freshness._state(imported, {})
+            profile.BufferStore.check_modules(store)
+            profile.frontend.Parser.program(SimpleNamespace(tokens=[SimpleNamespace(file=str(entry))]))
+
+        with (patch.object(lsp_server.Server, "handle", handle), patch.object(Path, "read_bytes"),
+              patch.object(Path, "stat"), patch.object(profile.BufferStore, "check_modules"),
+              patch.object(profile.frontend.Parser, "program"), patch.object(lsp_freshness, "_state", probe),
+              patch.object(profile, "perf_counter_ns", side_effect=count(0, 10**6)),
+              profile.trace_inputs(root) as rows):
+            for method in ("textDocument/didOpen", "textDocument/references"):
+                lsp_server.Server.handle(None, {"method": method})
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["files"]["lib.crk"]["read_bytes"], {"calls": 1, "ms": 1})
+            self.assertEqual(row["files"]["lib.crk"]["stat"]["calls"], 1)
+            self.assertEqual(row["files"]["main.crk"]["program"]["calls"], 1)
+            self.assertEqual(row["stores"][0]["rechecked"], ["main.crk"])
+            self.assertEqual(row["stores"][0]["reused"], ["lib.crk"])
+
     def test_outer_block_costs_belong_to_each_consumer_and_phase(self):
         root = Path.cwd() / "project"
         message = {"method": "textDocument/didOpen", "params": {"textDocument": {"uri": (root / "main.crk").as_uri()}}}

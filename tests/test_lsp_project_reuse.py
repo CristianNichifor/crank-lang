@@ -10,6 +10,7 @@ from weakref import ref
 from crank_lang.frontend.modules import BUNDLED_CORE, in_bundled_folder
 from crank_lang.tooling.lsp_index import IndexStore, OpeningStore
 from crank_lang.tooling.lsp_server import Server
+from crank_lang.tooling.lsp_store import Superseded
 
 
 BYTES = BUNDLED_CORE / "bytes.crk"
@@ -60,7 +61,14 @@ class ProjectReuse(unittest.TestCase):
                 self.server = Server(BytesIO(), stores=2)
                 self.send(self.a)
                 if navigated: self.query(self.server, self.a, "inspect", "references")
-                self.send(self.b)
+                parsed = []
+                parse = OpeningStore._parse
+                def record(store, path):
+                    parsed.append(path)
+                    return parse(store, path)
+                with patch.object(OpeningStore, "_parse", record):
+                    self.send(self.b)
+                self.assertCountEqual(parsed, [self.b, self.b.with_name("worker.crk")])
                 donor, current = [self.server.stores.held[str(file)][0] for file in (self.a, self.b)]
                 self.assertEqual(current.rechecked, [str(self.b.with_name("worker.crk")), str(self.b)])
                 self.assertIsNone(current.bundled_donor)
@@ -95,11 +103,41 @@ class ProjectReuse(unittest.TestCase):
         changed = BUNDLED_CORE / "option.crk"
         overlay = {str(changed): "// moved\n" + donor.sources[changed]}
         current = OpeningStore(self.b, overlay, bundled_donor=donor)
-        self.assertFalse(current.check_resident().diagnostics)
+        current.ownership = False
+        with patch.object(current, "_parse", wraps=current._parse) as parse:
+            self.assertFalse(current.check_resident().diagnostics)
+        self.assertCountEqual([args[0] for args, _ in parse.call_args_list],
+                              [changed, BYTES, self.b, self.b.with_name("worker.crk")])
         self.assertIn(str(changed), current.rechecked)
         self.assertIn(str(BYTES), current.rechecked)
         self.assertNotEqual(current.sources[changed], donor.sources[changed])
         self.assertIsNot(current.modules[BYTES].graph_version, donor.modules[BYTES].graph_version)
+
+    def test_matching_overlay_preserves_error_helper_summary(self):
+        overlay = {str(BYTES): BYTES.read_text() + '\nerror SampleError { Bad = "bad" }\n'
+                   'pub fn show_sample() -> str { return error_name(SampleError.Bad) }\n'}
+        donor = OpeningStore(self.a, overlay)
+        donor.ownership = False
+        self.assertFalse(donor.check_resident().diagnostics)
+        current = OpeningStore(self.b, overlay, bundled_donor=donor)
+        current.ownership = False
+        with patch.object(current, "_parse", wraps=current._parse) as parse:
+            self.assertFalse(current.check_resident().diagnostics)
+        self.assertNotIn(BYTES, [call.args[0] for call in parse.call_args_list])
+        self.assertEqual(current.parsed_helpers[BYTES], (current.texts[BYTES], {"error_name"}))
+
+    def test_interrupted_discovery_releases_donor_without_installing_modules(self):
+        self.send(self.a)
+        donor = self.server.stores.held[str(self.a)][0]
+        current = OpeningStore(self.b, {}, bundled_donor=donor)
+        follow = current._follow
+        def interrupt(path, spellings, loader):
+            if path == BYTES: raise Superseded()
+            return follow(path, spellings, loader)
+        with patch.object(current, "_follow", interrupt), self.assertRaises(Superseded):
+            current.check_resident()
+        self.assertIsNone(current.bundled_donor)
+        self.assertFalse(current.modules)
 
     def test_changed_slot_requires_current_names(self):
         self.send(self.a)

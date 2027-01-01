@@ -6,6 +6,62 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #574
+
+The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53202888414)
+used Python 3.14.0 on an AMD EPYC 9V45. Six balanced rounds per project
+compared base `cc34ee4d1`, candidate `587760c45` and an identical candidate
+control. Only the candidate and control supported the requested syntax
+preview. Full opening includes entry and import diagnostics in every arm.
+All times are milliseconds. With six observations, nearest-rank p95 is
+the maximum. Ratios pair openings within each round before aggregation.
+
+| Project | Entry preview median / p95 | Full open median, base → candidate | Candidate full p95 | Control median | Candidate/base | Control/candidate range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 2.12 / 2.24 | 1466.98 → 1469.95 | 1560.96 | 1462.54 | 1.016 | 0.955–1.004 |
+| Build tool | 5.72 / 6.11 | 1046.05 → 1112.80 | 1120.80 | 1103.33 | 1.058 | 0.964–1.046 |
+| KV | 4.31 / 4.45 | 588.76 → 599.48 | 623.49 | 601.40 | 1.021 | 0.975–1.025 |
+
+The build tool took 66.75 ms longer to open by difference of medians
+(6.4%). Five of six pairs were slower. Entry diagnostics account for most
+of that difference (1017.55 → 1081.02 ms). The separate opener trace
+checked 46 modules for this entry. The paired run cannot isolate the
+cost of the preview, disk probes or individual build-tool modules. The
+formatter's paired ratio also exceeded its control range. KV remained
+inside its range. None of the 54 sessions met the 500 ms full-open target.
+
+| Project | First navigation median / p95 | Undo median / p95 | Warm reopen median, base → candidate | Candidate reopen p95 | Reopen with navigation median, base → candidate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 42.64 / 45.33 | 17.97 / 19.01 | 249.08 → 201.24 | 223.42 | 260.75 → 214.53 |
+| Build tool | 58.45 / 63.30 | 48.82 / 50.52 | 145.52 → 29.38 | 30.35 | 257.49 → 148.52 |
+| KV | 36.78 / 38.50 | 22.63 / 24.20 | 83.92 → 48.09 | 67.15 | 86.36 → 57.08 |
+
+All sessions matched fresh answers and met the 200 ms first-navigation
+and 75 ms undo targets. Warm reopen closes and reopens the import while
+the entry stays active. The last column sums reopening and both lookups
+in each session before taking the median. KV navigation after reopening
+rose from 2.49 to 8.99 ms even as the combined interval fell. The
+formatter's median first response on reopening was 186.25 ms. Inspect
+collection after the preceding navigation reply in the next trace.
+
+In the two instrumented formatter traces, `syntax/constants.crk`,
+`syntax/messages.crk`, `syntax/parser.crk` and `syntax/declarations.crk`
+together used about 539 ms of entry checking and lowering including module
+loading. In the definition-first trace these modules spent 98.6 ms in
+source function blocks, 52.6 ms in arena provenance, 43.0 ms in origins
+and 36.2 ms in specialization.
+
+The follow-up gives the first entry's preview tree to its module store
+once, uses the compiler's input digests at publication, and avoids
+rebuilding call argument lists during module resolution. Module lowering
+reuses registered concrete calls, and origin analysis shares the projection
+of an argument between its loan and return value. The recursive view
+fixture reduced call-site specialization requests from 11 to one generic
+request with identical dumped IR. These work counts need a hosted replay
+to establish elapsed impact. The [paired protocol](build-watch.md)
+now compares both client modes and traces all three projects separately.
+Restarting a server remains a separate [trial](../internals/editor-restart.md).
+
 ## Editor opening after #568
 
 The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53178067202)

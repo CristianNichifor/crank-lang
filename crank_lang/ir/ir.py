@@ -326,6 +326,7 @@ class Lowerer:
                     self.ir.module_files[node.token.file] = checker.module_names[node.attrs["module_id"]]
         self.pending = deque()
         self.specializations = {}
+        self._direct_arities = {}  # concrete calls registered before the module's bodies
         self.specialization_sites = {}
         self.chains = InstanceChains(self.data, self._spelled_function)
         self.active_instantiation = None
@@ -458,6 +459,11 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
+        if (self._observe is not None and self._function_reuse is None and not mapping
+                and not signature.generic and not signature.foreign and not original.attrs.get("trait_dispatch")):
+            # One concrete instance under the original name. No dispatch,
+            # forwarding or incremental replay recipe is possible here.
+            self._direct_arities[name] = len(signature.params)
         (self.pending.appendleft if grows else self.pending.append)(
             (fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
@@ -686,7 +692,8 @@ class Lowerer:
             name, args = self.checker.call_parts(n)
             indirect = "indirect" in n.attrs
             signature = None if indirect else self.function_signatures.get(name)
-            if signature is not None and not signature.foreign:
+            if (signature is not None and not signature.foreign
+                    and (self._direct_arities.get(name) != len(args) or n.attrs.get("allocator_injections"))):
                 params = signature.params
                 generic = signature.generic
                 bindings = {}
