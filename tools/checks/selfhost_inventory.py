@@ -12,8 +12,8 @@ from tools.checks.selfhost_trees import _flat_tree, canonical_tree
 
 
 KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
-LIMITS = dict(source_bytes=1 << 20, expression_depth=24, nodes=65536, edges=65536,
-              parameters=256, arguments=256)
+LIMITS = dict(source_bytes=1 << 20, expression_depth=24, type_depth=24,
+              nodes=65536, edges=65536, parameters=256, arguments=256, type_arguments=256)
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
 FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-module.crk",

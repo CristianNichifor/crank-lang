@@ -72,8 +72,10 @@ Record the compiler revision separately. Counts are per file and per stage.
   source declaration at that token, or null when no declaration starts
   there. `header_imports` counts consecutive imports after a leading module.
   `unsupported_tokens` counts first gaps across files.
-  E003 and E004 count separately as depth and storage/list limits. Input over
-  1 MiB or containing non-ASCII bytes is counted and skipped before dispatch.
+  E003 and E004 count separately as depth and storage/list limits.
+  The report includes a named type nesting limit of 24 levels and a limit
+  of 256 arguments per type application. Input over 1 MiB or containing
+  non-ASCII bytes is counted and skipped before dispatch.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
   per-call timeout), a comparison failure or a nonempty `baseline_errors`
   list. In exploratory runs, exclusions and limits alone leave the exit

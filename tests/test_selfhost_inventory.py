@@ -176,9 +176,9 @@ class InventoryTests(unittest.TestCase):
 
     def test_diagnostic_at_second_occurrence_cannot_mask_skipped_field(self):
         source = ("module example\nimport list.{List}\n"
-                  "type Pair { first: list.List(i32), second: list.List(i32) }")
+                  "type Pair { first: []i32, second: []i32 }")
         frontend = Parser(source)
-        target = next(t for t in frontend.tokens if t.start == source.rindex("list."))
+        target = next(t for t in frontend.tokens if t.start == source.rindex("["))
         fields = " ".join(map(str, [frontend.lossless.index(target), *scan.span(target)]))
         result = scan.parser_result(frontend, f"ERR E900 {fields}".encode())
         self.assertEqual(result["blocked"]["name"], "Pair")
