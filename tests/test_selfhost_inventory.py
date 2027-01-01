@@ -267,10 +267,13 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue((visited - prototypes).issubset(scan.EXAMPLES))
 
     def test_hosted_paths_trigger_inventory_checks(self):
+        from tools.checks.selfhost_diagnostics import paths
+
         workflow = (FIXTURE.parents[2] / ".github/workflows/selfhost-inventory.yml").read_text()
         filters = workflow.split("    paths:\n", 1)[1].split("permissions:", 1)[0]
         patterns = [line.strip().removeprefix("- ") for line in filters.splitlines()]
-        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES):
+        rejects = [path.as_posix() for path in paths(False)]
+        for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, *rejects):
             self.assertTrue(any(PurePosixPath(path).match(pattern) for pattern in patterns), path)
 
     def test_top_level_examples_match_the_pinned_inventory(self):

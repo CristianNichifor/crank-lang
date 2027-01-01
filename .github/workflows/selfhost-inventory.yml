@@ -61,6 +61,18 @@ on:
       - tests/pass/trait-call-on-ref.crk
       - tests/pass/traits-concrete-associated.crk
       - tests/pass/catch-owned-values.crk
+      - tests/reject/array-repeat-two-values.crk
+      - tests/reject/byte-literal-non-ascii.crk
+      - tests/reject/destructure-duplicate-field.crk
+      - tests/reject/distinct-list-base-mut.crk
+      - tests/reject/error-without-enum.crk
+      - tests/reject/field-alignment-not-power.crk
+      - tests/reject/match-text-borrow.crk
+      - tests/reject/match-text-range.crk
+      - tests/reject/match-text-wildcard-first.crk
+      - tests/reject/test-trap-unknown.crk
+      - tests/reject/typed-error-no-variants.crk
+      - tests/test_selfhost_diagnostics.py
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk
       - tests/test_selfhost_inventory.py
@@ -84,6 +96,7 @@ jobs:
             tests.test_selfhost_inventory.InventoryTests.test_compiler_applications_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
       - name: Build both drivers with the reference compiler
+        id: drivers
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
@@ -91,6 +104,22 @@ jobs:
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
+      - name: Compare malformed syntax with Python
+        if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
+        run: |
+          python -m tools.checks.selfhost_diagnostics --lexer "$RUNNER_TEMP/lexer/program" \
+            --parser "$RUNNER_TEMP/parser/program" > selfhost-diagnostics.json
+      - name: Show diagnostic matches and regressions
+        if: always() && hashFiles('selfhost-diagnostics.json') != ''
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('selfhost-diagnostics.json').read_text())
+          print(report["corpus_sha256"], report["counts"])
+          for error in report["diagnostic_errors"]:
+              print(error)
+          PY
       - name: Show verified declarations, parser storage and regressions
         if: always() && hashFiles('inventory.json') != ''
         run: |
@@ -113,6 +142,8 @@ jobs:
         if: always()
         with:
           name: selfhost-inventory-${{ github.run_id }}-${{ github.run_attempt }}
-          path: inventory.json
+          path: |
+            inventory.json
+            selfhost-diagnostics.json
           if-no-files-found: error
           retention-days: 30
