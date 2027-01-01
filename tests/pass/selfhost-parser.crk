@@ -1027,3 +1027,12 @@ test "named variant bindings precede arm statements and allow field discards" {
     assert_equal(empty.kind, 247)
     assert_equal(empty.value_code, 0)
 }
+
+test "conditional evaluation rejects handlers and permits ordinary catch fallbacks" {
+    let source = view("fn f(){ while read() catch return {} }")
+    let result = try parse(source)
+    assert(!result.ok)
+    assert_equal(result.error_code, 120)
+    let accepted = try parse("fn f(){ while read() catch false { read() catch break } }")
+    assert(accepted.ok)
+}

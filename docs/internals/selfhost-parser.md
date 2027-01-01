@@ -43,10 +43,10 @@ depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
 The constructors `Buffer`, `Slab` and `Id` take one element type. A local
 binding with a storage annotation retains its full type span (code 15).
-The parser recognizes `task.Cancel`, `task.Executor` and `task.Error`.
-An unknown type in this namespace gives E309 at the member (driver code 60).
-Qualified `Vector` and the specialized `int` and `time` namespaces remain
-outside this subset.
+The parser recognizes `task.Cancel`, `task.Executor`, `task.Error`,
+`time.Clock`, `time.Instant` and `time.Duration`. Unknown types in the
+`task` or `time` namespace give E309 at the member (driver code 60).
+Qualified `Vector` and specialized `int` types remain outside this subset.
 The parser does no field type checking or layout.
 
 A `keypolicy` declaration accepts a key type and exactly two operations,
@@ -163,7 +163,11 @@ operation access. Distinct types cannot derive equality from fields.
 Module constants such as `const WORKING: i32 = -1` preserve the declared
 type and initializer expression. The checker compares source declarations
 before Python substitutes constant names, including forward references.
-Constant evaluation and validity checks remain with the reference compiler.
+For explicit integer, boolean and text constants, a direct call gives
+E705 at its opening parenthesis. Negating a matching boolean or text
+literal gives E705 at the minus sign. Both diagnostics follow syntax checks.
+Name resolution, aliases, aggregate constructors and constant evaluation
+remain with the reference compiler.
 Records, aliases, distinct types, contexts, enums, errors, traits and constants accept `pub(package)`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
@@ -180,9 +184,10 @@ The parser records the modifier and leaves type restrictions and generic
 specialization to the checker.
 
 An `export extern "C" fn` definition must have a body. The parser reports
-E210 for a different ABI or variadic parameters. External declarations
-without bodies, foreign types and allocators remain
-outside the subset.
+E210 for a different ABI or variadic parameters. A C function import
+uses the same parameter parser, so a variadic import points to the
+first two dots. Fixed-parameter function imports and foreign allocators
+remain outside the subset.
 
 Fixed array lengths accept integer literals, identifiers, parentheses,
 unary minus, addition, subtraction and multiplication by a constant
@@ -195,9 +200,11 @@ conservative bound on the sum of absolute coefficients and the constant.
 An integer contributes its magnitude and a byte literal contributes 255.
 Unary minus leaves the bound unchanged, addition and subtraction add
 the two bounds, and multiplication multiplies them. An integer literal
-above 2⁶³ − 1 gives E180. An intermediate bound above that limit, a
-product with names on both sides or either count above its limit gives
-E900. This can exclude expressions that simplify by cancellation.
+above 2⁶³ − 1, division, remainder and a product of two expressions
+each containing one unscaled symbol give E180. Products where a symbol
+could cancel or have a zero coefficient, such as `(N - N) * M`, remain
+outside the subset (E900). An intermediate bound above the limit or
+either count above its limit also gives E900.
 Parentheses, unary operands and nested binary operands share the
 24-level type depth budget.
 Fields, parameters, results, casts and explicit local annotations can use
@@ -268,9 +275,11 @@ Range loops accept `for i in lo..hi` and `for i in lo..=hi`. A mutable
 range index gives E002 at the variable. Both bounds, the iterable and
 each body statement use one more level of depth than the loop itself.
 Bare `break` and `continue` are supported. Labelled loops remain outside
-the subset. An identifier immediately following either transfer on its
-line gives E900 because it could be a label. A semicolon or newline
-separates the next statement.
+the subset. A label before any statement other than a loop gives E114
+at the label. A name immediately after a transfer on the same line can
+name a label. If more tokens follow it on that line before a terminator,
+the parser reports E109 at the transfer keyword. Otherwise such a label
+remains unsupported (E900). A semicolon or newline separates statements.
 
 Literal `match` statements accept integers, byte literals, inclusive
 integer ranges, booleans and strings. One arm can group several patterns
@@ -349,6 +358,11 @@ and take precedence over syntax errors.
 Numeric nodes retain the original spelling, including leading zeros.
 A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
+
+The internal closure names `EnvPtr`, `closure_env_read` and
+`closure_env_address` give E236 at the first identifier after the lexer
+has checked the whole input. Comments and strings do not count. An
+`own fn` type in expression position gives E130 at `own`.
 
 Unsupported forms return E900 at the first unsupported construct, including
 trait objects and foreign imports. Malformed supported syntax
@@ -541,8 +555,10 @@ A shared unit arm (248) groups alternatives such as `tokens.Kind.Name,
 tokens.Kind.Int`. The first variant and its owner use the same token
 indices as a single arm. The remaining variants (249) precede the
 statements and `value_code` counts them. Mixing owners gives E190.
-A wildcard after a comma gives E700. Shared arms with payloads or
-applied owners and nested variant patterns remain outside this subset.
+A wildcard after a comma gives E700, including after a payload binding.
+A nested payload followed by a comma gives E190 at its inner enum name.
+Shared arms with payloads or applied owners and standalone nested variant
+patterns remain outside this subset.
 
 A named variant arm (247) keeps the same variant and owner indices.
 In `tree.Stmt.If { condition, body: inner, has_else: _ } { ... }`,
@@ -586,9 +602,17 @@ a block containing only that transfer.
 
 An expression fallback such as `read() catch -1` uses an ordinary binary
 node (11). It has the lowest precedence, so `a catch b or c` groups as
-`a catch (b or c)`. Bound expression fallbacks, handlers inside nested
-operands (such as a call argument), and handlers on compound assignments
-remain outside this subset.
+`a catch (b or c)`. Ordinary fallbacks remain valid in conditions.
+The parser reports E314 (driver code 120) at a misplaced handler's
+`catch` in a `while` condition, a deferred expression, the end of a
+range with a nonliteral start or an assignment through an index. It
+also recognizes handlers on a conditional right operand or after an
+earlier computed operand such as a function call. A literal or a simple
+field access before a handler does not by itself establish an error.
+
+Bound expression fallbacks and nested handlers that may be valid still
+give E900. Checking aliases and writes to earlier operands and lifting
+handlers out of nested expressions remain outside this subset.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining

@@ -74,7 +74,8 @@ class HandlerTests(unittest.TestCase):
 
     def test_nested_handlers_and_bound_expression_fallbacks_remain_unsupported(self):
         for body in ('let x = read() catch |e| recover(e)', 'return get(read() catch { return 0 })',
-                     'items[i] = read() catch |why| {fail why}', 'defer read() catch {return}'):
+                     'for i in 0..limit() catch return {}',
+                     'return (ref x) + (read() catch |e| 1)'):
             with self.subTest(body=body):
                 source = 'fn f(){ ' + body + ' }'
                 run = self.parse_worker(source)
@@ -82,3 +83,28 @@ class HandlerTests(unittest.TestCase):
                 _, error = _flat_tree(source, run.stdout)
                 self.assertEqual(error[0], 'E900')
                 self.assertEqual(int(error[2]), source.index('catch'))
+
+    def test_handler_placement_and_earlier_syntax_errors(self):
+        fixtures = ('catch-binding-in-while', 'catch-binding-not-first', 'catch-block-empty-not-first',
+                    'catch-block-not-first', 'catch-leave-in-while', 'catch-leave-not-first', 'range-loop-catch-end')
+        sources = [(parser.ROOT / 'tests/reject' / (name + '.crk')).read_text() for name in fixtures]
+        sources.extend('fn f(){ ' + body + ' }' for body in (
+            'items[i] = read() catch |why| {fail why}', 'defer read() catch {return}',
+            'return yes and (read() catch { return })', 'while f() catch |bad {return} {}',
+        ))
+        for source in sources:
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                token = diagnostic.token
+                tokens, _ = lex(source)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], diagnostic.code)
+                self.assertEqual(tuple(map(int, error[1:])), (tokens.index(token), token.start, token.end,
+                                                              token.line, token.col))
+
+    def test_ordinary_fallback_in_restricted_positions(self):
+        self.assert_matches_frontend(
+            'fn f(){ while read() catch false { return } for i in start..limit() catch 0 {} '
+            'items[i] = read() catch 1 return g() + (read() catch 2) }')

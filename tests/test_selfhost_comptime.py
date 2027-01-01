@@ -27,7 +27,9 @@ class ComptimeTests(unittest.TestCase):
         for source in ('fn f(comptime : Type) {}', 'fn f(comptime T Type) {}',
                        'fn f(comptime error: Type) {}', 'export extern "Rust" fn f() {}',
                        'export extern C fn f() {}', 'export extern "C" f() {}',
-                       'export extern "C" fn f(n:i32, ..) {}'):
+                       'export extern "C" fn f(n:i32, ..) {}',
+                       'extern "C" fn f(// header\n ...) -> i32;',
+                       (parser.ROOT / 'tests/reject/c-variadic.crk').read_text()):
             with self.subTest(source=source):
                 _, diagnostic = _python_tree(source)
                 self.assertIsNotNone(diagnostic)

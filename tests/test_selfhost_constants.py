@@ -19,6 +19,9 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual(later[2], ('LATER', 0, 'i32'))
         self.assertEqual(limit[2], ('LIMIT', 1, 'i32'))
 
+    def test_enum_payload_constructor_is_a_legal_initializer(self):
+        self.assert_matches_frontend('enum Choice { Some(u8) } const X: Choice = Choice.Some(1)')
+
     def test_package_visibility(self):
         self.assert_matches_frontend(
             'pub(package) const A: []u8 = "yes" pub(package) trait T {} '
@@ -28,7 +31,8 @@ class ConstantTests(unittest.TestCase):
 
     def test_first_fault(self):
         for source in ('const Bad = 7', 'const A:u32 = ', 'pub(pack) const N:i32 = 1',
-                       'pub(package type X {}'):
+                       'pub(package type X {}', 'const A: i32 = seven()', 'const B: []u8 = -"a"',
+                       'const C: bool = -true', 'const A:i32=seven() fn bad( {}'):
             with self.subTest(source=source):
                 _, diagnostic = _python_tree(source)
                 token = diagnostic.token
