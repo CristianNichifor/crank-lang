@@ -96,6 +96,8 @@ fn main() { print(first(2) catch 3) }
         with patch.object(CBackend, "_index_calls", side_effect=AssertionError), CompilerProfiler() as profile:
             result = self.request()
         self.assertEqual(profile.counters["linkage graph reused"], 1)
+        self.assertEqual(profile.counters["linkage graph over budget"], 0)
+        self.assertEqual(profile.counters["linkage graph bytes"], previous[3] + sys.getsizeof(previous[2]))
         self.assertIsNone(self.wrong(result))
         self.assertIs(previous[1], self.store.keep_lowered.c.calls[1])
         self.assertIs(previous[2], self.store.keep_lowered.c.calls[2])
@@ -108,15 +110,54 @@ fn main() { print(first(2) catch 3) }
         self.assertIsNone(self.wrong(self.request(verified=True)))
         self.assertIn("first", self.store.keep_lowered.c.calls[2])
 
+    def test_sparse_graph_fits_with_duplicate_sites_and_dense_hubs(self):
+        from crank_lang.backends.c.backend import CBackend
+
+        # A long sparse tail into a cycle, plus a shared callee and a
+        # multi-target caller. The ordered sites still include duplicates.
+        rows = [(str(i), (str(i + 1),) * 2) for i in range(500)]
+        rows.append(("500", ("499",)))
+        rows.append(("hub", tuple(str(i) for i in range(10))))
+        rows.extend(("extra" + str(i), ("500",)) for i in range(10))
+        backend = object.__new__(CBackend)
+        contents = module_c._Contents(None, module_c.KeptC(), {})
+        backend._call_graph = graph = contents.call_graph(backend, rows)
+        self.assertIsNotNone(contents.calls)
+        self.assertIsInstance(graph[0]["500"], frozenset)
+        self.assertIsInstance(graph[1]["hub"], frozenset)
+        self.assertEqual(graph[1]["0"], ("1",))
+        self.assertEqual(backend.mutual_recursion, {"499", "500"})
+        full = CBackend._index_calls(rows)
+        for actual, expected in zip(graph, full):
+            self.assertEqual({name: set(edges) for name, edges in actual.items()}, expected)
+        # Replacing each compact list with its frozen set would grow
+        # the same graph even on hosts with different object sizes.
+        self.assertLess(sum(sys.getsizeof(edges) for table in graph for edges in table.values()),
+                        sum(sys.getsizeof(frozenset(edges)) for table in full for edges in table.values()))
+        previous = module_c.KeptC()
+        previous.calls = contents.calls
+        changed = module_c._Contents(None, previous, {})
+        rows[0] = ("0", ("1",))
+        self.assertIsNot(changed.call_graph(backend, rows), graph)
+
     def test_linkage_storage_limit_keeps_fresh_output(self):
+        from crank_lang.support.compiler_profile import CompilerProfiler
+
         self.write("main.crk", """error E { Invalid }
-fn fail_or(x: i32) -> E!i32 { return x }
+fn fail_or(x: i32) -> E!i32 {
+    if x == 0 { return 1 }
+    return fail_or(x - 1)
+}
 fn main() { print(fail_or(4) catch 0) }
 """)
         with patch.object(module_c, "CALL_GRAPH_BYTES", 0):
             for _ in range(2):
-                self.assertIsNone(self.wrong(self.request(verified=True)))
+                with CompilerProfiler() as profile:
+                    result = self.request()
+                self.assertIsNone(self.wrong(result))
                 self.assertIsNone(self.store.keep_lowered.c.calls)
+                self.assertEqual(profile.counters["linkage graph bytes"], 0)
+                self.assertEqual(profile.counters["linkage graph over budget"], 1)
 
     def test_module_emission_avoids_whole_program_parameter_scan(self):
         from crank_lang.backends.c.backend import CBackend

@@ -180,7 +180,10 @@ class _Contents(_FunctionContents):
         for table in maps:
             size += getsizeof(table)
             for name, edges in table.items():
-                frozen = table[name] = frozenset(edges)
+                # The index needs iteration and membership only. A tuple
+                # avoids a hash table for short lists on both sides of
+                # sparse graphs. Keep high fan-out membership constant time.
+                frozen = table[name] = tuple(edges) if len(edges) <= 4 else frozenset(edges)
                 size += getsizeof(frozen)
                 if size > CALL_GRAPH_BYTES: return maps
         if size > CALL_GRAPH_BYTES: return maps
@@ -681,6 +684,9 @@ class Emission:
                     with profiler.scope("fragment publication"):
                         self._publish(recorder)
                     profiler.add_counter("fragments published", len(recorder.staged))
+                    calls = store.keep_lowered.c.calls
+                    profiler.add_counter("linkage graph bytes", calls[3] + getsizeof(calls[2]) if calls else 0)
+                    profiler.add_counter("linkage graph over budget", int("_call_graph" in vars(backend) and calls is None))
             return result
         finally:
             # Release the references the recorder, emitter and callback have to one another.

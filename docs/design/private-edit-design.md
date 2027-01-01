@@ -369,7 +369,7 @@ Setup runs before generation. Native units measures C assembly before Clang.
 | Build tool messages | 236/238 | 7.370 | 25.380 | 6.051 | 3.112 | 1.462 | 2.390 | 69 |
 
 The linkage graph was reused for every KV and build tool edit and undo.
-Both formatter requests rebuilt it. Inflating cached bodies took 9.926 ms
+Neither formatter request reported reuse. Inflating cached bodies took 9.926 ms
 on formatter undo as well. KV has no such cost in this replay.
 
 The next trial keeps the 1 MiB per-store plain text allowance. On first
@@ -380,6 +380,53 @@ compare the C bundles against fresh emission. In the next `emission.md`,
 compare Zstd hits with compressed hits and use packed hit bytes to track
 compressed input volume. Check elapsed time in matched runs without the
 fragment clocks and recheck retained memory. #559 predates this trial.
+
+### Hosted #562 replay and sparse call graphs
+
+The [#562 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53158584922)
+compared `e25aa14e6e81` with `3c54367244ae` on Python 3.14.0. All 240
+requests per isolated arm passed correctness and coverage checks. The
+module worker peaked at 97.9 MiB RSS. On the sustained x64 host all 18 KV
+store edits and reversals through hosted C finished within 150 ms
+(median 138.0 ms, range 136.8–144.9). Peak retained Python allocations
+were 18.93 MB against the 20 MB ceiling. Instruction counts were unavailable.
+
+| Control host | Edit median ms | Undo median ms | ≤200 ms | Paired store change | Cold rounds ≤1% overhead | Cold sensitivity range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 152.16 | 150.29 | 36/36 | +0.56% | 5/6 | −4.12% to +3.35% |
+| ARM64 | 114.50 | 113.82 | 36/36 | −2.31% | 6/6 | −6.32% to +1.53% |
+
+Both paired store medians fall within same-revision variation. The cold
+sensitivity ranges include same-revision noise and leave the 1% limit
+unresolved on both hosts. A separate two-round x64 job measured candidate
+store medians of 144.66 and 138.08 ms. The x64 control still missed the
+tighter 150 ms median goal in both directions.
+
+The instrumented replay recorded identical compressed hit counts and
+input volumes on edit and undo. Every compressed hit used Zstandard.
+
+| Request | Packed hits | Packed bytes | Inflate edit / undo ms | Generation edit / undo ms |
+| --- | ---: | ---: | ---: | ---: |
+| KV store | 0 | 0 | 0 / 0 | 17.035 / 17.010 |
+| Formatter options | 259 | 505,562 | 5.985 / 5.954 | 48.824 / 48.787 |
+| Build tool messages | 69 | 86,118 | 1.030 / 1.025 | 23.639 / 23.803 |
+
+Formatter edit decompression fell from 9.895 ms in #559 to 5.985 ms.
+These separate runs cannot isolate the codec's effect. On KV the paired
+store edit spent 41.916 ms checking, 19.395 ms in other module request
+work, 17.957 ms generating C and 13.296 ms setting up the emitter.
+
+Neither formatter request reported graph reuse in #559 or #562. Those
+runs cannot distinguish a graph above budget from changed sites or an
+unused graph. The next trial keeps up to four distinct neighbors per
+node in a tuple and larger sets in a frozen hash table. The original
+ordered call sites still determine reuse, including duplicates. The
+[graph checks](../../tests/test_module_c.py) compare both directions with
+a fresh index and cover repeated sites, dense hubs, cycles and a zero
+budget. In the next `emission.md`, check **Budget bytes** against 256 KiB
+and **Over budget** for graphs discarded on publication. Zero bytes with
+no overflow means the emitter never requested the index. Compare signature
+time and retained memory before attributing a speedup to graph reuse.
 
 ### Original estimate
 

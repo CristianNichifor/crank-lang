@@ -432,10 +432,13 @@ def linkage_row(profile, other):
     times = [counters.get("C generation ns: " + name)
              for name in ("native references and linkage", "native units", "source assembly")]
     reused = counters.get("linkage graph reused")
+    size, over = counters.get("linkage graph bytes"), counters.get("linkage graph over budget")
     if (type(reused) is not int or reused not in (0, 1)
+            or type(size) is not int or size < 0 or type(over) is not int or over not in (0, 1)
+            or (over and size) or (reused and not (over or size))
             or any(type(value) is not int or value < 0 for value in times) or sum(times) > other):
         raise ValueError("Inconsistent C linkage counters")
-    return times, reused
+    return times, reused, size, over
 
 
 def describe_profiles(report):
@@ -456,9 +459,11 @@ def describe_profiles(report):
                "| --- | ---: | --- | --- |" + " ---: |" * 10]
     linkage = ["", "### Native unit assembly", "",
                "Milliseconds inside Other generation. Graph reuse is 1 when the ordered call sites matched. "
-               "Linkage here covers the C emitter, before Clang or the external linker runs.", "",
-               "| Project | Round | Edit | Direction | References and linkage | Native units | Source assembly | Graph reuse |",
-               "| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
+               "Budget bytes cover the retained call index and cycle set. Over budget is 1 when the graph "
+               "was built but could not be kept. Linkage covers C emission before Clang or the external linker runs.", "",
+               "| Project | Round | Edit | Direction | References and linkage | Native units | Source assembly | "
+               "Graph reuse | Budget bytes | Over budget |",
+               "| --- | ---: | --- | --- |" + " ---: |" * 6]
     for name, edits in private.APP_EDITS.items():
         workers = report["projects"].get(name, {}).get("candidate", [])
         if not workers or len(workers) != report["rounds"]:
@@ -476,7 +481,7 @@ def describe_profiles(report):
                         times, counts = emission_row(profile)
                         parts, packed = generation_row(profile)
                         zstd, size = packing_row(profile, packed)
-                        stages, reused = linkage_row(profile, parts[-2])
+                        stages, reused, cost, over = linkage_row(profile, parts[-2])
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
                     cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
@@ -485,7 +490,8 @@ def describe_profiles(report):
                     values = [*cells[:4], *(f"{value / 1e6:.3f}" for value in parts),
                               str(packed), str(zstd), str(size)]
                     regions.append("| " + " | ".join(values) + " |")
-                    cells = [*cells[:4], *(f"{value / 1e6:.3f}" for value in stages), str(reused)]
+                    cells = [*cells[:4], *(f"{value / 1e6:.3f}" for value in stages),
+                             str(reused), str(cost), str(over)]
                     linkage.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines + regions + linkage) + "\n"
 
