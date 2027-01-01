@@ -365,3 +365,22 @@ including 2,000,006 trap guards. After excluding starts at or past the
 end, a search from the same start can only return a position between it
 and the slice length, inclusive. This makes both range guards redundant
 when the descriptor and start stay unchanged.
+
+## KV search bounds on #571
+
+The [#571 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53188983040)
+compared `15dacd475` with `b009f7538` on a Xeon Platinum 8370C. All seven
+inputs matched [#568](https://github.com/CristianNichifor/crank-lang/actions/runs/53178067277).
+Only the Direct KV module changed, from 60,175 to 60,157 bytes. Executed
+instructions fell from 2,062,297,134 to 2,054,297,110. All 8,000,024
+saved instructions came from `bytes.until`, where 1,000,003 calls now
+execute zero range guards. The median paired Direct / Clang guest-time
+ratio was 1.238 across four pairs. The host differed from #568, so this
+ratio does not measure a speedup over the parent.
+
+The KV checksum loop in `m26__of` accounted for 667,852,976 instructions
+and 13,677,116 trap guards. Its eight-byte iteration reads two four-byte
+words at offsets zero and four. A focused reproduction using `bytes.read_le`
+showed three redundant checks per iteration, one for each read and one
+for adding four. The loop condition proves the final byte is available.
+The subtraction in the condition must still trap for a start past the end.
