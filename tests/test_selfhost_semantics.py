@@ -287,6 +287,35 @@ class SemanticComparisonTests(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual(semantics.compare(source, output)["status"], "mismatch")
 
+    def test_unprojectable_programs_cannot_match_an_empty_or_partial_success(self):
+        for source in (
+            "type A {}", "enum X { A }", 'test "yes" {}', "const N:i32 = 1",
+            'export extern "C" fn total() -> i32 { return 1 }',
+            "trait T { fn f(x:Self) -> i32 } impl T for i32 {fn f(x:i32) -> i32 {return x}}",
+            "pub fn f() -> i32 {return 1}", "export fn f() -> i32 {return 1}",
+            "fn f(p:ref i32) -> i32 {return p}", "fn f(p:mut i32) -> i32 {return p}",
+            "fn f() -> i32 {mut n=2 return n}", "fn f() -> i32 {while false {} return 1}",
+            "fn f() -> i32 {return 1 & 2}", "fn f() -> i32 {let unused = f return 1}",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(semantics.reference(source), dict(outside_protocol=True))
+                self.assertEqual(semantics.compare(source, b"OK 0 0 0 0 0")["status"], "mismatch")
+                end = len(source.split()[0])
+                refusal = f"UNSUPPORTED 0 {end}".encode()
+                self.assertEqual(semantics.compare(source, refusal)["status"], "unsupported")
+                self.assertEqual(semantics.compare(source, b"UNSUPPORTED 0 1")["status"], "mismatch")
+
+        source = "fn f() -> i32 { return 1 }"
+        reply = b"OK 0 1 1 1 0\n23 24 i32\nreturn 16 22 23 24 i32\n3 4 i32 0"
+        self.assertEqual(semantics.compare(source, reply)["status"], "match")
+        self.assertEqual(semantics.compare(source + " type A {}", reply)["status"], "mismatch")
+        self.assertEqual(semantics.compare("", b"OK 0 0 0 0 0")["status"], "mismatch")
+
+    def test_projection_guard_preserves_authoritative_errors(self):
+        source = "pub fn f() -> i32 { return missing }"
+        self.assertEqual(semantics.reference(source)["code"], "E101")
+        self.assertEqual(semantics.compare(source, b"UNSUPPORTED 0 3")["status"], "mismatch")
+
     def test_only_explicitly_pinned_refusals_are_allowed(self):
         with tempfile.TemporaryDirectory() as work, patch.object(semantics, "ROOT", Path(work)):
             (Path(work) / "sample.crk").write_bytes(b"fn f() -> i32 { return 1 }")

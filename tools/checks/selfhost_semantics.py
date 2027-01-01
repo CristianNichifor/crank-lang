@@ -12,6 +12,7 @@ from tools.checks.selfhost_trees import ByteSpans
 
 
 ROOT = Path(__file__).resolve().parents[2]
+SCALARS = {"i32", "bool"}
 
 
 class _Names:
@@ -47,6 +48,35 @@ def _checked_nodes(node):
                 yield from _checked_nodes(statement)
 
 
+def _projectable(program, declarations):
+    """Check original declaration starts before generated methods or folded items can hide them."""
+    if not declarations or any(token.text != "fn" or kind != "fn" for token, kind, _ in declarations):
+        return False
+    for fn in program.children:
+        if fn.kind != "fn" or fn.token.text != "fn" or str(fn.attrs["return"]) not in SCALARS:
+            return False
+        if fn.attrs.get("using") or fn.attrs.get("constraints"):
+            return False
+        for param in fn.attrs["params"]:
+            if (param.attrs["mutable"] or param.attrs["comptime"] or param.attrs.get("readonly")
+                    or str(param.attrs["type"]) not in SCALARS):
+                return False
+    for node in _checked_nodes(program):
+        if node.kind == "bind":
+            ty = node.attrs["type"]
+            if node.attrs["mutable"] or (ty is not None and str(ty) not in SCALARS):
+                return False
+        elif node.kind == "literal":
+            if node.token.text not in {"true", "false"} and not node.token.text.isdecimal():
+                return False
+        elif node.kind == "binary":
+            if node.value not in {"+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "and", "or"}:
+                return False
+        elif node.kind not in {"program", "fn", "name", "call", "if", "return"}:
+            return False
+    return True
+
+
 def _facts(program, names, tokens):
     expressions, flow, signatures, calls = [], [], [], []
     spans = names.spans
@@ -59,6 +89,9 @@ def _facts(program, names, tokens):
             signatures.append(dict(declaration=declarations[fn.token.start], type=str(fn.attrs["return"]),
                                    parameters=params))
     for node in _checked_nodes(program):
+        if node.kind == "bind" and str(node.attrs["resolved"]) not in SCALARS:
+            # Even an unused function value would disappear from the rows.
+            return dict(outside_protocol=True)
         if node.kind == "literal":
             expressions.append(dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"])))
         elif node.kind == "binary":
@@ -73,6 +106,8 @@ def _facts(program, names, tokens):
             callee = node.children[0].token
             # Only direct calls have a same-module function declaration.
             declaration = declarations.get(names.targets.get(callee.start))
+            if declaration is None:
+                return dict(outside_protocol=True)
             args = [dict(span=spans(arg.token)[:2], type=str(arg.attrs["resolved"])) for arg in node.children[1:]]
             calls.append(dict(call=spans(node.token)[:2], callee=spans(callee)[:2], declaration=declaration,
                               type=str(node.attrs["resolved"]), arguments=args))
@@ -82,17 +117,22 @@ def _facts(program, names, tokens):
 def reference(source):
     """Run the standalone frontend for the single-file, import-free comparison corpus."""
     parser = Parser(source)
-    program = parser.program()
+    items = {"declarations": [], "constants": {}, "aliases": {}}
+    program = parser.program(item_docs=items)
     names = _Names(ByteSpans(source))
     diagnostics = parser.diagnostics
     if not diagnostics:
+        projectable = _projectable(program, items["declarations"])
         construct_units(program)
         checker = Checker(program)
-        checker.index_sink = names
+        if projectable:
+            checker.index_sink = names
         diagnostics = checker.check()
     if diagnostics:
         first = diagnostics[0]
         return dict(code=first.code, span=names.spans(first.token)[:2])
+    if not projectable:
+        return dict(outside_protocol=True)
     return _facts(checker.program, names, parser.tokens)
 
 
@@ -103,7 +143,7 @@ def _number(text):
 
 
 def _scalar(text):
-    if text not in {"i32", "bool"}:
+    if text not in SCALARS:
         raise ValueError("invalid scalar type")
     return text
 
@@ -178,7 +218,7 @@ def compare(source, output):
     except ValueError as error:
         return dict(status="mismatch", python=expected, reason=str(error))
     status = "mismatch"
-    if "unsupported" in worker and "uses" in expected:
+    if "unsupported" in worker and "code" not in expected:
         # Only valid programs can pin the unsupported boundary. A refusal
         # must still point to a source token using UTF-8 byte coordinates.
         spans = ByteSpans(source)
