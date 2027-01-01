@@ -465,15 +465,25 @@ class ArenaProvenance:
         self.values[identity] = merged
         self.annotate(identity, node)
 
+    @staticmethod
+    def slice_value(value, backing=frozenset()):
+        """A slice keeps the element paths as-is, plus the storage it borrows."""
+        if not value.pv and not backing: return value
+        # Removing the element prefix then immediately restoring it used
+        # two dictionaries and rebuilt each key. Keep matching keys once.
+        elements = {path: roots for path, roots in value.pv.items() if path and path[0] == ELEMENT[0]}
+        return Value(elements, value.backing | backing)
+
     def adapt(self, value, source, target):
-        if source == target: return value
+        # Adapting a path never creates roots or changes backing storage.
+        if not value.pv or source == target: return value
         if target.name == 'error':
             payload = self.adapt(value, source, target.elem)
             return Value(prefix(payload.pv, SUCCESS), payload.backing)
         if source.name == target.name == 'array' and source.size == target.size:
             element = self.adapt(Value(project(value.pv, ELEMENT)), source.elem, target.elem)
             return Value(prefix(element.pv, ELEMENT), value.backing)
-        if target.name == 'slice': return Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing)
+        if target.name == 'slice': return self.slice_value(value)
         return value
 
     def place(self, node):
@@ -662,19 +672,20 @@ class ArenaProvenance:
                 self.call_allocators[id(node)] |= {(self.function_node.value, atom) for atom in value.atoms()}
             # Binding updates replace Values rather than mutating them.
             if not value.backing or ty.name == 'slice' or borrowed_type(ty): return value
-            return Value(value.pv)
+            return Value(value.pv) if value.pv else self.empty
         if kind == 'deref':
             value = self.operand(node.children[0])
             # Value reads copy scalars/arrays; taking this place's address below
             # separately retains the reference's backing storage.
-            return self.observe(Value(value.pv))
+            return self.observe(Value(value.pv)) if value.pv else self.empty
         if kind == 'prefix':
             child = node.children[0]
             if node.value == 'move' and child.attrs.get('resolved', VOID).name in AUTHORITY_TYPES and self.enforce:
                 fail(node, 'Arena cannot be moved')
             value = self.expr(child, arena_operand=arena_operand, constructor=constructor)
             if node.value == 'ref': return self.observe(Value(value.pv, value.backing | self.address(child)))
-            if node.value == 'try': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
+            if node.value == 'try':
+                return self.observe(Value(project(value.pv, SUCCESS), value.backing) if value.pv else value)
             if node.value in {'move', 'mut'}: return value
             return self.empty
         if kind == 'call': return self.observe(self.call(node, constructor))
@@ -682,10 +693,10 @@ class ArenaProvenance:
             if self.enforce and ty == Ty('Arena'):
                 fail(node, 'Unpack a hosted Arena by consuming the whole record')
             base = self.operand(node.children[0])
-            return self.observe(Value(project(base.pv, ('field', node.value)))) if self.rooted(ty) else self.empty
+            return self.observe(Value(project(base.pv, ('field', node.value)))) if base.pv and self.rooted(ty) else self.empty
         if kind == 'index':
             base = self.operand(node.children[0]); self.expr(node.children[1])
-            return self.observe(Value(project(base.pv, ELEMENT))) if self.rooted(ty) else self.empty
+            return self.observe(Value(project(base.pv, ELEMENT))) if base.pv and self.rooted(ty) else self.empty
         if kind in {'enum_take', 'enum_borrow'}:
             value = self.operand(node.children[0])
             if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
@@ -693,7 +704,7 @@ class ArenaProvenance:
         if kind == 'slice':
             base_value = self.expr(node.children[0])
             for c in node.children[1:]: self.expr(c)
-            return self.observe(Value(prefix(project(base_value.pv, ELEMENT), ELEMENT), base_value.backing | self.address(node.children[0])))
+            return self.observe(self.slice_value(base_value, self.address(node.children[0])))
         if kind == 'binary' and node.value == 'catch':
             left = self.expr(node.children[0]); right = self.expr(node.children[1])
             payload = self.adapt(Value(project(left.pv, SUCCESS), left.backing), node.children[0].attrs['resolved'].elem, ty)
@@ -916,7 +927,7 @@ class ArenaProvenance:
         values = [self.expr(arg) for arg in expression_children(node)]
         if name in _BUILDER_GROWTH:
             self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
-        if name == 'view': return Value(prefix(project(values[0].pv, ELEMENT), ELEMENT), values[0].backing | self.address(args[0]))
+        if name == 'view': return self.slice_value(values[0], self.address(args[0]))
         if name == 'byte_builder.into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         if name == 'closure_env_address':
             # The word points into the buffer's storage: keep its slab and
@@ -990,8 +1001,9 @@ class ArenaProvenance:
                     if not direct: fail(node, 'An Allocator is a mut parameter or the result of allocator_of; aliases and copies are forbidden')
                     value = self.expr(init, constructor=True)
                 else:
-                    value = self.adapt(self.expr(init), init.attrs.get('resolved', VOID), ty)
-                    if ty.name == 'slice': value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(init))
+                    value = self.expr(init)
+                    if ty.name == 'slice': value = self.slice_value(value, self.address(init))
+                    else: value = self.adapt(value, init.attrs.get('resolved', VOID), ty)
                     if node.attrs.get('borrow_alias'):
                         location = self.place(init)
                         roots = value.atoms() | set(self.address(init))
@@ -1028,9 +1040,10 @@ class ArenaProvenance:
                     fail(node, 'Return a fresh hosted arena with try')
                 value = self.expr(node.children[0], constructor=hosted) if node.children else Value()
                 source = node.children[0].attrs['resolved'] if node.children else VOID
-                if self.function_node.attrs['return'].name == 'slice' and node.children:
-                    value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(node.children[0]))
-                value = self.adapt(value, source, self.function_node.attrs['return'])
+                if result.name == 'slice' and node.children:
+                    value = self.slice_value(value, self.address(node.children[0]))
+                else:
+                    value = self.adapt(value, source, result)
                 if self.enforce and any(a.kind == 'local' for a in value.atoms()):
                     space = self.info[min(a.index for a in value.atoms() if a.kind == 'local')]
                     self.types.fail(node, source, 'Returned storage cannot outlive its local Arena',
@@ -1043,7 +1056,7 @@ class ArenaProvenance:
                 if node.attrs.get('replaces_owner'): self.replace(left, node)
                 if left.kind == 'name' and 'moves' in self.info[left.attrs['binding']]:
                     # mut rest: []T keeps what every assignment showed, as a let binding keeps its own.
-                    self.bind(left.attrs['binding'], Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(right)), node)
+                    self.bind(left.attrs['binding'], self.slice_value(value, self.address(right)), node)
                 elif left.attrs['resolved'].name == 'slice':
                     roots = value.backing | self.address(right)
                     location = self.place(left)

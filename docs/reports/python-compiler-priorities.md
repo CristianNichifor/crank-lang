@@ -6,6 +6,43 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #562
+
+The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53158584824)
+used Python 3.14.0 on an AMD EPYC 9V45. Each project ran six balanced
+orders of base `e25aa14e6`, candidate `3c5436724` and a repeat of the
+candidate as control. Opening starts after initialization and runs through diagnostics
+for both documents, excluding server startup. Times are medians in ms.
+Ratios pair openings within each round before taking the median or range.
+
+| Project | Base → candidate opening | Candidate/base | Control/candidate range | Candidate first navigation | Candidate undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1352.3 → 1340.0 | 0.989 | 0.979–1.062 | 38.8 | 15.3 |
+| Build tool | 1064.5 → 1056.7 | 0.988 | 0.958–1.057 | 55.9 | 44.7 |
+| KV | 617.1 → 602.9 | 0.985 | 0.968–1.014 | 36.9 | 22.8 |
+
+All 54 sessions matched fresh answers and met the 200 ms navigation and
+75 ms undo targets. None met 500 ms opening. Each opening ratio fell
+inside its control range. The processor changed since #559, so compare
+each candidate with its own base. The formatter median still exceeds
+the opening target by 840 ms.
+
+In two separately instrumented formatter replays, checking took
+624–626 ms and lowering took 567–572 ms across 46 modules. Function
+blocks accounted for 258–260 ms of checking. The largest named lowering
+costs were arena provenance at 117–119 ms and origins at 96–97 ms.
+Arena provenance overlapped the base range of 115–123 ms, so the
+scope-index change has no clear timing result yet.
+
+The next change avoids querying ownership types when a field or index
+has no owner paths to project. It also retains slice element paths in
+one pass while preserving the address dependencies. In the focused
+editor fixture with an imported allocator, ownership-type queries at
+these projections fell from 88 to 1 and path projections from 36 to 7.
+These counts measure compiler work. Check latency in a new paired run.
+Reaching 500 ms also requires reductions in checking and other lowering
+passes.
+
 ## Editor opening after #559
 
 The [x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53151766171)
