@@ -123,6 +123,23 @@ class SearchTests(unittest.TestCase):
             with self.subTest(name, words=words):
                 self.assertEqual(self.run_in(root, command), expected)
 
+    def test_display_after_short_gaps_whole_vectors_and_tails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            # The 32- and 64-byte gaps end with LF in the highest lane.
+            # Adjacent hits exercise empty gaps and two hits share one line.
+            data = bytearray(b"hit\nhit hit\n")
+            for gap in (31, 32, 33, 63, 64, 65):
+                data.extend(b"x" * (gap - 1) + b"\n")
+                data.extend("é😀hit\r\n".encode())
+            data.extend(b"\n" * 65 + b"last hit")
+            (root / "log").write_bytes(data)
+            (root / "binary").write_bytes(data + b"\0")
+            expected = ("log:1:1: hit\nlog:2:1: hit hit\n" +
+                        "".join(f"log:{n}:3: é😀hit\r\n" for n in (4, 6, 8, 10, 12, 14)) +
+                        "log:80:6: last hit\n")
+            self.assert_answer(root, ["hit"], 0, expected, "")
+
     def test_the_sample(self):
         # Search preserves the source bytes, including CR before LF. Use
         # the same input even with a Git checkout configured for CRLF.
@@ -315,7 +332,7 @@ class SearchTests(unittest.TestCase):
     def test_unit_tests_pass_on_every_backend(self):
         run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("8/8 tests passed"), 4)
+        self.assertEqual(run.stdout.count("10/10 tests passed"), 4)
 
 
 class PermissionTests(unittest.TestCase):
