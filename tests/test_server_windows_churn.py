@@ -127,7 +127,7 @@ class WindowsChurn(unittest.TestCase):
         self.assertEqual(self.report["windows"][0]["work_overrun_ms"], 125)
         self.assertFalse(self.report["passed"])
 
-    def long_run(self, slow_drain=False):
+    def long_run(self, slow_drain=False, period=15):
         now = 0
 
         def sleep(seconds):
@@ -141,7 +141,7 @@ class WindowsChurn(unittest.TestCase):
                     "peak_working_set_bytes": 64, "handles": 8}
 
         self.memory.side_effect = sample
-        self.report.update(requested_windows=48, round_seconds=15)
+        self.report.update(requested_windows=48, round_seconds=period)
         self.connect.side_effect = lambda *args, **kwargs: client()
         if slow_drain:
             first = client()
@@ -150,6 +150,88 @@ class WindowsChurn(unittest.TestCase):
         with patch.object(churn.time, "monotonic", side_effect=lambda: now), patch.object(churn.time, "sleep", sleep):
             churn.exercise(self.child, 1234, self.report)
         return now
+
+    def matched_run(self, *, arrivals=1, delay=0, slow_setup=0):
+        now = 0
+        starts, ends = [], []
+        self.report.update(arrivals=arrivals, round_seconds=28)
+        self.memory.side_effect = [{"working_set_bytes": 4, "peak_working_set_bytes": 5,
+                                    "private_committed_bytes": 6}] * 6
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def dial(address, timeout):
+            if not starts:
+                sleep(slow_setup)
+            starts.append(now)
+            peer = client()
+
+            def finish(direction):
+                self.assertEqual(direction, socket.SHUT_WR)
+                if not ends:
+                    sleep(delay)
+                ends.append(now)
+
+            peer.shutdown.side_effect = finish
+            return peer
+
+        self.connect.side_effect = dial
+        with patch.object(churn.time, "monotonic", side_effect=lambda: now), patch.object(churn.time, "sleep", sleep):
+            churn.exercise(self.child, 1234, self.report)
+        return starts, ends
+
+    def test_each_lifetime_starts_on_connection_and_excludes_setup(self):
+        starts, ends = self.matched_run(slow_setup=0.125)
+        self.assertEqual(starts, [0.125, 12, 28, 40])
+        self.assertEqual(ends, [13.125, 25, 41, 53])
+        self.assertEqual(self.report["trial_elapsed_ms"], 56000)
+        self.assertEqual(self.report["windows"][0]["max_connect_lag_ms"], 125)
+        for row in self.report["windows"]:
+            self.assertEqual(row["lifetime_us"]["p100"], 13_000_000)
+            self.assertEqual(row["max_lifetime_error_ms"], 0)
+            self.assertEqual(row["idle_ms"], 3000)
+
+    def test_matched_parallel_batches_use_the_same_ramp(self):
+        self.replace(churn, "SLOTS", 4)
+        starts, ends = self.matched_run(arrivals=2)
+        self.assertEqual(starts, [0, 0, 12, 12, 28, 28, 40, 40])
+        self.assertEqual(ends, [value + 13 for value in starts])
+        self.assertEqual(self.report["replies"], 16)
+
+    def test_out_of_order_connections_close_in_completion_order(self):
+        a, b = self.clients[:2]
+        order = []
+        a.shutdown.side_effect = lambda _: order.append("a")
+        b.shutdown.side_effect = lambda _: order.append("b")
+        with patch.object(churn, "wait_until") as wait, patch.object(churn.time, "monotonic", side_effect=[13, 14]):
+            row = churn.matched_close([a, b], [1, 0])
+        self.assertEqual(order, ["b", "a"])
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [13, 14])
+        self.assertEqual(row["max_lifetime_error_ms"], 0)
+
+    def test_one_late_close_invalidates_a_punctual_round(self):
+        with self.assertRaisesRegex(RuntimeError, "connection schedule"):
+            self.matched_run(delay=0.5)
+        self.assertEqual(self.report["windows"][0]["max_lifetime_error_ms"], 500)
+        self.assertEqual(self.report["windows"][0]["idle_ms"], 3000)
+        self.assertFalse(self.report["passed"])
+        self.close.assert_called_once_with(self.child)
+
+    def test_late_arrival_fails_even_with_exact_lifetime(self):
+        with self.assertRaisesRegex(RuntimeError, "connection schedule"):
+            self.matched_run(slow_setup=0.5)
+        self.assertEqual(self.report["windows"][0]["max_lifetime_error_ms"], 0)
+        self.assertFalse(self.report["passed"])
+
+    def test_matched_long_run_keeps_baseline_and_tail_independent_of_period(self):
+        self.assertEqual(self.long_run(period=28), 15 + 48 * 28 + 60)
+        self.assertEqual(self.report["before_traffic"]["private_committed_bytes"], 15)
+        self.assertEqual(self.report["trial_elapsed_ms"], 48 * 28000)
+        self.assertEqual([item["seconds"] for item in self.report["idle_tail"]], [15, 30, 45, 60])
+        self.assertTrue(all(row["full_overlap_ms"] == 1000 for row in self.report["windows"]))
+        self.assertTrue(self.report["passed"])
 
     def test_long_run_controls_idle_time_and_summarizes_sustained_activity(self):
         self.assertEqual(self.long_run(), 15 + 720 + 60)
@@ -294,8 +376,9 @@ class WindowsChurn(unittest.TestCase):
         self.assertIn("trial-${{ matrix.trial }}", workflow)
         self.assertIn("--rounds $env:ROUNDS --arrivals $env:ARRIVALS", workflow)
         self.assertIn("--round-seconds $env:ROUND_SECONDS", workflow)
-        self.assertIn("options: ['0', '15']", workflow)
+        self.assertIn("options: ['0', '15', '28']", workflow)
         self.assertIn("options: ['16', '24', '48']", workflow)
+        self.assertIn("inputs.round_seconds == '28' && 35", workflow)
         self.assertIn("inputs.rounds == '48' && 20", workflow)
         self.assertIn("runs-on: windows-latest", workflow)
         self.assertIn("python -m tools.bench.server_windows_churn --output windows-churn.json", workflow)

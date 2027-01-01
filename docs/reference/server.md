@@ -116,7 +116,22 @@ starts more than 250 ms late or the measured idle interval after drain
 differs from three seconds by more than 250 ms. Time spent with a full
 table can still vary between modes.
 
-The long run records `before_traffic` after 15 quiet seconds, then
+To compare connection lifetimes, set `round_seconds` to 28 with 48 rounds
+and run once each with 1 and 32 arrivals. The driver spaces batches evenly
+from second 0 through second 12. It checks both echoes and half-closes
+each client 13 seconds after its own connect completes, in completion
+order. It still requires EOF on every socket and three seconds of drained
+idle time. This schedules 24,576 connections over 22 minutes 24 seconds.
+
+`lifetime_us` measures client connect completion through write shutdown.
+`full_overlap_ms` measures the interval from the last connection to the
+first half-close. These are client timings. The server may accept a socket
+later and observe EOF later. Check `max_connect_lag_ms` for the largest
+gap between scheduled arrival and completed connect, including setup.
+The run fails if this gap or any client's lifetime error exceeds 250 ms.
+Pacing waits contribute to `elapsed_ms` and stay outside echo latencies.
+
+Each 48-round run records `before_traffic` after 15 quiet seconds, then
 `boundary_six_round_medians` for eight consecutive blocks and `idle_tail`
 every 15 seconds for one minute after the last round. Compare the first
 block with the baseline, check the later blocks for continued growth

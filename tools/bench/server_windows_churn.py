@@ -22,7 +22,10 @@ LONG_RUN = 48
 ROUNDS = (16, 24, LONG_RUN)
 DRAIN_SECONDS = 3
 ARRIVALS = (1, 8, 32)
-ROUND_SECONDS = (0, 15)
+RAMP_SECONDS = 12
+LIFETIME_SECONDS = 13
+MATCHED_SECONDS = RAMP_SECONDS + LIFETIME_SECONDS + DRAIN_SECONDS
+ROUND_SECONDS = (0, 15, MATCHED_SECONDS)
 MAX_LAG_MS = 250
 TIMEOUT = 10
 LOCAL = "127.0.0.1"
@@ -77,16 +80,17 @@ def echo(peer, payload):
         raise RuntimeError(f"expected {payload!r}, received {answer!r}")
 
 
-def arrive(owner, port, number, index, gate):
+def arrive(owner, port, number, index, gate, scheduled):
     payload = f"{number:02}/{index:03}/first".encode("ascii")
     if gate is not None:
         gate.wait(timeout=TIMEOUT)
     then = time.perf_counter_ns()
     peer = owner.enter_context(socket.create_connection((LOCAL, port), timeout=TIMEOUT))
     connected = time.perf_counter_ns()
+    opened = time.monotonic() if scheduled is not None else None
     echo(peer, payload)
     done = time.perf_counter_ns()
-    return peer, connected - then, done - connected
+    return peer, connected - then, done - connected, opened
 
 
 def wait_until(target):
@@ -96,23 +100,46 @@ def wait_until(target):
     return (time.monotonic() - target) * 1000
 
 
-def window(child, port, number, arrivals=1, drain_at=None):
+def matched_close(peers, opened):
+    # Barrier peers can connect in any order. Keep the later closes on
+    # their own deadlines even when an earlier batch is slow.
+    elapsed = []
+    for index in sorted(range(len(peers)), key=opened.__getitem__):
+        wait_until(opened[index] + LIFETIME_SECONDS)
+        peers[index].shutdown(socket.SHUT_WR)
+        elapsed.append(time.monotonic() - opened[index])
+    return {"lifetime_us": latency([seconds * 1e9 for seconds in elapsed]),
+            "full_overlap_ms": (elapsed[0] - (max(opened) - min(opened))) * 1000,
+            "max_lifetime_error_ms": max(abs(seconds - LIFETIME_SECONDS) for seconds in elapsed) * 1000}
+
+
+def window(child, port, number, arrivals=1, drain_at=None, matched_start=None):
     setup, first, fresh, resident = [], [], [], []
     start = time.perf_counter_ns()
     with ExitStack() as stack:
-        peers = []
+        peers, opened = [], []
+        timing = {}
         # Each worker owns a separate stack. Join the pool before closing any
         # sockets, including peers whose siblings failed to connect or echo.
         with (ThreadPoolExecutor(max_workers=arrivals) if arrivals > 1 else nullcontext()) as pool:
             for base in range(0, SLOTS, arrivals):
+                scheduled = None
+                if matched_start is not None:
+                    # Both modes populate the table over the same interval.
+                    scheduled = matched_start + RAMP_SECONDS * base / (SLOTS - arrivals)
+                    wait_until(scheduled)
                 if pool is None:
-                    batch = [arrive(stack, port, number, base, None)]
+                    batch = [arrive(stack, port, number, base, None, scheduled)]
                 else:
                     gate = Barrier(arrivals)
-                    pending = [pool.submit(arrive, stack.enter_context(ExitStack()), port, number, i, gate)
+                    pending = [pool.submit(arrive, stack.enter_context(ExitStack()), port, number, i, gate, scheduled)
                                for i in range(base, base + arrivals)]
                     batch = [job.result() for job in pending]
-                for peer, connect_ns, first_ns in batch:
+                for peer, connect_ns, first_ns, connected in batch:
+                    if scheduled is not None:
+                        opened.append(connected)
+                        lag = abs(connected - scheduled) * 1000
+                        timing["max_connect_lag_ms"] = max(timing.get("max_connect_lag_ms", 0), lag)
                     peers.append(peer)
                     setup.append(connect_ns)
                     first.append(first_ns)
@@ -124,14 +151,16 @@ def window(child, port, number, arrivals=1, drain_at=None):
             then = time.perf_counter_ns()
             echo(peer, payload)
             resident.append(time.perf_counter_ns() - then)
-        timing = {}
         if drain_at is not None:
             # Keep all sockets open until the same point in both modes.
             timing["hold_ms"] = max(0, (drain_at - time.monotonic()) * 1000)
             timing["drain_lag_ms"] = wait_until(drain_at)
         full = memory(child)
-        for peer in peers:
-            peer.shutdown(socket.SHUT_WR)
+        if matched_start is not None:
+            timing.update(matched_close(peers, opened))
+        else:
+            for peer in peers:
+                peer.shutdown(socket.SHUT_WR)
         for peer in peers:
             if peer.recv(1):
                 raise RuntimeError("unexpected data before EOF")
@@ -157,7 +186,7 @@ def sample_boundary(child, row, start, period):
     if remaining > 0:
         time.sleep(remaining)
     elapsed = time.monotonic() - start
-    if "drain_lag_ms" in row:
+    if "drain_lag_ms" in row or "lifetime_us" in row:
         row["idle_ms"] = (elapsed - drained) * 1000
     row.update(boundary=memory(child), boundary_elapsed_ms=elapsed * 1000,
                boundary_lag_ms=(elapsed - target) * 1000,
@@ -180,13 +209,17 @@ def exercise(child, port, report):
         rounds = report["requested_windows"]
         period = report["round_seconds"]
         long_run = rounds == LONG_RUN
+        matched = period == MATCHED_SECONDS
+        if matched:
+            report.update(target_lifetime_seconds=LIFETIME_SECONDS, ramp_seconds=RAMP_SECONDS)
         if long_run:
-            time.sleep(period)
+            time.sleep(15)
             report["before_traffic"] = memory(child)
         start = time.monotonic()
         for number in range(1, rounds + 1):
-            drain_at = start + number * period - DRAIN_SECONDS if long_run else None
-            row = window(child, port, number, report["arrivals"], drain_at)
+            drain_at = start + number * period - DRAIN_SECONDS if long_run and not matched else None
+            matched_start = start + (number - 1) * period if matched else None
+            row = window(child, port, number, report["arrivals"], drain_at, matched_start)
             if period:
                 sample_boundary(child, row, start, period)
             report["windows"].append(row)
@@ -196,8 +229,8 @@ def exercise(child, port, report):
             report["boundary_six_round_medians"] = stability_summary(report["windows"])
             report["idle_tail"] = []
             for n in range(1, 5):
-                lag = wait_until(start + (rounds + n) * period)
-                report["idle_tail"].append({"seconds": n * period, "lag_ms": lag, **memory(child)})
+                lag = wait_until(start + rounds * period + n * 15)
+                report["idle_tail"].append({"seconds": n * 15, "lag_ms": lag, **memory(child)})
         if child.poll() is not None or not getattr(child, "_crank_server_event", None):
             raise RuntimeError("server exited early or has no stop event")
         then = time.perf_counter_ns()
@@ -222,10 +255,12 @@ def exercise(child, port, report):
         report["boundary_private_quarter_medians_bytes"] = quarter_medians(rows, "boundary", "private_committed_bytes")
         if any(row["work_overrun_ms"] or abs(row["boundary_lag_ms"]) > MAX_LAG_MS for row in rows):
             raise RuntimeError("churn trial missed its requested schedule")
-    if long_run:
-        if (any(abs(row["drain_lag_ms"]) > MAX_LAG_MS or
+    if matched and any(max(row["max_connect_lag_ms"], row["max_lifetime_error_ms"]) > MAX_LAG_MS for row in rows):
+        raise RuntimeError("churn trial missed its matched connection schedule")
+    if long_run or matched:
+        if (any(abs(row.get("drain_lag_ms", 0)) > MAX_LAG_MS or
                 abs(row["idle_ms"] - DRAIN_SECONDS * 1000) > MAX_LAG_MS for row in rows)
-                or any(abs(sample["lag_ms"]) > MAX_LAG_MS for sample in report["idle_tail"])):
+                or any(abs(sample["lag_ms"]) > MAX_LAG_MS for sample in report.get("idle_tail", []))):
             raise RuntimeError("churn trial missed its matched idle schedule")
     final = report["idle_tail"][-1] if long_run else rows[-1].get("boundary", rows[-1]["drained"])
     report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
@@ -240,8 +275,8 @@ def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0):
         raise RuntimeError("requires native Windows")
     if rounds not in ROUNDS or arrivals not in ARRIVALS or SLOTS % arrivals:
         raise ValueError("unsupported round or arrival count")
-    if rounds == LONG_RUN and round_seconds != 15:
-        raise ValueError("48 rounds require 15 seconds per round")
+    if rounds == LONG_RUN and round_seconds == 0:
+        raise ValueError("48 rounds require pacing")
     if round_seconds not in ROUND_SECONDS:
         raise ValueError("unsupported round duration")
     _listen.allow_descriptors(SLOTS, experimental_windows_server=True)
