@@ -25,15 +25,20 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-postfix.crk",
             "tests/fixtures/selfhost-parser-results.crk",
             "tests/fixtures/selfhost-parser-generics.crk",
-            "tests/fixtures/selfhost-parser-exports.crk")
+            "tests/fixtures/selfhost-parser-exports.crk",
+            "tests/fixtures/selfhost-parser-mutation.crk",
+            "tests/fixtures/selfhost-parser-slices.crk",
+            "tests/fixtures/selfhost-parser-try.crk")
 # Completed declarations after imports, then the blocked declaration and
 # the first occurrence of the unsupported spelling within that declaration.
 PROTOTYPES = {
-    "selfhost/driver.crk": (["Error"], "drive", "mut"),
-    "selfhost/parser-driver.crk": (["Error"], "drive", "mut"),
+    "selfhost/driver.crk": (["Error"], "drive", "for"),
+    "selfhost/parser-driver.crk": (["Error"], "drive", "for"),
     "selfhost/lexer.crk": (["LexerError", "Token", "kind_code", "start", "end", "line", "col",
-                            "digit", "ident_start", "ident_continue", "horizontal"], "has", "["),
-    "selfhost/parser.crk": (["ParserError", "Node", "ParseResult", "State", "trivia"], "prepare", "["),
+                            "digit", "ident_start", "ident_continue", "horizontal", "has",
+                            "number_prefix", "hex_digit"], "valid_byte", "match"),
+    "selfhost/parser.crk": (["ParserError", "Node", "ParseResult", "State", "trivia",
+                             "prepare", "current", "take"], "spelling", "as"),
 }
 
 

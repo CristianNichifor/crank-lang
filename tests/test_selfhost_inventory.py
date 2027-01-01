@@ -107,10 +107,29 @@ class InventoryTests(unittest.TestCase):
                 getter = next(node for node in declarations if node.value == "getter")
                 self.assertTrue(getter.attrs["export"])
                 self.assertTrue(getter.attrs["params"][0].attrs["readonly"])
+            elif module == "inventory.mutation":
+                at, total, loop, _ = declarations[-1].children
+                self.assertTrue(at.attrs["mutable"] and total.attrs["mutable"])
+                self.assertEqual([stmt.value for stmt in loop.attrs["body"]], ["=", "+="])
+            elif module == "inventory.slices":
+                prefix, overwrite = declarations[1:]
+                self.assertEqual(str(prefix.attrs["return"]), "[]u8")
+                output, data = overwrite.attrs["params"]
+                self.assertTrue(output.attrs["mutable"])
+                self.assertFalse(data.attrs["mutable"])
+                self.assertEqual(output.attrs["type"], data.attrs["type"])
+            elif module == "inventory.calls":
+                read_size = next(node for node in declarations if node.value == "read_size")
+                attempt = read_size.children[1].children[0]
+                self.assertEqual(attempt.value, "try")
+                callee, argument = attempt.children[0].children
+                self.assertEqual((callee.children[0].value, callee.value, argument.value),
+                                 ("io", "read_all", "mut"))
         self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
                                       "inventory.records", "inventory.flow", "inventory.errors",
                                       "inventory.postfix", "inventory.results", "inventory.generics",
-                                      "inventory.exports"])
+                                      "inventory.exports", "inventory.mutation", "inventory.slices",
+                                      "inventory.calls"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
         source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
@@ -159,7 +178,7 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(len(list(scan.baseline_errors(report))),
                                  0 if prefix_status == "match" else len(scan.PROTOTYPES))
 
-    def test_driver_signature_regression_fails_even_with_a_matching_prefix(self):
+    def test_earlier_gap_in_driver_body_fails_even_with_a_matching_prefix(self):
         rows = [dict(path=path, lexer=dict(status="match"), parser=dict(status="match"))
                 for path in scan.FIXTURES]
         for path, (completed, name, token) in scan.PROTOTYPES.items():
@@ -169,14 +188,16 @@ class InventoryTests(unittest.TestCase):
                              prefix=dict(parser=dict(status="match"))))
         report = dict(files=rows)
         self.assertEqual(list(scan.baseline_errors(report)), [])
-        for row in rows:
-            if row["path"].endswith("driver.crk"):
-                row["parser"]["token"] = "Error"
-        self.assertEqual(len(list(scan.baseline_errors(report))), 2)
+        for token in ("Error", "mut", "try"):
+            with self.subTest(token=token):
+                for row in rows:
+                    if row["path"].endswith("driver.crk"):
+                        row["parser"]["token"] = token
+                self.assertEqual(len(list(scan.baseline_errors(report))), 2)
 
     def test_diagnostic_at_second_occurrence_cannot_mask_skipped_field(self):
         source = ("module example\nimport list.{List}\n"
-                  "type Pair { first: []i32, second: []i32 }")
+                  "type Pair { first: [4]i32, second: [4]i32 }")
         frontend = Parser(source)
         target = next(t for t in frontend.tokens if t.start == source.rindex("["))
         fields = " ".join(map(str, [frontend.lossless.index(target), *scan.span(target)]))

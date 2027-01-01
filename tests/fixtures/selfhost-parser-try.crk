@@ -1,0 +1,11 @@
+module inventory.calls
+
+import "core:io"
+
+fn read_size() -> io.Error!usize using IO {
+    mut heap = system_allocator()
+    let source = try io.read_all(mut heap)
+    return source.len
+}
+
+fn next_size() -> io.Error!usize using IO { return try read_size() }
