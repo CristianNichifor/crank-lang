@@ -1,0 +1,1 @@
+export extern "C" fn total() -> i32 { return 1 }

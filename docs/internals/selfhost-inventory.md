@@ -171,7 +171,7 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 66 fixtures against Python and saves
+The hosted workflow checks 80 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -265,17 +265,24 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 
 | Expected outcome | Files | Required evidence |
 | --- | ---: | --- |
-| Match | 24 | Types, bindings, literals, operands, conditions, returns, signatures and calls |
+| Match | 25 | Types, bindings, literals, operands, conditions, returns, signatures and calls |
 | E101 | 10 | First unresolved name or call target and exact byte span |
-| E103 | 14 | First type mismatch, missing return value or out-of-range literal and exact span |
+| E103 | 17 | First type mismatch, missing return value or out-of-range literal and exact span |
 | E104 | 3 | Duplicate parameter or local binding at the second name |
 | E105 | 3 | Missing return path at the function keyword |
 | E108 | 3 | Too few or too many arguments at the opening parenthesis |
-| E382 | 2 | Overflow or division by zero at the same operator |
-| Unsupported | 7 | Python accepts bitwise operations, indirect or intrinsic calls, unsigned functions, mutable bindings and loops. Crank identifies a source token |
+| E130 | 2 | Use of the built-in type `IO` as a value |
+| E140 | 2 | Use of `context` without a bound capability |
+| E382 | 3 | Overflow or division by zero at the same operator |
+| Unsupported | 12 | Python accepts the program and Crank identifies a source token outside its supported subset |
 
-Only explicitly pinned unsupported cases pass this last check. They count
-separately from semantic matches. Keep the fixture set in
+The unsupported controls cover bitwise operations, indirect and intrinsic
+calls, unsigned functions, mutable bindings, loops and programs outside
+the scalar declaration subset. If the Python program cannot be represented
+by the protocol, the report marks it with `outside_protocol`. An empty
+success response cannot stand in for a valid record, enum, test, extern
+function or trait. Only explicitly pinned unsupported cases pass this
+last check. They count separately from semantic matches. Keep the fixture set in
 `tools/checks/selfhost_semantic_cases.py` synchronized with
 `tests/fixtures/selfhost-semantic-*.crk`.
 

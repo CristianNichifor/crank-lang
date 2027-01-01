@@ -510,11 +510,12 @@ in the same file, including forward references and mutual recursion.
 The comparison checks which binding a name refers to and verifies the
 ordered parameter and argument types, operand sources and result types.
 
-The 66 fixtures require **24 complete matches, 35 first diagnostics and
-seven explicit unsupported results**. Diagnostics include duplicate names,
-missing returns, unknown call targets and incorrect argument counts.
-The unsupported controls include indirect calls, intrinsics and unsigned
-functions. A successful syntax comparison alone gives no credit for
+The 80 fixtures require **25 complete matches, 43 first diagnostics and
+12 explicit unsupported results**. Diagnostics include duplicate names,
+missing returns, unknown call targets, incorrect argument counts and
+context-dependent literal errors. Unsupported controls include indirect
+calls, intrinsics, unsigned functions and declarations with no scalar
+comparison data. A successful syntax comparison alone gives no credit for
 semantic coverage.
 
 Next, compare mutable bindings and loops. Keep unhandled forms separate

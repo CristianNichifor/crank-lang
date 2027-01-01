@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 24, "E101": 10, "E103": 14, "E104": 3, "E105": 3,
-                          "E108": 3, "E382": 2, "unsupported": 7})
+                         {"match": 25, "E101": 10, "E103": 17, "E104": 3, "E105": 3,
+                          "E108": 3, "E130": 2, "E140": 2, "E382": 3, "unsupported": 12})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -27,6 +27,22 @@ class SemanticCaseTests(unittest.TestCase):
                 diagnostics = compile_source(source)[3]
                 codes = [expected] if expected.startswith("E") else []
                 self.assertEqual([diag.code for diag in diagnostics], codes)
+
+    def test_context_controls_report_the_first_erroneous_operand(self):
+        for name, token in (
+            ("contextual-initializer", b"2147483648"),
+            ("contextual-left", b"2147483648"),
+            ("contextual-comparison", b"2147483648"),
+            ("untyped-first", b"/"),
+            ("context-parameter", b"context"),
+            ("context-binding", b"context"),
+            ("io-parameter", b"IO"),
+            ("io-binding", b"IO"),
+        ):
+            with self.subTest(name=name):
+                data = Path(__file__).with_name("fixtures").joinpath(f"selfhost-semantic-{name}.crk").read_bytes()
+                start = data.rindex(token)
+                self.assertEqual(reference(data.decode())["span"], [start, start + len(token)])
 
     def test_matched_fixtures_exercise_every_scalar_operator(self):
         root = Path(__file__).resolve().parents[1]

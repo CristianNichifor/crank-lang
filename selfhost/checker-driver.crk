@@ -69,6 +69,8 @@ fn drive() -> Error!void using IO {
             104 { print("ERR", "E104", at.start, at.end) }
             105 { print("ERR", "E105", at.start, at.end) }
             108 { print("ERR", "E108", at.start, at.end) }
+            130 { print("ERR", "E130", at.start, at.end) }
+            140 { print("ERR", "E140", at.start, at.end) }
             182 { print("ERR", "E382", at.start, at.end) }
             _ { print("UNSUPPORTED", at.start, at.end) }
         }

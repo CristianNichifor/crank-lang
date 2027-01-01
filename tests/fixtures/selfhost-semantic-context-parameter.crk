@@ -1,0 +1,1 @@
+fn f(context: i32) -> i32 { return context }
