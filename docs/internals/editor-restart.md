@@ -1,10 +1,9 @@
 # Reusing editor summaries after a restart
 
-**Decision for the next trial.** Test an opt-in restart of a previously
-checked, unchanged project. Save checked module interfaces together with
-the editor's declaration headers and resolved occurrences. Keep first
-opens with no prior data as a separate measurement. The current server
-does not persist these records.
+**Trial only.** The [offline adapter](../../tools/bench/editor_restart.py)
+saves checked interfaces, declaration headers and resolved occurrences
+for an unchanged project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
+installs the adapter. Ordinary `crank lsp` sessions do not read or write it.
 
 ## Why keep the navigation data?
 
@@ -47,18 +46,17 @@ server defers indexing until navigation. They cannot predict restart time.
    all open documents to match their files exactly, including newlines.
    Keep the cache in a private per-user trial directory. Skip unsaved
    overlays, failed checks, whole-program fallbacks and partial captures.
-2. Use a separate editor format and directory. Follow the
-   [module cache](../../crank_lang/incremental/module_cache.py) pattern of
-   a user-sealed JSON index that names immutable files by content digest.
-   Pin the schema, compiler and Python identity, canonical entry, editor
-   options, ordered file slots, stable names, imports, targets, reach,
-   original bytes and decoded text digests, permissions, roots and pins.
-   Store digests of the source texts, never an editor buffer snapshot.
-   Write the complete index last by atomic replacement. Budget index and
-   payload bytes before reading, verify the seal before parsing the index
-   and each digest before decoding its file. Reject unknown tags, invalid
-   references, incomplete fields and unsupported shapes. Use only explicit
-   plain-data readers. Never unpickle a file or load arbitrary classes.
+2. Use one atomically replaced, user-sealed JSON record in a private
+   trial directory. Cap it at 16 MiB including the seal, 256 modules,
+   100,000 entries per module table and 250,000 occurrence and closure
+   spans in total. Check size and seal before parsing. Reuse the
+   [module cache](../../crank_lang/incremental/module_cache.py) vocabulary
+   of fixed data tags, with bounded references. Pin the schema, compiler,
+   trial adapter, Python identity, canonical entry, ordered file slots,
+   stable names, imports, targets, reach, original bytes and decoded text
+   digests, permissions, roots and pins. Store digests of the source texts,
+   never an editor buffer snapshot. Skip C inputs and unlocked requests.
+   No executable deserialization or dynamic class lookup is involved.
 3. Preserve the checked declarations and importer facts alongside the
    [OpeningStore](../../crank_lang/tooling/lsp_index.py) captures. Each
    capture needs its owner slot, ordered adopted slots, generic flag,
@@ -87,13 +85,27 @@ server defers indexing until navigation. They cannot predict restart time.
 
 ## Trial and stopping criteria
 
-Extend [the opener replay](../../tools/bench/profile_lsp_opener.py) with
-three fresh-process arms on the same project copy. Measure the current
-opening, an empty cache including its write, and a restart after that write.
-Repeat in balanced order with an identical control and both navigation orders.
-Keep cache discovery, validation, reconstruction and any delayed work in
-the measured interval. Report bytes read and written, peak RSS, module
-rechecks, fallback reasons, opening, edit, both navigation queries and undo.
+On a hosted runner, run
+`python tools/bench/profile_lsp_restart.py --samples 3 --output outputs/editor-restart.json`.
+Use a positive multiple of three rounds. Six rounds cover both navigation
+orders equally and every ordering of the comparison arms. Each round
+starts a fresh server with an empty directory to measure the initial
+opening including the synchronous write. Three more fresh servers then
+open the same project in rotated order. The ordinary arm uses the default
+editor. Restart and control both try the same read-only record. Every
+round gets a new directory and key, removed at the end of the replay.
+
+Opening starts after initialization and ends with full diagnostics for
+the second file. The replay uses the same formatter, build tool and KV
+inputs and whole-analysis oracle as [editor pairs](../../tools/bench/editor_pairs.py).
+Each server edits the imported file before navigation, undoes the edit
+and reopens the import in-session. Keep the edit and both queries in the
+total through first navigation. Report per-stage medians, maxima and
+target counts, retaining raw rounds with RSS, record bytes, adapter time,
+module and recheck counts and miss status. A failed restore still counts
+toward latency. Check the hit and write counts before interpreting the
+results. A successful restart requires zero diagnostic module rechecks.
+These measurements do not establish production eligibility.
 
 Compare diagnostics and positions against fresh answers after a private
 edit, a moved declaration, a CRLF-only change, an unsaved overlay, a

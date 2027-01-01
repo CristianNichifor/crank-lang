@@ -1,0 +1,339 @@
+"""Offline editor restart trial. Only an authenticated, exact opening can seed the editor.
+
+The server does not import this module. The trial supplies its own private
+directory. One atomic file pairs checked interfaces and opening captures.
+"""
+from contextlib import contextmanager
+from hashlib import sha256
+import hmac
+import json
+import os
+from pathlib import Path
+from stat import S_ISREG
+import tempfile
+from time import perf_counter_ns
+from unittest.mock import patch
+
+from crank_lang.frontend import lockfile
+from crank_lang.frontend.frontend import Diagnostic, Node, Token
+from crank_lang.frontend.modules import CONFIG_FILE
+from crank_lang.incremental import module_cache as cache
+from crank_lang.incremental.module_unit import CheckedModule, WholeProgram
+from crank_lang.ir.stable_names import StableNames
+from crank_lang.tooling.lsp_index import OpeningStore, _Sink
+from crank_lang.tooling.lsp_store import Superseded
+
+FORMAT = "crank.editor-restart.v1"
+MAX_BYTES = 16 << 20
+MAX_MODULES = 256
+MAX_SPANS = 250_000
+MAX_TABLE = 100_000
+_FIELDS = (*cache._PARTS, "spellings", "targets", "reach", "direct", "warned",
+           "tasks", "makes_arenas", "asks_arenas")
+_ERRORS = (cache.Miss, WholeProgram, OSError, RuntimeError, ValueError, LookupError,
+           TypeError, AttributeError, OverflowError)
+
+
+def _require(condition):
+    if not condition: raise cache.Miss
+
+
+class _Reader(cache._Reader):
+    """Retain the module cache's fixed data vocabulary with bounded table references."""
+
+    def __init__(self, record, constants):
+        for key in ("tokens", "types", "constants"):
+            _require(type(record[key]) is list and len(record[key]) <= MAX_TABLE)
+        super().__init__(record, constants)
+
+    def token(self, place):
+        _require(type(place) is int and 0 <= place < len(self.document["tokens"]))
+        return super().token(place)
+
+    def type(self, place):
+        _require(type(place) is int and 0 <= place < len(self.document["types"]))
+        return super().type(place)
+
+    def constant(self, place):
+        _require(type(place) is int and 0 <= place < len(self.document["constants"]))
+        return super().constant(place)
+
+
+def _compiler():
+    # The trial's own schema and code are outside crank_lang.
+    return [cache.compiler_digest(), sha256(Path(__file__).read_bytes()).hexdigest()]
+
+
+def _config(store):
+    _, lock, config = lockfile.lock_place(store.entry)
+    paths = [lock]
+    if config is not None: paths.append(config)
+    if store.transitive:
+        paths.extend(root / CONFIG_FILE for root in store.named.values())
+    files = {}
+    for path in dict.fromkeys(paths):
+        try:
+            _require(S_ISREG(path.stat().st_mode))
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            _require(not path.is_symlink())
+            files[str(path)] = None
+        else: files[str(path)] = [str(path.resolve()), sha256(raw).hexdigest()]
+    return dict(files=files, transitive=store.transitive, pins=store.lock_sha256,
+                permissions=store.permissions.identity if store.permissions is not None else None,
+                roots=[[name, str(root)] for name, root in store.named.items()])
+
+
+def _eligible(store):
+    _require(type(store) is OpeningStore and not store.ownership and not lockfile.unlocked())
+    _require(set(store.buffers) == {str(store.entry)})
+    _require(store.entry.is_file() and store.entry.read_bytes() == store.buffers[str(store.entry)].encode("utf-8"))
+
+
+def _complete(store):
+    _eligible(store)
+    _require(store.turn == 1 and store.modules_checked and store.found is None
+             and not store.pins_differ and not store.c_inputs)
+    _require(0 < len(store.files) == len(store.modules) <= MAX_MODULES)
+    _require(set(store.files) == store.modules.keys() == store.sources.keys())
+    _require(store.buffers[str(store.entry)] == store.sources[store.entry])
+
+
+def _encode(store, path):
+    module = store.modules[path]
+    version, capture = store.opening_parts[path]
+    _require(version is module.graph_version)
+    sink, forms, generic, reach = capture
+    _require(reach == module.reach and sink.file == str(path))
+    _require(all(store.modules[dep] is module.used[dep] for dep in module.reach))
+    # Keep one copy of each list shared between declaration forms.
+    headers, indexes = [], []
+    for form in forms:
+        if not headers or form is not headers[-1]: headers.append(form)
+        indexes.append(len(headers) - 1)
+    writer = cache._Writer()
+    facts = {name: getattr(module, name) for name in _FIELDS}
+    traits = {name: {method: form.value for method, form in methods.items()}
+              for name, methods in module.tables["trait_table"].items()}
+    facts["tables"] = {**module.tables, "trait_table": traits}
+    warnings = [(d.code, d.message, d.token, d.hint, d.notes, d.follows) for d in module.warnings]
+    data = writer.value((facts, warnings, headers, sink.missing_texts, store.parsed_helpers.get(path)))
+    _require(max(len(writer.types), len(writer.tokens), len(writer.constants)) <= MAX_TABLE)
+    return dict(source=module.source, data=data, types=writer.types, tokens=writer.tokens,
+                constants=writer.constants, indexes=indexes, generic=generic,
+                occurrences=sink.occurrences, closures=list(sink.closures.items()))
+
+
+def _document(store):
+    _complete(store)
+    _require(store.opening_parts is not None and store.opening_parts.keys() == store.modules.keys())
+    _require(sum(len(record[1][0].closures) + sum(map(len, record[1][0].occurrences.values()))
+                 for record in store.opening_parts.values()) <= MAX_SPANS)
+    return dict(format=FORMAT, compiler=_compiler(), files=list(map(str, store.files)),
+                names=list(store.names()), digests=store.digests, config=_config(store),
+                modules=[_encode(store, path) for path in store.files])
+
+
+def save(store, folder, *, stop=None):
+    """Atomically publish a complete initial opening. Never persist an overlay."""
+    try:
+        body = json.dumps(_document(store), allow_nan=False, separators=(",", ":")).encode()
+        _require(len(body) + 65 <= MAX_BYTES)
+        tag = cache.seal(cache.cache_key(), body)
+        directory = Path(folder)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=directory)
+        try:
+            with os.fdopen(handle, "wb") as stream:
+                stream.write(tag + b"\n")
+                stream.write(body)
+            if stop is not None and stop(): raise Superseded
+            os.replace(temporary, directory / "restart.json")
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+        return True
+    except _ERRORS:
+        return False
+
+
+def _unique(items):
+    result = dict(items)
+    _require(len(result) == len(items))
+    return result
+
+
+def _read(folder):
+    path = Path(folder) / "restart.json"
+    info = path.lstat()
+    _require(S_ISREG(info.st_mode) and info.st_size <= MAX_BYTES)
+    with path.open("rb") as stream:
+        text = stream.read(MAX_BYTES + 1)
+    _require(65 < len(text) <= MAX_BYTES and text[64] == 10)
+    body = text[65:]
+    _require(hmac.compare_digest(cache.seal(cache.cache_key(), body), text[:64]))
+    data = json.loads(body, object_pairs_hook=_unique, parse_constant=_miss)
+    _require(data.keys() == {"format", "compiler", "files", "names", "digests", "config", "modules"})
+    _require(data["format"] == FORMAT and data["compiler"] == _compiler())
+    _require(0 < len(data["files"]) == len(data["names"]) == len(data["modules"]) <= MAX_MODULES)
+    return data
+
+
+def _prepare(store, data):
+    _require(all(type(data[key]) is list for key in ("files", "names", "modules")))
+    _require(all(type(name) is str for name in data["names"]))
+    files = [Path(name) for name in data["files"]]
+    _require(files[0] == store.entry and len(set(files)) == len(files))
+    _require(all(path.is_absolute() for path in files))
+    _require(set(data["files"]) == data["digests"].keys())
+    store.files[:] = files
+    store.numbers = {path: slot for slot, path in enumerate(files)}
+    store.checked_names = names = tuple(data["names"])
+    store.keeps_calls = data["config"]["permissions"] is not None
+    constants, captures = {}, []
+    for slot, (path, record) in enumerate(zip(files, data["modules"], strict=True)):
+        if store.stop is not None and store.stop(): raise Superseded
+        _require(record.keys() == {"source", "data", "types", "tokens", "constants", "indexes",
+                                   "generic", "occurrences", "closures"})
+        # The module cache reader accepts only fixed compiler data tags.
+        reader = _Reader(record, constants)
+        facts, warnings, headers, missing, helpers = reader.value(record["data"])
+        _require(facts.keys() == set(_FIELDS))
+        _require(type(facts["spellings"]) is list and all(
+            type(name) is str and type(token) is Token for name, token in facts["spellings"]))
+        _require(type(facts["forms"]) is dict and all(type(node) is Node for node in facts["forms"].values()))
+        _require(type(facts["reach"]) is tuple and type(facts["direct"]) is tuple)
+        _require(type(facts["targets"]) is dict and set(facts["targets"].values()) <= store.numbers.keys())
+        module = CheckedModule(path, record["source"], facts["spellings"], facts["targets"])
+        for name in _FIELDS: setattr(module, name, facts[name])
+        _require(all(type(value) is bool for value in (module.tasks, module.asks_arenas, module.makes_arenas)))
+        module.files = list(data["files"])
+        module.names = StableNames((*names[:slot], "", *names[slot + 1:]))
+        module.warnings = [Diagnostic(*warning) for warning in warnings]
+        module.tables["trait_table"] = {
+            trait: {method: module.forms[key] for method, key in methods.items()}
+            for trait, methods in module.tables["trait_table"].items()}
+        if module.tasks: store.tasks.add(path)
+        if helpers is not None:
+            _require(helpers[0] == module.source)
+            store.parsed_helpers[path] = helpers
+        store.modules[path] = module
+        captures.append((record, headers, missing))
+    for module in store.modules.values():
+        _require(module.path not in module.reach and len(set(module.reach)) == len(module.reach))
+        module.used = {path: store.modules[path] for path in module.reach}
+        _require(set(module.direct) <= module.used.keys())
+    return captures
+
+
+def _attach(store, captures):
+    lengths = {str(path): len(text) for path, text in store.sources.items()}
+    remaining = MAX_SPANS
+
+    def valid(file, start, end):
+        _require(type(start) is int and type(end) is int and 0 <= start < end <= lengths[file])
+
+    parts = {}
+    for path, (record, headers, missing) in zip(store.files, captures, strict=True):
+        module = store.modules[path]
+        indexes, generic = record["indexes"], record["generic"]
+        _require(type(generic) is bool and len(indexes) == (2 if generic else 3))
+        _require(1 <= len(headers) <= len(indexes))
+        _require(all(type(i) is int and 0 <= i < len(headers) for i in indexes))
+        _require(set(indexes) == set(range(len(headers))))
+        _require(type(missing) is set and all(type(name) is str for name in missing))
+        _require(all(type(form) is list and all(type(node) is Node for node in form) for form in headers))
+        forms = tuple(headers[i] for i in indexes)
+        sink = _Sink(None, str(path), frozenset())
+        sink.reached_bodies, sink.missing_texts = True, missing
+        for file, items in record["occurrences"].items():
+            remaining -= len(items)
+            _require(remaining >= 0 and file in lengths)
+            resolved = sink.occurrences[file] = []
+            for start, end, hover, target in items:
+                valid(file, start, end)
+                _require(type(hover) is str)
+                if target is not None:
+                    _require(type(target) is list and len(target) == 3)
+                    valid(*target)
+                    target = tuple(target)
+                resolved.append((start, end, hover, target))
+        remaining -= len(record["closures"])
+        _require(remaining >= 0)
+        for site, signature in record["closures"]:
+            _require(type(site) is list and len(site) == 3 and type(signature) is str)
+            valid(*site)
+            sink.closures[tuple(site)] = signature
+        parts[path] = module.graph_version, (sink, forms, generic, module.reach)
+    store.opening_parts = parts
+
+
+def _miss(*args, **kwargs):
+    raise cache.Miss
+
+
+def _restore(entry, buffers, folder, stop=None):
+    store = OpeningStore(entry, buffers)
+    store.ownership, store.stop = False, stop
+    _eligible(store)
+    data = _read(folder)
+    captures = _prepare(store, data)
+    # Discovery resolves current targets, policy, permissions and pins.
+    # An edit must not use a previous interface to validate old spans.
+    store._check = store._parse = _miss
+    try: result = store.check_resident()
+    finally: del store._check, store._parse
+    _complete(store)
+    _require(not result.diagnostics and not result.modules)
+    _require(list(store.names()) == data["names"] and store.digests == data["digests"])
+    _require(_config(store) == data["config"])
+    _attach(store, captures)
+    if stop is not None and stop(): raise Superseded
+    store.stop = None
+    return result, store
+
+
+def restore(entry, buffers, folder):
+    """A fully validated OpeningStore with private captures, or None for a fresh opening."""
+    try: return _restore(entry, buffers, folder)[1]
+    except _ERRORS: return None
+
+
+@contextmanager
+def installed(server, folder, stats, *, publish=True):
+    """Offer restart on one eligible open in an isolated profiling process."""
+    stores, original = server.stores, server.stores.check
+
+    def check(entry, buffers, make, ownership=True, *, stop=None, first_factory=None):
+        def normal():
+            return original(entry, buffers, make, ownership, stop=stop, first_factory=first_factory)
+
+        if (not make or ownership or stores.held or not stores.limit or stores.refresh != 1
+                or first_factory is not OpeningStore):
+            return normal()
+        start = perf_counter_ns()
+        try:
+            answer, store = _restore(entry, buffers, folder, stop)
+        except _ERRORS as error:
+            stats["miss"] = type(error).__name__
+        else:
+            store.parse_cache, store.facts = stores.parse_cache, stores.facts
+            stores.held[entry] = [store, stores.refresh]
+            stats.update(status="hit", modules=len(store.modules), rechecked=len(answer.modules))
+            return answer, store
+        finally:
+            stats["read_ms"] = (perf_counter_ns() - start) / 1e6
+
+        result = normal()
+        start = perf_counter_ns()
+        if result is not None and not result[0].diagnostics and (stop is None or not stop()):
+            stats.update(modules=len(result[1].modules), rechecked=len(result[0].modules))
+            if publish and save(result[1], folder, stop=stop): stats["status"] = "saved"
+        stats["write_ms"] = (perf_counter_ns() - start) / 1e6
+        return result
+
+    stats.update(status="miss", read_ms=0, write_ms=0, bytes=0)
+    with patch.object(stores, "check", check):
+        yield
+    if stats["status"] in ("saved", "hit"):
+        try: stats["bytes"] = (Path(folder) / "restart.json").stat().st_size
+        except OSError: pass
