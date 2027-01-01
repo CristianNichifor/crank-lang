@@ -1283,20 +1283,18 @@ class Server:
         return item
 
     def _opening_importer(self, path):
-        """Reuse the first project during an uninterrupted sequence of dependency opens."""
-        count = len(self.documents)
-        # Each preceding open must have kept its store. Never evict an
-        # existing entry or continue after an edit, close or failed check.
-        if (count < 2 or self.stores.refresh != count or self.stores.limit < count
-                or len(self.stores.held) != count - 1 or path in self.stores.held):
+        """Borrow a resident project's checked dependencies, including after a close."""
+        # Leave every active store in place. SiblingStore re-reads current
+        # inputs and validates permissions, pins and module slots before use.
+        if len(self.stores.held) >= self.stores.limit or path in self.stores.held:
             return None
         from crank_lang.tooling.lsp_index import OpeningStore
-        store, _ = next(iter(self.stores.held.values()))
         file = Path(path)
-        if (isinstance(store, OpeningStore) and store.modules_checked and file.parent == store.entry.parent
-                and file in store.modules and store.modules[file].reach
-                and store.sources[file] == self.documents[path]):
-            return store
+        for store, _ in reversed(self.stores.held.values()):
+            if (isinstance(store, OpeningStore) and store.modules_checked and file.parent == store.entry.parent
+                    and file in store.modules and store.modules[file].reach
+                    and store.sources.get(file) == self.documents[path]):
+                return store
         return None
 
     def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False, first_factory=None):
@@ -2863,6 +2861,11 @@ def _idle(server, inbox):
     """Finish what the next request may need, until a message arrives that makes it useless."""
     previous = inbox.current
     inbox.current = None
+    # A queued edit can be ignored (project settings) or malformed. Never
+    # leave earlier valid changes waiting for a notification that won't come.
+    if server.unchecked and not inbox.messages:
+        try: server._check_edits()
+        except Exception: pass  # same failure policy as a didChange notification
     if (server.collection_due or server.uncollected >= _COLLECT_LATEST
             or (server.young_at and isinstance(previous, dict) and previous.get("method") == "textDocument/didClose")):
         server.collect()
