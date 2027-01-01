@@ -19,40 +19,31 @@ python3 -m tools.checks.selfhost_inventory \
   --baseline
 ```
 
-The hosted baseline requires matching tokens and trees for eleven fixtures.
-Three exercise scalar functions with no module header, a simple header and
-a dotted header with leading trivia. The others cover project selections,
-bundled imports and aliases, private and public scalar records, nested
-`if`, `else if` and `while` statements, error declarations with messages
-and includes, and chained field, index and slice expressions. Three more
-fixtures cover typed error returns with `using IO`, qualified generic record
-fields and exported functions with `ref` parameters. The parser does not
-resolve imports or names.
+## Hosted baseline
 
-All four prototypes must have matching tokens and parse in Python without
-diagnostics. The bounded parser still reports E900 on each full file.
-The baseline checks the first occurrence of the specified token inside
-the blocked declaration. It also reruns the parser on the original bytes
-up to that declaration and compares the resulting tree with Python.
+The baseline requires **complete token and syntax tree matches** for
+`selfhost/lexer.crk`, `selfhost/parser.crk`, both stdin drivers and twenty
+fixtures. It also checks any new `.crk` files under `selfhost/`. A missing
+required file, an excluded input, a limit reached or a matching diagnostic
+fails this gate. No prefix check can count as a complete file.
 
-| Prototype | Checked prefix after module and imports | Blocked declaration | E900 token |
-| --- | --- | --- | --- |
-| `driver.crk` | `Error` | `drive` | `mut` |
-| `parser-driver.crk` | `Error` | `drive` | `mut` |
-| `lexer.crk` | `LexerError`, `Token`, five exported accessors and four predicates through `horizontal` | `has` | `[` |
-| `parser.crk` | `ParserError`, `Node`, `ParseResult`, `State`, `trivia` | `prepare` | `[` |
+This is a syntax check. The bounded frontend reads its own source as
+input. Python still builds the drivers and handles name resolution, type
+checking and code generation.
 
-Python supplies the declaration starts, including visibility modifiers.
-The separate `prefix` result includes the byte length, count of complete
-declarations including headers, and parser comparison.
-`prefix.verified_after_imports` counts only complete declarations after the
-imports when the prefix AST matches. It is zero on a prefix failure.
-For example, the two drivers now reach the first `mut` in the function body.
-The prefix excludes the entire `drive` function, including its signature.
-The typed return fixture checks that signature separately. Prefix matches
-never increase the full-file match count. A change to the expected gap
-or a prefix mismatch fails the baseline. The workflow logs both results
-and saves the report on failure.
+The fixtures exercise module and import lines, records, error declarations,
+typed returns, scalar and slice parameters, mutable bindings, calls, loops,
+casts, operators, control flow and literal patterns. The last three cover
+`fail`, nested record literals with shorthand fields, and destructuring
+followed by a block-form `catch`.
+
+On a full parser match, `verified_after_imports` counts top-level source
+declarations excluding modules and imports. `nodes` and `edges` count records
+in the driver's flat tree. The tool verifies both counts against the emitted
+records and checks each against its limit of 65,536. The workflow logs these
+counts for each prototype and saves the report even on failure.
+
+## Exploratory runs
 
 For an exploratory run, replace `--baseline` with individual files or
 directories such as `core` to scan all nested

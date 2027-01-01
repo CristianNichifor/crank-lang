@@ -44,11 +44,11 @@ class ControlFlowTests(unittest.TestCase):
                                  (index, token.start, token.end, token.line, token.col))
 
     def test_unsupported_syntax_inside_control_flow(self):
-        for source, spelling in (("fn f(){ while true { break } }", "break"),
-                                 ("fn f(){ if x { mut y = 1 } }", "mut"),
-                                 ("fn f(){ if x {} else { y = 1 } }", "y"),
-                                 ("fn f(){ if x.foo { continue } }", "continue"),
-                                 ("fn f(){ while x[0] { break } }", "break")):
+        for source, spelling in (("fn f(){ while true { break outer } }", "outer"),
+                                 ("fn f(){ if x { mut y:Other = 1 } }", "Other"),
+                                 ("fn f(){ if x {} else { y = 1 defer cleanup() } }", "defer"),
+                                 ("fn f(){ if x.foo { continue outer } }", "outer"),
+                                 ("fn f(){ while x[0] { break outer } }", "outer")):
             with self.subTest(source=source):
                 error = self.error(source)
                 self.assertEqual(error[0], "E900")

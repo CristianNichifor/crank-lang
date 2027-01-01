@@ -1,0 +1,57 @@
+"""Destructuring and return handlers from the bounded parser's own implementation."""
+import unittest
+
+from crank_lang.frontend.frontend import lex
+from tests import test_selfhost_parser as parser
+from tools.checks.selfhost_trees import _flat_tree, _python_tree
+
+
+class HandlerTests(unittest.TestCase):
+    parse_worker = parser.SelfhostParserTests.parse_worker
+    assert_matches_frontend = parser.SelfhostParserTests.assert_matches_frontend
+
+    def test_parser_handler_and_state_pattern(self):
+        source = (parser.ROOT / 'selfhost/parser.crk').read_text()
+        handler = source[source.index('fn decode_literal('):source.index('fn message_unique(')]
+        pattern = source[source.index('let State {'):source.index('return ParseResult {')]
+        self.assert_matches_frontend(handler + 'fn release(){' + pattern + '}', steps=2000000)
+
+    def test_destructuring_and_return_catch_blocks(self):
+        for body in (
+            'let Point { x, y: second } = move p return read(x, second) catch { return 0 }',
+            'let m.Pair(i32, u8) { left: a, right: b, } = get(); let Empty {} = e',
+            'return io.read() catch { }',
+            'if ok { return take() catch { return backup() catch { return 0 } } }',
+            'while running { return x + f(a) catch { log(a) return 0 } }',
+            'match x { 0 { return y catch { return 0 } } _ { return z catch { return 1 } } }',
+        ):
+            with self.subTest(body=body):
+                self.assert_matches_frontend('fn f(){ ' + body + ' }')
+
+    def test_malformed_destructuring_and_return_catch_spans(self):
+        for body in ('mut T {x} = v', 'let T {x, x: y} = v', 'let T {x:_} = v',
+                     'let T {a:} = v', 'let T {a b} = v', 'let T {a} v',
+                     'let T {a} = ', 'return f() catch { return 0 '):
+            with self.subTest(body=body):
+                source = 'fn f(){ ' + body + ' }'
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                token = diagnostic.token
+                tokens, _ = lex(source)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], diagnostic.code)
+                self.assertEqual(tuple(map(int, error[1:])), (tokens.index(token), token.start, token.end,
+                                                              token.line, token.col))
+
+    def test_non_return_handlers_and_captures_are_outside_slice(self):
+        for body in ('let x = read() catch { return }', 'return read() catch |e| { return 0 }',
+                     'return read() catch 0', 'return get(read() catch { return 0 })'):
+            with self.subTest(body=body):
+                source = 'fn f(){ ' + body + ' }'
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], 'E900')
+                self.assertEqual(int(error[2]), source.index('catch'))

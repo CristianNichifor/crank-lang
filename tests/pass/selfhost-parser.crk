@@ -263,3 +263,191 @@ test "exported lexer accessors preserve reference parameters" {
     assert_equal(parameter.value_code, 1)
     assert_equal(parameter.type_code, 15)
 }
+
+test "slice spans preserve parameter modes and result boundaries" {
+    let source = view("fn f(tokens:[]Token,state:mut State)->[]Token {return tokens}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.type_code, 16)
+    assert_equal(function.value_code, 2)
+    let first = function.first_child
+    let tokens = nodes[edges[first]]
+    assert_equal(tokens.type_code, 16)
+    assert_equal(tokens.aux_token_index, 8)
+    assert_equal(tokens.value_code, 0)
+    let state = nodes[edges[first + 1]]
+    assert_equal(state.type_code, 15)
+    assert_equal(state.value_code, 2)
+    let result_type = nodes[edges[first + 2]]
+    assert_equal(result_type.kind, 30)
+    assert_equal(result_type.token_index, 17)
+    assert_equal(result_type.aux_token_index, 19)
+}
+
+test "try and argument prefixes preserve member calls and intrinsic names" {
+    let result = try parse("fn f(){ return try io.read_all(mut heap) + int.wrapping_add(x,y) }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let returned = nodes[edges[function.first_child]]
+    let sum = nodes[edges[returned.first_child]]
+    let prefix = nodes[edges[sum.first_child]]
+    assert_equal(prefix.kind, 10)
+    assert_equal(prefix.token_index, 9)
+    let call = nodes[edges[prefix.first_child]]
+    assert_equal(call.kind, 9)
+    assert_equal(nodes[edges[call.first_child]].kind, 25)
+    assert_equal(nodes[edges[call.first_child + 1]].kind, 10)
+    let right = nodes[edges[sum.first_child + 1]]
+    let intrinsic = nodes[edges[right.first_child]]
+    assert_equal(intrinsic.kind, 38)
+    assert_equal(intrinsic.token_index, 24)
+    assert_equal(intrinsic.aux_token_index, 22)
+}
+
+test "assignment and call statements retain the operator and mutable binding" {
+    let source = view("fn f(){ mut x = 1 x += 2 print(x) }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.child_count, 3)
+    let binding = nodes[edges[function.first_child]]
+    assert_equal(binding.kind, 4)
+    assert_equal(binding.value_code, 1)
+    let update = nodes[edges[function.first_child + 1]]
+    assert_equal(update.kind, 35)
+    assert_equal(update.child_count, 2)
+    assert_equal(nodes[edges[update.first_child]].kind, 8)
+    assert_equal(nodes[edges[update.first_child + 1]].kind, 6)
+    let call = nodes[edges[function.first_child + 2]]
+    assert_equal(call.kind, 36)
+    assert_equal(nodes[edges[call.first_child]].kind, 9)
+}
+
+test "for loops store the collection or range bounds before their body" {
+    let source = view("fn f(){for mut x in items {continue} for i in 1..=n {break}}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let collection = nodes[edges[function.first_child]]
+    assert_equal(collection.kind, 42)
+    assert_equal(collection.value_code, 1)
+    assert_equal(collection.child_count, 2)
+    assert_equal(nodes[edges[collection.first_child]].kind, 8)
+    assert_equal(nodes[edges[collection.first_child + 1]].kind, 45)
+    let interval = nodes[edges[function.first_child + 1]]
+    assert_equal(interval.kind, 43)
+    assert_equal(interval.value_code, 1)
+    assert_equal(interval.child_count, 3)
+    assert_equal(nodes[edges[interval.first_child]].kind, 6)
+    assert_equal(nodes[edges[interval.first_child + 1]].kind, 8)
+    assert_equal(nodes[edges[interval.first_child + 2]].kind, 44)
+}
+
+test "cast follows the prefix and precedes a shift" {
+    let result = try parse("fn f(x:u8)->u64 {return ~x as u64 << 1}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let returned = nodes[edges[function.first_child + 1]]
+    let shift = nodes[edges[returned.first_child]]
+    assert_equal(shift.kind, 11)
+    assert_equal(shift.token_index, 21)
+    let converted = nodes[edges[shift.first_child]]
+    assert_equal(converted.kind, 39)
+    assert_equal(converted.token_index, 17)
+    assert_equal(converted.aux_token_index, 19)
+    assert_equal(converted.type_code, 5)
+    assert_equal(converted.child_count, 1)
+    assert_equal(nodes[edges[converted.first_child]].kind, 10)
+}
+
+test "literal matches keep grouped patterns and an empty wildcard" {
+    let result = try parse("fn f(){ match x { 1, 2..=4 { return 1 } _ {} } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let selection = nodes[edges[function.first_child]]
+    assert_equal(selection.kind, 46)
+    assert_equal(selection.child_count, 3)
+    let arm = nodes[edges[selection.first_child + 1]]
+    assert_equal(arm.kind, 47)
+    assert_equal(arm.value_code, 2)
+    assert_equal(arm.child_count, 3)
+    let interval = nodes[edges[arm.first_child + 1]]
+    assert_equal(interval.kind, 48)
+    assert_equal(interval.token_index, 16)
+    assert_equal(interval.aux_token_index, 19)
+    assert_equal(interval.value_code, 1)
+    let wildcard = nodes[edges[selection.first_child + 2]]
+    assert_equal(wildcard.value_code, 0)
+    assert_equal(wildcard.child_count, 0)
+}
+
+test "fail preserves its keyword and single operand without synthetic call edges" {
+    let result = try parse("fn f(){ fail E.End }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let failure = nodes[edges[function.first_child]]
+    assert_equal(failure.kind, 57)
+    assert_equal(failure.token_index, 7)
+    assert_equal(failure.child_count, 1)
+    assert_equal(nodes[edges[failure.first_child]].kind, 25)
+}
+
+test "record initializers keep names and shorthand value tokens" {
+    let result = try parse("fn f(){return data.Row { x, y: 1 }}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let returned = nodes[edges[function.first_child]]
+    let row = nodes[edges[returned.first_child]]
+    assert_equal(row.kind, 53)
+    assert_equal(row.token_index, 10)
+    assert_equal(row.aux_token_index, 8)
+    assert_equal(row.child_count, 2)
+    let short = nodes[edges[row.first_child]]
+    assert_equal(short.kind, 54)
+    assert_equal(short.token_index, 14)
+    assert_equal(nodes[edges[short.first_child]].kind, 8)
+    assert_equal(nodes[edges[short.first_child]].token_index, 14)
+    let long = nodes[edges[row.first_child + 1]]
+    assert_equal(long.token_index, 17)
+    assert_equal(nodes[edges[long.first_child]].token_index, 20)
+}
+
+test "destructuring preserves aliases and return catch keeps handler statements" {
+    let result = try parse("fn f(){ let State { key: x, y } = move s return read(x) catch { return 0 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let pattern = nodes[edges[function.first_child]]
+    assert_equal(pattern.kind, 62)
+    assert_equal(pattern.child_count, 3)
+    assert_equal(nodes[edges[pattern.first_child]].kind, 10)
+    let alias = nodes[edges[pattern.first_child + 1]]
+    assert_equal(alias.kind, 63)
+    assert_equal(alias.token_index, 16)
+    assert_equal(alias.aux_token_index, 13)
+    let returned = nodes[edges[function.first_child + 1]]
+    let handler = nodes[edges[returned.first_child]]
+    assert_equal(handler.kind, 61)
+    assert_equal(handler.token_index, 36)
+    assert_equal(handler.child_count, 2)
+    assert_equal(nodes[edges[handler.first_child]].kind, 9)
+    assert_equal(nodes[edges[handler.first_child + 1]].kind, 5)
+}

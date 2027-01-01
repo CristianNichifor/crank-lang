@@ -49,6 +49,29 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_record_handoff_and_recovery_share_one_tree(self):
+        self.assert_matches_frontend(
+            'error Read { Empty }\n'
+            'type Entry { value: u8 }\n'
+            'fn first(data: []u8) -> Read!u8 { '
+            'if data.len == 0 { fail Read.Empty } '
+            'let item = Entry { value: data[0] } '
+            'let Entry { value: byte } = move item '
+            'return byte }\n'
+            'fn fallback(data: []u8) -> u8 { '
+            'return first(data) catch { return 0 } }')
+
+    def test_driver_calls_and_slice_parameters_share_one_tree(self):
+        self.assert_matches_frontend(
+            'module sample\nimport "core:io"\n'
+            'error Read { include io.Error }\n'
+            'fn count(data: []u8) -> usize { mut n: usize = 0 '
+            'while n < data.len and data[n] != 0 { n += 1 } return n }\n'
+            'fn drive() -> Read!void using IO { mut heap = system_allocator() '
+            'let input = try io.read_all(mut heap) '
+            'mut total: usize = 0 total = count(view(input)) '
+            'print("bytes", total) return }')
+
     def test_module_lines_match_frontend_even_for_malformed_names(self):
         for source in (
             'module one',
@@ -151,17 +174,17 @@ class SelfhostParserTests(unittest.TestCase):
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
             ('error Parse { Bad }\npub(package) fn f() {}', 'pub'),
             ('type Pair {left:Other!u8}', '!'),
-            ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
+            ('fn branch(x:bool)->i32 { if x {defer work()} return 0 }', 'defer'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
-            ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),
-            ('fn needs()->void using IO { mut n = 1 }', 'mut'),
+            ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
+            ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),
             ('fn comptime_type(comptime T:Type)->void { return }', 'comptime'),
             ('fn array()->[4]i32 { return 0 }', '['),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
-            ('fn borrowed(x:ref []u8)->void { return }', '['),
-            ('fn mutable(x:mut i32)->void { return }', 'mut'),
-            ('fn call()->i32 { work() return 1 }', 'work'),
-            ('fn call_then_let()->i32 { work() let value = 1 return value }', 'work'),
+            ('fn borrowed(x:ref []Buffer(u8))->void { return }', 'Buffer'),
+            ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
+            ('fn call()->i32 { work() break outer }', 'outer'),
+            ('fn call_then_let()->i32 { work() let value = 1 continue outer }', 'outer'),
         )
         for source, unsupported in cases:
             with self.subTest(source=source):

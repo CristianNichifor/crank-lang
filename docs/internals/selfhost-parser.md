@@ -1,12 +1,12 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, records and functions with scalar or named
-results. Function bodies support immutable `let` bindings with inferred
-or scalar types, `return`,
-branches and loops. Expressions include numeric and boolean literals,
+lines, error declarations, records and functions with scalar, named or slice
+results. Function bodies support `let` and `mut` bindings with inferred
+or scalar types, assignments, `with` blocks, `return`, branches and loops.
+Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
-`-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
+`-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
 fixed-width integers, `usize`, `f32`, `f64`, `bool`, `str` and `void` returns.
@@ -34,15 +34,29 @@ application gives E004. Both point to the first token of the excess type.
 Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
 remain outside this subset, as do the specialized `int`, `time` and `task`
 namespaces. Aliases, generic parameter declarations, explicit alignment,
-scoped visibility and record construction remain unsupported. The parser
-does no field type checking or layout.
+and scoped visibility remain unsupported. The parser does no field
+type checking or layout.
+
+Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
+An unqualified constructor starts with an uppercase letter. Fields keep
+source order, allow a trailing comma and can contain nested expressions.
+Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
+Applied constructors and enum payload literals remain outside this subset.
+
+In `if`, `while`, `for` and `match` headers, a brace after a name starts
+the block. Parentheses, call arguments and subscripts start ordinary
+expressions again, so `if check(Row { x }) {}` accepts the inner literal.
+A `with` initializer may construct a record before the body, as in
+`with IO = io.Writer { fd } { flush() }`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
-set the same visibility flag in the Python frontend. Value and read-only
-`ref` parameters share the scalar and named type grammar of record fields.
-This covers the lexer's `export fn kind_code(token: ref Token) -> u8`.
-Mutable and compile-time parameters, slice types, scoped visibility
-and external linkage remain outside the subset.
+set the same visibility flag in the Python frontend. Parameters accept
+value, `ref` and `mut` modes. For example, the parser's own `prepare`
+takes `tokens: []Token` and `state: mut State`. Fields, parameters and
+results support slices of scalar, named, applied or other slice types.
+Each `[]` uses one level of type depth. The parser records the spelling
+and mode without checking borrowing rules. Compile-time parameters,
+fixed-size arrays, scoped visibility and external linkage remain unsupported.
 
 Function results accept named error types such as `Error!void` and
 `io.Error!u32`, including an applied success type as in
@@ -54,9 +68,43 @@ checking capabilities. Mutable results and `where` clauses give E900.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
-may be empty. Conditions are parsed without checking their type. Mutable
-bindings, assignments, `break`, `continue`, labelled loops and `for` remain
-outside the supported subset.
+may be empty. The parser accepts all plain and compound assignment operators
+between supported expressions. Type checking determines whether the target
+is writable and the condition is boolean. Calls and `try` expressions
+can stand alone. For example, the driver uses `try outcome` inside
+`with IO = core_host.stdio(host) { ... }`. The parser records the
+capability name, initializer and nested statements. It leaves capability
+checking to the compiler.
+
+A `fail` statement needs an error expression starting on the same line.
+A bare `fail` gives E002 at the keyword. Writing `return fail E.Bad`
+gives E002 at `return`. A newline can separate a bare `return` from
+a subsequent `fail` statement.
+
+Collection loops accept `for item in items` and `for mut item in items`.
+Range loops accept `for i in lo..hi` and `for i in lo..=hi`. A mutable
+range index gives E002 at the variable. Both bounds, the iterable and
+each body statement use one more level of depth than the loop itself.
+Bare `break` and `continue` are supported. Labelled loops remain outside
+the subset. An identifier immediately following either transfer on its
+line gives E900 because it could be a label. A semicolon or newline
+separates the next statement.
+
+Literal `match` statements accept integers, byte literals, inclusive
+integer ranges, booleans and strings. One arm can group several patterns
+with commas, as in `1, 3..=5 { return true }`. A wildcard `_` stands
+alone and comes last (E700). E701 covers invalid literal bounds, mixing
+text with numeric or boolean patterns, and a variant after a literal.
+A borrowed literal match gives E704. Empty and variant-led matches
+remain unsupported (E900). The driver maps codes 12, 13 and 14 to
+E700, E701 and E704. Type compatibility, exhaustiveness and overlapping
+ranges belong to checking. The subject and arm statements use one
+more level of depth than the match. Arms and patterns share the node
+and edge limits.
+
+String literals use the same JSON escape validation as error messages.
+The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
+escape gives E001 at the literal. The tree preserves the quoted spelling.
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
@@ -74,9 +122,24 @@ Field access, indexing and slices bind as tightly as calls. For example,
 parse in source order. The parser does no field lookup or bounds checking.
 An omitted end needs a base that Python's `open_slice_base` permits,
 such as a name or field. A call such as `read()[lo..]` gives E002 at the
-bracket. Calls through fields or indexes remain unsupported and give E900
-at the opening parenthesis. Postfix chains use the node and edge budgets.
-Each nested index or slice bound consumes a level of expression depth.
+bracket. Calls may target names or members, including `io.read_all(mut heap)`
+and `rows[i].lookup(key)`. Calling an index or call result directly still
+gives E900 at the opening parenthesis. Postfix chains use the node and edge
+budgets. Each nested index, slice bound or argument adds an expression level.
+
+The prefixes `try`, `mut`, `move` and contextual `ref` bind below calls
+and above multiplication. For example, `try io.read_all(mut heap)` has
+a prefix over a call, with another prefix on its argument. As in Python,
+`ref` is a prefix before an identifier other than `and`, `or`, `catch` or
+`as`. Otherwise it is a name. Each prefix adds one expression level.
+The parser preserves the syntax without checking modes or error propagation.
+
+An `as` cast binds below prefixes and above multiplication. For example,
+`~x as u64 << 1` shifts the converted complement. Chained casts associate
+to the left. Cast targets use the scalar, named or slice type grammar.
+The parser records the target without checking that the conversion
+is legal. Between addition and comparisons, the binary operators in
+decreasing precedence are shifts (`<<`, `>>`), `&`, `^` and `|`.
 
 In addition to decimal numbers, expressions accept ASCII byte literals
 such as `'A'`, `'\n'` and `'\x7f'`, hexadecimal integers such as `0xFF`
@@ -93,7 +156,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-slice types and compile-time parameters. Malformed supported syntax
+fixed-size arrays and compile-time parameters. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -122,7 +185,8 @@ Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
-using=29, named success type=30 and exported function=31. Type codes are
+using=29, named or slice success type=30, exported function=31, assignment=35,
+expression statement=36, string literal=37, intrinsic name=38 and cast=39. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters, optional
@@ -136,15 +200,15 @@ has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
-type uses type code 15 and stores the last significant type token in
-`aux_token_index`. Its spelling follows the colon and any `mut`, so nested
-applications need no separate nodes or edges. Parameters follow the same
-index convention, with a `value_code` of 1 for `ref` and 0 for value parameters.
-Other nodes
-set both indices to their primary token.
+type uses code 15 and a slice uses code 16. Both store the last significant
+type token in `aux_token_index`. The spelling follows the colon and any
+modifier, so nested applications and slices need no extra nodes. Parameters
+follow the same index convention, with a `value_code` of 0 for value
+parameters, 1 for `ref` and 2 for `mut`. Other nodes set both indices to
+their primary token.
 
 The function type code identifies the success type. Error type nodes
-(28) precede the named success type (30, only for code 15). Each spans
+(28) precede the success type node (30, for codes 15 and 16). Each spans
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters.
@@ -155,12 +219,74 @@ An include points to `include` and the last token of the type. A variant
 points to its identifier and its explicit message token, or twice to its
 identifier for a default message.
 
-A control-flow node points to the keyword. Its first child is the
+A failure statement (57) points to `fail` and stores its operand as the
+only child. The comparison tool reconstructs the Python frontend's
+implicit return, call and callee name at that keyword. The arena only
+stores nodes for the source statement and its operand.
+
+Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
+`let`. An assignment points to its operator and stores the left expression
+before the right expression. An expression statement points to its first
+token and has one child, a call or a `try` prefix. A string literal has
+type code 10.
+
+A capability block (52) points to `with` and stores the capability name in
+`aux_token_index`. Its initializer is the first child, followed by
+`value_code` statements in source order.
+
+A collection loop (42) points to `for` and uses the variable name as its
+auxiliary token. Its first child is the iterable. A range loop (43) uses
+the index variable for both tokens and begins with two children, the
+lower and upper bounds. Body statements follow these expressions in
+source order. A `value_code` of 1 means a mutable collection element or
+an inclusive upper bound. Bare `break` (44) and `continue` (45) point to
+their keywords and have no children.
+
+A literal match (46) points to `match`. Its first child is the subject,
+followed by arms in source order. Each arm (47) points to its first
+pattern. Its `value_code` counts the patterns before its body statements,
+with zero for a wildcard. Each pattern (48) holds its first and last
+significant token indices, including a leading minus when present.
+Its `value_code` is one for an inclusive range and zero for a single
+literal. The differential checker recovers these source arms from
+Python's synthetic binding and conditional chain. Python omits the
+wildcard token, so the comparison checks its presence and body only.
+
+A destructuring binding (62) spans the named type after `let`. Its
+initializer comes first, then field bindings (63) in source order.
+In `let State { key: x, y } = move s`, each binding points to its local
+name and keeps the original field in `aux_token_index`. A repeated field
+gives E753 there. A mutable pattern or a local named `_` gives E002.
+
+A direct return such as `return read() catch { return 0 }` carries a
+handler node (61) at `catch`. Its children are the operand followed by
+the block statements. The differential checker reconstructs this form
+from Python's temporary binding, error test and success extraction.
+Captures, expression handlers and other catch placements remain outside
+this subset and give E900.
+
+An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
 nested `if` there. As in Python, an absent and an empty alternative both
 contribute zero children. A top-level function statement has depth zero.
 Each condition, nested statement and recursive expression adds one level.
+
+The prefix node (10) holds the operator token and its single operand.
+A call (9) points to the opening parenthesis. Its first child is the callee.
+For a direct numeric, buffer or byte builder intrinsic call, Python folds
+the namespace and member into one name. The driver uses node 38 for that
+name, with the member token first and namespace token in `aux_token_index`.
+For other qualified calls the callee is an ordinary member node.
+
+A cast (39) points to `as` and its `aux_token_index` marks the final
+token of the target type. The type code identifies a scalar, a named
+type (15) or a slice (16). Its only child is the expression being cast.
+
+A record literal (53) points to the type name and keeps the namespace
+token in `aux_token_index`, repeating the type name for a bare constructor.
+Each child (54) points to the field identifier and has one value child.
+For shorthand the value is a name node using that same identifier token.
 
 A member (25) points to the field identifier and has one child, its base.
 An index (26) points to the opening bracket and contains the base and index.
@@ -171,6 +297,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail tests.test_selfhost_handlers -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.

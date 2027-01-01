@@ -324,9 +324,13 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
 source. The [parser](docs/internals/selfhost-parser.md) handles module and
 import lines, records, error declarations and functions. Its supported
-subset includes qualified generic field types, exported functions with
-`ref` parameters, typed error returns and `using` clauses. It parses
-branches, loops, member access, indexing and slices. Neither prototype
+subset includes qualified generic and slice types, exported functions
+with `ref` and `mut` parameters, typed error returns and `using` clauses.
+It parses mutable bindings, assignments, branches, `while` and `for` loops,
+literal `match` arms, member access, indexing, slices, scalar casts and
+bitwise operations. It handles `with` blocks, record literals,
+destructuring, `fail`, calls such as `try io.read_all(mut heap)` and
+the `return … catch { … }` form used by the parser. Neither prototype
 accepts the full language. Use the
 existing differential tests to measure the gap while the compiler stays
 in Python. The [original checklist](docs/status/completeness.md) and
@@ -364,12 +368,26 @@ before the first unsupported token in each prototype.
 The [#549 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53120712584)
 matched all 15 lexer inputs, 11 complete fixture trees and four
 prototype prefixes. The prefixes cover 18 declarations after
-imports. Both drivers reach the first `mut` binding in `drive`. The lexer
-reaches the `[]u8` parameter in `has` and the parser reaches `[]Token`
-in `prepare`. Next, compare slice types, mutable parameters, bindings
-and assignments with Python. The drivers also need `try` and qualified
-calls. Keep module resolution and type checking in Python while
-comparing syntax and diagnostic spans.
+imports. Both drivers stopped at the first `mut` binding in `drive`. The lexer
+stopped at the `[]u8` parameter in `has` and the parser at `[]Token` in
+`prepare`.
+
+The current inventory requires 20 complete fixture trees and all four
+prototype files to match Python, including the lexer and parser sources
+themselves. Track node and edge counts against the 65,536 limits.
+Full syntax coverage of this small corpus still leaves type checking,
+lowering and code generation in Python.
+
+Beyond the prototype corpus, a focused interpreter comparison matched
+[shared error declarations](core/key_error.crk). Three ASCII examples
+give concrete next syntax targets. The parser reports E900 at `comptime`
+in [direct-scalar](examples/direct-scalar.crk), at the array type in
+[direct-aggregates](examples/direct-aggregates.crk) and at `context` in
+[direct-capabilities](examples/direct-capabilities.crk). Compare each
+newly supported declaration with Python and include malformed cases to
+check the first diagnostic code and span. Keep non-ASCII inputs outside
+these counts until the lexer supports them.
+
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 

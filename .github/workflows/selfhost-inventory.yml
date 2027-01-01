@@ -25,11 +25,11 @@ jobs:
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
-      - name: Check fixtures, prototype prefixes and first unsupported tokens
+      - name: Compare complete lexer, parser, drivers and syntax fixtures
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
-      - name: Show first unsupported tokens and regressions
+      - name: Show verified declarations, parser storage and regressions
         if: always() && hashFiles('inventory.json') != ''
         run: |
           python - <<'PY'
@@ -40,14 +40,10 @@ jobs:
           print("First unsupported tokens", rows["unsupported_tokens"])
           for row in rows["files"]:
               result = row["parser"]
-              if result["status"] == "unsupported":
-                  print(row["path"], "imports:", result["header_imports"],
-                        "first gap:", result["token"], "span:", result["worker"]["span"])
-                  if "prefix" in row:
-                      prefix = row["prefix"]
-                      print("  Separate prefix check:", prefix["parser"]["status"],
-                            prefix["verified_after_imports"], "verified declarations after imports,",
-                            prefix["bytes"], "bytes checked")
+              if row["path"].startswith("selfhost/") and result["status"] == "match":
+                  print(row["path"], result["verified_after_imports"], "declarations after imports,",
+                        result["nodes"], "/", rows["limits"]["nodes"], "nodes,",
+                        result["edges"], "/", rows["limits"]["edges"], "edges")
           for error in rows["baseline_errors"]:
               print(error)
           PY

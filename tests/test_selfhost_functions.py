@@ -11,9 +11,10 @@ class FunctionTests(unittest.TestCase):
 
     def test_lexer_through_token_accessors_and_scalar_helpers(self):
         source = (parser.ROOT / 'selfhost' / 'lexer.crk').read_text()
-        prefix, boundary, _ = source.partition('fn has(')
+        prefix, boundary, _ = source.partition('fn valid_byte(')
         self.assertTrue(boundary)
         self.assertIn('export fn kind_code(', prefix)
+        self.assertIn('fn has(data: []u8', prefix)
         self.assert_matches_frontend(prefix, steps=2000000)
 
     def test_visibility_and_parameter_modes(self):
@@ -35,8 +36,8 @@ class FunctionTests(unittest.TestCase):
 
     def test_unsupported_headers_do_not_lose_modifiers(self):
         for source, token in (('export extern "C" fn f() {}', 'export'),
-                              ('pub fn f(x: mut Token) {}', 'mut'),
-                              ('export fn f(x: ref []u8) {}', '['),
+                              ('pub fn f(x: mut [2]Token) {}', '['),
+                              ('export fn f(x: ref [2]u8) {}', '['),
                               ('fn f(x: ref Buffer(u8)) {}', 'Buffer'),
                               ('fn f(x: Error!u8) {}', '!')):
             with self.subTest(source=source):

@@ -1,0 +1,11 @@
+module inventory.loops
+
+fn total(data: []u32) -> u32 {
+    mut sum: u32 = 0
+    for value in data { sum += value }
+    return sum
+}
+
+fn clear(data: mut []u32) {
+    for index in 0..data.len { data[index] = 0 }
+}

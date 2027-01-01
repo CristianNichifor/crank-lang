@@ -1,0 +1,11 @@
+module inventory.mutation
+
+fn sum_to(limit: u32) -> u32 {
+    mut at: u32 = 0
+    mut total = limit
+    while at < limit {
+        total = total + at
+        at += 1
+    }
+    return total
+}

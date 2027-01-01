@@ -44,8 +44,8 @@ class PostfixTests(unittest.TestCase):
                 self.assertEqual(tuple(map(int, error[1:])),
                                  (index, token.start, token.end, token.line, token.col))
 
-    def test_only_plain_name_calls_are_supported(self):
-        for expr in ("x.f()", "a[i](x)", "int.wrapping_add(x, y)"):
+    def test_calls_through_index_or_call_results_are_unsupported(self):
+        for expr in ("get()(x)", "a[i](x)", "(try f())(x)"):
             with self.subTest(expr=expr):
                 source = "fn f(){ return " + expr + " }"
                 error = self.error(source)

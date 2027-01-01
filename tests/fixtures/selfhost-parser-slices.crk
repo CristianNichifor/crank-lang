@@ -1,0 +1,7 @@
+module inventory.slices
+
+fn prefix(data: []u8, end: usize) -> []u8 { return data[0..end] }
+
+fn overwrite(output: mut []u8, data: []u8) {
+    if output.len > 0 and data.len > 0 { output[0] = data[0] }
+}
