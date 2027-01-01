@@ -99,7 +99,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.postfix"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub error Fail { Missing }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)

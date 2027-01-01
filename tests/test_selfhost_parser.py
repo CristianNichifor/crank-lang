@@ -78,6 +78,15 @@ class SelfhostParserTests(unittest.TestCase):
             'while n > 1 { let x = height(n) return x } } return n }\n'
             'type Flags { ready: bool }')
 
+    def test_error_declarations_and_slice_expressions_share_one_tree(self):
+        self.assert_matches_frontend(
+            'module sample\r\nimport "core:io"\r\n'
+            'pub error Input { include io.Error, Empty = "empty input" }\r\n'
+            'fn remaining(text:str, at:usize)->usize { let data = view(text) '
+            'if at < data.len and data[at] != 0 { return data[at..].len } '
+            'return data[0..0].len }\r\n'
+            'error Other { include Input, Missing }')
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"

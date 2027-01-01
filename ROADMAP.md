@@ -319,8 +319,9 @@ in the [history](docs/history/roadmap-history.md#old-phase-numbers).
 **Current decision.** Keep Python authoritative. The
 [lexer](docs/internals/selfhost-lexer.md) handles up to 1 MiB of ASCII
 source. The [parser](docs/internals/selfhost-parser.md) handles module and
-import lines, records with scalar fields, and scalar functions with
-expressions, branches and loops. Neither accepts the full language. Use the
+import lines, records with scalar fields, error declarations and scalar
+functions. It parses branches, loops, member access, indexing and slices.
+Neither prototype accepts the full language. Use the
 existing differential tests to measure the gap while the compiler stays
 in Python. The [original checklist](docs/status/completeness.md) and
 [#290 qualification](docs/status/qualification-290.md) describe an earlier
@@ -344,13 +345,18 @@ scalar fixture and reported E900 at `module` on all four prototype files.
 The [#536 inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53040837815)
 added two module fixtures. All seven lexer comparisons and three supported
 parser comparisons matched Python. All four prototype files reached
-`import`. The current inventory requires matching trees for six fixtures,
-including quoted and selected imports, scalar record declarations and
-nested control flow. In the [#541 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53052543869),
+`import`. In the [#541 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53052543869),
 the lexer matched Python on all ten inputs and the parser matched the six
-fixtures. All four prototypes reached the declaration after their imports. The next gap is parsing `error` and `pub error`
-declarations with included error sets. Keep module resolution and type
-checking in Python while comparing syntax and diagnostic spans.
+fixtures. All four prototypes reached the declaration after their imports.
+
+The current inventory requires eight matching fixture trees, including
+`error` and `pub error` declarations with included error sets, plus member
+access, indexing and slices. It also checks the complete declarations
+before the first unsupported token in each prototype. Next, compare
+typed error returns in both drivers, qualified generic field types in
+the parser and exported functions with `ref` parameters in the lexer.
+Keep module resolution and type checking in Python while comparing
+syntax and diagnostic spans.
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).
 

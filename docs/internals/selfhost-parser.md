@@ -4,8 +4,8 @@
 lines, error declarations, scalar records and functions with scalar parameters and
 returns. Function bodies support immutable `let` declarations, `return`,
 branches and loops. Expressions include numeric and boolean literals,
-names, named calls, parentheses, unary `-` and `!`, arithmetic, comparisons,
-`and` and `or`. Operator precedence follows
+names, named calls, field access, indexing, slices, parentheses, unary
+`-` and `!`, arithmetic, comparisons, `and` and `or`. Operator precedence follows
 `frontend.Parser.PRECEDENCE` for the supported operators. The
 [driver type codes](../../tools/checks/selfhost_trees.py) cover all
 fixed-width integers, `usize`, `f32`, `f64`, `bool`, `str` and `void` returns.
@@ -71,7 +71,8 @@ numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
 type constructors and compile-time parameters. Malformed supported syntax
-returns E002 at the frontend’s first error token. E001 marks bad or non-ASCII
+generally returns E002 at the frontend’s first error token. Error declarations
+also have the E310 diagnostics described above. E001 marks bad or non-ASCII
 input, E003 marks statement or expression recursion reaching depth 24 and E004 marks
 input, node, edge, parameter or argument limits. The 257th parameter or
 call argument triggers E004 at its first token.
@@ -95,8 +96,8 @@ the result and are released when the caller leaves scope.
 
 Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
-type=14, field=15, if=17, while=18, error enum=19, include=20 and
-error variant=21. Type codes are
+type=14, field=15, if=17, while=18, error enum=19, include=20,
+error variant=21, member=25, index=26 and slice=27. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
 and 14 for `u16`. A function's children are its parameters followed by body
