@@ -3805,12 +3805,30 @@ fn source_error(source: []u8, code: u8, at: usize, end: usize) -> ParserError!Pa
     return try direct_error(code, at, end, line_no, column)
 }
 
+pub type ParsedSource {
+    tree: ParseResult
+    tokens: owned_list.List(Token)
+}
+
 export fn parse(source: []u8) -> ParserError!ParseResult {
+    let ParsedSource { tree, tokens } = try parse_with_tokens(source)
+    return move tree
+}
+
+// Node indices refer to this exact token list, including comments and whitespace.
+// A direct source error has byte coordinates and does not index the list.
+pub fn parse_with_tokens(source: []u8) -> ParserError!ParsedSource {
     mut heap = system_allocator()
-    if source.len > 1048576 { return try source_error(source, 4, 1048576, source.len) }
+    if source.len > 1048576 {
+        return ParsedSource { tree: try source_error(source, 4, 1048576, source.len),
+            tokens: try owned_list.with_capacity(Token, mut heap, 0) }
+    }
     mut fault = source.len
     let scanned = lex_at(source, mut fault) catch |e| {
-        if fault < source.len { return try source_error(source, 1, fault, fault + 1) }
+        if fault < source.len {
+            return ParsedSource { tree: try source_error(source, 1, fault, fault + 1),
+                tokens: try owned_list.with_capacity(Token, mut heap, 0) }
+        }
         fail e
     }
     let token_view = owned_list.as_slice(Token, scanned)
@@ -3837,5 +3855,5 @@ export fn parse(source: []u8) -> ParserError!ParseResult {
     if !state.failed {
         root = try parse_impl(source, token_view, mut state)
     }
-    return finish(move state, root)
+    return ParsedSource { tree: finish(move state, root), tokens: move scanned }
 }
