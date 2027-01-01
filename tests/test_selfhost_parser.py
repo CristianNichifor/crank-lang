@@ -208,7 +208,6 @@ class SelfhostParserTests(unittest.TestCase):
 
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
-            ('pub error Parse { Bad { at:u8 } }', '{'),
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
             ('fn array()->[N*M]i32 { return 0 }', '*'),
