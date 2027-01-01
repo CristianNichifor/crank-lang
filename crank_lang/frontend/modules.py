@@ -422,6 +422,23 @@ class ConfigError(ValueError):
         return Fault("E414", str(self), self.token or token, self.hint)
 
 
+def _config_in(folder):
+    """Check exactly one directory, including case conflicts and failed listings."""
+    config = folder / CONFIG_FILE
+    asked(folder)
+    asked(config)
+    try: names = os.listdir(folder)
+    except OSError: names = [CONFIG_FILE] if os.path.lexists(config) else []
+    for name in names:
+        if len(name) == len(CONFIG_FILE) and name != CONFIG_FILE and name.lower() == CONFIG_FILE:
+            raise ConfigError(f"{folder / name} is not read, because the name is {CONFIG_FILE}", f"Rename it to {CONFIG_FILE}.")
+    if CONFIG_FILE in names:
+        if not config.is_file():
+            raise ConfigError(f"{config} is not a file that can be read", "Make it a regular file or a link to one, or remove it.")
+        return config
+    return None
+
+
 def nearest_config(entry, seen=None):
     """The crank.toml that governs entry, or None.
 
@@ -437,19 +454,8 @@ def nearest_config(entry, seen=None):
             found = seen[folder]
             break
         listed.append(folder)
-        config = folder / CONFIG_FILE
-        asked(folder)
-        asked(config)
-        try: names = os.listdir(folder)
-        except OSError: names = [CONFIG_FILE] if os.path.lexists(config) else []
-        for name in names:
-            if len(name) == len(CONFIG_FILE) and name != CONFIG_FILE and name.lower() == CONFIG_FILE:
-                raise ConfigError(f"{folder / name} is not read, because the name is {CONFIG_FILE}", f"Rename it to {CONFIG_FILE}.")
-        if CONFIG_FILE in names:
-            if not config.is_file():
-                raise ConfigError(f"{config} is not a file that can be read", "Make it a regular file or a link to one, or remove it.")
-            found = config
-            break
+        found = _config_in(folder)
+        if found is not None: break
     if seen is not None:
         for folder in listed: seen[folder] = found
     return found

@@ -45,13 +45,18 @@ def _place(config, lines, at, *, section=SECTION):
     return Token("id", line.strip(), 0, 0, at, column + 1, file=str(config))
 
 
+def config_bytes(config):
+    from crank_lang.frontend.modules import ConfigError
+    try: return config.read_bytes()
+    except OSError as error:
+        raise ConfigError(f"{config} cannot be read: {error.strerror}", "Make it readable, or remove it.") from None
+
+
 def read_config(config, raw=None):
     """(lines, document) of a crank.toml, or ConfigError. raw replaces the bytes on disk."""
     import tomllib
     from crank_lang.frontend.modules import ConfigError
-    try: text = (config.read_bytes() if raw is None else raw).decode("utf-8")
-    except OSError as error:
-        raise ConfigError(f"{config} cannot be read: {error.strerror}", "Make it readable, or remove it.") from None
+    try: text = (config_bytes(config) if raw is None else raw).decode("utf-8")
     except UnicodeDecodeError as error: raise ConfigError(f"{config}: {error}", "Fix crank.toml.") from None
     lines = text.split("\n")
     try: return lines, tomllib.loads(text)

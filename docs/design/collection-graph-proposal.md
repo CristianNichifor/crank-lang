@@ -186,3 +186,38 @@ Each exclusive interval belongs to its nearest named phase. These costs
 must sum to the measured total for each request. Medians across requests
 can differ from that sum. Use the uninstrumented run for latency and the
 profile replay to locate costs.
+
+### Warm workspace costs through #562
+
+The parcel runs for [#551](https://github.com/CristianNichifor/crank-lang/actions/runs/53126856512),
+[#559](https://github.com/CristianNichifor/crank-lang/actions/runs/53151766267)
+and [#562](https://github.com/CristianNichifor/crank-lang/actions/runs/53158584833)
+each used eight members and 64 carriers per region. The session column is
+the uninstrumented median over all hits, including unaffected members
+(136 large, 34 tariff). Each remaining column is the median exclusive
+cost per hit in a separate 34-hit replay. All values are milliseconds.
+
+| Run | Input | Session | Graph | Identity | Verify | Return copy |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| #551 | large | 43.34 | 11.40 | 11.07 | 9.00 | 7.88 |
+| #559 | large | 35.87 | 11.40 | 6.66 | 5.54 | 9.78 |
+| #562 | large | 39.67 | 12.28 | 6.91 | 6.54 | 12.19 |
+| #551 | tariff | 44.73 | 11.44 | 11.32 | 9.10 | 14.21 |
+| #559 | tariff | 38.90 | 11.49 | 6.76 | 5.61 | 13.98 |
+| #562 | tariff | 43.57 | 12.24 | 6.97 | 6.59 | 16.88 |
+
+Identity and verification were cheaper in both later runs. Graph cost
+stayed close across inputs while copying grew with the larger tariff
+bodies. The runs lack paired controls, so differences between revisions
+cannot establish a speedup or regression.
+
+The next change targets repeated manifest parsing. Within each walk the
+reader retains one set of directory declarations and the exact bytes that
+produced them. It reads every manifest, resolves each declaration relative
+to its owner and checks each directory. Only the entry needs an ancestor
+search. The [work-count test](../../tests/test_collection_graph_scale.py)
+requires one parse of 64 identical carrier manifests per walk, checks
+conflicts between owners and repeats the walk after an invalid edit and
+repair. This removes 126 carrier parses across the two walks on a hit
+when the declarations repeat consecutively. Rerun the parcel workflow
+to measure the effect on both graph time and total session latency.
