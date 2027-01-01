@@ -1,4 +1,4 @@
-"""Differential checks for the bounded ASCII Crank lexer slice."""
+"""Differential checks for the bounded Crank lexer slice."""
 from pathlib import Path
 import subprocess
 import sys
@@ -54,8 +54,29 @@ class SelfhostLexerTests(unittest.TestCase):
                     spelling = "<eof>" if token.kind == "eof" else source[start:end]
                     self.assertEqual(spelling, token.text)
 
-    def test_non_ascii_is_explicitly_outside_slice(self):
-        for source in (b"name \xc3\xa9", b"// \xc3\xa9", b'"\xc3\xa9"',
+    def test_utf8_comment_byte_ranges_and_scalar_columns(self):
+        for source in ("x // é–💡\r\n/// e\u0301\nnext // 終", '"unfinished // €\nfoo'):
+            with self.subTest(source=source):
+                expected, _ = lex(source)
+                data = source.encode()
+                run = subprocess.run(
+                    [sys.executable, str(ROOT / "crank"), "run", str(DRIVER)],
+                    input=data, capture_output=True, cwd=ROOT, timeout=10,
+                )
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                actual = [tuple(map(int, row.split())) for row in run.stdout.splitlines()]
+                self.assertEqual(len(actual), len(expected))
+                for (kind, start, end, line, col), token in zip(actual, expected):
+                    self.assertEqual((KINDS[kind], line, col), (token.kind, token.line, token.col))
+                    self.assertEqual(start, len(source[:token.start].encode()))
+                    self.assertEqual(end, len(source[:token.end].encode()))
+                    if token.kind != "eof":
+                        self.assertEqual(data[start:end].decode(), token.text)
+
+    def test_invalid_utf8_and_non_ascii_outside_comments(self):
+        for source in (b"name \xc3\xa9", b'"// \xc3\xa9"', b"//\x80",
+                       b"//\xc0\xaf", b"//\xed\xa0\x80", b"//\xf4\x90\x80\x80",
+                       b"//\xe2\x82\n", b"//\xe2\x82", b'"\xc3\xa9"',
                        b'"escape \\\xc3"'):
             with self.subTest(source=source):
                 run = subprocess.run(
@@ -63,7 +84,7 @@ class SelfhostLexerTests(unittest.TestCase):
                     input=source, capture_output=True, cwd=ROOT, timeout=10,
                 )
                 self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b"ASCII source only", run.stdout)
+                self.assertIn(b"ASCII outside comments and valid UTF-8 inside comments", run.stdout)
 
     def test_source_limit_is_enforced(self):
         run = subprocess.run(

@@ -15,7 +15,7 @@ FIXTURE = ROOT / 'tests' / 'fixtures' / 'selfhost-parser-input.crk'
 
 class SelfhostParserTests(unittest.TestCase):
     def parse_worker(self, source, timeout=20, backend='interpreter', *, steps=None):
-        source_bytes = source if isinstance(source, bytes) else source.encode('ascii')
+        source_bytes = source if isinstance(source, bytes) else source.encode('utf-8')
         return subprocess.run(
             [sys.executable, str(ROOT / 'crank'), 'run', str(DRIVER),
              '--backend', backend, *(['--steps', str(steps)] if steps else [])],
@@ -271,6 +271,20 @@ class SelfhostParserTests(unittest.TestCase):
         _, error = _flat_tree(large, run.stdout)
         self.assertIsNotNone(error)
         self.assertEqual(error[0], 'E004')
+
+    def test_utf8_comment_failure_points_to_first_invalid_byte(self):
+        for prefix, suffix, line, col in (
+            ('// é–💡 ', b'\xe2\x82', 1, 8),
+            ('// café\nfn ', b'\xc3\xa9', 2, 4),
+            ('// café\n"// ', b'\xc3\xa9"', 2, 5),
+        ):
+            with self.subTest(prefix=prefix):
+                start = len(prefix.encode())
+                run = self.parse_worker(prefix.encode() + suffix)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                error = run.stdout.split()
+                self.assertEqual(error[:2], [b'ERR', b'E001'])
+                self.assertEqual(tuple(map(int, error[3:])), (start, start + 1, line, col))
 
     def test_non_ascii_input_reports_first_byte_span(self):
         source = b'fn bad()->i32 { return \xc3\xa9 }'

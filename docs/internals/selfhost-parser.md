@@ -285,7 +285,13 @@ Unsupported forms return E900 at the first unsupported construct, including
 trait objects and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
-E001 marks bad or non-ASCII input. E003 marks statement, expression or
+E001 marks malformed input, including invalid UTF-8 in line comments
+or non-ASCII bytes outside comments. Valid UTF-8 comments are permitted.
+The driver counts offsets in bytes and columns in Unicode scalar values.
+The differential checker projects Python's character offsets into the
+same byte ranges for both token keys and diagnostic spans. It shares
+one prefix table for an input and skips that allocation for ASCII.
+E003 marks statement, expression or
 type recursion reaching depth 24. E004 marks input, node, edge, parameter
 or argument limits. The 257th parameter, call argument or type argument
 triggers E004 at its first token.
@@ -545,7 +551,7 @@ Run the parser differential checks with
 
 ```sh
 python3 -m unittest -v \
-  tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals \
+  tests.test_selfhost_parser tests.test_selfhost_utf8_spans tests.test_selfhost_records tests.test_selfhost_record_literals \
   tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix \
   tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
