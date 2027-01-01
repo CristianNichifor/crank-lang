@@ -20,14 +20,21 @@ character such as `@` still gives E001. Imports preserve project selections such
 The parser also accepts incomplete imports such as `import a.{` on a line
 by itself. It does no path validation, file loading or symbol resolution.
 
-A `type` or `pub type` declaration accepts zero or more scalar fields.
+A `type` or `pub type` declaration accepts scalar and named fields.
 For example, `pub type Item { private id: mut u16, ok: bool }` preserves
 both field modifiers. A colon after `private` or `align` makes it a field
 name. As in Python, each field may be followed by a comma and then a
 semicolon, both optional. Fields use the shared node and edge limits.
-Aliases, generic parameters, explicit alignment, scoped visibility,
-record construction and references to record types remain outside this
-slice. The parser does no field type checking or layout.
+Named field types can be bare, qualified or applied to other types,
+as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Value))`.
+A type has at most one namespace qualifier. Type arguments start at
+depth one. Reaching depth 24 gives E003, and a 257th argument in one
+application gives E004. Both point to the first token of the excess type.
+Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
+remain outside this subset, as do the specialized `int`, `time` and `task`
+namespaces. Aliases, generic parameter declarations, explicit alignment,
+scoped visibility and record construction remain unsupported. The parser
+does no field type checking or layout.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -110,7 +117,10 @@ token of the line, both pointing to the keyword for an empty name. Each
 has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
-uses bit 0 for `private` and bit 1 for `mut` in `value_code`. Other nodes
+uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
+type uses type code 15 and stores the last significant type token in
+`aux_token_index`. Its spelling follows the colon and any `mut`, so nested
+applications need no separate nodes or edges. Other nodes
 set both indices to their primary token.
 
 An error enum points to the `error` keyword and its name. Its visibility

@@ -136,7 +136,12 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
         mark_error(mut state, 2, index)
         return 0
     }
-    let name = spelling(source, token)
+    let code = scalar_code(spelling(source, token))
+    if code == 0 or (code == 11 and !is_return) { mark_error(mut state, 9, index); return 0 }
+    return code
+}
+
+fn scalar_code(name: u64) -> u8 {
     if name == 216172782117073769 { return 1 } // i32
     if name == 216172782117205609 { return 2 } // i64
     if name == 144115188075870325 { return 3 } // u8
@@ -147,11 +152,10 @@ fn type_code(source: []u8, tokens: []Token, index: usize, is_return: bool, state
     if name == 216172782117205606 { return 8 } // f64
     if name == 288230377970954082 { return 9 } // bool
     if name == 216172782121284723 { return 10 } // str
-    if is_return and name == 288230377836343158 { return 11 } // void
+    if name == 288230377836343158 { return 11 } // void
     if name == 144115188075870313 { return 12 } // i8
     if name == 216172782117335401 { return 13 } // i16
     if name == 216172782117335413 { return 14 } // u16
-    mark_error(mut state, 9, index)
     return 0
 }
 
@@ -508,6 +512,54 @@ fn record_identifier(source: []u8, tokens: []Token, state: mut State) -> usize {
     return name
 }
 
+// A named type is a single identifier or namespace.Name with optional
+// type arguments. Return the last significant token, leaving any ! for
+// the enclosing production. The lossless token range owns no extra nodes.
+fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
+    let at = current(tokens, mut state)
+    if state.failed { return at }
+    if depth >= 24 { mark_error(mut state, 3, at); return at }
+    let head = spelling(source, tokens[at])
+    if is_unsupported_type_start(source, tokens, at) or
+    head == 216172782120494450 or head == 144115188075884134 or // ref, fn
+    head == 216172782121023343 or head == 216172782121416045 or head == 216172782121023844 or // own, mut, dyn
+    head == 432471344062821698 or head == 288230377802263635 or head == 144115188075881545 { // Buffer, Slab, Id
+        mark_error(mut state, 9, at)
+        return at
+    }
+    mut last = record_identifier(source, tokens, mut state)
+    if state.failed { return at }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927982) { // .
+        // The frontend has special grammar for these namespaces.
+        if head == 288230377954435444 or head == 216172782121414249 or head == 288230377853380980 { // task, int, time
+            mark_error(mut state, 9, at)
+            return at
+        }
+        take(tokens, mut state)
+        last = record_identifier(source, tokens, mut state)
+        if state.failed { return at }
+        if is_text(source, tokens, last, 432471387247174998) { // Vector can take a count expression
+            mark_error(mut state, 9, last)
+            return last
+        }
+    }
+    if !is_text(source, tokens, current(tokens, mut state), 72057594037927976) { return last }
+    take(tokens, mut state)
+    mut count: usize = 0
+    while !state.failed {
+        let start = current(tokens, mut state)
+        if count >= 256 { mark_error(mut state, 4, start); return start }
+        qualified_type(source, tokens, mut state, depth + 1)
+        if state.failed { return start }
+        count += 1
+        let next = current(tokens, mut state)
+        if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next); return next }
+        if !is_text(source, tokens, next, 72057594037927980) { break }
+        take(tokens, mut state)
+    }
+    return expect(source, tokens, mut state, 72057594037927977)
+}
+
 fn record_field(source: []u8, tokens: []Token, state: mut State) -> ParserError!void {
     mut flags: usize = 0
     let start = current(tokens, mut state)
@@ -529,18 +581,23 @@ fn record_field(source: []u8, tokens: []Token, state: mut State) -> ParserError!
         flags += 2
     }
     let at = current(tokens, mut state)
-    if is_unsupported_type_start(source, tokens, at) { mark_error(mut state, 9, at); return }
-    let annotation = record_identifier(source, tokens, mut state)
-    let code = type_code(source, tokens, annotation, false, mut state)
+    let last = qualified_type(source, tokens, mut state, 0)
     if state.failed { return }
+    mut code: u8 = 15
+    mut aux = last
+    if last == at {
+        let scalar = scalar_code(spelling(source, tokens[at]))
+        if scalar == 11 { mark_error(mut state, 9, at); return }
+        if scalar != 0 { code = scalar; aux = name }
+    }
     let next = current(tokens, mut state)
     let suffix = spelling(source, tokens[next])
-    if suffix == 72057594037927976 or suffix == 72057594037927982 or suffix == 72057594037927969 { // ( . !
+    if suffix == 72057594037927969 { // !
         mark_error(mut state, 9, next)
         return
     }
     let first = owned_list.len(usize, state.edges)
-    let field = try append_node(mut state, 15, name, name, flags, code, first, 0)
+    let field = try append_node(mut state, 15, name, aux, flags, code, first, 0)
     try append_edge(mut state, field, name)
     if suffix == 72057594037927980 { take(tokens, mut state) }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }

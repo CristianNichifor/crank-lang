@@ -205,3 +205,17 @@ test "member and index edges keep the explicit operands of an open slice" {
     assert_equal(nodes[edges[index.first_child]].kind, 8)
     assert_equal(nodes[edges[index.first_child + 1]].kind, 8)
 }
+
+test "qualified type ranges end at the closing parenthesis" {
+    let result = try parse("type R { items: owned_list.List(Node) }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    let field = nodes[edges[declaration.first_child]]
+    assert_equal(field.kind, 15)
+    assert_equal(field.token_index, 6)
+    assert_equal(field.type_code, 15)
+    assert_equal(field.aux_token_index, 14)
+    assert_equal(field.child_count, 0)
+}

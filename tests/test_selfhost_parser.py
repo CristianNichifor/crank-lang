@@ -140,7 +140,7 @@ class SelfhostParserTests(unittest.TestCase):
             ('pub error Parse { Bad { at:u8 } }', '{'),
             ('import a.{f}\nerror Parse { include Other(i8) }', '('),
             ('error Parse { Bad }\npub fn f() {}', 'pub'),
-            ('type Pair {left:Other}', 'Other'),
+            ('type Pair {left:Other!u8}', '!'),
             ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable()->i32 { mut x:i32 = 1 return x }', 'mut'),

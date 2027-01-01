@@ -50,3 +50,39 @@ class RecordTests(unittest.TestCase):
                 self.assertEqual(error[0], "E900")
                 start = source.index(spelling)
                 self.assertEqual(tuple(map(int, error[2:4])), (start, start + len(spelling)))
+
+    def test_named_fields_and_parser_state(self):
+        declarations = (parser.ROOT / 'selfhost/parser.crk').read_text().split('fn trivia(')[0]
+        self.assertIn('owned_list.List(Node)', declarations)
+        self.assert_matches_frontend(declarations, steps=2000000)
+        self.assert_matches_frontend(
+            'type Row { private cell: mut page . Cell( // nested\r\n'
+            '  list.List(Node), Pair(usize, bits.Flag)) next: Row, item: bits.Entry }')
+
+    def test_malformed_named_fields(self):
+        for spelling in ('a.', 'a.42', 'a.List()', 'a.List(X,)', 'a.List(X', 'a.Map(A B)',
+                         'List(\r\n // item\r\n fail)', 'Map(K, list.List(V)'):
+            with self.subTest(spelling=spelling):
+                source = 'type R { f: ' + spelling + ' }'
+                _, diagnostic = _python_tree(source)
+                token = diagnostic.token
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], diagnostic.code)
+                self.assertEqual(tuple(map(int, error[2:])),
+                                 (token.start, token.end, token.line, token.col))
+
+    def test_type_depth_and_arity_limits(self):
+        for prefix, valid, excess, suffix, code in (
+                ('type R { item: ' + 'T(' * 23, 'X', 'T(X)', ')' * 23 + ' }', 'E003'),
+                ('type R { item: T(' + 'A,' * 255, 'A', 'A,X', ') }', 'E004')):
+            with self.subTest(code=code):
+                self.assert_matches_frontend(prefix + valid + suffix, steps=2000000)
+                source = prefix + excess + suffix
+                run = self.parse_worker(source, steps=2000000)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], code)
+                at = source.index('X')
+                self.assertEqual(tuple(map(int, error[2:])), (at, at + 1, 1, at + 1))

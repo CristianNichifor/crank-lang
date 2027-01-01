@@ -23,6 +23,28 @@ def _token_key(token):
     return (token.kind, token.text, token.start, token.end, token.line, token.col)
 
 
+def _type_text(tokens, start, end):
+    """Normalize an inclusive type span to the frontend's Ty spelling."""
+    if not 0 <= start <= end < len(tokens) or tokens[end].kind != 'id' and tokens[end].text != ')':
+        raise AssertionError('Invalid type token range')
+    return ''.join(', ' if t.text == ',' else t.text for t in tokens[start:end + 1]
+                   if t.kind not in {'nl', 'space', 'comment'})
+
+
+def _annotation(tokens, token_index, aux_index):
+    significant = (i for i in range(token_index + 1, aux_index + 1)
+                   if tokens[i].kind not in {'nl', 'space', 'comment'})
+    colon = next(significant, None)
+    if colon is None or tokens[colon].text != ':':
+        raise AssertionError('Missing type annotation')
+    first = next(significant, None)
+    if first is not None and tokens[first].text in {'mut', 'ref'}:
+        first = next(significant, None)
+    if first is None:
+        raise AssertionError('Empty type annotation')
+    return _type_text(tokens, first, aux_index)
+
+
 def _python_tree(source):
     parser = Parser(source)
     root = parser.program()
@@ -52,7 +74,8 @@ def canonical_tree(root):
             if node.attrs.keys() - {'type', 'private', 'mutable'}:
                 raise AssertionError('Unsupported field attributes')
             value = (node.value, int(node.attrs['private']) + 2 * node.attrs['mutable'])
-            type_code = TYPE_CODES[str(node.attrs['type'])]
+            annotation = str(node.attrs['type'])
+            type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
             if not node.attrs.get('error_enum') or node.attrs.keys() - {'error_enum', 'export'}:
                 raise AssertionError('Expected an error enum')
@@ -150,6 +173,10 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = (tokens[aux_index].text, value_code)
         elif kind == 'field':
             value = (tokens[token_index].text, value_code)
+            if type_code == 15:
+                type_code = _annotation(tokens, token_index, aux_index)
+            elif aux_index != token_index:
+                raise AssertionError('Invalid scalar field token range')
         elif kind == 'enum':
             if token[1] != 'error' or value_code not in (0, 1) or not count:
                 raise AssertionError('Invalid error declaration')
