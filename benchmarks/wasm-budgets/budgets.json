@@ -40,18 +40,18 @@
    "program": "packets/small",
    "input_sha256": "3940001d25f07a25c845033c5da8e805ff657e8d05f004271de09e1d049acd4f",
    "static": {
-    "module_bytes": 3090,
-    "code_bytes": 2590,
+    "module_bytes": 3024,
+    "code_bytes": 2524,
     "data_bytes": 293,
     "functions": 11,
-    "instructions": 1188
+    "instructions": 1154
    },
    "dynamic": {
-    "cost": 67255.0,
-    "instructions": 50483,
+    "cost": 67002.0,
+    "instructions": 50230,
     "op_weight": 16742,
     "calls": 37,
-    "loads": 1635,
+    "loads": 1584,
     "stores": 76,
     "copy_bytes": 120,
     "fill_bytes": 120

@@ -2359,6 +2359,64 @@ class MemoryEmitter(FunctionEmitter):
             return index_audit.proven(self, source, index)
         return self.proven_index(source, index)
 
+    def guarded_word_load(self, n, name, args):
+        """Read a whole word under a live bound on its last byte.
+
+        Recognize the specialized bytes.read_le wrapper before late inlining
+        loses the relation between the caller's index and slice length.
+        """
+        from crank_lang.frontend.frontend import Node, core_module_path
+        from crank_lang.ir.bounds_facts import offset_name
+        ir = self.backend.ir
+        fn = ir.functions.get(name)
+        ty = n.attrs["resolved"]
+        if (self.backend.line_table or self.backend.trap_reports or self.backend.no_trap
+                or not self.backend.inline_calls or not fn or not fn.attrs.get("core_module")
+                or core_module_path(fn.token) != "bytes" or fn.attrs.get("using")
+                or len(args) != 2 or len(fn.children) != 1 or ty.name not in INTEGER_TYPES):
+            return None
+        params = fn.attrs["params"]
+        types = [Ty("slice", Ty("u8")), Ty("usize")]
+        if ([a.attrs["resolved"] for a in args] != types or [p.attrs["type"] for p in params] != types
+                or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
+            return None
+        ret = fn.children[0]
+        if ret.kind != "return" or len(ret.children) != 1 or ret.children[0].kind != "call":
+            return None
+        call = ret.children[0]
+        builtin, operands = ir.call_parts(call)
+        if (builtin != "load_little_endian" or builtin in ir.functions or len(operands) != 3
+                or call.attrs["resolved"] != ty or operands[1].value != ty.name
+                or any(arg.kind != "name" or arg.attrs.get("binding") != param.attrs["binding"]
+                       for arg, param in zip(operands[::2], params))):
+            return None
+        source, index = args
+        fields = self.view_fields(source)
+        parsed = offset_name(index)
+        if fields is None or parsed is None:
+            return None
+        base, offset, _ = parsed
+        if base.kind != "name" or base.attrs["resolved"] != Ty("usize") or offset >= 1 << 32:
+            return None
+        # Probe the final byte with the same validator used by element
+        # access. The synthetic expression is never evaluated. If it fits,
+        # the caller's smaller checked addition cannot overflow either.
+        row = INTEGER_TYPES[ty.name]
+        last = offset + row.bits // 8 - 1
+        step = Node("literal", index.token, last, attrs={"resolved": Ty("usize")})
+        end = Node("binary", index.token, "+", [base, step], {"resolved": Ty("usize")})
+        view = source.attrs["binding"]
+        proof = view_index_proven(self.proven, view, end)
+        if proof is None:
+            return None
+        if self.backend.audit_ir:
+            bounds_audit.element(self.fn.value, end, view, self.proven, proof, target="direct-wasm")
+        raw = self.audited_view_index(source, base)
+        if raw is None:
+            return None
+        return (local_get(fields[0]) + raw + OP["i32.wrap_i64"] + OP["i32.add"]
+                + memory_op(row.wasm_load, offset=offset))
+
     def guarded_search_start(self, n):
         """For s[i..bytes_find(s, byte, i)], the hit or sentinel is in [i, len].
 
@@ -3897,6 +3955,10 @@ class MemoryEmitter(FunctionEmitter):
             return code if into is not None else code + result
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
+        if "__read_le__ct_" in name and self.proven:
+            word = self.guarded_word_load(n, name, args)
+            if word is not None:
+                return word
         if name in IO_INTRINSICS:
             from crank_lang.backends.direct_wasm.direct_wasm_io import emit_io
             return emit_io(self, n)
