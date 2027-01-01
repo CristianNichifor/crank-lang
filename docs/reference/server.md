@@ -73,8 +73,8 @@ For a longer comparison choose 24 rounds and two or three repeats. Run
 once with `arrivals` set to 1, then repeat with 8 or 32. In parallel mode
 client threads wait at a barrier before connecting. Each group finishes
 its first echoes before the next group starts. Full-table echoes stay
-serial in all modes. Each repeat gets a fresh runner in sequence, limiting
-each runner to 12,288 connections to reduce pressure on local client ports.
+serial in all modes. Each repeat gets a fresh runner in sequence.
+A 24-round repeat uses 12,288 connections.
 
 Each repeat saves `windows-churn.json` with completed rounds, including
 partial results on failure. Check `passed` first. Per-round p50, p95, p99
@@ -84,7 +84,7 @@ and echo at full occupancy. These include client scheduling and exclude
 the barrier wait. The first round can include server startup delay.
 
 Full and drained samples give the server process working set, its running
-peak and private committed bytes (`PrivateUsage`). They exclude the Python
+peak, private committed bytes (`PrivateUsage`) and process handle count. They exclude the Python
 driver and kernel socket buffers. A process can commit memory without all
 of it being resident. Private commit includes memory the allocator keeps
 for reuse, so growth alone cannot establish a leak.
@@ -94,7 +94,7 @@ The default of 0 keeps the original unpaced run. With pacing, after
 checking EOF and sampling drained memory the driver waits until the next
 15-second boundary from the start of the trial. It samples memory again
 at that boundary, including the last one. This gives 24 rounds in six
-minutes. The two modes have different idle times. Only `trial_elapsed_ms`
+minutes. For 16 and 24 rounds idle times can differ. Only `trial_elapsed_ms`
 includes these waits in the trial duration. Latencies and each round's
 `elapsed_ms` exclude them. A round that runs over budget or a boundary
 sample more than 250 ms off schedule fails the comparison.
@@ -105,6 +105,23 @@ commit in `boundary_quarter_medians_bytes` and
 fields measure memory immediately after closing connections in both modes.
 Changes are last minus first. Inspect the individual rounds before inferring
 a trend.
+
+For a longer comparison choose 48 rounds, `round_seconds` 15 and
+`arrivals` 1, then repeat with 32. Each runner opens 24,576 connections
+over 12 minutes, still at most 512 at a time. After both echoes the
+driver holds the sockets until second 12 of each round, samples the
+full table and begins draining. This hold contributes to `elapsed_ms`
+but stays outside the latency samples. The comparison fails if drain
+starts more than 250 ms late or the measured idle interval after drain
+differs from three seconds by more than 250 ms. Time spent with a full
+table can still vary between modes.
+
+The long run records `before_traffic` after 15 quiet seconds, then
+`boundary_six_round_medians` for eight consecutive blocks and `idle_tail`
+every 15 seconds for one minute after the last round. Compare the first
+block with the baseline, check the later blocks for continued growth
+or a plateau, then check whether private commit or handle counts fall
+during the idle minute. The baseline and tail are outside `trial_elapsed_ms`.
 
 [Windows Server 2025 run 53048000560](https://github.com/CristianNichifor/crank-lang/actions/runs/53048000560)
 at `44f0614b` passed all 16 rounds and shut down cleanly in 32.2 ms.
