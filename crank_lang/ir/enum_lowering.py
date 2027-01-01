@@ -49,7 +49,7 @@ def _field_reads(arm, access, borrowed, owning, returns_ref):
     return reads
 
 
-def _shared_reads(arm, access, borrowed, records, returns_ref):
+def _shared_reads(arm, access, borrowed, records, enum_type, returns_ref):
     """The statements that bind the names of an arm of several variants, not all of them whole payloads.
 
     access(kind, tag, type) makes a payload access to the scrutinee."""
@@ -59,7 +59,10 @@ def _shared_reads(arm, access, borrowed, records, returns_ref):
     # name -> the field that holds it, or None for the whole payload.
     places = [{b.value: b.attrs["field"] for b in part.attrs["bindings"] if b.value != "_"} if "bindings" in part.attrs
               else {part.attrs["payload_name"]: None} for part in parts]
-    if not borrowed and any(affine(part.attrs["type"], records) for part in parts):
+    # Even plain fields in a consuming arm must take their payload when
+    # the enum itself has Cleanup. Ownership rejects that take with E332.
+    owning = not borrowed and any(affine(part.attrs["type"], records) for part in parts)
+    if not borrowed and (owning or records[enum_type.name].attrs.get("drop")):
         # The owners of all variants leave the enum at once. A record that owns stands for the others.
         first = next((part for part in parts if "bindings" in part.attrs and affine(part.attrs["type"], records)),
                      next(part for part in parts if "bindings" in part.attrs))
@@ -74,7 +77,7 @@ def _shared_reads(arm, access, borrowed, records, returns_ref):
         bindings = [bound[name] for name in names]
         return [Node("destructure", arm.token, payload.name, [take],
                      {"type": payload, "resolved": payload, "pattern": {b.attrs["field"]: b for b in bindings},
-                      "bindings": bindings, "owning": True})]
+                      "bindings": bindings, "owning": owning})]
     reads = []
     for name, declared in zip(names, named):
         ty = declared.attrs["type"]
@@ -172,7 +175,7 @@ def lower_matches(ir, checker=None):
                             known = "tested" if branches else "rest"
                             def shared(kind, tag, held):
                                 return Node(kind, arm.token, children=[reference()], attrs={"tag": tag, "resolved": held, "tag_known": known})
-                            first = _shared_reads(arm, shared, borrowed, ir.records, returns_ref)
+                            first = _shared_reads(arm, shared, borrowed, ir.records, ty, returns_ref)
                             if first[0].kind == "destructure": access = first[0].children[0]
                             arm_body[:0] = first
                     elif "bindings" in arm.attrs:
