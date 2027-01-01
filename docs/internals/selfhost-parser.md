@@ -163,7 +163,11 @@ operation access. Distinct types cannot derive equality from fields.
 Module constants such as `const WORKING: i32 = -1` preserve the declared
 type and initializer expression. The checker compares source declarations
 before Python substitutes constant names, including forward references.
-Constant evaluation and validity checks remain with the reference compiler.
+For explicit integer, boolean and text constants, a direct call gives
+E705 at its opening parenthesis. Negating a matching boolean or text
+literal gives E705 at the minus sign. Both diagnostics follow syntax checks.
+Name resolution, aliases, aggregate constructors and constant evaluation
+remain with the reference compiler.
 Records, aliases, distinct types, contexts, enums, errors, traits and constants accept `pub(package)`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
@@ -195,9 +199,11 @@ conservative bound on the sum of absolute coefficients and the constant.
 An integer contributes its magnitude and a byte literal contributes 255.
 Unary minus leaves the bound unchanged, addition and subtraction add
 the two bounds, and multiplication multiplies them. An integer literal
-above 2⁶³ − 1 gives E180. An intermediate bound above that limit, a
-product with names on both sides or either count above its limit gives
-E900. This can exclude expressions that simplify by cancellation.
+above 2⁶³ − 1, division, remainder and a product of two expressions
+each containing one unscaled symbol give E180. Products where a symbol
+could cancel or have a zero coefficient, such as `(N - N) * M`, remain
+outside the subset (E900). An intermediate bound above the limit or
+either count above its limit also gives E900.
 Parentheses, unary operands and nested binary operands share the
 24-level type depth budget.
 Fields, parameters, results, casts and explicit local annotations can use
