@@ -20,11 +20,14 @@ class _Names:
     def __init__(self, spans):
         self.spans = spans
         self.uses = []
+        self.targets = {}
 
     def reference(self, token, name, declaration, ty):
         if declaration is not None and declaration.kind in {"param", "bind"}:
             self.uses.append(dict(use=self.spans(token)[:2], declaration=self.spans(declaration.token)[:2],
                                   type=str(ty)))
+        elif declaration is not None and declaration.kind == "fn":
+            self.targets[token.start] = declaration.token.start
 
     def declared(self, program): pass
     def bodies(self): pass
@@ -44,9 +47,17 @@ def _checked_nodes(node):
                 yield from _checked_nodes(statement)
 
 
-def _facts(program, names):
-    expressions, flow = [], []
+def _facts(program, names, tokens):
+    expressions, flow, signatures, calls = [], [], [], []
     spans = names.spans
+    # The checked function node points to the fn keyword. Its name is the
+    # next non-comment token in the parser's original token stream.
+    declarations = {t.start: spans(tokens[i + 1])[:2] for i, t in enumerate(tokens) if t.text == "fn"}
+    for fn in program.children:
+        if fn.kind == "fn":
+            params = [dict(span=spans(p.token)[:2], type=str(p.attrs["type"])) for p in fn.attrs["params"]]
+            signatures.append(dict(declaration=declarations[fn.token.start], type=str(fn.attrs["return"]),
+                                   parameters=params))
     for node in _checked_nodes(program):
         if node.kind == "literal":
             expressions.append(dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"])))
@@ -58,7 +69,14 @@ def _facts(program, names):
             value = node.children[0]
             flow.append(dict(kind=node.kind, keyword=spans(node.token)[:2], expression=spans(value.token)[:2],
                              type=str(value.attrs["resolved"])))
-    return dict(uses=names.uses, expressions=expressions, flow=flow)
+        elif node.kind == "call":
+            callee = node.children[0].token
+            # Only direct calls have a same-module function declaration.
+            declaration = declarations.get(names.targets.get(callee.start))
+            args = [dict(span=spans(arg.token)[:2], type=str(arg.attrs["resolved"])) for arg in node.children[1:]]
+            calls.append(dict(call=spans(node.token)[:2], callee=spans(callee)[:2], declaration=declaration,
+                              type=str(node.attrs["resolved"]), arguments=args))
+    return dict(uses=names.uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls)
 
 
 def reference(source):
@@ -75,7 +93,7 @@ def reference(source):
     if diagnostics:
         first = diagnostics[0]
         return dict(code=first.code, span=names.spans(first.token)[:2])
-    return _facts(checker.program, names)
+    return _facts(checker.program, names, parser.tokens)
 
 
 def _number(text):
@@ -100,34 +118,57 @@ def _reply(output):
             return dict(unsupported=list(map(_number, head[1:])))
         if len(head) == 4 and head[0] == "ERR" and re.fullmatch(r"E[0-9]{3}", head[1]):
             return dict(code=head[1], span=list(map(_number, head[2:])))
-    if len(head) != 4 or head[0] != "OK":
+    if len(head) != 6 or head[0] != "OK":
         raise ValueError("invalid checker header")
-    use_count, expression_count, flow_count = map(_number, head[1:])
-    flow_start = 1 + use_count + expression_count
-    if flow_start + flow_count != len(lines):
-        raise ValueError("invalid fact counts")
+    use_count, expression_count, flow_count, signature_count, call_count = map(_number, head[1:])
+    rows = iter(lines[1:])
+
+    def fields():
+        line = next(rows, None)
+        if line is None:
+            raise ValueError("missing checker row")
+        return line.split()
+
+    def typed_spans(count):
+        result = []
+        for _ in range(_number(count)):
+            start, end, ty = fields()
+            result.append(dict(span=[_number(start), _number(end)], type=_scalar(ty)))
+        return result
+
     uses, expressions = [], []
-    for line in lines[1:1 + use_count]:
-        start, end, target, stop, ty = line.split()
+    for _ in range(use_count):
+        start, end, target, stop, ty = fields()
         uses.append(dict(use=[_number(start), _number(end)], declaration=[_number(target), _number(stop)],
                          type=_scalar(ty)))
-    for line in lines[1 + use_count:flow_start]:
-        fields = line.split()
-        if len(fields) == 3:
-            start, end, ty = fields
+    for _ in range(expression_count):
+        row = fields()
+        if len(row) == 3:
+            start, end, ty = row
             expressions.append(dict(literal=[_number(start), _number(end)], type=_scalar(ty)))
         else:
-            start, end, a, b, c, d, ty = fields
+            start, end, a, b, c, d, ty = row
             expressions.append(dict(operator=[_number(start), _number(end)], left=[_number(a), _number(b)],
                                     right=[_number(c), _number(d)], type=_scalar(ty)))
     flow = []
-    for line in lines[flow_start:]:
-        kind, start, end, a, b, ty = line.split()
+    for _ in range(flow_count):
+        kind, start, end, a, b, ty = fields()
         if kind not in {"if", "return"}:
             raise ValueError("invalid flow kind")
         flow.append(dict(kind=kind, keyword=[_number(start), _number(end)],
                          expression=[_number(a), _number(b)], type=_scalar(ty)))
-    return dict(uses=uses, expressions=expressions, flow=flow)
+    signatures, calls = [], []
+    for _ in range(signature_count):
+        start, end, ty, count = fields()
+        signatures.append(dict(declaration=[_number(start), _number(end)], type=_scalar(ty),
+                               parameters=typed_spans(count)))
+    for _ in range(call_count):
+        start, end, a, b, c, d, ty, count = fields()
+        calls.append(dict(call=[_number(start), _number(end)], callee=[_number(a), _number(b)],
+                          declaration=[_number(c), _number(d)], type=_scalar(ty), arguments=typed_spans(count)))
+    if next(rows, None) is not None:
+        raise ValueError("unexpected checker rows")
+    return dict(uses=uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls)
 
 
 def compare(source, output):
@@ -162,7 +203,7 @@ def inventory(checker, cases):
         rows.append(dict(path=path, expected=expected, sha256=hashlib.sha256(data).hexdigest(), **result))
     if not rows:
         raise ValueError("empty semantic corpus")
-    return dict(format="crank.selfhost.semantics.v3", counts=Counter(row["status"] for row in rows),
+    return dict(format="crank.selfhost.semantics.v4", counts=Counter(row["status"] for row in rows),
                 files=rows, errors=errors)
 
 
