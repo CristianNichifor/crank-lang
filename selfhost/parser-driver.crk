@@ -34,6 +34,7 @@ fn drive() -> Error!void using IO {
         else if result.error_code == 13 { code_name = "E701" }
         else if result.error_code == 14 { code_name = "E704" }
         else if result.error_code == 15 { code_name = "E753" }
+        else if result.error_code == 16 { code_name = "E210" }
         else if result.error_code == 17 { code_name = "E717" }
         else if result.error_code == 20 { code_name = "E206" }
         if result.error_span_direct {

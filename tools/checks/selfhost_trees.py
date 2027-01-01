@@ -11,7 +11,7 @@ KIND_NAMES = {
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
-    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
+    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 68: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
@@ -134,7 +134,12 @@ def canonical_tree(root):
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
         elif kind == 'fn':
-            value = (node.value, len(node.attrs['params']), int(node.attrs.get('export', False)))
+            visibility = int(node.attrs.get('export', False))
+            if 'c_export' in node.attrs:
+                if not visibility or node.attrs['c_export'] != node.value:
+                    raise AssertionError('Invalid C export')
+                visibility = 2
+            value = (node.value, len(node.attrs['params']), visibility)
             children = [convert(param) for param in node.attrs['params']]
             # The frontend records these as attributes without source tokens.
             result = node.attrs['return']
@@ -170,9 +175,10 @@ def canonical_tree(root):
                 raise AssertionError('Unsupported variant payload')
             value = (node.value, node.attrs['message'])
         elif kind == 'param':
-            if node.attrs.get('comptime') or node.attrs.get('dyn_trait'):
+            if node.attrs.get('dyn_trait'):
                 raise AssertionError('Unsupported parameter mode')
-            value = (node.value, 2 if node.attrs['mutable'] else int(node.attrs.get('readonly', False)))
+            mode = 2 if node.attrs['mutable'] else int(node.attrs.get('readonly', False))
+            value = (node.value, mode + 4 * node.attrs['comptime'])
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'bind':
@@ -288,7 +294,9 @@ def _flat_tree(source, stdout, *, tokens=None):
         token = _token_key(tokens[token_index])
         value, children = None, []
         if kind == 'fn':
-            value = (tokens[aux_index].text, value_code, int(kind_code == 31))
+            if token[1] != ('extern' if kind_code == 68 else 'fn'):
+                raise AssertionError('Invalid function keyword')
+            value = (tokens[aux_index].text, value_code, 2 if kind_code == 68 else int(kind_code == 31))
         elif kind in {'type', 'context'}:
             if token[1] != kind or value_code not in (0, 1) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')

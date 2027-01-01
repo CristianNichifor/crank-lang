@@ -1402,6 +1402,10 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         is_text(source, tokens, record_next(tokens, start), 144115188075884134) { // export fn or pub fn
             take(tokens, mut state)
             fn_kind = 31
+        } else if tag == 432473599072303205 and
+        is_text(source, tokens, record_next(tokens, start), 432467001835026533) { // export extern
+            take(tokens, mut state)
+            fn_kind = 68
         } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
             tag == 288230377988124261 or // enum
@@ -1412,6 +1416,22 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             break
         }
         let keyword = take(tokens, mut state)
+        if fn_kind == 68 {
+            // The Python frontend anchors a C export on extern, not fn.
+            let abi = take(tokens, mut state)
+            if !is_text(source, tokens, abi, 216172782116029218) { // "C"
+                mark_error(mut state, 16, abi)
+                break
+            }
+            let declaration = current(tokens, mut state)
+            if is_text(source, tokens, declaration, 288230377853581684) or
+            source[tokens[declaration].start..tokens[declaration].end] == "allocator" {
+                mark_error(mut state, 9, declaration)
+                break
+            }
+            expect(source, tokens, mut state, 144115188075884134)
+            if state.failed { break }
+        }
         let name = record_identifier(source, tokens, mut state)
         expect(source, tokens, mut state, 72057594037927976)
         mut param_nodes = try owned_list.with_capacity(usize, mut heap, 0)
@@ -1424,10 +1444,12 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
                 break
             }
             let param_start = current(tokens, mut state)
-            if is_comptime(source, tokens, param_start) {
-                mark_error(mut state, 9, param_start)
+            if fn_kind == 68 and is_text(source, tokens, param_start, 144115188075867694) { // ..
+                mark_error(mut state, 16, param_start)
                 break
             }
+            let compile_time = is_comptime(source, tokens, param_start)
+            if compile_time { take(tokens, mut state) }
             let param_name = record_identifier(source, tokens, mut state)
             expect(source, tokens, mut state, 72057594037927994)
             mut mode: usize = 0
@@ -1435,6 +1457,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             if modifier == 216172782120494450 { mode = 1 } // ref
             else if modifier == 216172782121416045 { mode = 2 } // mut
             if mode != 0 { take(tokens, mut state) }
+            if compile_time { mode += 4 }
             let node = try annotated_node(source, tokens, mut state, 3, param_name, mode)
             if state.failed { break }
             try owned_list.push(usize, mut param_nodes, node)
@@ -1448,6 +1471,13 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         if state.failed { break }
         let return_code = try function_result(source, tokens, mut state, mut body_nodes)
         if state.failed { break }
+        if fn_kind == 68 {
+            let body_start = current(tokens, mut state)
+            if is_text(source, tokens, body_start, 72057594037927995) {
+                mark_error(mut state, 9, body_start)
+                break
+            }
+        }
         try parse_block(source, tokens, mut state, 0, mut body_nodes)
         let body_count = owned_list.len(usize, body_nodes)
         let params_first = owned_list.len(usize, state.edges)

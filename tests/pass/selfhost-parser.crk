@@ -487,3 +487,22 @@ test "public contexts retain mutable fields and defer wraps a call" {
     assert_equal(deferred.child_count, 1)
     assert_equal(nodes[edges[deferred.first_child]].kind, 9)
 }
+
+test "C exports and compile-time parameters preserve the source signature" {
+    let source = view("fn f(comptime T:Type, comptime N:usize, x:T) {} export extern \"C\" fn g() {}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let first = nodes[result.root].first_child
+    let generic = nodes[edges[first]]
+    assert_equal(generic.value_code, 3)
+    let item_type = nodes[edges[generic.first_child]]
+    assert_equal(item_type.value_code, 4)
+    assert_equal(item_type.type_code, 15)
+    let size = nodes[edges[generic.first_child + 1]]
+    assert_equal(size.value_code, 4)
+    assert_equal(size.type_code, 6)
+    assert_equal(nodes[edges[generic.first_child + 2]].value_code, 0)
+    assert_equal(nodes[edges[first + 1]].kind, 68)
+}
