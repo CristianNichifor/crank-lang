@@ -416,6 +416,18 @@ def generation_row(profile):
     return [signatures, validation, inflate, other_bodies, runtime, other, generation], packed
 
 
+def linkage_row(profile, other):
+    """The native unit stages are a subset of other generation."""
+    counters = profile["counters"]
+    times = [counters.get("C generation ns: " + name)
+             for name in ("native references and linkage", "native units", "source assembly")]
+    reused = counters.get("linkage graph reused")
+    if (type(reused) is not int or reused not in (0, 1)
+            or any(type(value) is not int or value < 0 for value in times) or sum(times) > other):
+        raise ValueError("Inconsistent C linkage counters")
+    return times, reused
+
+
 def describe_profiles(report):
     """Check only the candidate breakdown. A base compiler can predate the phase scopes."""
     if report["failures"] or not (report["emit_c"] and report["profile_passes"] and report.get("profile_bodies")):
@@ -431,6 +443,11 @@ def describe_profiles(report):
                "Per-fragment clocks add overhead in this replay. Compare elapsed times separately.", "",
                "| Project | Round | Edit | Direction | Signatures | Validation | Inflate | Other body work | "
                "Runtime | Other generation | Total | Compressed hits |", "| --- | ---: | --- | --- |" + " ---: |" * 8]
+    linkage = ["", "### Native unit assembly", "",
+               "Milliseconds inside Other generation. Graph reuse is 1 when the ordered call sites matched. "
+               "Linkage here covers the C emitter, before Clang or the external linker runs.", "",
+               "| Project | Round | Edit | Direction | References and linkage | Native units | Source assembly | Graph reuse |",
+               "| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |"]
     for name, edits in private.APP_EDITS.items():
         workers = report["projects"].get(name, {}).get("candidate", [])
         if not workers or len(workers) != report["rounds"]:
@@ -447,6 +464,7 @@ def describe_profiles(report):
                     try:
                         times, counts = emission_row(profile)
                         parts, packed = generation_row(profile)
+                        stages, reused = linkage_row(profile, parts[-2])
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
                     cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
@@ -454,7 +472,9 @@ def describe_profiles(report):
                     lines.append("| " + " | ".join(cells) + " |")
                     values = [*cells[:4], *(f"{value / 1e6:.3f}" for value in parts), str(packed)]
                     regions.append("| " + " | ".join(values) + " |")
-    return "\n".join(lines + regions) + "\n"
+                    cells = [*cells[:4], *(f"{value / 1e6:.3f}" for value in stages), str(reused)]
+                    linkage.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines + regions + linkage) + "\n"
 
 
 def write_json(path, value):

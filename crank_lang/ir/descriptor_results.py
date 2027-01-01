@@ -1,6 +1,6 @@
 """Recover caller storage behind returned slice descriptors and record fields."""
 from crank_lang.ir.ir_verify import IRInvariantError
-from crank_lang.ir.origin_verify import DescriptorDefinitions, _descriptor_flow
+from crank_lang.ir.descriptor_flow import _descriptor_flow
 
 
 def _slice_paths(ir, ty, budget):
@@ -143,6 +143,7 @@ def returned_parameters(ir, name):
     Take the least fixed point over the functions that the results call, without paths or offsets.
     Every position counts for a function with a result that this replay cannot follow.
     """
+    from crank_lang.ir.origin_verify import DescriptorDefinitions
     budget = iter(range(1024))
     bodies, found = {}, {name: set()}
 
@@ -202,6 +203,7 @@ def sources(ir, definitions, value, fields=()):
     field's crop at the call site. Otherwise keep every possible lender and
     its enclosing range. Discard offsets taken after an unknown crop.
     """
+    from crank_lang.ir.origin_verify import DescriptorDefinitions
     budget = iter(range(1024))
     bodies, summaries, positions, visited = {}, {}, {}, set()
     pending = [(value, fields, (), (), False, frozenset())]

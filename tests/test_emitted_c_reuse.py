@@ -570,7 +570,8 @@ class EmittedCReuseTests(unittest.TestCase):
                     backend_module = sys.modules['crank_lang.backends.c.backend']
 
                     def observe_identity(**options):
-                        assert options == {'verify_executable_hash': True}, options
+                        assert options['verify_executable_hash'] is True
+                        assert options['source_pins'] is sys.meta_path[0]._source_pins
                         observed = identity(**options)
                         return (replace(observed, executable_sha256='changed')
                                 if changed and drift == 'compiler' else observed)

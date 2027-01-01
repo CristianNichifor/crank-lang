@@ -18,7 +18,13 @@ def affine(ty, records):
     return _holds(ty, records, True)
 
 
-def _holds(ty, records, include_tokens):
+def owner_predicate(records):
+    """Reuse completed owns() searches for one pass with fixed declarations and drop marks."""
+    known = {}
+    return lambda ty: _holds(ty, records, False, known)
+
+
+def _holds(ty, records, include_tokens, known=None):
     # Test ownership and tokens in the same walk. Asking owns() again at
     # every field used to revisit a shared declaration along every path.
     while True:
@@ -27,7 +33,14 @@ def _holds(ty, records, include_tokens):
         if not ty.elem: break
         ty = ty.elem
     if ty.name not in records: return False
-    seen, pending = {ty.name}, [ty.name]
+    if known is None: return _record_holds(ty.name, records, include_tokens)
+    if ty.name not in known:
+        known[ty.name] = _record_holds(ty.name, records, include_tokens, known)
+    return known[ty.name]
+
+
+def _record_holds(name, records, include_tokens, known=None):
+    seen, pending = {name}, [name]
     while pending:
         record = records[pending.pop()]
         if record.attrs.get("drop"): return True
@@ -47,8 +60,14 @@ def _holds(ty, records, include_tokens):
             if held.name in {"ref", "slice"} or held.size == "id": continue
             if held.name in {"buffer", "ByteBuilder", "Arena", "NativeAllocator"}: return True
             if held.name in records and held.name not in seen:
+                if known is not None and held.name in known:
+                    if known[held.name]: return True
+                    continue
                 seen.add(held.name)
                 pending.append(held.name)
+    # Exhaustion proves every visited record free of owners, even in a cycle.
+    # An early success proves only the root, never its other branches.
+    if known is not None: known.update(dict.fromkeys(seen, False))
     return False
 
 

@@ -231,18 +231,19 @@ class CheckedModule(PlainData):
 
     def _infer(self, ir, permissions, starters):
         from crank_lang.frontend.key_policies import allowed_calls
-        from crank_lang.ir.descriptor_results import projection_summary
         names = [name for name in self.analysed if name in ir.functions]
         allowed, brands = allowed_calls(ir, names), self.brands
-        graph = HostUses(ir) if permissions else None
+        # Importers and library permissions use the same charged roots.
+        if permissions:
+            self.calls, host = module_calls(HostUses(ir), _BUNDLED_FOLDERS, exported=names)
         for name in names:
             origins = ir.functions[name].attrs.get("return_origins")
+            if origins:
+                from crank_lang.ir.descriptor_results import projection_summary
             self.imported[name] = ImportedFunction(
                 None if origins is None else tuple(origins), self.memory[name], brands.requirements[name], frozenset(brands.results[name]),
-                frozenset(brands.clears[name]), tuple(graph.charged([name])) if permissions else (), name in allowed,
+                frozenset(brands.clears[name]), host[name] if permissions else (), name in allowed,
                 projection_summary(ir, name) if origins else (), ir.tokens_apart.get(name, ()), name in starters)
-        # Who calls what, for the rules of [permissions]: they are about the whole program.
-        if permissions: self.calls = module_calls(graph, _BUNDLED_FOLDERS)
 
     def keep(self, unit):
         below = [held.tables for held in unit.adopted.values()]

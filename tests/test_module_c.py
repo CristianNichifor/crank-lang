@@ -73,6 +73,51 @@ class ModuleCTests(unittest.TestCase):
         self.assertEqual(self.request().body_hits, 5)
         self.assertEqual(self.emitted(), [])
 
+    def test_literal_edit_reuses_linkage_but_changed_calls_and_cycles_recompute(self):
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.support.compiler_profile import CompilerProfiler
+
+        source = """error Input { Bad }
+fn first(x: i32) -> Input!i32 {
+    if x == 0 { return 7 }
+    return second(x - 1)
+}
+fn second(x: i32) -> Input!i32 { return first(x) }
+fn main() { print(first(2) catch 3) }
+"""
+        self.write("main.crk", source)
+        self.request(verified=True)
+        previous = self.store.keep_lowered.c.calls
+        self.assertIsNotNone(previous)
+        self.assertIn("first", previous[2])
+        with self.assertRaises(TypeError):
+            previous[1][0]["first"] = set()
+        self.write("main.crk", source.replace("return 7", "return 8"))
+        with patch.object(CBackend, "_index_calls", side_effect=AssertionError), CompilerProfiler() as profile:
+            result = self.request()
+        self.assertEqual(profile.counters["linkage graph reused"], 1)
+        self.assertIsNone(self.wrong(result))
+        self.assertIs(previous[1], self.store.keep_lowered.c.calls[1])
+        self.assertIs(previous[2], self.store.keep_lowered.c.calls[2])
+
+        self.write("main.crk", source.replace("return first(x)", "return x"))
+        changed = self.request(verified=True)
+        self.assertIsNone(self.wrong(changed))
+        self.assertIsNot(previous[1], self.store.keep_lowered.c.calls[1])
+        self.write("main.crk", source)
+        self.assertIsNone(self.wrong(self.request(verified=True)))
+        self.assertIn("first", self.store.keep_lowered.c.calls[2])
+
+    def test_linkage_storage_limit_keeps_fresh_output(self):
+        self.write("main.crk", """error E { Invalid }
+fn fail_or(x: i32) -> E!i32 { return x }
+fn main() { print(fail_or(4) catch 0) }
+""")
+        with patch.object(module_c, "CALL_GRAPH_BYTES", 0):
+            for _ in range(2):
+                self.assertIsNone(self.wrong(self.request(verified=True)))
+                self.assertIsNone(self.store.keep_lowered.c.calls)
+
     def test_module_emission_avoids_whole_program_parameter_scan(self):
         from crank_lang.backends.c.backend import CBackend
 

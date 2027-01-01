@@ -1594,20 +1594,26 @@ class CBackend(NativeBoundsFacts):
     def call_graph(self):
         """(callee -> callers, caller -> callees) over the program functions, one walk each."""
         if "_call_graph" not in self.__dict__:
-            callers, callees = {}, {}
-            for caller in self.ir.functions.values():
-                # Keep first-encounter order in both maps. Index each edge once
-                # and leave the full list of call sites in the linkage facts.
-                sites = self.linkage_facts(caller)[3]
-                if not sites: continue
-                targets = callees[caller.value] = set()
-                for callee in sites:
-                    if callee in targets: continue
-                    targets.add(callee)
-                    if callee in callers: callers[callee].add(caller.value)
-                    else: callers[callee] = {caller.value}
-            self._call_graph = callers, callees
+            reuse = getattr(getattr(self, "_contents", None), "call_graph", None)
+            sites = ((fn.value, self.linkage_facts(fn)[3]) for fn in self.ir.functions.values())
+            self._call_graph = reuse(self, sites) if reuse else self._index_calls(sites)
         return self._call_graph
+
+    @staticmethod
+    def _index_calls(rows):
+        # Keep first-encounter order in both maps. Index each edge once
+        # and leave the full list of call sites in the linkage facts.
+        callers, callees = {}, {}
+        for caller, sites in rows:
+            if not sites: continue
+            targets = callees[caller] = set()
+            for callee in sites:
+                if callee in targets: continue
+                targets.add(callee)
+                if callee in callers: callers[callee].add(caller)
+                else: callers[callee] = {caller}
+        return callers, callees
+
     def function_callers(self):
         """Callee name -> names of the functions whose bodies call it."""
         return self.call_graph()[0]
@@ -1625,7 +1631,7 @@ class CBackend(NativeBoundsFacts):
         leaves = []
         for name, children in callees.items():
             if name not in candidates: continue
-            remaining = children & candidates
+            remaining = candidates.intersection(children)  # kept children can be immutable
             remaining.discard(name)
             graph[name] = remaining
             if not remaining: leaves.append(name)
@@ -5677,8 +5683,8 @@ void crank_run_guarded(void (*test)(void)) {
             parts = [part for part in parts if part[0].value not in header_inline]
             used = {fn.value for fn, _, _ in parts}.union(*(references[fn.value] for fn, _, _ in parts))
             local = [native_linkage(fn, signature) + ";" for fn, _, signature in parts if fn.value not in shared]
-            self.native_modules[name] = self.with_debug_lines(prologue(used, given)[0] + "\n".join(
-                local + [self.placed(fn, native_linkage(fn, body)) for fn, body, _ in parts]) + "\n")
+            local.extend(self.placed(fn, native_linkage(fn, body)) for fn, body, _ in parts)
+            self.native_modules[name] = self.with_debug_lines(_c_lines(prologue(used, given)[0], local))
         self.native_entry = self.with_debug_lines(prologue(entry_references, given)[0] + native_entry)
         # A harness that replaces the entry needs what its own text uses.
         self.declare_shared_for = lambda text: self.with_debug_lines(prologue(referenced(text), given)[0])
@@ -5686,11 +5692,20 @@ void crank_run_guarded(void (*test)(void)) {
         written = {name: (signature, self.placed(fn, body))
                    for (name, fn), signature, body in zip(self.ir.functions.items(), signatures, bodies)}
         ordered = [written[name] for name in function_order(self.ir, self.function_symbols)]
-        source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(
-            [signature for signature, _ in ordered] + [body for _, body in ordered] + bodies[function_body_count:])+"\n"
+        source = _c_lines("/* Generated from unified.typed-ir.v2. */\n" + prelude,
+                          [signature for signature, _ in ordered] + [body for _, body in ordered] + bodies[function_body_count:])
         source = self.with_debug_lines(source)
         if measure: measure("source assembly")
         return source, manifest
+
+def _c_lines(prefix, lines):
+    """Assemble a unit once, preserving the final newline even for a blank unit."""
+    pieces = [prefix]
+    for line in lines:
+        pieces.extend((line, "\n"))
+    if not lines: pieces.append("\n")
+    return "".join(pieces)
+
 
 def _share_cross_unit_calls(shared, references, unit_of):
     """Only references to functions in other units require external linkage."""
@@ -5739,7 +5754,7 @@ def _native_prologue(names, given, needs, inline_functions, definitions, shared_
             bodies.append(body)
         elif name in definitions or name in shared_signatures:
             declared.append(definitions.get(name) or shared_signatures[name])
-    return "".join(text + "\n" for text in declared + bodies), seen
+    return "\n".join([*declared, *bodies, ""]), seen
 
 
 _DECLARED_TYPES = re.compile(r"\buni_(?:type|cfn)_\w+").findall

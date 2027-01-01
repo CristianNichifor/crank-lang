@@ -6,6 +6,10 @@ on:
         description: Run only interleaved native saves with an identical-revision control
         type: boolean
         default: false
+      linked_saves:
+        description: Alternate shared and foreign saves through client launch with an independent control
+        type: boolean
+        default: false
       watch_base:
         description: Optional full baseline commit for interleaved saves (defaults to candidate first parent)
         type: string
@@ -62,7 +66,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.watch_pairs && '0' || '2' }}
+          fetch-depth: ${{ (inputs.watch_pairs || inputs.linked_saves) && '0' || '2' }}
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
@@ -77,8 +81,10 @@ jobs:
             lscpu
           } > "$RUNNER_TEMP/measurements/host.txt"
       - name: Alternate saves across isolated compiler processes
-        if: inputs.watch_pairs
+        if: inputs.watch_pairs || inputs.linked_saves
         env:
+          SCALAR: ${{ inputs.watch_pairs }}
+          LINKED: ${{ inputs.linked_saves }}
           WATCH_BASE: ${{ inputs.watch_base }}
           WATCH_CANDIDATE: ${{ inputs.watch_candidate }}
         shell: bash
@@ -95,10 +101,16 @@ jobs:
           for tree in base candidate; do
             cp tools/bench/benchmark_build_watch.py "$RUNNER_TEMP/$tree/tools/bench/"
           done
-          python tools/bench/watch_pairs.py --base "$RUNNER_TEMP/base" --candidate "$RUNNER_TEMP/candidate" \
-            --json "$out/watch-pairs.json" | tee "$out/watch-pairs.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$SCALAR" == true ]]; then
+            python tools/bench/watch_pairs.py --base "$RUNNER_TEMP/base" --candidate "$RUNNER_TEMP/candidate" \
+              --json "$out/watch-pairs.json" | tee "$out/watch-pairs.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$LINKED" == true ]]; then
+            python tools/bench/watch_pairs.py --linked --base "$RUNNER_TEMP/base" --candidate "$RUNNER_TEMP/candidate" \
+              --json "$out/linked-pairs.json" | tee "$out/linked-pairs.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Compare fresh and incremental watch
-        if: ${{ !inputs.watch_pairs }}
+        if: ${{ !inputs.watch_pairs && !inputs.linked_saves }}
         shell: bash
         run: |
           python tools/bench/benchmark_build_watch.py --profile-linked --samples 5 --lines 150 --modules 3 \
@@ -106,7 +118,7 @@ jobs:
           echo '### Native watch' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' "$RUNNER_TEMP/measurements/watch.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare editor responses to fresh analysis
-        if: ${{ !cancelled() && !inputs.watch_pairs }}
+        if: ${{ !cancelled() && !inputs.watch_pairs && !inputs.linked_saves }}
         run: |
           python tools/bench/benchmark_lsp.py --projects --semantic-edit --profile-formatter --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
@@ -132,7 +144,7 @@ jobs:
                     f"{navigation['first_ms']} | {navigation['later']['median_ms']} |")
           PY
       - name: Replay saves and editor requests with the base compiler
-        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
+        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs && !inputs.linked_saves)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -283,14 +295,14 @@ jobs:
               print(f"| {name} | {kind} | " + " | ".join(cells) + " |")
           PY
       - name: Profile editor navigation separately from the timing comparison
-        if: ${{ !inputs.watch_pairs }}
+        if: ${{ !inputs.watch_pairs && !inputs.linked_saves }}
         shell: bash
         run: |
           echo '### Open, first queries and importer analysis' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$RUNNER_TEMP/measurements/navigation.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare navigation locations and workspace analysis on the base revision
-        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
+        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs && !inputs.linked_saves)
         shell: bash
         run: |
           cd "$RUNNER_TEMP/base"
@@ -298,19 +310,19 @@ jobs:
           echo '### Base navigation profile' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$out/navigation-base.json" --compare "$out/navigation.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare the candidate's default editor opening with the initial store disabled
-        if: ${{ !inputs.watch_pairs }}
+        if: ${{ !inputs.watch_pairs && !inputs.linked_saves }}
         shell: bash
         run: |
           python tools/bench/profile_lsp_opener.py --output "$RUNNER_TEMP/measurements/opener.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Rotate editor openings with a same-revision control
-        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs)
+        if: github.event_name == 'pull_request' || (inputs.include_arm64 && !inputs.watch_pairs && !inputs.linked_saves)
         shell: bash
         run: |
           python tools/bench/editor_pairs.py --base "$RUNNER_TEMP/base" --samples 6 \
             --output "$RUNNER_TEMP/measurements/editor-pairs.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare retained editor memory with and without importer reuse
-        if: ${{ !inputs.watch_pairs }}
+        if: ${{ !inputs.watch_pairs && !inputs.linked_saves }}
         shell: bash
         run: |
           python tools/bench/profile_lsp_reference_memory.py --reopens 5 --output "$RUNNER_TEMP/measurements/reference-memory.json" \

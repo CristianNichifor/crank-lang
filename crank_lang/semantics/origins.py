@@ -7,7 +7,7 @@ conservative about branches, loops, fields of the same root, and ambient context
 from crank_lang.frontend.frontend import BOOL, KEPT_VIEW, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
-from crank_lang.semantics.ownership import affine, owns
+from crank_lang.semantics.ownership import affine, owner_predicate
 from crank_lang.semantics.task_loans import TaskTypes, TokenPairs, every as every_node, check as check_task_loans, join as join_task, lend as lend_to_task
 
 TEMPORARY = -1
@@ -43,6 +43,7 @@ class Origins:
         self._analysis_reuse = _analysis_reuse
         self.ir = ir
         self.info = ir.binding_info
+        self.owns = owner_predicate(ir.records)
         self.views_held = {}  # holds_view's answer per type
         self.references = {}  # points_into's answer per record type
         self.parameters_known = {}  # parameter_facts per function
@@ -776,7 +777,7 @@ class Origins:
         # The place was resolved before the value, which may read its storage but not move it.
         # Through a mut []T a callee writes elements, but can release nothing if they own nothing.
         lent = node.attrs.get("resolved")
-        if lent is not None and lent.name == "slice" and not owns(lent.elem, self.ir.records): return
+        if lent is not None and lent.name == "slice" and not self.owns(lent.elem): return
         held, place = self.assigned
         path = self.node_path(node)
         if roots & held and not (place and path and self.places_disjoint(path, place)):
@@ -954,9 +955,9 @@ class Origins:
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
             # An operand that carries a view is read again by the operator, after the right one ran.
-            keep = left if not (left_type.elem is None and left_type.name in self.scalar_names) and (
+            keep = left if left and not (left_type.elem is None and left_type.name in self.scalar_names) and (
                 left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
-                or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
+                or self.view_result(left_type) or self.owns(left_type)) else set()
             outer_waiting = self.waiting
             if node.value != "catch":  # the fallback runs when there is no value
                 if self.ir_drops and keep: self.keep_temporary(node.children[0], keep)
@@ -1061,7 +1062,7 @@ class Origins:
         if node.kind not in {"member", "enum_borrow"}: return False
         base, ty = node.children[0].attrs.get("resolved"), node.attrs.get("resolved")
         return (base is not None and ty is not None and self.view_value(base)
-                and (ty.name in {"array", "buffer"} or owns(ty, self.ir.records)
+                and (ty.name in {"array", "buffer"} or self.owns(ty)
                      or ty.name in self.ir.records and not self.view_value(ty)))
 
     @staticmethod

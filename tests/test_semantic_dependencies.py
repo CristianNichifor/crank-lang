@@ -267,13 +267,21 @@ class DependencyManifestTests(unittest.TestCase):
         source.write_text('limit = 1')
         with patch.object(dependencies, 'ROOT', root):
             before = dependencies._compiler_sources()
+            pins = {before[0][0]: (source.read_bytes(), before[0][1])}
+            with patch.object(dependencies, '_digest', wraps=dependencies._digest) as digest:
+                self.assertEqual(before, dependencies._compiler_sources(pins))
+                digest.assert_not_called()
             status = source.stat()
             source.write_text('limit = 2')
             os.utime(source, ns=(status.st_atime_ns, status.st_mtime_ns))
             self.assertEqual((source.stat().st_size, source.stat().st_mtime_ns), (status.st_size, status.st_mtime_ns))
             edited = dependencies._compiler_sources()
             self.assertNotEqual(before, edited)
+            with patch.object(dependencies, '_digest', wraps=dependencies._digest) as digest:
+                self.assertEqual(edited, dependencies._compiler_sources(pins))
+                digest.assert_called_once_with(source.read_bytes())
             (root / 'crank_lang/new.py').write_text('')
+            self.assertEqual(dependencies._compiler_sources(pins), self.sources_by_path(root))
             self.assertNotEqual(edited, dependencies._compiler_sources())
             (root / 'crank_lang/new.py').unlink()
             source.write_text('limit = 1')

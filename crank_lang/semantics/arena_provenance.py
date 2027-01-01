@@ -10,7 +10,7 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, TYPE_OPERAND_POSITIONS, borrowed_type, ENV_POINTER, Fault, Ty, VOID, expression_children, ARENA_INTRINSICS, BUFFER_MUTATION_INTRINSICS, BYTE_BUILDER_MUTATION_INTRINSICS
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.semantics.liveness import effective_live
-from crank_lang.semantics.ownership import owns
+from crank_lang.semantics.ownership import owns, owner_predicate
 
 SLAB = ('slab',)
 ELEMENT = ('element',)
@@ -283,6 +283,7 @@ class ArenaProvenance:
     def __init__(self, ir, *, defer_index=False):
         self.passes = self.replays = self.function_runs = 0
         self.ir, self.info = ir, ir.binding_info
+        self.owns = owner_predicate(ir.records)
         self.summaries = {name: ir.imported[name].memory if name in ir.imported else Summary() for name in ir.functions}
         self.shapes = {}
         self.field_types = {}
@@ -560,7 +561,7 @@ class ArenaProvenance:
 
     def rooted(self, ty):
         """Whether a value of this type can depend on an arena: an owner, or a closure's environment pointer."""
-        return owns(ty, self.ir.records) or self.types.pointer(ty)
+        return self.owns(ty) or self.types.pointer(ty)
 
     def check_store_order(self, location, atoms, node, ty=None):
         if not self.enforce: return
@@ -626,7 +627,7 @@ class ArenaProvenance:
 
     def expr(self, node, arena_operand=False, constructor=False):
         value = self._expr(node, arena_operand, constructor)
-        if self.enforce and value.pv and node.kind not in _PLACE_KINDS and owns(node.attrs.get('resolved', VOID), self.ir.records):
+        if self.enforce and value.pv and node.kind not in _PLACE_KINDS and self.owns(node.attrs.get('resolved', VOID)):
             roots = self.concrete_roots(all_atoms(value.pv))
             if roots:
                 node.attrs['arena_value_roots'] = sorted(set(node.attrs.get('arena_value_roots', ())) | roots)
@@ -730,7 +731,7 @@ class ArenaProvenance:
         for child in node.children: self.expr(child)
         if 'fields' in node.attrs:
             for child in node.attrs['fields'].values(): self.expr(child)
-        if self.enforce and (owns(ty, self.ir.records) or ty.name == "slice"):
+        if self.enforce and (self.owns(ty) or ty.name == "slice"):
             fail(node, f"Missing owner transfer rule for expression {kind}")
         return self.empty
 
@@ -1067,7 +1068,7 @@ class ArenaProvenance:
                             pass
                         else:
                             self.found.restricted |= frozenset(roots)
-                            if self.enforce and (roots or owns(node.children[0].attrs['resolved'].elem, self.ir.records)):
+                            if self.enforce and (roots or self.owns(node.children[0].attrs['resolved'].elem)):
                                 fail(node, 'Cannot normalize an owning or rooted iteration authority')
                     self.bind(node.attrs['binding'], Value(project(source.pv, ELEMENT), source.backing | self.address(node.children[0]) if borrowed else frozenset()), node)
                 for attempt in range(MAX_PATHS):
@@ -1590,6 +1591,7 @@ class ArenaCleanupVerifier:
     """Replay named owners and pending expression owners at actual boundaries."""
     def __init__(self, ir):
         self.ir, self.info = ir, ir.binding_info
+        self.owns = owner_predicate(ir.records)
         self.temporary_roots = {}
         self.types = ClosureTypes(ir.records)
         self.function = self.statement = None  # being replayed
@@ -1678,7 +1680,7 @@ class ArenaCleanupVerifier:
             for child in node.children: self.expression(child, active)
             if node.kind == 'assign' and node.attrs.get('replaces_owner'):
                 self.replace(node, active)
-            if node.kind == 'bind' and not node.attrs.get('borrow_alias') and owns(node.attrs['resolved'], self.ir.records):
+            if node.kind == 'bind' and not node.attrs.get('borrow_alias') and self.owns(node.attrs['resolved']):
                 identity = node.attrs['binding']
                 for root in self.info[identity].get('arena_roots', ()):
                     if root != identity and root >= identity:
@@ -1686,7 +1688,7 @@ class ArenaCleanupVerifier:
                 active.add(identity); local.add(identity)
             elif node.kind == 'destructure':
                 for binding in node.attrs['bindings']:
-                    if owns(binding.attrs['resolved'], self.ir.records):
+                    if self.owns(binding.attrs['resolved']):
                         identity = binding.attrs['binding']; active.add(identity); local.add(identity)
             if node.kind == 'return':
                 self.cleanup(active.copy(), active.copy(), node)
@@ -1719,7 +1721,7 @@ class ArenaCleanupVerifier:
     def run(self):
         for fn in self.ir.functions.values():
             self.function = fn
-            params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and not p.attrs.get('readonly') and owns(p.attrs['type'], self.ir.records)}
+            params = {p.attrs['binding'] for p in fn.attrs['params'] if not p.attrs['mutable'] and not p.attrs.get('readonly') and self.owns(p.attrs['type'])}
             self.block(fn.children, params.copy(), params)
 
 

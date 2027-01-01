@@ -58,11 +58,12 @@ def check_parity(fresh, incremental, expected_stdout):
 
 class Arm:
     def __init__(self, entry, output, *, incremental, facts=False, check_items=False,
-                 options=(), client=None, artifacts=ARTIFACTS):
+                 options=(), client=None, artifacts=ARTIFACTS, record_launch=False):
         self.output = output
         self.executable = output / host_target().program_name
         self.client = client or [self.executable]
         self.artifacts = artifacts
+        self.record_launch = record_launch
         words = [*FLAGS, "-o", str(output), str(entry), *options]
         if facts:
             words.append("--build-facts")
@@ -77,7 +78,18 @@ class Arm:
         if self.watch.used_incremental != self.incremental:
             raise ValueError(f"watch round {number} used the wrong compiler path")
         self.published = perf_counter_ns()
-        self.process = subprocess.run(self.client, capture_output=True, timeout=30)
+        if self.record_launch:
+            with subprocess.Popen(self.client, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                self.launched = perf_counter_ns()
+                try:
+                    stdout, stderr = child.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.communicate()
+                    raise
+                self.process = subprocess.CompletedProcess(self.client, child.returncode, stdout, stderr)
+        else:
+            self.process = subprocess.run(self.client, capture_output=True, timeout=30)
         self.ran = perf_counter_ns()
         self.diagnostics = errors
 
@@ -170,6 +182,8 @@ class Arm:
                  "save_to_running_ms": (self.ran - start) / 1e6,
                  "objects": len(receipt["units"]),
                  "objects_reused": sum(unit["reused"] for unit in receipt["units"])}
+        if self.record_launch:
+            stats["save_to_launch_ms"] = (self.launched - start) / 1e6
         return snapshot, stats
 
 
@@ -302,47 +316,72 @@ def checked_facts(output, source, runtime, *, artifacts=ARTIFACTS, image=None, c
     return facts
 
 
+SHARED_BODY = 'export extern "C" fn scalar_adjust(value: i32) -> i32 { return value + 1 }\n'
+FOREIGN_BODY = ('extern "C" fn c_work(n: i32) -> i32;\n'
+                'fn main() { unsafe { print(c_work(40)) } }\n')
+LINKED_CASES = ("shared_comment", "shared_body", "foreign_object", "foreign_body")
+LINKED_CLOCKS = (*CLOCKS[:2], "save_to_launch_ms", CLOCKS[2])
+
+
+def linked_arms(source, shared, *, record_launch=False):
+    source.mkdir(parents=True)
+    artifacts = (*ARTIFACTS, "module.hpp", "module_ctypes.py") if shared else (*ARTIFACTS, "module.imports.h")
+    options = ("--native-artifact", "shared") if shared else ("--foreign-object", str(source / "work.o"))
+
+    def arm(name):
+        out = source / name
+        # A fresh process prevents the dynamic loader from returning an
+        # old image after publication. The Python binding must work too.
+        client = [sys.executable, "-I", "-B", "-c",
+                  "import sys; sys.path.insert(0, sys.argv[1]); import module_ctypes as library; "
+                  "print(library.scalar_adjust(40))", str(out)] if shared else None
+        return Arm(source / "main.crk", out, incremental=name == "incremental", facts=True, options=options,
+                   client=client, artifacts=artifacts, record_launch=record_launch)
+
+    return {name: arm(name) for name in ARMS}
+
+
+def compile_provider(obj, delta):
+    # External compilation belongs to the provider, outside watch.
+    subprocess.run(["clang", "-fPIC", "-x", "c", "-c", "-", "-o", obj],
+                   input=f"int c_work(int n) {{ return n + {delta}; }}\n",
+                   text=True, check=True, timeout=30)
+
+
+def linked_evidence(source, shared, arms, results, expected, order):
+    check_parity(*(results[name][0] for name in ARMS), f"{expected}\n".encode())
+    facts = {}
+    provider_hash = None if shared else digest_file(source / "work.o")
+    for name, current in arms.items():
+        facts[name] = checked_facts(current.output, source, current.watch.files.runtime,
+                                    artifacts=current.artifacts, image="module.so" if shared else host_target().program_name,
+                                    c_exports=shared)
+        if not shared:
+            native = json.loads((current.output / "module.native.json").read_text())
+            provider, = native["foreign_objects"]
+            if provider["sha256"] != provider_hash:
+                raise ValueError(f"{name} foreign receipt does not match the edited object")
+    if facts["fresh"]["inputs"] != facts["incremental"]["inputs"]:
+        raise ValueError(f"{source.name} source or runtime inputs differ")
+    return {"expected": expected, "order": order, "inputs": facts["fresh"]["inputs"],
+            "outputs": {name: facts[name]["outputs"] for name in ARMS},
+            **({} if shared else {"foreign_object": provider_hash})}
+
+
 def profile_linked(folder):
     """Profile separate shared and foreign-object saves outside the timed edit pairs."""
     evidence = {}
     for kind in ("shared", "foreign"):
         source = folder / kind
-        source.mkdir()
-        entry = source / "main.crk"
-        obj = source / "work.o"
+        entry, obj = source / "main.crk", source / "work.o"
         shared = kind == "shared"
-        if shared:
-            body = 'export extern "C" fn scalar_adjust(value: i32) -> i32 { return value + 1 }\n'
-            artifacts = (*ARTIFACTS, "module.hpp", "module_ctypes.py")
-            options = ("--native-artifact", "shared")
-            image = "module.so"
-            schedule = (("initial", 41), ("comment", 41), ("body", 42))
-        else:
-            body = ('extern "C" fn c_work(n: i32) -> i32;\n'
-                    'fn main() { unsafe { print(c_work(40)) } }\n')
-            artifacts = (*ARTIFACTS, "module.imports.h")
-            options = ("--foreign-object", str(obj))
-            image = host_target().program_name
-            schedule = (("initial", 41), ("object", 42), ("body", 43))
-
-        def arm(name):
-            out = source / name
-            # A fresh process prevents the dynamic loader from returning an
-            # old image after publication. The Python binding must work too.
-            client = [sys.executable, "-I", "-B", "-c",
-                      "import sys; sys.path.insert(0, sys.argv[1]); import module_ctypes as library; "
-                      "print(library.scalar_adjust(40))", str(out)] if shared else None
-            return Arm(entry, out, incremental=name == "incremental", facts=True, options=options,
-                       client=client, artifacts=artifacts)
-
-        arms = {name: arm(name) for name in ARMS}
+        arms = linked_arms(source, shared)
+        body = SHARED_BODY if shared else FOREIGN_BODY
+        schedule = (("initial", 41), ("comment" if shared else "object", 41 if shared else 42),
+                    ("body", 42 if shared else 43))
         for number, (edit, expected) in enumerate(schedule, 1):
-            # External compilation belongs to the provider, outside watch.
             if not shared and edit in ("initial", "object"):
-                delta = expected - 40
-                subprocess.run(["clang", "-fPIC", "-x", "c", "-c", "-", "-o", obj],
-                               input=f"int c_work(int n) {{ return n + {delta}; }}\n",
-                               text=True, check=True, timeout=30)
+                compile_provider(obj, expected - 40)
             if edit == "comment":
                 body += "// editorial change\n"
             if edit == "body":
@@ -352,26 +391,54 @@ def profile_linked(folder):
             saved = () if edit == "initial" else (obj if edit == "object" else entry,)
             order = ARMS if number % 2 else tuple(reversed(ARMS))
             results = {name: profile_save(arms[name], number, saved=saved) for name in order}
-            check_parity(*(results[name][0] for name in ARMS), f"{expected}\n".encode())
-            facts = {}
-            for name, current in arms.items():
-                facts[name] = checked_facts(current.output, source, current.watch.files.runtime,
-                                            artifacts=artifacts, image=image, c_exports=shared)
-                if not shared:
-                    native = json.loads((current.output / "module.native.json").read_text())
-                    provider, = native["foreign_objects"]
-                    if provider["sha256"] != digest_file(obj):
-                        raise ValueError(f"{name} foreign receipt does not match the edited object")
-            if facts["fresh"]["inputs"] != facts["incremental"]["inputs"]:
-                raise ValueError(f"{kind} {edit} source or runtime inputs differ")
             evidence[f"{kind}_{edit}"] = {
-                "expected": expected, "order": order, "inputs": facts["fresh"]["inputs"],
-                "outputs": {name: facts[name]["outputs"] for name in ARMS},
+                **linked_evidence(source, shared, arms, results, expected, order),
                 "stages": {name: results[name][1]["stages"] for name in ARMS},
                 "objects_reused": {name: results[name][1]["objects_reused"] for name in ARMS},
-                **({} if shared else {"foreign_object": digest_file(obj)}),
             }
     return evidence
+
+
+def linked_body(case, edit):
+    if case == "shared_comment":
+        return SHARED_BODY + (f"// editorial change {edit}\n" if edit else "")
+    if case == "shared_body":
+        return SHARED_BODY.replace("+ 1", f"+ {edit + 1}")
+    if case == "foreign_body":
+        return FOREIGN_BODY.replace("c_work(40)", f"c_work({40 + edit})")
+    return FOREIGN_BODY
+
+
+def linked_benchmark(folder, samples, before_save):
+    """Keep distinct watch histories for four edit types and exclude every seed."""
+    projects = {case: linked_arms(folder / case, case.startswith("shared"), record_launch=True)
+                for case in LINKED_CASES}
+    rows = {case: [] for case in LINKED_CASES}
+    with patch.dict(os.environ, {"CRANK_NATIVE_OBJECT_CACHE": "", "UNI_NATIVE_JOBS": "1"}):
+        for edit in range(samples + 1):
+            before_save(edit)
+            order = ARMS if not edit or edit % 2 else ARMS[::-1]
+            for case, arms in projects.items():
+                source = folder / case
+                shared, object_only = case.startswith("shared"), case == "foreign_object"
+                entry, obj = source / "main.crk", source / "work.o"
+                if not shared and (not edit or object_only):
+                    compile_provider(obj, edit + 1)
+                body = linked_body(case, edit)
+                if not edit:
+                    entry.write_bytes(body.encode())
+                    change = {}
+                elif object_only:
+                    change = {"saved": (obj,)}
+                else:
+                    change = {"edit": (entry, body)}
+                results = {name: arms[name].sample(edit + 1, **change) for name in order}
+                expected = 41 if case == "shared_comment" else 41 + edit
+                evidence = linked_evidence(source, shared, arms, results, expected, order)
+                if edit:
+                    rows[case].append({"edit": edit, **evidence, **{name: results[name][1] for name in ARMS}})
+        before_save(samples + 1)  # Match the coordinator's final result boundary.
+    return {"flags": [*FLAGS, "--build-facts"], "cases": rows, "parity_comparisons": samples + 1}
 
 
 def compare_linked(base, candidate):
@@ -518,6 +585,18 @@ def benchmark(folder, *, samples, lines, modules, recovery=False, linked=False, 
     return report
 
 
+def validate_timing_rows(rows, clocks):
+    for index, row in enumerate(rows, 1):
+        if (type(row["edit"]) is not int or row["edit"] != index
+                or tuple(row["order"]) != (ARMS if index % 2 else ARMS[::-1])):
+            raise ValueError("edit or lowering order differs")
+        for arm in ARMS:
+            times = [row[arm][key] for key in clocks]
+            if ("stages" in row[arm] or times != sorted(times)
+                    or not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in times)):
+                raise ValueError("invalid or instrumented watch timing")
+
+
 def validate_saves(report):
     """Check one uninstrumented save sequence and return its comparable inputs."""
     try:
@@ -536,15 +615,7 @@ def validate_saves(report):
                 raise ValueError("incomplete watch input hashes")
         if "flags" in report and report["flags"] != list(FLAGS):
             raise ValueError("unexpected watch compiler flags")
-        for index, row in enumerate(rows, 1):
-            if (type(row["edit"]) is not int or row["edit"] != index
-                    or tuple(row["order"]) != (ARMS if index % 2 else ARMS[::-1])):
-                raise ValueError("edit or lowering order differs")
-            for arm in ARMS:
-                times = [row[arm][key] for key in CLOCKS]
-                if ("stages" in row[arm] or times != sorted(times)
-                        or not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in times)):
-                    raise ValueError("invalid or instrumented watch timing")
+        validate_timing_rows(rows, CLOCKS)
         return lines, modules, inputs, report.get("flags"), len(rows)
     except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ValueError("malformed watch sample or workload") from error

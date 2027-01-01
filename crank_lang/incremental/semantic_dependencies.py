@@ -130,11 +130,11 @@ def _executable_sha256(executable, *, strict=False):
     return digest
 
 
-def _compiler_sources():
+def _compiler_sources(source_pins=None):
     """(path below ROOT, SHA-256) of every compiler source, as they are now.
 
-    Each validation of a session lists and reads all of them again: nothing is
-    kept, so an edit that leaves size and times alone is still seen. The names
+    Every validation lists and reads all sources. A bootstrapped session can
+    reuse a digest only after exact comparison with its pinned bytes. The names
     and their order are those of sorted(Path.rglob("*.py")), without a Path per
     file, which cost more than reading and hashing them.
     """
@@ -152,11 +152,14 @@ def _compiler_sources():
     sources = []
     for parts in found:
         with open(os.path.join(root, *parts), "rb", buffering=0) as stream:
-            sources.append(("/".join(parts), _digest(stream.read())))
+            raw = stream.read()
+        name = "/".join(parts)
+        pin = source_pins.get(name) if source_pins is not None else None
+        sources.append((name, pin[1] if pin is not None and raw == pin[0] else _digest(raw)))
     return tuple(sources)
 
 
-def _compiler_identity(*, verify_executable_hash=False):
+def _compiler_identity(*, verify_executable_hash=False, source_pins=None):
     # Deliberately over-invalidates: adding/changing any compiler Python source is a
     # change, including the loader, generic/lifetime passes and this manifest code.
     executable = Path(sys.executable).resolve(strict=True)
@@ -164,7 +167,7 @@ def _compiler_identity(*, verify_executable_hash=False):
         executable, strict=_strict_rehash(verify_executable_hash))
     with TextIOWrapper(BytesIO()) as stream:
         text_encoding = stream.encoding
-    return CompilerIdentity(str(ROOT), _compiler_sources(), str(executable), executable_sha256, sys.version,
+    return CompilerIdentity(str(ROOT), _compiler_sources(source_pins), str(executable), executable_sha256, sys.version,
                             sys.implementation.name, sys.implementation.cache_tag,
                             platform.machine(), sys.byteorder, tuple(sys.flags),
                             sys.getrecursionlimit(), text_encoding, sys.getfilesystemencoding())
@@ -365,6 +368,12 @@ def _source_identity(path, raw, source, plain):
     return SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8")))
 
 
+def _import_paths(edges):
+    # Keep every distinct expectation, even conflicting resolutions for one
+    # spelling. Only identical observations within this check can share work.
+    return dict.fromkeys((edge.requested_path, edge.resolved_path) for edge in edges)
+
+
 def manifest_still_holds(manifest, resolved_entry):
     """True when fresh discovery would observe exactly this manifest.
 
@@ -376,14 +385,14 @@ def manifest_still_holds(manifest, resolved_entry):
         if (manifest.resolved_entry != resolved_entry
                 or str(Path(manifest.entry_path).resolve()) != resolved_entry):
             return False
-        for probe in manifest.resolution_probes:
+        for probe in dict.fromkeys(manifest.resolution_probes):
             if Path(probe.path).is_file() != probe.is_file:
                 return False
         if _permissions_identity(resolved_entry, invocation=manifest.entry_path,
                                  collections=manifest.collections) != manifest.permissions:
             return False
-        for edge in manifest.imports:
-            if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
+        for requested, resolved in _import_paths(manifest.imports):
+            if str(Path(requested).resolve()) != resolved:
                 return False
         plain = _plain_utf8_reader()
         for source in manifest.sources:
@@ -466,7 +475,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     """Validate loader observations; an outer transaction may own compiler checks."""
     # A session keeps lowered programs, and its native build links nothing but them.
     if loader.c_inputs: raise ValueError(f"{loader.c_inputs[0].name} brings C inputs, which a compiler session does not link: use crank build")
-    for probe in loader.resolution_probes:
+    for probe in dict.fromkeys(loader.resolution_probes):
         if Path(probe.path).is_file() != probe.is_file:
             raise DependencyChanged(f"Import search changed during checking: {probe.path}")
     identities = []
@@ -489,7 +498,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     if str(Path(entry_path).resolve()) != resolved_entry:
         raise DependencyChanged("Entry path changed during checking")
     # A module that many others import is one path to resolve.
-    for requested, resolved in dict.fromkeys((edge.requested_path, edge.resolved_path) for edge in loader.import_edges):
+    for requested, resolved in _import_paths(loader.import_edges):
         if str(Path(requested).resolve()) != resolved:
             raise DependencyChanged(f"Import path changed during checking: {requested}")
     if (_check_compiler and
