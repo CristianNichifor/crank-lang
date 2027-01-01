@@ -145,6 +145,50 @@ link edits preserved the previous publication on each candidate. To assess
 end-to-end latency, record linked save milestones and alternate revisions
 with an independent control on each host.
 
+## Linked saves through client launch
+
+Select `linked_saves` in the [watch and editor workflow](../../.github/workflows/watch-editor-evidence.yml)
+to run the linked comparison separately from the native stage profiles.
+It shares the revision selectors and balanced process schedule of the
+[scalar comparison](#interleaved-native-saves). To measure both Linux
+architectures on the current dev revision and its first parent, run
+
+```sh
+gh workflow run watch-editor-evidence.yml --ref dev -f linked_saves=true -f include_arm64=true
+```
+
+The base, candidate and an independent copy of the candidate each keep a
+separate pair of fresh and incremental watches for each workload. An
+untimed seed precedes twelve timed edits per workload. The three workers
+rotate through all six process orders twice. The lowering order alternates.
+Each worker completes all four pairs before the next worker starts.
+
+| Workload | Change | Client |
+| --- | --- | --- |
+| `shared_comment` | New comment on the exported function's source file | Fresh Python process using the generated binding |
+| `shared_body` | New integer added to the library result | Same binding in a fresh process |
+| `foreign_object` | Replacement C object with a new return value | Relinked native executable |
+| `foreign_body` | New Crank argument to a fixed C function | Rebuilt native executable |
+
+The clock starts just before writing a Crank edit. For a provider-only
+replacement it starts after compiling the new object, before reporting
+the changed path to the watch. Each row records emission, publication,
+launch and completion. `save_to_launch_ms` ends when the parent regains
+control after starting the client process. This timestamp cannot identify
+the first guest instruction. For a shared image the client is Python,
+so use `save_to_running_ms` for the complete cost through importing the
+binding, loading and calling the image, printing the answer and exiting.
+
+Every pair checks the output, diagnostics, generated C, public files and
+build receipts. The foreign receipt must identify the object on disk.
+The [reader](../../tools/bench/watch_pairs.py) rejects different source
+bytes, providers, edit order or candidate control identity, missing samples
+and out-of-order milestones. To review a downloaded artifact offline, run
+`python tools/bench/watch_pairs.py --read linked-pairs.json`. Read the
+paired candidate/base median alongside the control/candidate range.
+A difference inside that range is inconclusive. The historical #527
+profiles above cannot supply these measurements.
+
 ## Interleaved native saves
 
 The [#501 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52876199714)
