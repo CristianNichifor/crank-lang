@@ -175,9 +175,10 @@ found a substantial gain at an existing width. On 9.16 MB of streaming
 input, direct 256-bit newline counts sped up the complete CLI by 1.417×
 on x64 and 1.522× on ARM64. Two independent 256-bit loads per iteration
 reached 1.438× and 1.550×. The private 64-byte record gave no consistent
-advantage over those grouped loads. Repeat the direct 256-bit trial with
-short gaps handled by the scalar path. Retain the scalar baseline and
-check dense-match tail latency before changing the search application.
+advantage over those grouped loads. The [follow-up trial](../../benchmarks/simd-scan/README.md#counting-newlines-in-search)
+checks the integrated 32-byte counter with scalar handling for short gaps
+against the frozen scalar loop and grouped loads. Evaluate dense-match
+latency separately from the long-gap gains.
 
 Reconsider the word scan in log-summary only after independent full
 [application trials](../../benchmarks/simd-scan/application.md) on the same

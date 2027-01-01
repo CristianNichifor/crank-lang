@@ -469,9 +469,9 @@ copy pins its own matching collection. Only the implementation of
 
 | Arm | [LF counter](search.crk) |
 | --- | --- |
-| `scalar` | Unchanged application loop, compiled with normal release optimization |
+| `scalar` | Frozen scalar loop from #579, compiled with normal release optimization |
 | `word` | Compare eight bytes in a word and count matching high bits |
-| `simd128`, `simd256` | Direct equality counts on one 16-byte or 32-byte block |
+| `simd128`, `simd256` | Direct equality counts on 16 bytes or the [actual search implementation](../../applications/search/matching/find.crk) on 32 bytes |
 | `grouped256`, `logical64` | Two 32-byte loads, independent or in a private record |
 | `mask128`, `mask256`, `mask_grouped256`, `mask_logical64` | Same widths with explicit mask extraction before counting |
 
@@ -483,24 +483,39 @@ sides of each vector boundary. An unsuccessful search with empty output
 must return 1. The input digest must stay unchanged.
 
 For each corpus, `coverage` reports the number of LF counter calls, how many
-have at least 64 bytes, and the total bytes in those gaps. Matching lines and
+have at least 32 or 64 bytes, and the total bytes in those gaps. Matching lines and
 the unmatched suffix after the last result never enter the counter.
-Short and dense cases have no complete 64-byte block. Mixed gaps exercise
-both paths. In sparse and streaming cases, at least half the input bytes
+Short and dense cases have no complete 32-byte block. Mixed gaps include
+sizes below 32, from 32 to 63 and above 63. In sparse and streaming cases, at least half the input bytes
 must reach the counter. This distinguishes a fast kernel from its effect on
 the total application time.
 
 Read `search/search.json` in the same artifact as the other trials.
 Each case has 24 balanced passes over the ten executables and two repeats
-of the production loop. Wall and child CPU samples are separate from three
+of the frozen scalar loop. Wall and child CPU samples are separate from three
 peak RSS probes per label. Each `paired_speedup` divides baseline time by
 candidate time within a pass before taking the median.
 
-- `vs_scalar` uses the production executable as baseline.
+- `vs_scalar` uses the frozen scalar executable as baseline.
 - `grouped_vs` and `logical64_vs` use the named arm as baseline and the
   grouped or private representation as candidate.
 - `direct_vs_mask` divides explicit mask time by direct count time.
-- `control` compares the two repeats of the same production executable.
+- `control` compares the two repeats of the same scalar executable.
+
+The `crank.simd-scan.search.v2` report identifies `simd256` as production.
+The driver checks the production source digests against the working tree
+and rejects a trial-only scanner in this executable. In the earlier v1
+report, `scalar` was production and `simd256` used an experimental helper.
+Keep those two implementations distinct when comparing runs.
+
+The v2 `dense_tail` section holds 120 additional balanced passes of the
+dense case with scalar, production, grouped loads and a repeat of scalar.
+Each of the 8,192 gaps contains zero or two bytes. Every invocation still
+checks the complete output. Read `p95_over_scalar` as the arm's wall p95
+divided by scalar wall p95. A ratio above one means a slower tail. This
+uses the 114th sorted sample per arm. The paired median speedup is reported
+separately. Compare the repeat's p95 with scalar to gauge tail variation.
+Smoke mode uses only four extra passes and cannot qualify latency.
 
 Inspect `search/<arm>.asm` for the actual linked loop and compare executable
 sizes in `builds`. A full application gain over the existing loop warrants
@@ -543,11 +558,11 @@ Explicit mask extraction took 1.036× the direct 256 time on x64 and
 | ARM64 | Direct 256 | 7.041 | 7.308 | 6.895 | 9,824 | 172,344 |
 | ARM64 | Grouped 256 | 6.989 | 7.301 | 6.846 | 9,840 | 174,656 |
 
-**Next trial.** Compare a single direct 32-byte counter with a scalar
-path for short gaps against the original scalar loop and grouped loads.
+**Follow-up.** The v2 comparison measures a single direct 32-byte counter
+with a scalar path for short gaps against the original scalar loop and grouped loads.
 Direct 256 divided by grouped time was just 1.013× on x64 and 1.006× on
 ARM64 over streaming pairs. Grouped time divided by the private record
 time was 1.002× and 0.994×. The smaller single-block implementation
-captures most of the benefit. Repeat on independent runners before
-switching. Recheck dense x64 wall p95, which rose from 1.244 to 1.490 ms
+captures most of the benefit. Check for repeatable gains on independent
+runners. Recheck dense x64 wall p95, which rose from 1.244 to 1.490 ms
 with direct 256 even though no gap filled a block.
