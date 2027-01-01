@@ -1,10 +1,56 @@
 """The bounded worker must match Python binding identities, types and first errors."""
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.interpreter.runtime import Interpreter
 from tools.checks import selfhost_semantics as semantics
+from tools.checks.conformance import checked
+from tools.checks.selfhost_semantic_cases import CASES
+
+
+class SemanticDriverTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.driver = semantics.ROOT / "selfhost/checker-driver.crk"
+        cls.program = checked(cls.driver)
+
+    def reply(self, data):
+        lines = []
+        result = Interpreter(self.program, lines.append, input_reader=BytesIO(data).read, limit=500_000).run()
+        self.assertIsNone(result.error)
+        self.assertEqual(result.value, 0)
+        return ("\n".join(lines) + "\n").encode("ascii")
+
+    def test_interpreted_driver_matches_the_pinned_outcomes(self):
+        def run_driver(path, data, check):
+            self.assertEqual(path, self.driver)
+            return check(self.reply(data))
+
+        with patch.object(semantics, "run_driver", run_driver):
+            report = semantics.inventory(self.driver, CASES)
+        self.assertEqual(report["errors"], [])
+
+    def test_integer_type_names_are_never_unresolved_locals(self):
+        for name in INTEGER_TYPES:
+            with self.subTest(name=name):
+                prefix = b"fn f() -> i32 { return "
+                data = prefix + name.encode("ascii") + b" }"
+                start = len(prefix)
+                self.assertEqual(self.reply(data), f"UNSUPPORTED {start} {start + len(name)}\n".encode())
+
+    def test_syntax_errors_do_not_become_semantic_diagnostics(self):
+        # Both lexer failures with direct byte coordinates and token-indexed
+        # parser failures must skip resolution, even after an unknown name.
+        prefix = b"fn f() -> i32 { return missing "
+        for suffix in (b"\xff", b")"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.reply(prefix + suffix),
+                                 f"UNSUPPORTED {len(prefix)} {len(prefix) + 1}\n".encode())
+
 
 
 class SemanticComparisonTests(unittest.TestCase):
