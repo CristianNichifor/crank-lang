@@ -98,6 +98,8 @@ class EditorPairs(unittest.TestCase):
         target = pairs.bench.ROOT
         base = target / "base"
         trace = {"inputs": [{"method": "textDocument/didOpen", "timings": {}, "stores": [],
+                             "client_wait": {"first_ms": 8, "complete_ms": 30, "before_handler_ms": 7,
+                                             "idle_ms": 6, "idle_collect_ms": 5},
                              "files": {"test": {"stat": {"calls": 4}}}}] * 3}
 
         def session(tree, inputs, preview):
@@ -191,6 +193,48 @@ class OpeningProtocol(unittest.TestCase):
                 self.replay(bad=bad)
 
 
+class ProfileWindows(unittest.TestCase):
+    def test_overlap_clips_collection_to_reopen_and_distinguishes_launch(self):
+        def ns(ms):
+            return ms * 1_000_000
+
+        events = [
+            dict(method="initialize", begin_ns=ns(4), end_ns=ns(5)),
+            dict(method="initialized", begin_ns=ns(7), end_ns=ns(10),
+                 following_idle=dict(begin_ns=ns(10), end_ns=ns(25),
+                                     timings={"collect": {"intervals_ns": [(ns(12), ns(22))]}})),
+            dict(method="textDocument/didOpen", begin_ns=ns(27), end_ns=ns(50)),
+            dict(method="textDocument/references", begin_ns=ns(52), end_ns=ns(53))]
+        windows = [
+            dict(method="initialize", launch_ns=0, begin_ns=ns(2), first_ns=ns(6), end_ns=ns(6)),
+            dict(method="textDocument/didOpen", begin_ns=ns(17), first_ns=ns(28), end_ns=ns(45)),
+            dict(method="textDocument/references", begin_ns=ns(46), first_ns=ns(54), end_ns=ns(54))]
+        pairs.align_waits(events, windows)
+        self.assertEqual(events[0]["client_wait"]["launch_to_ready_ms"], 6)
+        wait = events[2]["client_wait"]
+        self.assertEqual((wait["first_ms"], wait["complete_ms"], wait["before_handler_ms"]), (11, 28, 10))
+        self.assertEqual((wait["idle_ms"], wait["idle_collect_ms"]), (8, 5))
+        self.assertEqual(events[3]["client_wait"]["previous_handler_ms"], 4)
+        self.assertEqual(events[3]["client_wait"]["idle_collect_ms"], 0)
+        for bad in (windows[:-1], windows[::-1], windows + windows[:1],
+                    [windows[0], dict(windows[1], first_ns=ns(26)), windows[2]]):
+            with self.assertRaisesRegex(ValueError, "unmatched"):
+                pairs.align_waits(events, bad)
+
+    def test_preview_then_full_share_one_client_window(self):
+        windows = []
+        with (patch.object(pairs.bench.Client, "__init__", return_value=None),
+              patch.object(pairs.bench.Client, "write"), patch.object(pairs.bench.Client, "_wait_for"),
+              patch.object(pairs, "perf_counter_ns", side_effect=count())):
+            client = pairs.ProfileClient(windows=windows)
+            client.write({"method": "initialized"})
+            client.write({"method": "textDocument/didOpen"})
+            client._wait_for(None, "syntax")
+            client._wait_for(None, "full")
+            client.write({"method": "textDocument/didClose"})
+        self.assertEqual(windows, [dict(method="textDocument/didOpen", begin_ns=1, first_ns=2, end_ns=3)])
+
+
 class OpeningStages(unittest.TestCase):
     def test_both_traces_share_a_single_entry_parse_with_and_without_preview(self):
         from io import BytesIO
@@ -237,7 +281,8 @@ class OpeningStages(unittest.TestCase):
             lsp_server.Server.handle(None, message)
             lsp_server._idle(None, inbox)
             lsp_server.Server.handle(None, inbox.take())
-        self.assertEqual(rows[0]["following_idle"]["timings"]["collect"], {"calls": 1, "ms": 1})
+        self.assertEqual(rows[0]["following_idle"]["timings"]["collect"],
+                         {"calls": 1, "ms": 1, "intervals_ns": [(3000000, 4000000)]})
         self.assertEqual(rows[0]["following_idle"]["total_ms"], 3)
         for row in rows:
             self.assertNotIn("collect", row["timings"])

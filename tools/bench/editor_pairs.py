@@ -20,6 +20,7 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
+from time import perf_counter_ns
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_lsp as bench
@@ -41,9 +42,9 @@ def orders(samples):
     return [sequence[i % 6] for i in range(samples)]
 
 
-def session(tree, inputs, preview=True, *, command=None):
+def session(tree, inputs, preview=True, *, command=None, client=None):
     command = command or [sys.executable, str(tree / "crank"), "lsp"]
-    factory = partial(bench.Client, cwd=tree, command=command)
+    factory = partial(client or bench.Client, cwd=tree, command=command)
     return bench.edit_before_navigation(*inputs, timeout=60, client_factory=factory,
                                         references_first=True, undo=True, opening_detail=True,
                                         request_preview=preview)
@@ -133,10 +134,73 @@ def paired_sessions(trees, inputs, schedule):
             "ordinary_summary": baseline, "mode_order": sequence, "requested_over_ordinary": costs}
 
 
+class ProfileClient(bench.Client):
+    """Retain the client's actual wait windows only in instrumented sessions."""
+    def __init__(self, *, windows, **options):
+        self.windows = windows
+        self.launch_ns = perf_counter_ns()
+        super().__init__(**options)
+
+    def write(self, message):
+        method = message["method"]
+        if "id" in message or method in ("textDocument/didOpen", "textDocument/didChange"):
+            self.windows.append({"method": method, "begin_ns": perf_counter_ns()})
+            if method == "initialize":
+                self.windows[-1]["launch_ns"] = self.launch_ns
+        super().write(message)
+
+    def _wait_for(self, matches, description):
+        response = super()._wait_for(matches, description)
+        end = perf_counter_ns()
+        self.windows[-1].setdefault("first_ns", end)
+        self.windows[-1]["end_ns"] = end
+        return response
+
+
+def align_waits(events, windows):
+    """Intersect server work with each wait on the host's monotonic clock.
+
+    A previous handler can still run after publishing. The reader thread
+    can be blocked during collection, so inbox arrival is too late to time it.
+    """
+    previous = None
+    waits = iter(windows)
+    for event in events:
+        if event["method"] not in ("initialized", "textDocument/didClose"):
+            window = next(waits, None)
+            start = event["begin_ns"]
+            if (not window or window["method"] != event["method"]
+                    or not window["begin_ns"] <= start <= window["first_ns"] <= window["end_ns"]):
+                raise ValueError(f"unmatched client wait for {event['method']}")
+            begin = window["begin_ns"]
+
+            def overlap(left, right):
+                return max(0, min(start, right) - max(begin, left)) / 1e6
+
+            result = event["client_wait"] = {
+                "first_ms": (window["first_ns"] - begin) / 1e6,
+                "complete_ms": (window["end_ns"] - begin) / 1e6,
+                "before_handler_ms": (start - begin) / 1e6}
+            if "launch_ns" in window:
+                result["launch_to_ready_ms"] = (window["end_ns"] - window["launch_ns"]) / 1e6
+            if previous:
+                result["previous_handler_ms"] = overlap(previous["begin_ns"], previous["end_ns"])
+                idle = previous.get("following_idle", {})
+                result["idle_ms"] = overlap(idle["begin_ns"], idle["end_ns"]) if idle else 0
+                for name in ("collect", "finish_analyses", "quiet"):
+                    spans = idle.get("timings", {}).get(name, {}).get("intervals_ns", ())
+                    result[f"idle_{name}_ms"] = sum(overlap(*span) for span in spans)
+        previous = event
+    if next(waits, None) is not None:
+        raise ValueError("unmatched trailing client wait")
+
+
 def profile(tree, root, inputs, preview, output):
     command = [sys.executable, str(Path(__file__).resolve().with_name("profile_lsp_open.py")), str(root), str(output)]
-    row = session(tree, inputs, preview, command=command)
+    windows = []
+    row = session(tree, inputs, preview, command=command, client=partial(ProfileClient, windows=windows))
     trace = json.loads(output.read_text())
+    align_waits(trace["inputs"], windows)
     openings = [event for event in trace["inputs"] if event["method"] == "textDocument/didOpen"]
     if len(trace["opens"]) != 3 or len(openings) != 3:
         raise ValueError("expected entry, import and reopened import profiles")
@@ -215,13 +279,15 @@ def report(result):
         print("### Separate instrumented openings")
         print("Counts cover each didOpen handler. Disk counts cover freshness probes only.")
         print()
-        print("| Project | Arm | Client | Stage | Syntax ms | Freshness reads/stats | Parses | Rechecked/reused |")
-        print("| --- | --- | --- | --- | ---: | ---: | ---: | ---: |")
+        print("Client waits and overlap before handler entry use the same host clock. Idle GC is part of idle time.")
+        print("| Project | Arm | Client | Stage | Syntax ms | Freshness reads/stats | Parses | Rechecked/reused | First/full ms | Before handler ms | Idle/GC ms |")
+        print("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for project, data in result["projects"].items():
             for arm, modes in data["profiles"].items():
                 for mode, trace in modes.items():
                     openings = [event for event in trace["inputs"] if event["method"] == "textDocument/didOpen"]
                     for stage, event in zip(("entry", "import", "reopen"), openings, strict=True):
+                        wait = event["client_wait"]
                         preview = event["timings"].get("_preview_open", {}).get("ms", 0)
                         reads, stats, parses = (sum(file.get(field, {}).get("calls", 0)
                                                     for file in event["files"].values())
@@ -229,7 +295,9 @@ def report(result):
                         checks, reuse = (sum(len(store[key]) for store in event["stores"])
                                          for key in ("rechecked", "reused"))
                         print(f"| {project} | {arm} | {mode} | {stage} | {preview:.2f} | "
-                              f"{reads}/{stats} | {parses} | {checks}/{reuse} |")
+                              f"{reads}/{stats} | {parses} | {checks}/{reuse} | "
+                              f"{wait['first_ms']:.2f}/{wait['complete_ms']:.2f} | {wait['before_handler_ms']:.2f} | "
+                              f"{wait['idle_ms']:.2f}/{wait['idle_collect_ms']:.2f} |")
 
 
 def main():
