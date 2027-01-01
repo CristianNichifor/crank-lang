@@ -1,0 +1,122 @@
+// Service-name scanners for temporary copies of applications/log_summary.
+// Every result is an absolute offset in the supplied line.
+import "base:simd"
+import "core:bytes"
+import "core:simd_mask"
+import "core:simd_slice"
+
+pub fn scalar_end(data: []u8, from: usize) -> usize {
+    if from >= data.len { return data.len }
+    mut at = from
+    while at < data.len and data[at] >= '!' and data[at] <= '~' { at += 1 }
+    return at
+}
+
+pub fn vector_end(comptime N: usize, data: []u8, from: usize) -> simd_slice.Error!usize {
+    if from >= data.len { return data.len }
+    let low = simd.splat(u8, N, '!')
+    let high = simd.splat(u8, N, '~')
+    mut at = from
+    while data.len - at >= N {
+        let block = try simd_slice.load(u8, N, data, at)
+        let stop_lanes = simd_mask.bit_or(simd_mask.less(block, low), simd_mask.less(high, block))
+        let lane = simd_mask.first(stop_lanes)
+        if lane < N { return at + lane }
+        at += N
+    }
+    return scalar_end(data, at)
+}
+
+type Half = simd.Vector(u8, 32)
+type Wide { low: Half, high: Half }
+
+fn stops(block: Half) -> u32 {
+    let low = simd.splat(u8, 32, '!')
+    let high = simd.splat(u8, 32, '~')
+    return simd_mask.bitmask(simd_mask.bit_or(simd_mask.less(block, low), simd_mask.less(high, block)))
+}
+
+fn stops_wide(block: Wide) -> u64 {
+    return (stops(block.low) as u64) | ((stops(block.high) as u64) << 32)
+}
+
+// Control with independent loads and the same mask order and tail as wide_end.
+pub fn grouped_end(data: []u8, from: usize) -> simd_slice.Error!usize {
+    if from >= data.len { return data.len }
+    mut at = from
+    while data.len - at >= 64 {
+        let low = stops(try simd_slice.load(u8, 32, data, at))
+        let high = stops(try simd_slice.load(u8, 32, data, at + 32))
+        let bits = (low as u64) | ((high as u64) << 32)
+        if bits != 0 { return at + int.trailing_zeros(bits) as usize }
+        at += 64
+    }
+    return try vector_end(32, data, at)
+}
+
+// Private two-half representation. The first byte is bit zero.
+pub fn wide_end(data: []u8, from: usize) -> simd_slice.Error!usize {
+    if from >= data.len { return data.len }
+    mut at = from
+    while data.len - at >= 64 {
+        let block = Wide {
+            low: try simd_slice.load(u8, 32, data, at),
+            high: try simd_slice.load(u8, 32, data, at + 32)
+        }
+        let bits = stops_wide(block)
+        if bits != 0 { return at + int.trailing_zeros(bits) as usize }
+        at += 64
+    }
+    return try vector_end(32, data, at)
+}
+
+fn verify(data: []u8, from: usize, want: usize) -> simd_slice.Error!void {
+    assert_equal(scalar_end(data, from), want)
+    assert_equal(bytes.visible_ascii_end(data, from), want)
+    assert_equal(try vector_end(16, data, from), want)
+    assert_equal(try vector_end(32, data, from), want)
+    assert_equal(try grouped_end(data, from), want)
+    assert_equal(try wide_end(data, from), want)
+}
+
+fn check_range(first: usize, last: usize) -> simd_slice.Error!void {
+    mut line = [68]u8 { repeat '~' }
+    line[0] = 0
+    for i in first..last {
+        line[i] = 127
+        try verify(line, 1, i)
+        line[i] = '!'
+    }
+}
+
+test "service stops 0 through 7" { try check_range(1, 9) }
+test "service stops 8 through 15" { try check_range(9, 17) }
+test "service stops 16 through 23" { try check_range(17, 25) }
+test "service stops 24 through 31" { try check_range(25, 33) }
+test "service stops 32 through 39" { try check_range(33, 41) }
+test "service stops 40 through 47" { try check_range(41, 49) }
+test "service stops 48 through 55" { try check_range(49, 57) }
+test "service stops 56 through 63" { try check_range(57, 65) }
+
+test "empty, short, unaligned exact end and tail" {
+    try check_range(65, 68)
+    let line = [68]u8 { repeat '~' }
+    try verify(line, 1, line.len)
+    try verify(line[1..64], 0, 63)
+    try verify(line[1..65], 0, 64)
+    try verify(line, line.len, line.len)
+    try verify(line, int.max_value(usize), line.len)
+    try verify("", 0, 0)
+}
+
+test "the first stop wins across halves and later blocks" {
+    mut line = [130]u8 { repeat '!' }
+    line[128] = 255
+    try verify(line, 1, 128)
+    line[33] = ' '
+    try verify(line, 1, 33)
+    line[32] = 0
+    try verify(line, 1, 32)
+    line[1] = 9
+    try verify(line, 1, 1)
+}
