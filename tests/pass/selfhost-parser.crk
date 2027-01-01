@@ -700,3 +700,23 @@ test "closure captures precede inferred parameters and body statements" {
     assert_equal(parameter.type_code, 0)
     assert_equal(nodes[edges[literal.first_child + 2]].kind, 5)
 }
+
+test "generic data and functions keep qualified trait bounds" {
+    let result = try parse("type Box(comptime T:Type) where T: Equal { item:T } fn f(comptime T:Type) where T: Equal + sort.Ordered, N <= 3 {}")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let declaration = nodes[edges[root.first_child]]
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 15)
+    let function = nodes[edges[root.first_child + 1]]
+    let clause = nodes[edges[function.first_child + 1]]
+    assert_equal(clause.kind, 100)
+    assert_equal(clause.child_count, 2)
+    let bound = nodes[edges[clause.first_child]]
+    assert_equal(bound.kind, 105)
+    assert_equal(bound.value_code, 2)
+    assert_equal(nodes[edges[clause.first_child + 1]].kind, 11)
+}

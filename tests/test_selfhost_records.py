@@ -40,7 +40,7 @@ class RecordTests(unittest.TestCase):
                                  (index, token.start, token.end, token.line, token.col))
 
     def test_unsupported_record_forms(self):
-        for source, spelling in (("type Id = u32", "="), ("type Box(comptime T:Type) where T: Equal { item:T }", "where"),
+        for source, spelling in (("type Id = u32", "="),
                                  ("pub(package) type X {}", "pub"), ("type R { a: [N*M]u8 }", "*"),
                                  ("type R { align(16) tag:u8 }", "align"), ("type R { x:ref i8 }", "ref")):
             with self.subTest(source=source):

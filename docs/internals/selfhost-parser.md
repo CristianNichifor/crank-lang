@@ -49,7 +49,9 @@ Records and enums accept up to 256 explicit data parameters, as in
 `type Box(comptime T: Type) { value: T }` and
 `enum Choice(comptime T: Type) { Empty, Value(T) }`. Each parameter
 starts with `comptime` and needs a type annotation. A trailing comma
-gives E002. Bounds on data declarations remain unsupported.
+gives E002. Data declarations accept trait bounds, for example
+`where T: Equal + sort.Ordered`. An undeclared parameter gives E220 at
+the parameter name in the bound.
 
 Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
@@ -113,10 +115,14 @@ Function results accept named error types such as `Error!void` and
 to the shared type depth limit. A bare `!T` gives E316 at the bang.
 A function may specify one `using` identifier after its return type or
 directly after its parameters. The parser records the context without
-checking capabilities. Numeric `where` clauses accept up to 32 comma-separated
-conditions, for example `where N <= 1024`. The 33rd condition gives E004.
+checking capabilities. `where` clauses accept up to 32 comma-separated
+entries. A function can mix trait bounds with conditions, as in
+`where T: sort.Ordered + Equal, N <= 1024`. Each bound can name up to 32
+traits separated by `+`. The 33rd entry or trait gives E004. A function
+bound needs a `comptime` parameter of type `Type`. An invalid target gives
+E220 on the function keyword after parsing, so syntax errors take priority.
 The checker determines whether each expression is a valid affine
-comparison. Trait bounds and mutable results remain outside the subset.
+comparison. Mutable results remain outside the subset.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
@@ -222,7 +228,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-trait bounds, `repeat` initializers and foreign imports. Malformed supported syntax
+`repeat` initializers and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -312,7 +318,11 @@ the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters. A `where` clause (100) follows any result and
 `using` nodes before the body, points to its keyword and stores its
-conditions in source order.
+conditions and trait bounds in source order. A bound (105) spans the
+parameter name to the final trait name and stores the number of trait
+paths in `value_code`. On records and enums, bound nodes follow the data
+parameters directly. The differential checker groups repeated parameter
+names as the Python frontend does.
 
 An ordinary enum (80) points to `enum` and the declaration name. Its
 visibility bit follows the record convention. It has one child (81)

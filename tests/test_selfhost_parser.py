@@ -188,7 +188,6 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn owner(x:Buffer(ref u8))->void { return }', 'ref'),
             ('fn mutable()->i32 { mut x:void = 1 return x }', 'void'),
             ('fn needs()->void using IO { mut n = 1 unsafe {} }', 'unsafe'),
-            ('fn comptime_type(comptime T:Type)->void where T:Item { return }', 'where'),
             ('fn array()->[N*M]i32 { return 0 }', '*'),
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
             ('fn borrowed(x:ref []Buffer(own u8))->void { return }', 'own'),

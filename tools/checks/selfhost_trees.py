@@ -6,7 +6,7 @@ from crank_lang.integer_types import fixed_width
 
 KIND_NAMES = {
     110: 'closure', 111: 'capture',
-    100: 'where',
+    100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
@@ -160,6 +160,23 @@ def _literal_match(node, convert):
     return ('literal_match', _token_key(node.token), None, 0, tuple(children))
 
 
+def _bound_nodes(bounds):
+    return [('bound', None, (name, tuple(traits)), 0, ()) for name, traits in bounds.items()]
+
+
+def _group_bounds(children):
+    # The frontend groups repeated names and retains the order of conditions
+    # separately. Keep the order of traits and of each name's first occurrence.
+    bounds, rest = {}, []
+    for child in children:
+        if child[0] == 'bound':
+            name, traits = child[2]
+            bounds.setdefault(name, []).extend(traits)
+        else:
+            rest.append(child)
+    return _bound_nodes(bounds) + rest
+
+
 def canonical_tree(root):
     # Trait expansion substitutes a method for each source declaration.
     # Recover its position and target without reading generated names or code.
@@ -171,7 +188,7 @@ def canonical_tree(root):
     def data_children(node):
         parameters = [('data_parameter', _token_key(p.token), (p.value, str(p.attrs['type'])), 0, ())
                       for p in node.attrs.get('type_params', ())]
-        return parameters + [convert(child) for child in node.children]
+        return parameters + _bound_nodes(node.attrs.get('bounds', {})) + [convert(child) for child in node.children]
 
     def convert(node):
         if id(node) in derived:
@@ -211,12 +228,13 @@ def canonical_tree(root):
                 children.append(('result_type', None, str(result), 0, ()))
             if node.attrs.get('using') is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
-            if node.attrs.get('constraints'):
-                conditions = tuple(convert(item) for item in node.attrs['constraints'])
-                children.append(('where', None, None, 0, conditions))
+            if node.attrs.get('constraints') or node.attrs.get('bounds'):
+                conditions = _bound_nodes(node.attrs.get('bounds', {}))
+                conditions.extend(convert(item) for item in node.attrs['constraints'])
+                children.append(('where', None, None, 0, tuple(conditions)))
             children.extend(convert(child) for child in _source_statements(node.children))
         elif kind in {'type', 'context'}:
-            if node.attrs.keys() - {'export', 'type_params'}:
+            if node.attrs.keys() - {'export', 'type_params', 'bounds'}:
                 raise AssertionError('Unsupported record attributes')
             value = (node.value, int(node.attrs.get('export', False)))
             children = data_children(node)
@@ -227,7 +245,7 @@ def canonical_tree(root):
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
-            if node.attrs.keys() - {'error_enum', 'export', 'type_params'}:
+            if node.attrs.keys() - {'error_enum', 'export', 'type_params', 'bounds'}:
                 raise AssertionError('Unsupported enum declaration attributes')
             value = (node.value, int(node.attrs.get('export', False)))
             children = data_children(node)
@@ -457,6 +475,15 @@ def _flat_tree(source, stdout, *, tokens=None):
                     raise AssertionError('Expected a string token for the error message')
                 message = Parser.string(tokens[aux_index]).value
             value = (token[1], message)
+        elif kind == 'bound':
+            if token[0] != 'id' or aux_index <= token_index or type_code or count or not 1 <= value_code <= 32:
+                raise AssertionError('Invalid trait bound')
+            span = [t.text for t in tokens[token_index + 1:aux_index + 1]
+                    if t.kind not in {'nl', 'space', 'comment'}]
+            if not span or span[0] != ':' or span.count('+') + 1 != value_code:
+                raise AssertionError('Invalid trait list')
+            value = (token[1], tuple(''.join(span[1:]).split('+')))
+            token = None
         elif kind == 'where':
             if token[1] != 'where' or aux_index != token_index or type_code or value_code or not 1 <= count <= 32:
                 raise AssertionError('Invalid where clause')
@@ -659,6 +686,13 @@ def _flat_tree(source, stdout, *, tokens=None):
             if application[4][0][1] != token:
                 raise AssertionError('Applied constructor token differs from callee')
             value = (_instance_type(application[4][0]), _instance_type(application))
+        if kind == 'where':
+            children = _group_bounds(children)
+        if kind_code in (14, 80):
+            before = 0
+            while before < len(children) and children[before][0] == 'data_parameter':
+                before += 1
+            children[before:] = _group_bounds(children[before:])
         if kind == 'fail':
             if token[1] != 'fail' or aux_index != token_index or type_code or value_code or count != 1:
                 raise AssertionError('Invalid fail statement')
