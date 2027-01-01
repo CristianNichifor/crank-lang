@@ -184,9 +184,10 @@ The parser records the modifier and leaves type restrictions and generic
 specialization to the checker.
 
 An `export extern "C" fn` definition must have a body. The parser reports
-E210 for a different ABI or variadic parameters. External declarations
-without bodies, foreign types and allocators remain
-outside the subset.
+E210 for a different ABI or variadic parameters. A C function import
+uses the same parameter parser, so a variadic import points to the
+first two dots. Fixed-parameter function imports and foreign allocators
+remain outside the subset.
 
 Fixed array lengths accept integer literals, identifiers, parentheses,
 unary minus, addition, subtraction and multiplication by a constant
@@ -547,8 +548,10 @@ A shared unit arm (248) groups alternatives such as `tokens.Kind.Name,
 tokens.Kind.Int`. The first variant and its owner use the same token
 indices as a single arm. The remaining variants (249) precede the
 statements and `value_code` counts them. Mixing owners gives E190.
-A wildcard after a comma gives E700. Shared arms with payloads or
-applied owners and nested variant patterns remain outside this subset.
+A wildcard after a comma gives E700, including after a payload binding.
+A nested payload followed by a comma gives E190 at its inner enum name.
+Shared arms with payloads or applied owners and standalone nested variant
+patterns remain outside this subset.
 
 A named variant arm (247) keeps the same variant and owner indices.
 In `tree.Stmt.If { condition, body: inner, has_else: _ } { ... }`,

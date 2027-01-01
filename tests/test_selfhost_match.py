@@ -92,6 +92,15 @@ class MatchTests(unittest.TestCase):
         for arms in ('E.A, F.B {}', 'E.A, _ {}', 'm.E.A, m.F.B {}', 'E.A, {}'):
             self.assert_diagnostic('fn f(){ match found { ' + arms + ' } }')
 
+    def test_shared_match_error_spans(self):
+        for case in ('match-shared-nested', 'match-shared-wildcard', 'match-text-as-value'):
+            with self.subTest(case=case):
+                self.assert_diagnostic((parser.ROOT / 'tests/reject' / (case + '.crk')).read_text())
+        for arms in ('E.A(F.B(G.C(x))), E.B {}', 'E.A, E.B(F.C { key }) {}',
+                     'E.A { x: y }, // note\n _ {}', 'E.A(F.B(x), E.B {}'):
+            with self.subTest(arms=arms):
+                self.assert_diagnostic('fn f(){ match found { ' + arms + ' } }')
+
     def test_unsupported_variant_patterns(self):
         for arms in ('E.A(F.B(x)) {}', 'E.A, E.B(x) {}', 'E.A { x: y }, E.B {}', 'E(T).A, E(T).B {}'):
             with self.subTest(arms=arms):
