@@ -6,6 +6,10 @@ on:
     paths:
       - .github/workflows/selfhost-inventory.yml
       - selfhost/**
+      - examples/direct-scalar.crk
+      - examples/direct-aggregates.crk
+      - examples/direct-capabilities.crk
+      - core/key_error.crk
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk
       - tests/test_selfhost_inventory.py
@@ -25,7 +29,7 @@ jobs:
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
-      - name: Compare complete lexer, parser, drivers and syntax fixtures
+      - name: Compare frontend sources, syntax fixtures, examples and core errors
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
@@ -40,7 +44,11 @@ jobs:
           print("First unsupported tokens", rows["unsupported_tokens"])
           for row in rows["files"]:
               result = row["parser"]
-              if row["path"].startswith("selfhost/") and result["status"] == "match":
+              if "sections" in row:
+                  print(row["path"], "whole file:", result["status"], "first gap:", result.get("token"))
+                  for section in row["sections"]:
+                      print("  bytes", section["start"], "to", section["end"], section["parser"])
+              elif not row["path"].startswith("tests/") and result["status"] == "match":
                   print(row["path"], result["verified_after_imports"], "declarations after imports,",
                         result["nodes"], "/", rows["limits"]["nodes"], "nodes,",
                         result["edges"], "/", rows["limits"]["edges"], "edges")

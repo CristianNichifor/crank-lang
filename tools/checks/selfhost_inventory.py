@@ -34,8 +34,11 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-match.crk",
             "tests/fixtures/selfhost-parser-fail.crk",
             "tests/fixtures/selfhost-parser-construct.crk",
-            "tests/fixtures/selfhost-parser-recovery.crk")
+            "tests/fixtures/selfhost-parser-recovery.crk",
+            "tests/fixtures/selfhost-parser-arrays.crk")
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
+AGGREGATES = "examples/direct-aggregates.crk"
+EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk", "core/key_error.crk", AGGREGATES)
 
 
 def span(token):
@@ -126,7 +129,30 @@ def compare(executable, data, check):
         return dict(status="comparison_error", reason=type(error).__name__)
 
 
-def inspect(path, lexer, parser):
+def aggregate_sections(data, parser):
+    """Check contiguous original source ranges around unsupported declarations."""
+    items = dict(declarations=[], constants={}, aliases={})
+    frontend = Parser(data.decode("ascii"))
+    frontend.program(item_docs=items)
+    if frontend.diagnostics:
+        return []
+    starts = {}
+    for token, kind, name in items["declarations"]:
+        starts.setdefault((kind, name), token.start)
+    sections = []
+    for first, stop in ((("module", "demo.direct_aggregates"), ("enum", "Choice")),
+                        (("fn", "make_item"), ("fn", "read_choice")),
+                        (("fn", "choices"), ("impl", "Equal"))):
+        if first not in starts or stop not in starts or starts[first] >= starts[stop]:
+            return []
+        start, end = starts[first], starts[stop]
+        chunk = data[start:end]
+        result = compare(parser, chunk, lambda out: parser_result(Parser(chunk.decode("ascii")), out))
+        sections.append(dict(start=start, end=end, parser=result))
+    return sections
+
+
+def inspect(path, lexer, parser, *, baseline=False):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         data = stream.read(LIMITS["source_bytes"] + 1)
@@ -141,10 +167,12 @@ def inspect(path, lexer, parser):
     python = Parser(data.decode("ascii"))
     row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out))
     row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
+    if baseline and row["path"] == AGGREGATES:
+        row["sections"] = aggregate_sections(data, parser)
     return row
 
 
-def inventory(paths, lexer, parser):
+def inventory(paths, lexer, parser, *, baseline=False):
     files = set()
     for path in paths:
         if path.is_dir():
@@ -153,7 +181,7 @@ def inventory(paths, lexer, parser):
             files.add(path)
     if not files:
         raise ValueError("empty corpus")
-    rows = [inspect(path, lexer, parser) for path in sorted(files)]
+    rows = [inspect(path, lexer, parser, baseline=baseline) for path in sorted(files)]
     identity = [[row["path"], row["sha256"]] for row in rows]
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
     counts = {stage: Counter(row[stage]["status"] for row in rows) for stage in ("lexer", "parser")}
@@ -163,13 +191,22 @@ def inventory(paths, lexer, parser):
 
 
 def baseline_errors(report):
-    """Each baseline file must match both stages, including newly discovered sources."""
-    for path in sorted(set(FIXTURES + PROTOTYPES) - {row["path"] for row in report["files"]}):
+    """Only direct-aggregates has an explicitly tracked unsupported declaration."""
+    for path in sorted(set(FIXTURES + PROTOTYPES + EXAMPLES) - {row["path"] for row in report["files"]}):
         yield f"{path}: missing from inventory"
     for row in report["files"]:
         for stage in ("lexer", "parser"):
             result = row[stage]
-            if result["status"] != "match":
+            if row["path"] == AGGREGATES and stage == "parser":
+                sections = row.get("sections", [])
+                if (result["status"] != "unsupported" or result["python"] is not None
+                        or result["token"] != "enum" or not sections
+                        or result["worker"]["span"][0] != sections[0]["end"]):
+                    yield f"{AGGREGATES}: expected E900 at enum Choice, got {result}"
+                counts = [s["parser"].get("verified_after_imports") for s in sections]
+                if counts != [3, 7, 10] or any(s["parser"]["status"] != "match" for s in sections):
+                    yield f"{AGGREGATES}: expected three matching sections, got {sections}"
+            elif result["status"] != "match":
                 yield f"{row['path']}: expected {stage} match, got {result}"
 
 
@@ -182,9 +219,10 @@ def main(argv=None):
     args = cli.parse_args(argv)
     if args.baseline == bool(args.paths):
         cli.error("specify either --baseline or one or more paths")
-    paths = [*map(Path, FIXTURES), Path("selfhost")] if args.baseline else args.paths
+    paths = [*map(Path, FIXTURES + EXAMPLES), Path("selfhost")] if args.baseline else args.paths
     try:
-        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True))
+        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True),
+                           baseline=args.baseline)
     except (OSError, ValueError) as error:
         cli.error(str(error))
     if args.baseline:
