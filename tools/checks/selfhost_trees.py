@@ -8,6 +8,7 @@ from crank_lang.integer_types import fixed_width
 
 KIND_NAMES = {
     130: 'impl',
+    120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     110: 'closure', 111: 'capture',
     100: 'where', 105: 'bound',
     78: 'test', 79: 'traps', 85: 'derived_equal',
@@ -251,6 +252,10 @@ def canonical_tree(root):
             if 'traps' in node.attrs:
                 children.append(('traps', None, node.attrs['traps'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'trait':
+            value = (node.value, int(node.attrs.get('export', False)),
+                     tuple(node.attrs['supers']), node.attrs['types'])
+            children = [convert(method) for method in node.children]
         elif kind == 'capture':
             value = (node.value, node.attrs['mode'])
         elif kind in {'fn', 'closure'}:
@@ -263,6 +268,8 @@ def canonical_tree(root):
                     if not visibility or node.attrs['c_export'] != node.value:
                         raise AssertionError('Invalid C export')
                     visibility = 2
+                if node.attrs.get('trait_default'):
+                    visibility = 3
                 value = (node.value, len(node.attrs['params']), visibility)
             children.extend(convert(param) for param in node.attrs['params'])
             # The frontend records these as attributes without source tokens.
@@ -480,6 +487,20 @@ def _flat_tree(source, stdout, *, tokens=None):
                     or type_code or value_code or count):
                 raise AssertionError('Invalid derived equality declaration')
             value = tokens[aux_index].text
+        elif kind == 'trait':
+            if (token[1] != 'trait' or value_code not in (0, 1) or type_code
+                    or tokens[aux_index].kind != 'id'
+                    or any(nodes[edge][0] not in {121, 122, 123, 124} for edge in edges[first:first + count])):
+                raise AssertionError('Invalid trait declaration')
+        elif kind in {'supertrait', 'associated_type'}:
+            if type_code or value_code or count or token[0] != 'id' or tokens[aux_index].kind != 'id':
+                raise AssertionError('Invalid trait member')
+            if kind == 'associated_type':
+                if token[1] != 'type' or aux_index <= token_index:
+                    raise AssertionError('Invalid associated type')
+                value = tokens[aux_index].text
+            else:
+                value = _type_text(tokens, token_index, aux_index)
         elif kind == 'closure':
             if token[1] != 'fn' or aux_index != token_index or not 0 <= value_code <= min(256, count):
                 raise AssertionError('Invalid closure literal')
@@ -493,7 +514,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'fn':
             if token[1] != ('extern' if kind_code == 68 else 'fn'):
                 raise AssertionError('Invalid function keyword')
-            value = (tokens[aux_index].text, value_code, 2 if kind_code == 68 else int(kind_code == 31))
+            value = (tokens[aux_index].text, value_code, {31: 1, 68: 2, 122: 3}.get(kind_code, 0))
         elif kind in {'type', 'context'}:
             if token[1] != kind or value_code not in (0, 1) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')
@@ -758,6 +779,13 @@ def _flat_tree(source, stdout, *, tokens=None):
             if application[4][0][1] != token:
                 raise AssertionError('Applied constructor token differs from callee')
             value = (_instance_type(application[4][0]), _instance_type(application))
+        if kind == 'trait':
+            # Parser.parse_trait retains associated names and supertraits as
+            # attributes, preserving method order independently of both.
+            supers = tuple(item[2] for item in children if item[0] == 'supertrait')
+            associated = tuple(item[2] for item in children if item[0] == 'associated_type')
+            value = (tokens[aux_index].text, value_code, supers, associated)
+            children = [item for item in children if item[0] == 'fn']
         if kind == 'where':
             children = _group_bounds(children)
         if kind_code in (14, 80):

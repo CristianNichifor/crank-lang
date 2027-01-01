@@ -39,6 +39,14 @@ remain outside this subset. Aliases, explicit alignment,
 and scoped visibility remain unsupported. The parser does no field
 type checking or layout.
 
+Plain and public traits can be empty, as in `pub trait Integer {}`, or
+declare associated types, required methods and default methods. A trait
+can list up to 32 simple or qualified supertraits after a colon, separated
+by `+`. The body accepts up to 256 items in source order. Each method
+uses the function signature grammar. Duplicate methods and duplicate
+trait names give E220. A trait listing itself as a supertrait gives E230
+(driver code 45). These checks follow syntax diagnostics.
+
 A standalone `impl Equal for Item from fields` can precede or follow its
 local record or enum. After parsing the declarations, the parser checks
 that each target exists and is eligible for this syntax (E220) and that
@@ -345,10 +353,19 @@ visibility bit follows the record convention. It has one child (81)
 per variant, in source order. The variant points to its name and the
 last token of its payload type, or twice to its name for a unit case.
 
+A trait (120) points to the keyword and name, with the same visibility
+bit as a record. Each supertrait (123) spans its path. An associated type
+(124) points to `type` and the declared name. Required methods (121) and
+default methods (122) follow the function node convention. An empty
+default body therefore stays distinct from a required method.
+The comparison tool retains source declarations before Python's trait
+expansion generates dispatch functions and rewrites implementation
+methods. Python still runs all expansion diagnostics.
+
 A derived equality declaration (85) points to `impl` and uses the target
-type name as its auxiliary token. It has no children. The comparison tool
-uses Python's pending implementation metadata to recover the same source
-declaration. It ignores the generated method's name and body.
+type name as its auxiliary token. It has no children. For an already expanded
+tree the comparison tool can also use pending implementation metadata
+to recover this declaration without reading the generated method body.
 
 An error enum points to the `error` keyword and its name. Its visibility
 bit follows the record convention. Children preserve declaration order.

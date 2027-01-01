@@ -771,3 +771,21 @@ test "implementation heads retain qualified paths and method order" {
     assert_equal(marker.kind, 130)
     assert_equal(marker.child_count, 0)
 }
+
+test "trait paths, associated types, requirements and empty defaults stay distinct" {
+    let result = try parse("pub trait Read: io.Source { type Item fn read(self: ref Self) -> Item fn close() {} }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 120)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 4)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 123)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 124)
+    let method = nodes[edges[declaration.first_child + 2]]
+    assert_equal(method.kind, 121)
+    assert_equal(method.value_code, 1)
+    assert_equal(method.child_count, 2)
+    assert_equal(nodes[edges[declaration.first_child + 3]].kind, 122)
+}
