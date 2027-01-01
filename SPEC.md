@@ -2783,13 +2783,35 @@ away while it is open stays open and takes the program along.
   `host`, `Host.files` is closed by no one.
 
 [Cooperative writer locks](docs/reference/file-lock.md). `core:file_lock`
-uses a dedicated marker beneath a writable directory. Both `acquire` and
+offers two protocols beneath a writable directory. All writers must agree
+on one protocol and a stable, dedicated path separate from the data.
+
+The marker protocol uses exclusive creation. Both `acquire` and
 `release` take `(ref DirectoryAccess, ref path.Path)` and return `fs.Error!void`.
 Acquisition creates the marker exclusively and closes the handle without
 waiting for another writer. An occupied name gives `AlreadyExists`.
 Only the successful writer should release the marker, once, by deleting it.
 `discard` takes the same arguments and ignores release errors for use with
 `defer`. No ownership check or automatic crash recovery occurs.
+
+For a kernel lock, `try_lock(ref DirectoryAccess, ref path.Path)` returns
+`file_lock.Error!file_lock.Lock`. It opens or creates a regular file without
+truncating it and attempts an exclusive advisory lock without waiting for
+a holder. A separate open contends even in the same process.
+`file_lock.Error` includes `fs.Error`, `LockBusy` for contention and
+`LockUnsupported` for an unavailable lock operation. There is no marker
+fallback. The returned owner is linear (E331). `unlock(Lock) -> fs.Error!void`
+consumes it even on close failure. `discard_lock(Lock)` consumes it and
+ignores close errors. Neither removes the file.
+
+The interpreter and native backend support this protocol on Linux and
+macOS local filesystems with `flock` semantics. Windows and both Wasm
+backends report `LockUnsupported` for a writable grant. The lock follows
+the open file description until its last reference closes, including on
+process death. Descriptors close on exec. An inherited or duplicated
+reference can extend the lifetime. Replacing the lock file creates a
+different object. Taking and releasing the lock never flush data or
+directory entries and cannot repair interrupted writes.
 
 The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails

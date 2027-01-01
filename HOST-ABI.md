@@ -89,6 +89,19 @@ contents alone, and fails for invalid or closed handles, including -1. Only a
 positive identification of a regular file returns 0. `core.fs.kind` maps -2 to
 `Unavailable`, -5 to `PermissionDenied`, and all other failures or unrecognized
 signed i32 statuses to `ReadFailed`.
+
+The [kernel writer lock](docs/reference/file-lock.md#kernel-lock) adds no
+Wasm import. Both Wasm backends return the unsupported result locally
+for a writable grant. Hosts need no lock callback. The marker protocol
+continues to use ordinary directory operations.
+
+The native and interpreter operation `host_dir_lock` borrows a directory
+handle and a relative byte path. A nonnegative result transfers an open
+locked file handle for consuming close. The lock operation returns -14
+for contention and -15 for an unsupported lock. Other negative statuses
+follow directory errors. These two private statuses do not change the
+Wasm status table.
+
 Native programs never get a file on descriptors 0 to 2: one that starts with a standard
 stream closed would print into it.
 
