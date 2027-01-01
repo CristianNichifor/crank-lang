@@ -304,6 +304,13 @@ class ArenaProvenance:
         self.passed_at = {}  # caller -> {(function, index, atom): the first call that passes it}, for a message
         if not defer_index: self.index_functions(ir.functions.values())
 
+    def require_index(self, identity):
+        # A store needs its destination node and may compare its scope to
+        # a local arena. A fixed region needs the backing declaration too.
+        # All are bindings in this same function, even on a loop replay.
+        if identity not in self.nodes:
+            self.index_functions((self.function_node,))
+
     def index_functions(self, functions):
         for function in functions:
             for param in function.attrs['params']:
@@ -589,6 +596,7 @@ class ArenaProvenance:
             for path in location.path[choice]:
                 self.store(Place(location.binding, location.path[:choice] + path + location.path[choice + 1:], location.backing), pv, node, ty)
             return
+        self.require_index(location.binding)
         self.check_store_order(location, all_atoms(pv), node, ty)
         current = self.values.get(location.binding) or Value()
         merged = current
@@ -952,6 +960,7 @@ class ArenaProvenance:
                     if region and call.children[0].value == 'arena_from_slice':
                         backing = call.children[1].children[0]
                         source = backing.attrs.get('binding')
+                        self.require_index(identity)
                         source_node = self.nodes.get(source)
                         valid = (backing.kind == 'name' and source is not None
                                  and self.info[source]['kind'] == 'local'
@@ -1317,8 +1326,11 @@ ALWAYS = [False]
 
 
 def analyze_arena_provenance(ir, *, export_effects=True):
-    provenance = ArenaProvenance(ir) if ALWAYS[0] or needs_arena_provenance(ir) else None
-    if provenance is not None:
+    provenance = None
+    if ALWAYS[0] or needs_arena_provenance(ir):
+        # Editor-only IR needs no up-front scope map. Materialize it
+        # selectively without omitting any summary or enforcement pass.
+        provenance = ArenaProvenance(ir) if export_effects else ArenaProvenance(ir, defer_index=True)
         provenance.export_effects = export_effects
         provenance.run()
     if ir.task_functions: TaskAllocators(ir, provenance).run()

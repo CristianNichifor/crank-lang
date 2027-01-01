@@ -6,6 +6,46 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #559
+
+The [x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53151766171)
+used Python 3.14.0 on an AMD EPYC 9V74. Each project ran six balanced
+orders of base `31213cfe0`, candidate `9b0baa07b` and a repeat of the
+candidate as control. Opening covers entry and import diagnostics after
+initialization. Times are medians in ms. Ratios pair openings within
+each round before taking the median or range.
+
+| Project | Base → candidate opening | Candidate/base | Control/candidate range | Candidate first navigation | Candidate undo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1695.3 → 1664.5 | 0.982 | 0.981–1.010 | 50.0 | 20.1 |
+| Build tool | 1352.9 → 1328.5 | 0.977 | 0.986–1.007 | 71.4 | 57.4 |
+| KV | 790.9 → 777.2 | 0.984 | 0.971–1.013 | 47.7 | 29.8 |
+
+All 54 sessions matched fresh answers and met the 200 ms navigation and
+75 ms undo targets. None met 500 ms opening. Only the build tool’s paired
+ratio fell below its observed control range. The formatter still needs
+about 1.16 seconds removed from its opening median to reach 500 ms.
+
+Two separate instrumented formatter replays expose where the first entry
+opening spent time. The ranges cover the two navigation orders. Instrumented
+runs are excluded from the medians above.
+
+| Entry opening stage | Exclusive stage total (ms) | Components within that total (ms) |
+| --- | ---: | --- |
+| Discovery | 167.9–170.3 | Lexing 49.5–50.1, parsing 77.4–78.8, source reads 3.2–3.3 |
+| Module loading | 156.5–159.9 | Module resolution about 125 in the definition-first trace |
+| Checking | 755.6–779.9 | Function blocks 324.1 in the definition-first trace |
+| Lowering | 700.9–720.4 | Arena provenance 135.9–140.4, origins 108.4–111.3 |
+| Editor capture around the check | 11.6–11.7 | Includes header projection and detachment |
+
+Prioritize checking and lowering across the 46 modules. Even eliminating
+all discovery and capture work would leave both major stages individually
+above 500 ms. Each trace recorded 631 function runs and 890 passes in
+arena analysis, including allocator-free summaries. The next change defers
+scope indexing in temporary editor IR until a store or fixed-region
+declaration needs it. Compare the next paired run with its own base and
+control before assigning any latency gain to this change.
+
 ## Editor opening after #517, #519 and #522
 
 Each project ran six balanced orders of base, candidate and a second

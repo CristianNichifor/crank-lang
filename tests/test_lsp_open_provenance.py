@@ -124,3 +124,59 @@ class OpenProvenanceTests(unittest.TestCase):
                 setattr(summary, field.name, True)
                 self.assertEqual(arena.ArenaProvenance.uses_actuals(summary),
                                  field.name not in {"checked", "constructs", "unknown_foreign"})
+
+    def test_only_stores_and_fixed_regions_need_an_editor_scope_map(self):
+        def opening(text, eager):
+            indexed, runs = [], []
+
+            class Observed(arena.ArenaProvenance):
+                def run(self):
+                    if eager and not self.export_effects and not self.nodes:
+                        self.index_functions(self.ir.functions.values())
+                    return super().run()
+
+                def index_scope(self, body, scope):
+                    if len(scope) == 1: indexed.append(scope[0])
+                    return super().index_scope(body, scope)
+
+                def function(self, function):
+                    runs.append(function.value)
+                    return super().function(function)
+
+            with patch.object(arena, 'ArenaProvenance', Observed):
+                server = self.open(text)
+            return server, indexed, runs
+
+        helpers = ''.join(f'fn read{i}(a: []u8) -> usize {{ return a.len }}\n' for i in range(32))
+        for statement in ('', '    mut data2 = try worker.allocate(mut space)\n'
+                              '    try buffer.push(mut data2, 1)\n',
+                          '    mut raw = [64]u8 { repeat 1 }\n'
+                          '    mut region = try arena_from_slice(mut raw)\n'
+                          '    print(arena_remaining(mut region))\n'):
+            with self.subTest(statement=statement):
+                text = self.text.replace("fn main", helpers + "fn main").replace("    return", statement + "    return")
+                before, eager, runs = opening(text, True)
+                server, lazy, current = opening(text, False)
+                self.assertIn(str(self.path), server.stores.held)
+                self.assertFalse(any(server.published[str(self.path)].values()))
+                self.assertEqual(server.published, before.published)
+                self.assertEqual(current, runs)
+                self.assertGreaterEqual(len(eager) - len(lazy), 32)
+                self.assertEqual(lazy.count("main"), int(bool(statement)))
+
+    def test_deferred_index_preserves_loop_store_rejection(self):
+        from crank_lang.frontend.frontend import Fault
+        from tests.test_arena_provenance_passes import CARRIED, LIST, CHILDREN
+        from tools.checks.conformance import checked
+
+        self.path.write_text(CARRIED % (LIST, CHILDREN))
+        analyze = arena.analyze_arena_provenance
+        faults = []
+        for export in (True, False):
+            with (patch.object(arena, 'analyze_arena_provenance', lambda ir: analyze(ir, export_effects=export)),
+                  self.assertRaises(Fault) as caught):
+                checked(self.path)
+            d = caught.exception.diagnostic
+            self.assertEqual(d.code, "E172")
+            faults.append((d.message, d.token, d.notes, d.hint))
+        self.assertEqual(*faults)
