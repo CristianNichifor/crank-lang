@@ -32,10 +32,35 @@ static ssize_t scripted_send(int socket, const void *data, size_t count, int fla
     }
     return send(socket, data, count, flags);
 }
+/* Fail a socket option independently of the runner's TCP implementation. */
+static int option_error, option_width = -1, option_flag;
+static int scripted_set(int fd, int level, int option, const void *value, socklen_t size) {
+    if (option_error) { errno = option_error; return -1; }
+    return setsockopt(fd, level, option, value, size);
+}
+static int scripted_get(int fd, int level, int option, void *value, socklen_t *size) {
+    if (option_error) { errno = option_error; return -1; }
+    if (option_width >= 0) {
+        /* A provider can return a short boolean. Leave unrelated bytes
+           nonzero so a disabled flag tests the reported width too. */
+        memset(value, 0xff, *size);
+        if (option_width && (socklen_t)option_width <= *size) {
+            memset(value, 0, (size_t)option_width);
+            ((unsigned char *)value)[option_width - 1] = (unsigned char)option_flag;
+        }
+        *size = (socklen_t)option_width;
+        return 0;
+    }
+    return getsockopt(fd, level, option, value, size);
+}
+#define setsockopt scripted_set
+#define getsockopt scripted_get
 #define send scripted_send
 #define accept4 scripted_accept4
 #define epoll_ctl scripted_epoll_ctl
 #include "c_server_runtime.h"
+#undef setsockopt
+#undef getsockopt
 #undef send
 #undef accept4
 #undef epoll_ctl
@@ -46,6 +71,44 @@ static struct sockaddr_in here;
 static uni_u64 table[8 + 3 * 4 + 512], copy[8 + 3 * 4 + 512];
 static const uni_u64 words = sizeof table / sizeof *table;
 static uni_i64 ask(int operation, uni_u64 name, uni_i64 value) { return uni_net_serve(operation, table, words, name, value); }
+
+/* Compare the runtime with the kernel in both directions. An implementation
+   that merely caches its most recent request must fail the second read. */
+static int peer_options(uni_u64 peer) {
+    int fd = uni_serve_fd(uni_serve_find(table, peer));
+    unsigned char untouched = 37;
+    for (int i = 0; i < 2; ++i) {
+        int level = i ? SOL_SOCKET : IPPROTO_TCP;
+        int option = i ? SO_KEEPALIVE : TCP_NODELAY;
+        int set = 10 + i, get = 2 + i;
+        int value = 0;
+        socklen_t size = sizeof value;
+        CHECK(ask(set, peer, 1) == 0);
+        CHECK(!getsockopt(fd, level, option, &value, &size) && value);
+        CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == 1);
+        value = 0;
+        CHECK(!setsockopt(fd, level, option, &value, sizeof value));
+        CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == 0);
+        CHECK(ask(set, peer, -1) == -1 && ask(set, peer, 2) == -1);
+        option_error = ENOPROTOOPT;
+        CHECK(ask(set, peer, 1) == -6);
+        CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == -6);
+        option_error = EIO;
+        CHECK(ask(set, peer, 1) == -1);
+        CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == -1);
+        option_error = 0;
+        for (option_width = 0; option_width <= 5; ++option_width) {
+            int valid = option_width == 1 || option_width == 2 || option_width == 4;
+            option_flag = 0;
+            CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == (valid ? 0 : -1));
+            option_flag = 128;
+            CHECK(uni_net_serve_read(get, table, words, peer, &untouched, 1) == (valid ? 1 : -1));
+        }
+        option_width = -1;
+        CHECK(untouched == 37);
+    }
+    return 0;
+}
 
 static int client(void) {
     int made = socket(AF_INET, SOCK_STREAM, 0);
@@ -243,11 +306,13 @@ static int checks(void) {
     /* Nor does a name of a free place, of no place, or with another turn. */
     const uni_u64 forged[] = {2, 3, 65534, 65535, (uni_u64)a + 65536, (uni_u64)b + (1ULL << 40), ~0ULL};
     for (unsigned i = 0; i < sizeof forged / sizeof *forged; ++i) {
-        for (int operation = 7; operation < 10; ++operation) CHECK(ask(operation, forged[i], 3) == -3);
+        for (int operation = 7; operation < 12; ++operation) CHECK(ask(operation, forged[i], 1) == -3);
+        for (int op = 2; op <= 3; ++op) CHECK(uni_net_serve_read(op, table, words, forged[i], bytes, 1) == -3);
         CHECK(uni_net_serve_read(0, table, words, forged[i], bytes, 16) == -3 && uni_net_serve_read(1, table, words, forged[i], bytes, 16) == -3);
         CHECK(uni_net_serve_write(table, words, forged[i], bytes, 1) == -3);
     }
-    CHECK(ask(10, (uni_u64)a, 0) == -1 && ask(-1, (uni_u64)a, 0) == -1);
+    CHECK(!peer_options((uni_u64)a));
+    CHECK(ask(12, (uni_u64)a, 0) == -1 && ask(-1, (uni_u64)a, 0) == -1);
     CHECK(uni_net_serve_read(1, table, words, (uni_u64)a, bytes, 16) == 4 && !memcmp(bytes, "\177\0\0\1", 4));
     CHECK(uni_net_serve_read(1, table, words, (uni_u64)a, bytes, 15) == -1);
 

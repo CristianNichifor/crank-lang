@@ -1,0 +1,42 @@
+import "core:server"
+
+fn show(door: ref server.Server, peer: server.Peer) -> server.Error!void {
+    let no_delay = try server.no_delay(ref door, peer)
+    let keep_alive = try server.keep_alive(ref door, peer)
+    print("TCP_NODELAY", no_delay, "SO_KEEPALIVE", keep_alive)
+}
+
+fn inspect(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    let policy = server.AcceptPolicy { no_delay: server.Setting.On, keep_alive: server.Setting.Off }
+    mut events = [1]server.Event { server.nobody() }
+    while true {
+        let turn = try server.wait(mut door, clock, mut events, time.from_seconds(10))
+        if turn.stopping { return }
+        if !turn.incoming { continue }
+        let peer = server.accept_with(mut door, policy) catch |why| {
+            if why == server.Error.NotReady { continue }
+            fail why
+        }
+        try show(ref door, peer)
+        try server.set_no_delay(mut door, peer, false)
+        try server.set_keep_alive(mut door, peer, true)
+        try show(ref door, peer)
+        server.drop(mut door, peer)
+        return
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    mut door = server.open(move system, mut heap) catch |why| {
+        print(error_name(why))
+        return 1
+    }
+    defer server.close(move door)
+    inspect(mut door, clock) catch |why| {
+        print(error_name(why))
+        return 2
+    }
+    return 0
+}

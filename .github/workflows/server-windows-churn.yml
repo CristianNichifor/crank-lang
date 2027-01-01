@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: Full table refills per process (48 requires 15 seconds per round)
+        description: Full table refills per process (48 requires pacing)
         type: choice
         options: ['16', '24', '48']
         default: '16'
@@ -13,9 +13,9 @@ on:
         options: ['1', '8', '32']
         default: '1'
       round_seconds:
-        description: Seconds per round including idle time after drain (0 for unpaced)
+        description: Seconds per round (0 unpaced, 15 paced, 28 matched connection lifetimes)
         type: choice
-        options: ['0', '15']
+        options: ['0', '15', '28']
         default: '0'
       repeats:
         description: Independent hosted runners in sequence
@@ -34,7 +34,7 @@ jobs:
       matrix:
         trial: ${{ fromJSON(inputs.repeats == '3' && '[1,2,3]' || inputs.repeats == '2' && '[1,2]' || '[1]') }}
     runs-on: windows-latest
-    timeout-minutes: ${{ inputs.rounds == '48' && 20 || 12 }}
+    timeout-minutes: ${{ inputs.round_seconds == '28' && 35 || inputs.rounds == '48' && 20 || 12 }}
     env:
       PYTHONUTF8: '1'
     steps:

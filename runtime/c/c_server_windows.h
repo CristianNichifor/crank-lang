@@ -274,6 +274,8 @@ static __attribute__((unused)) uni_i64 uni_net_serve(int operation, uni_u64 *tab
     if (!uni_serve_live_name(table, name)) return -3;
     unsigned place = (unsigned)(name & 65535);
     uni_u64 *line = table + uni_serve_offset(place);
+    if ((operation == 10 || operation == 11) && (value == 0 || value == 1))
+        return uni_serve_option((SOCKET)line[uni_serve_socket], operation == 10, (int)value);
     if (operation == 7) return shutdown((SOCKET)line[uni_serve_socket], SD_SEND) ? -1 : 0;
     if (operation == 8) {
         uni_listen_shut((SOCKET)line[uni_serve_socket]);
@@ -300,11 +302,14 @@ static int uni_serve_transfer(int result) {
 
 static __attribute__((unused)) int uni_net_serve_read(int operation, const uni_u64 *table, uni_u64 words, uni_u64 name,
                                                       unsigned char *into, uni_u64 len) {
-    if (!uni_serve_table(table, words) || (operation && len < 16)) return -1;
+    if (!uni_serve_table(table, words)) return -1;
     if (!uni_serve_live_name(table, name)) return -3;
     const uni_u64 *line = table + uni_serve_offset((unsigned)(name & 65535));
     if (!operation) return uni_serve_transfer(recv((SOCKET)line[uni_serve_socket], (char *)into,
                                                     len > 65536 ? 65536 : (int)len, 0));
+    if (operation == 2 || operation == 3)
+        return uni_serve_option((SOCKET)line[uni_serve_socket], operation == 2, -1);
+    if (operation != 1 || len < 16) return -1;
     memcpy(into, line + uni_serve_peer, 16);
     return (int)uni_listen_width;
 }

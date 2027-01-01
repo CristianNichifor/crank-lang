@@ -2404,12 +2404,21 @@ requires `--max-per-address` for one address or IPv6 /64. No call opens a socket
 - `accept` gives a copyable `Peer`, which cannot be made outside the module (E206). `read`, `write`,
   `finish` and `address` take the server and the name. After `drop` the name is `PeerGone` for good, also
   while its place has another client. `drop`, `watch` and `deadline` ignore such a name.
+- [`accept_with`](docs/reference/server.md#accepted-socket-options) takes an `AcceptPolicy`
+  for one accepted peer. Its `no_delay` and `keep_alive` fields select `Setting.Default`
+  (leave the socket unchanged), `On` or `Off` for `TCP_NODELAY` and `SO_KEEPALIVE` respectively.
+  Ordinary `accept` leaves both unchanged. If applying the policy fails, the server drops
+  that peer before returning the error.
+- `set_no_delay` and `set_keep_alive` change a live peer. `no_delay` and `keep_alive` read the
+  effective booleans from that socket. A stale name gives `PeerGone`, an unsupported option
+  gives `UnsupportedOption` and other option failures give `OptionFailed`.
 - `wait` reports watched peers that are ready and peers whose deadline has passed, each at most once, whether
   a client is at the door, and whether the service has to stop. Between `open` and `close`,
   SIGTERM and SIGINT on Linux and macOS request a stop. Windows uses a launcher stop event.
   Where a Windows console handler is installed, Ctrl+C and Ctrl+Break also request a stop.
   On stop, `accept` gives `Stopping` and existing peers can drain.
-- The permissions are `listen` and `clock`. `read`, `write` and `address` need `network`.
+- Opening requires `listen` and `clock`. Acceptance and option setters use `listen`.
+  `read`, `write`, `address`, `no_delay` and `keep_alive` need `network`.
 - The interpreter, both hosted Wasm backends, other native systems, and native builds with connections
   fixed at the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components
   and freestanding Wasm are E209 at the import.

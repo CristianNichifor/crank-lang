@@ -116,7 +116,22 @@ starts more than 250 ms late or the measured idle interval after drain
 differs from three seconds by more than 250 ms. Time spent with a full
 table can still vary between modes.
 
-The long run records `before_traffic` after 15 quiet seconds, then
+To compare connection lifetimes, set `round_seconds` to 28 with 48 rounds
+and run once each with 1 and 32 arrivals. The driver spaces batches evenly
+from second 0 through second 12. It checks both echoes and half-closes
+each client 13 seconds after its own connect completes, in completion
+order. It still requires EOF on every socket and three seconds of drained
+idle time. This schedules 24,576 connections over 22 minutes 24 seconds.
+
+`lifetime_us` measures client connect completion through write shutdown.
+`full_overlap_ms` measures the interval from the last connection to the
+first half-close. These are client timings. The server may accept a socket
+later and observe EOF later. Check `max_connect_lag_ms` for the largest
+gap between scheduled arrival and completed connect, including setup.
+The run fails if this gap or any client's lifetime error exceeds 250 ms.
+Pacing waits contribute to `elapsed_ms` and stay outside echo latencies.
+
+Each 48-round run records `before_traffic` after 15 quiet seconds, then
 `boundary_six_round_medians` for eight consecutive blocks and `idle_tail`
 every 15 seconds for one minute after the last round. Compare the first
 block with the baseline, check the later blocks for continued growth
@@ -279,6 +294,11 @@ before: `time.monotonic(system)`, `os.args(system, ..)`, a folder of `system.fil
 | `server.open(move system, mut allocator) -> Error!Server` | takes the listener and allocates the table. The server must be closed (E331). `NoGrant`, `NoBackend`, `OutOfMemory` |
 | `server.wait(mut door, clock, mut events, limit) -> Error!Turn` | waits for at most `limit`; see below |
 | `server.accept(mut door) -> Error!Peer` | takes one client and never waits. `NotReady`: nobody is there. `Full`: no place or no descriptor is free. `Stopping` |
+| `server.accept_with(mut door, policy) -> Error!Peer` | accepts one client with an [option policy](#accepted-socket-options) |
+| `server.set_no_delay(mut door, peer, enabled) -> Error!void` | sets `TCP_NODELAY` for this peer |
+| `server.set_keep_alive(mut door, peer, enabled) -> Error!void` | sets `SO_KEEPALIVE` for this peer |
+| `server.no_delay(ref door, peer) -> Error!bool` | reads the effective `TCP_NODELAY` value |
+| `server.keep_alive(ref door, peer) -> Error!bool` | reads the effective `SO_KEEPALIVE` value |
 | `server.read(mut door, peer, mut into) -> Error!usize` | one read of at most 64 KiB; 0 on a nonempty slice means that the client ended its side. `NotReady` |
 | `server.write(mut door, peer, data) -> Error!usize` | one write of a prefix; 0 means that the client takes nothing now |
 | `server.finish(mut door, peer) -> Error!void` | ends our side after all that was written; the client can still send |
@@ -306,6 +326,57 @@ before: `time.monotonic(system)`, `os.args(system, ..)`, a folder of `system.fil
 
 After `accept` nothing is watched and there is no deadline. Set both. Set the deadline when a *request* begins and do not
 move it for each byte: that ends a client that sends one byte a second.
+
+## Accepted socket options
+
+Use `server.accept` to keep the host's accepted socket settings.
+Use `server.accept_with` to request changes before the first read or
+write. Each field of `server.AcceptPolicy` takes `server.Setting.On`,
+`server.Setting.Off` or `server.Setting.Default`. The last leaves that
+option untouched, including any value inherited from the listener.
+
+- `no_delay` controls `TCP_NODELAY`. Turning it on disables Nagle's
+  algorithm for outgoing writes.
+- `keep_alive` controls `SO_KEEPALIVE`. The host chooses the probe timing.
+  Use `server.deadline` separately to bound a request.
+
+Each policy applies to one accepted socket. A failed policy closes the new
+peer and releases its place. A later setter affects only its named peer.
+The getters ask the host for the current value each time. A stale name
+gives `PeerGone` even after slot reuse. An unsupported option gives
+`UnsupportedOption`. Other failures to read or change an option give
+`OptionFailed`. A successful setter remains in effect if a subsequent
+setter fails.
+
+Run the [one-client example](../../examples/server-options/main.crk) on Linux
+or macOS. On Windows add [the experimental flag](#windows-trial).
+
+```sh
+python3 crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 \
+    --max-connections 1 --clock examples/server-options/main.crk
+```
+
+Once the launcher reports that it is listening, connect from a second
+terminal and wait for the example to close the connection.
+
+```sh
+python3 -c "import socket; s = socket.create_connection(('127.0.0.1', 8080)); s.recv(1); s.close()"
+```
+
+The example reads both options immediately after acceptance, changes
+them on the same peer and reads them again. On a host supporting both
+options the server prints
+
+```text
+TCP_NODELAY true SO_KEEPALIVE false
+TCP_NODELAY false SO_KEEPALIVE true
+```
+
+To compare latency, run the same workload on the same host with plain
+`accept` and with one option changed. Record the effective values for
+each run. Measure the delay from the scheduled send to the actual send
+separately from the socket round trip. A recurring delay alone cannot
+identify a TCP cause.
 
 ## Back pressure
 
@@ -376,7 +447,8 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 - Someone with an IPv6 /56 or /48 has many /64 networks. The limit slows them down and does not stop them.
 
 A program uses `core:listener` or `core:server`, not both; the launcher refuses it. A [permissions] table must give the code that uses the server
-`listen` and `clock`, which `open` needs already, and `network` for `read`, `write` and `address`. Without one of them it is E410. No call of the library or the runtime opens a socket, binds, listens or connects.
+`listen` and `clock` for `open`. Both accept calls and both option setters use `listen`.
+`read`, `write`, `address` and both option getters use `network`. Missing permissions give E410. No call of the library or the runtime opens a socket, binds, listens or connects.
 
 ## Backends and systems
 

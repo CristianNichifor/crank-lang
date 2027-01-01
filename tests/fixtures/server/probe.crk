@@ -30,6 +30,78 @@ fn next(door: mut server.Server, clock: time.Clock) -> server.Error!server.Peer 
     fail server.Error.NotReady
 }
 
+fn settings(door: ref server.Server, peer: server.Peer, label: str) -> server.Error!void {
+    let delay_off = try server.no_delay(ref door, peer)
+    let alive = try server.keep_alive(ref door, peer)
+    print(label, delay_off, alive)
+}
+
+fn stale_query(result: server.Error!bool) -> bool {
+    let value = result catch |why| { return why == server.Error.PeerGone }
+    return false
+}
+
+fn stale_set(result: server.Error!void) -> bool {
+    result catch |why| { return why == server.Error.PeerGone }
+    return false
+}
+
+// Five clients are queued before launch. The second keeps its original
+// options while the first place changes settings and then changes owners.
+fn options(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    let defaults = server.AcceptPolicy { no_delay: server.Setting.Default, keep_alive: server.Setting.Default }
+    let old = try next(mut door, clock)
+    let other = try server.accept_with(mut door, defaults)
+    try settings(ref door, old, "plain:")
+    try settings(ref door, other, "default:")
+    try server.set_no_delay(mut door, old, true)
+    try server.set_keep_alive(mut door, old, true)
+    try settings(ref door, old, "enabled:")
+    try settings(ref door, other, "other:")
+    try server.set_no_delay(mut door, old, false)
+    try settings(ref door, old, "delay:")
+    try server.set_keep_alive(mut door, old, false)
+    try settings(ref door, old, "disabled:")
+    server.drop(mut door, old)
+    let fresh = try server.accept_with(mut door, server.AcceptPolicy {
+            no_delay: server.Setting.On, keep_alive: server.Setting.Off,
+    })
+    print("reused:", server.place(fresh) == server.place(old))
+    try settings(ref door, fresh, "fresh:")
+    print("stale reads:", stale_query(server.no_delay(ref door, old)), stale_query(server.keep_alive(ref door, old)))
+    let first = stale_set(server.set_no_delay(mut door, old, false))
+    let second = stale_set(server.set_keep_alive(mut door, old, true))
+    print("stale writes:", first, second)
+    try settings(ref door, fresh, "unchanged:")
+    server.drop(mut door, fresh)
+    let opposite = try server.accept_with(mut door, server.AcceptPolicy {
+            no_delay: server.Setting.Off, keep_alive: server.Setting.On,
+    })
+    try settings(ref door, opposite, "opposite:")
+    server.drop(mut door, opposite)
+    let last = try server.accept_with(mut door, defaults)
+    try settings(ref door, last, "restored:")
+    server.drop(mut door, last)
+    server.drop(mut door, other)
+    print("open:", server.count(door) as i32)
+}
+
+// The Linux wrapper rejects the second option on the first two attempts.
+fn rollback(door: mut server.Server) -> server.Error!void {
+    let both = server.AcceptPolicy { no_delay: server.Setting.On, keep_alive: server.Setting.On }
+    for i in 0..2 {
+        let unexpected = server.accept_with(mut door, both) catch |why| {
+            print("failed:", error_name(why), "open:", server.count(door) as i32)
+            continue
+        }
+        server.drop(mut door, unexpected)
+        print("unexpected success")
+    }
+    let fresh = try server.accept_with(mut door, both)
+    try settings(ref door, fresh, "retry:")
+    server.drop(mut door, fresh)
+}
+
 // Two clients are ready in one list. The first event closes both and takes a third into the
 // place of one of them: the second event, now of an old name, must do nothing.
 fn stale(door: mut server.Server, clock: time.Clock) -> server.Error!void {
@@ -195,6 +267,8 @@ fn small(system: Host) -> Small!void {
 }
 
 fn asked(door: mut server.Server, clock: time.Clock, words: []u8) -> server.Error!void {
+    if bytes.starts_with(words, "rollback") { try rollback(mut door) }
+    if bytes.starts_with(words, "options") { try options(mut door, clock) }
     if bytes.starts_with(words, "stale") { try stale(mut door, clock) }
     if bytes.starts_with(words, "deadlines") { try deadlines(mut door, clock) }
     if bytes.starts_with(words, "combined") { try combined(mut door, clock) }

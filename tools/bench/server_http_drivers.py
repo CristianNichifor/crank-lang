@@ -46,7 +46,7 @@ async def drive(channel, group):
     if time.monotonic_ns() >= origin:
         raise TimeoutError("driver missed the common HTTP start")
     cpu = time.process_time_ns()
-    tasks = [readers.reader(loop, index, peer, origin, phase, probes) for index, peer, _, phase in group]
+    tasks = [readers.reader(loop, index, peer, origin, phase, probes, trace_schedule=True) for index, peer, _, phase in group]
     results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=http.WINDOW_SECONDS + 3)
     elapsed_cpu = time.process_time_ns() - cpu
     return results, elapsed_cpu, costs.delta(before, costs.counters(os.getpid()))
@@ -96,6 +96,64 @@ def receive(channel, expected):
     return data
 
 
+MISS_COUNTS = ("late_send_ticks", "exchange_ticks", "unsent_final_ticks")
+CUTOFFS = ("already_late", "timer", "after_resume")
+
+
+def schedule(group, rows, origin):
+    """Reconcile each driver's assigned phases with its sends and final wakes.
+
+    Count ticks during exchanges directly, clipping late replies to the
+    window. A final wake can account for several opportunities but is just
+    one attempt. The coordinator does this work after the timed interval.
+    """
+    end = origin + http.WINDOW_SECONDS * http.SECOND
+    tick = readers.TICK_NS
+    totals = dict.fromkeys(MISS_COUNTS, 0)
+    wake, overdue, preparation, overrun = [], [], [], []
+    final = dict.fromkeys(CUTOFFS, 0)
+    for (_, _, _, phase), (row, times) in zip(group, rows, strict=True):
+        attempts = row.pop(readers.RAW_ATTEMPTS)
+        first = due = origin + phase
+        late = exchange = unsent = sent = 0
+        for expected, entry, resumed, start in attempts:
+            if expected != due or due >= end or not entry <= resumed <= start:
+                raise AssertionError("incorrect HTTP driver attempt")
+            if entry < due:
+                wake.append(max(0, resumed - due))
+            else:
+                overdue.append(entry - due)
+            preparation.append(start - resumed)
+            if start >= end:
+                unsent = 1 + (end - 1 - due) // tick
+                overrun.append(start - end)
+                kind = "already_late" if entry >= end else "timer" if resumed >= end else "after_resume"
+                final[kind] += unsent
+                due = end
+                continue
+            if sent >= len(times) or start - origin != row[readers.RAW_START][sent]:
+                raise AssertionError("incorrect HTTP driver send")
+            finished = start + times[sent]
+            sent += 1
+            crossed = max(0, (start - due) // tick)
+            late += crossed
+            passed = max(0, (min(finished, end - 1) - due) // tick)
+            exchange += passed - crossed
+            due += (passed + 1) * tick
+        opportunities = 1 + (end - 1 - first) // tick
+        if (sent != len(times) or sent + late + exchange + unsent != opportunities
+                or late != row["late_send_ticks"] or unsent != row["unsent_final_ticks"]):
+            raise AssertionError("incorrect HTTP driver tick accounting")
+        totals["late_send_ticks"] += late
+        totals["exchange_ticks"] += exchange
+        totals["unsent_final_ticks"] += unsent
+    totals.update(final_by_cutoff=final, timer_waits=len(wake), already_due=len(overdue))
+    for name, samples in (("timer_late_us", wake), ("entry_late_us", overdue),
+                          ("pre_send_us", preparation), ("cutoff_overrun_us", overrun)):
+        totals[name] = http.percentiles(samples) if samples else None
+    return totals
+
+
 def traffic(pid, peers, window):
     context = multiprocessing.get_context("spawn")
     groups = assignments(peers, window["readers"], window["drivers"])
@@ -118,6 +176,7 @@ def traffic(pid, peers, window):
             if [row["peer"] for row, _ in rows] != [index for index, *_ in group]:
                 raise AssertionError("incorrect HTTP driver assignment")
             window["generators"].append({
+                "schedule": schedule(group, rows, origin),
                 "readers": len(group), "verified_replies": sum(len(times) for _, times in rows),
                 "cpu_ms": round(cpu / 1e6, 3), "task": task, "rss_bytes": rss,
                 "core_share": round(cpu / (http.WINDOW_SECONDS * http.SECOND), 6)})
@@ -167,6 +226,28 @@ def observe(window):
         metrics["server_task_cpu_ms"] = window["service_task"]["cpu_ms"]
         if window["service_task"]["runqueue_ms"] is not None:
             metrics["server_runqueue_ms"] = window["service_task"]["runqueue_ms"]
+    # Earlier v1 reports such as #532 predate per-driver scheduling data.
+    if not any("schedule" in d for d in drivers):
+        return metrics
+    if not all("schedule" in d for d in drivers):
+        raise AssertionError("incomplete HTTP driver schedules")
+    for driver in drivers:
+        timing = driver["schedule"]
+        missed = sum(timing[key] for key in MISS_COUNTS)
+        if driver["verified_replies"] + missed != ticks // len(drivers):
+            raise AssertionError("incorrect HTTP driver miss totals")
+        if sum(timing["final_by_cutoff"][key] for key in CUTOFFS) != timing["unsent_final_ticks"]:
+            raise AssertionError("incorrect HTTP driver cutoff totals")
+    for field in MISS_COUNTS:
+        count = sum(d["schedule"][field] for d in drivers)
+        if count != window["send_schedule"][field]:
+            raise AssertionError("incorrect HTTP driver miss totals")
+        metrics[field] = count
+    for kind in CUTOFFS:
+        metrics[f"unsent_{kind}"] = sum(d["schedule"]["final_by_cutoff"][kind] for d in drivers)
+    for field in ("timer_late", "pre_send"):
+        if all(d["schedule"][field + "_us"] is not None for d in drivers):
+            metrics[f"max_driver_{field}_p95_us"] = max(d["schedule"][field + "_us"]["p95"] for d in drivers)
     return metrics
 
 
