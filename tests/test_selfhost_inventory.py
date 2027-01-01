@@ -219,7 +219,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub enum Result { Value { item: i32 } }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub type Holder { item: ref dyn Show }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
