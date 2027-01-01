@@ -1,4 +1,4 @@
-"""Count byte matches in complete words before the scalar slice loop."""
+"""Count matches or sum bytes in complete words before the scalar slice loop."""
 from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, OP, const, local_get, local_set, local_tee, memory_op, uleb,
 )
@@ -11,7 +11,7 @@ _COUNTS = (Ty("usize"), Ty("u64"))
 
 
 def reduction(loop):
-    """Match only `if byte == literal { n = int.wrapping_add(n, 1) }`.
+    """Recognize a wrapping byte sum or a conditional wrapping count.
 
     The counter may start anywhere. Combining the additions is valid modulo
     2**64. Checked addition, extra effects and alternate control flow must
@@ -20,21 +20,21 @@ def reduction(loop):
     body = loop.attrs["body"]
     if len(body) != 1 or loop.children[0].attrs["resolved"] != _BYTES:
         return None
-    branch = body[0]
-    if (branch.kind != "if" or branch.attrs.get("else") or branch.attrs.get("match_scope")
-            or len(branch.attrs["body"]) != 1):
-        return None
-    test = branch.children[0]
-    if test.kind != "binary" or test.value != "==":
-        return None
-    byte, needle = test.children
-    if byte.kind == "literal":
-        byte, needle = needle, byte
-    if (byte.kind != "name" or byte.attrs.get("binding") != loop.attrs["binding"]
-            or byte.attrs["resolved"] != _BYTE or needle.kind != "literal"
-            or needle.attrs["resolved"] != _BYTE or type(needle.value) is not int or not 0 <= needle.value <= 255):
-        return None
-    update = branch.attrs["body"][0]
+    update, needle = body[0], None
+    if update.kind == "if":
+        branch = update
+        if branch.attrs.get("else") or branch.attrs.get("match_scope") or len(branch.attrs["body"]) != 1:
+            return None
+        test = branch.children[0]
+        if test.kind != "binary" or test.value != "==":
+            return None
+        byte, needle = test.children
+        if byte.kind == "literal":
+            byte, needle = needle, byte
+        if (needle.kind != "literal" or needle.attrs["resolved"] != _BYTE
+                or type(needle.value) is not int or not 0 <= needle.value <= 255):
+            return None
+        update = branch.attrs["body"][0]
     if update.kind != "assign" or update.value != "=":
         return None
     target, call = update.children
@@ -42,13 +42,21 @@ def reduction(loop):
             or call.kind != "call" or "indirect" in call.attrs or call.attrs.get("callee") != "int.wrapping_add"
             or len(call.children) != 3):
         return None
-    function, old, one = call.children
+    function, old, addend = call.children
     if (function.kind != "name" or function.value != "int.wrapping_add"
             or old.kind != "name" or old.attrs.get("binding") != target.attrs["binding"]
-            or one.kind != "literal" or one.value != 1
-            or any(node.attrs["resolved"] != target.attrs["resolved"] for node in (call, old, one))):
+            or any(node.attrs["resolved"] != target.attrs["resolved"] for node in (call, old, addend))):
         return None
-    return target.value, needle.value
+    if needle is None:
+        if addend.kind != "cast" or len(addend.children) != 1:
+            return None
+        byte = addend.children[0]
+    elif addend.kind != "literal" or addend.value != 1:
+        return None
+    if (byte.kind != "name" or byte.attrs.get("binding") != loop.attrs["binding"]
+            or byte.attrs["resolved"] != _BYTE):
+        return None
+    return target.value, None if needle is None else needle.value
 
 
 def count_prefix(emitter, loop, cursor, end, length):
@@ -69,19 +77,31 @@ def count_prefix(emitter, loop, cursor, end, length):
     if type(count) is not int or count in emitter.param_caches:
         return b""
 
-    low, different = emitter.local(Ty("u64")), emitter.local(Ty("u64"))
+    mask, word = emitter.local(Ty("u64")), emitter.local(Ty("u64"))
     code = local_get(length) + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
-    code += const(0x7f7f7f7f7f7f7f7f, "i64") + local_set(low) + OP["loop"] + BLOCK_VOID
+    low = 0x00ff00ff00ff00ff if byte is None else 0x7f7f7f7f7f7f7f7f
+    code += const(low, "i64") + local_set(mask) + OP["loop"] + BLOCK_VOID
     code += local_get(count) + local_get(cursor) + memory_op("i64.load", 0)
-    if byte:
-        code += const(byte * 0x0101010101010101, "i64") + OP["i64.xor"]
-    # For each XOR byte x, (x & 127) + 127 never carries into its
-    # neighbor. Its high bit detects any nonzero low seven bits. OR in
-    # the original high bit and set the low seven bits before inverting.
-    # This leaves exactly one bit per match, even for adjacent 0 and 1.
-    code += local_tee(different) + local_get(low) + OP["i64.and"] + local_get(low) + OP["i64.add"]
-    code += local_get(different) + OP["i64.or"] + local_get(low) + OP["i64.or"] + const(-1, "i64")
-    code += OP["i64.xor"] + OP["i64.popcnt"] + OP["i64.add"] + local_set(count)
+    if byte is None:
+        # Each 16-bit lane gets two adjacent bytes, at most 510.
+        # Multiplication sums those four lanes into the high lane.
+        # Even 8 * 255 cannot carry between lanes.
+        emitter.word_sum = True
+        code += local_tee(word) + local_get(mask) + OP["i64.and"]
+        code += local_get(word) + const(8, "i64") + OP["i64.shr_u"] + local_get(mask) + OP["i64.and"]
+        code += OP["i64.add"] + const(0x0001000100010001, "i64") + OP["i64.mul"]
+        code += const(48, "i64") + OP["i64.shr_u"]
+    else:
+        if byte:
+            code += const(byte * 0x0101010101010101, "i64") + OP["i64.xor"]
+        # For each XOR byte x, (x & 127) + 127 never carries into its
+        # neighbor. Its high bit detects any nonzero low seven bits. OR in
+        # the original high bit and set the low seven bits before inverting.
+        # This leaves exactly one bit per match, even for adjacent 0 and 1.
+        code += local_tee(word) + local_get(mask) + OP["i64.and"] + local_get(mask) + OP["i64.add"]
+        code += local_get(word) + OP["i64.or"] + local_get(mask) + OP["i64.or"] + const(-1, "i64")
+        code += OP["i64.xor"] + OP["i64.popcnt"]
+    code += OP["i64.add"] + local_set(count)
     code += local_get(end) + local_get(cursor) + const(8, "i32") + OP["i32.add"] + local_tee(cursor)
     code += OP["i32.sub"] + const(8, "i32") + OP["i32.ge_u"] + OP["br_if"] + uleb(0) + OP["end"]
     return code + local_get(cursor) + local_get(end) + OP["i32.eq"] + OP["br_if"] + uleb(1) + OP["end"]
