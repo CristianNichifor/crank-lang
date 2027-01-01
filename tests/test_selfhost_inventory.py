@@ -25,8 +25,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("enum Code {Ok}", b"ERR E900 0 0 4 1 1", "unsupported"),
-            ("enum Code {Ok}", b"ERR E900 2 0 4 1 1", "mismatch"),
+            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 0 0 5 1 1", "unsupported"),
+            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 2 0 5 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -148,16 +148,23 @@ class InventoryTests(unittest.TestCase):
             elif module == "inventory.arrays":
                 self.assertEqual([str(node.attrs["return"]) for node in declarations if node.kind == "fn"],
                                  ["Box", "[2]u8", "[0]u8"])
+            elif module == "inventory.variants":
+                _, enum, derived, value, _ = declarations
+                self.assertEqual([v.value for v in enum.children], ["Missing", "Sample", "Invalid"])
+                self.assertIn("from_fields", derived.attrs)
+                match = value.children[0]
+                self.assertEqual([arm.value for arm in match.attrs["arms"]], ["Missing", "Sample"])
+                self.assertTrue(match.attrs["wildcard"])
         self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
                                       "inventory.records", "inventory.flow", "inventory.errors",
                                       "inventory.postfix", "inventory.results", "inventory.generics",
                                       "inventory.exports", "inventory.mutation", "inventory.slices",
                                       "inventory.calls", "inventory.casts", "inventory.loops",
                                       "inventory.patterns", "inventory.failure", "inventory.construction",
-                                      "inventory.recovery", "inventory.arrays"])
+                                      "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub trait Fail { fn code(self: ref Self) -> i32 }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -165,10 +172,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_baseline_requires_complete_files_at_both_stages(self):
         rows = [dict(path=path, parser=dict(status="match"), lexer=dict(status="match"))
-                for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, "selfhost/new.crk")
-                if path != scan.AGGREGATES]
-        aggregate = self.aggregate_row()
-        report = dict(files=[*rows, aggregate])
+                for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, "selfhost/new.crk")]
+        report = dict(files=rows)
         self.assertEqual(list(scan.baseline_errors(report)), [])
         for row in rows:
             for stage in ("parser", "lexer"):
@@ -181,42 +186,15 @@ class InventoryTests(unittest.TestCase):
         report["files"] = [row for row in report["files"] if row["path"] not in scan.PROTOTYPES]
         self.assertEqual(len(list(scan.baseline_errors(report))), 4)
 
-    def aggregate_row(self):
-        data = (FIXTURE.parents[2] / scan.AGGREGATES).read_bytes()
-
-        def simulate(executable, chunk, check):
-            if executable == "lexer":
-                return dict(status="match")
-            frontend = Parser(chunk.decode("ascii"))
-            if chunk == data:
-                index = next(i for i, t in enumerate(frontend.lossless) if t.text == "enum")
-                fields = " ".join(map(str, [index, *scan.span(frontend.lossless[index])]))
-                return check(f"ERR E900 {fields}".encode())
-            tree = frontend.program()
-            self.assertFalse(frontend.diagnostics)
-            return dict(status="match", verified_after_imports=sum(n.kind != "module" for n in tree.children))
-
-        with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare", side_effect=simulate):
-            report = scan.inventory([Path(scan.AGGREGATES)], "lexer", "parser", baseline=True)
-        self.assertEqual(report["counts"]["parser"], {"unsupported": 1})
-        return report["files"][0]
-
-    def test_aggregate_sections_never_replace_the_whole_file_diagnostic(self):
-        row = self.aggregate_row()
-        sections = row["sections"]
-        data = (FIXTURE.parents[2] / scan.AGGREGATES).read_bytes()
-        self.assertEqual([data[s["end"]:].splitlines()[0].split()[0] for s in sections],
-                         [b"enum", b"fn", b"impl"])
-
-        def errors():
-            return [e for e in scan.baseline_errors(dict(files=[row])) if e.startswith(scan.AGGREGATES)]
-
-        self.assertFalse(errors())
-        row["parser"]["worker"]["span"][0] += 1
-        self.assertTrue(errors())
-        row["parser"]["worker"]["span"][0] -= 1
-        sections[1]["parser"]["status"] = "mismatch"
-        self.assertTrue(errors())
+    def test_examples_are_checked_as_complete_files(self):
+        for name in ("aggregates", "ownership", "scalar", "capabilities"):
+            self.assertIn(f"examples/direct-{name}.crk", scan.EXAMPLES)
+        with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
+            compare.return_value = dict(status="match")
+            scan.inventory(list(map(Path, scan.EXAMPLES)), "lexer", "parser")
+            self.assertEqual([(call.args[0], call.args[1]) for call in compare.call_args_list],
+                             [(stage, Path(path).read_bytes()) for path in sorted(scan.EXAMPLES)
+                              for stage in ("lexer", "parser")])
 
     def test_arena_counts_only_for_whole_tree_matches(self):
         source = "module x\n" + SOURCE

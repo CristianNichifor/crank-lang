@@ -1,0 +1,17 @@
+module inventory.variants
+
+enum Reading { Missing, Sample(i32), Invalid }
+impl Equal for Reading from fields
+
+fn value(reading: Reading) -> i32 {
+    match reading {
+        Reading.Missing { return 0 }
+        Reading.Sample(sample) { return sample }
+        _ { return -1 }
+    }
+}
+
+fn main() {
+    assert_equal(value(Reading.Sample(42)), 42)
+    assert(Reading.Missing != Reading.Invalid)
+}

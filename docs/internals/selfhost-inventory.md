@@ -22,9 +22,11 @@ python3 -m tools.checks.selfhost_inventory \
 ## Hosted baseline
 
 The baseline requires **complete token and syntax tree matches** for
-`selfhost/lexer.crk`, `selfhost/parser.crk`, both stdin drivers, twenty-one
-fixtures, `examples/direct-scalar.crk`, `examples/direct-capabilities.crk`
-and `core/key_error.crk`. It also checks any new `.crk` files under `selfhost/`. A missing
+`selfhost/lexer.crk`, `selfhost/parser.crk`, both stdin drivers, twenty-two
+fixtures, `examples/direct-scalar.crk`, `examples/direct-capabilities.crk`,
+`examples/direct-aggregates.crk`, `examples/direct-ownership.crk`
+and `core/key_error.crk`. It also checks any new `.crk` files under
+`selfhost/`. A missing
 required file, an excluded input, a limit reached or a matching diagnostic
 fails this gate. No prefix check can count as a complete file.
 
@@ -35,9 +37,11 @@ checking and code generation.
 The fixtures exercise module and import lines, records, error declarations,
 typed returns, scalar and slice parameters, mutable bindings, calls, loops,
 casts, operators, control flow, literal patterns, `fail`, nested records,
-destructuring, block-form `catch` and fixed arrays including empty arrays.
+destructuring, block-form `catch`, fixed arrays including empty arrays,
+enum payloads, variant patterns and derived equality.
 The examples also exercise compile-time type parameters, exported C functions,
-contexts, deferred calls and test blocks. The inventory parses the test
+contexts, deferred calls, fallback expressions in `catch` and test blocks.
+The inventory parses the test
 blocks without executing them.
 
 On a full parser match, `verified_after_imports` counts top-level source
@@ -45,25 +49,6 @@ declarations excluding modules and imports. `nodes` and `edges` count records
 in the driver's flat tree. The tool verifies both counts against the emitted
 records and checks each against its limit of 65,536. The workflow logs these
 counts for each prototype and example and saves the report even on failure.
-
-### Aggregate example
-
-`examples/direct-aggregates.crk` must match the complete lexer stream.
-The parser still reports E900 at `enum Choice`. The gate checks that exact
-span against Python and requires a separate parser match on each original
-byte range below. No declarations are synthesized to fill the gaps.
-
-| First declaration | Stop before | Declarations excluding the module |
-| --- | --- | ---: |
-| `module demo.direct_aggregates` | `enum Choice` | 3 |
-| `fn make_item` | `fn read_choice` | 7 |
-| `export extern "C" fn choices` | first `impl Equal` | 10 |
-
-These ranges leave out the payload enum, its variant match and three derived
-equality implementations. Their results appear in `sections` with inclusive
-start and exclusive end byte offsets. The whole file still counts once as
-`unsupported`. A skipped section, a different first gap or a section mismatch
-fails the gate.
 
 ## Exploratory runs
 

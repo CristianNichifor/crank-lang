@@ -8,6 +8,7 @@ on:
       - selfhost/**
       - examples/direct-scalar.crk
       - examples/direct-aggregates.crk
+      - examples/direct-ownership.crk
       - examples/direct-capabilities.crk
       - core/key_error.crk
       - tools/checks/selfhost_*.py
@@ -44,11 +45,7 @@ jobs:
           print("First unsupported tokens", rows["unsupported_tokens"])
           for row in rows["files"]:
               result = row["parser"]
-              if "sections" in row:
-                  print(row["path"], "whole file:", result["status"], "first gap:", result.get("token"))
-                  for section in row["sections"]:
-                      print("  bytes", section["start"], "to", section["end"], section["parser"])
-              elif not row["path"].startswith("tests/") and result["status"] == "match":
+              if not row["path"].startswith("tests/") and result["status"] == "match":
                   print(row["path"], result["verified_after_imports"], "declarations after imports,",
                         result["nodes"], "/", rows["limits"]["nodes"], "nodes,",
                         result["edges"], "/", rows["limits"]["edges"], "edges")
