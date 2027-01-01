@@ -233,6 +233,13 @@ class EmissionEvidenceTests(unittest.TestCase):
         self.assertIn("| undo | 0.500 | 1.500 | 0.000 | 2.500 | 1.000 | 1.500 | 7.000 | 0 | 0 | 0 |", table)
         self.assertIn("| undo | 0.300 | 0.400 | 0.200 | 1 | 1024 | 0 |", table)
         kv = report["projects"]["kv"]["candidate"][0]
+        counters = kv["passes"]["store.crk"][0]["counters"]
+        counters["signature declarations reused"] = 17
+        self.assertIn(" | 0 | 0 | 0 | 17 |", evidence.describe_profiles(report))
+        counters["signature declarations reused"] = -1
+        with self.assertRaisesRegex(ValueError, "signature declaration count"):
+            evidence.describe_profiles(report)
+        del counters["signature declarations reused"]
         kv["answers_compared"] -= 1
         with self.assertRaisesRegex(ValueError, "did not verify"):
             evidence.describe_profiles(report)

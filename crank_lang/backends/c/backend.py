@@ -1130,7 +1130,8 @@ class CBackend(NativeBoundsFacts):
         if not self.has_loop(fn.children): return ()
         return {p.value for p in params if p.attrs["type"].name == "slice" and not p.attrs.get("readonly")}
 
-    def signature(self, fn):
+    def signature(self, fn, spell=None):
+        if spell is None: spell = self.ctype
         params = []
         snapshots = self.windows_slice_locals(fn)
         passed = self.passed_buffers(fn)
@@ -1143,15 +1144,15 @@ class CBackend(NativeBoundsFacts):
             restrict = "restrict " if ty.name in PYCTYPES else ""
             pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
             if p.attrs["binding"] in passed:
-                params.append(f"{self.ctype(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
+                params.append(f"{spell(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
             elif p.attrs.get("readonly"):
-                params.append(f"const {self.ctype(ty)} *arg_{p.value}")
+                params.append(f"const {spell(ty)} *arg_{p.value}")
             elif p.value in snapshots:
-                params.append(f"{self.ctype(ty)} incoming_{p.value}")
+                params.append(f"{spell(ty)} incoming_{p.value}")
             else:
-                params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
+                params.append(f"{spell(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
-        if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
+        if cap: params.append(f"{spell(Ty(cap))} *u_context __attribute__((unused))")
         linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
         if linkage and fn.attrs.get("written_in_place") and not self.cycle_member(fn.value):
             # The body of a format.write call: its caller pays for the calls in it and for nothing else.
@@ -1166,7 +1167,7 @@ class CBackend(NativeBoundsFacts):
         elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
         if fn.value in self.preserved_recursive_functions:
             linkage += "UNI_PRESERVE_RECURSIVE "
-        result = self.ctype(fn.attrs['return'])
+        result = spell(fn.attrs['return'])
         if fn.value in self.typed_void_results:
             result = f"{self.result_macro(fn.attrs['return'], 'RES')}({result})"
         elif fn.value in self.typed_word_results:
@@ -5050,7 +5051,9 @@ class CBackend(NativeBoundsFacts):
         measure = getattr(self._function_emission_reuse, "generation_timer", None)
         if self.watch_stack is None: self.watch_stack = watches_stack(self, profile=self.profile)
         if measure: measure("stack watch")
-        headers = [self.signature(fn) for fn in self.ir.functions.values()]
+        fragments = getattr(self._function_emission_reuse, "fragments", None)
+        render = getattr(fragments, "signature_headers", None)
+        headers = render() if render else [self.signature(fn) for fn in self.ir.functions.values()]
         signatures = [header + ";" for header in headers]
         if measure: measure("signatures")
         bodies = []
@@ -5062,7 +5065,6 @@ class CBackend(NativeBoundsFacts):
         if self._function_emission_reuse is not None:
             # Module fragments record these dependencies by callee. Only the
             # whole-environment path needs a second walk of every parameter.
-            fragments = getattr(self._function_emission_reuse, "fragments", None)
             tables = () if getattr(fragments, "records_function_tables", False) else (
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions())
             emission_environment = (

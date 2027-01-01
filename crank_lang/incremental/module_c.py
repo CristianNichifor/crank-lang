@@ -31,7 +31,7 @@ can be reused when their complete text agrees and no entry of the table of names
 After more than NAME_CHANGES changed entries every text is scanned again. The two targets' layout
 assertions depend on the concrete type, its spelling and the complete record environment.
 """
-from collections import Counter
+from collections import Counter, namedtuple
 from functools import cache, cached_property
 import zlib
 from sys import getsizeof, version_info
@@ -39,7 +39,7 @@ from itertools import count
 from types import MappingProxyType
 from weakref import ref
 
-from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.backend import CBackend, CTYPES
 from crank_lang.backends.c.emission_fragments import CEmission, _MarkerFacts, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
 from crank_lang.incremental import program_join
 from crank_lang.support.compiler_profile import active
@@ -49,6 +49,7 @@ FORGET = set()       # for tests that must fail: "dependencies", "selections", "
 
 
 PACK = True
+SIGNATURE_BYTES = 128 << 10  # non-scalar type requests, spellings and declarations
 LAYOUT_BYTES = 384 << 10  # assertion lines shared by module.c and the native units
 SUPPORT_BYTES = 512 << 10  # runtime and definition strings and the sets of names they mention
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
@@ -58,9 +59,12 @@ _SERIAL = count(1)  # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
 
 
+_SignatureTypes = namedtuple("_SignatureTypes", "facts roots spellings declarations size")
+
+
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "layouts", "emitted", "calls")
+    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "layouts", "emitted", "calls", "signature_types")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
@@ -69,6 +73,7 @@ class KeptC:
         self.named, self.names, self.support = None, {}, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.records = {}  # name -> (weak reference to the record, digest of its lowered declaration)
+        self.signature_types = None  # type tables at the end of signatures, before any body
         self.layouts = {}  # type -> (C name, wasm32 lines, native64 lines, size)
         self.calls = None  # ordered call sites, immutable maps and optional cycle members
         self.emitted = ()  # (file, function) of each body that the last request emitted
@@ -389,9 +394,66 @@ class _Recorder(_FragmentRecorder):
         self.reused = {}  # key of a hit -> its unpacked text
         self.support = ()
         self.previous_layouts, self.layout_types, self.layout_hits = held.layouts, (), 0
+        self.previous_types, self.signature_types = held.signature_types, None
+        self.signature_facts, self.signature_hits = _UNKNOWN, 0
         self.previous_records = held.records
         self.records = {}
         self.shared = {}  # dependency pairs interned by the bodies rewritten this request
+
+    def signature_headers(self):
+        """Recompute every ABI decision, but replay an identical declaration prefix.
+
+        The outer spelling requests include passed buffer elements and implicit
+        context parameters. Their nested declarations depend on records and
+        stable names, covered by the same program facts as fragment replay.
+        Never import a type mentioned only in a previous body or removed header.
+        """
+        backend = self.backend
+        functions = backend.ir.functions.values()
+        if FORGET or not SIGNATURE_BYTES or backend.types or backend.ctype_spellings:
+            return [backend.signature(fn) for fn in functions]
+        self.signature_facts = self._program_facts()
+        if self.signature_facts is None:
+            return [backend.signature(fn) for fn in functions]
+        prior = self.previous_types
+        if prior and (prior.facts != self.signature_facts or prior.size > SIGNATURE_BYTES):
+            prior = None
+        roots = []
+
+        def rebuild():
+            nonlocal prior
+            prior = None
+            for ty in roots: backend.ctype(ty)
+
+        def spell(ty):
+            scalar = CTYPES.get(ty.name)
+            if scalar is not None: return scalar
+            if prior and (len(roots) == len(prior.roots) or prior.roots[len(roots)] != ty):
+                rebuild()
+            roots.append(ty)
+            return prior.spellings[ty] if prior else backend.ctype(ty)
+
+        headers = [backend.signature(fn, spell) for fn in functions]
+        if prior and (len(roots) != len(prior.roots) or backend.types or backend.ctype_spellings):
+            rebuild()
+        if prior:
+            # Bodies and their helpers extend only the request's own tables.
+            backend.ctype_spellings.update(prior.spellings)
+            backend.types.update(prior.declarations)
+            self.signature_hits = len(prior.declarations)
+            self.signature_types = prior
+        elif roots:
+            roots = tuple(roots)
+            spellings, types = backend.ctype_spellings, backend.types
+            size = getsizeof(roots) + sum(map(getsizeof, roots)) + getsizeof(spellings) + getsizeof(types)
+            for ty, name in spellings.items():
+                size += getsizeof(ty) + getsizeof(name)
+                if size > SIGNATURE_BYTES: return headers
+            for entry in types.values():
+                size += getsizeof(entry) + getsizeof(entry[1])
+                if size > SIGNATURE_BYTES: return headers
+            self.signature_types = _SignatureTypes(self.signature_facts, roots, spellings.copy(), types.copy(), size)
+        return headers
 
     def reuse_layouts(self, types):
         """Prime only the current types, after the emitter has fixed all C names.
@@ -455,6 +517,7 @@ class _Recorder(_FragmentRecorder):
         return tuple(shared.setdefault(pair, pair) for pair in dependencies)
 
     def _program_facts(self):
+        if self.signature_facts is not _UNKNOWN: return self.signature_facts
         backend, ir = self.backend, self.backend.ir
         if (backend.audit_ir or backend.trap_reports or backend.release_reports
                 or backend.debug_lines or backend.no_trap or backend.memory_limit is not None
@@ -671,6 +734,7 @@ class Emission:
                 profiler.add_counter("compressed hits", recorder.compressed_hits)
                 profiler.add_counter("zstd hits", recorder.zstd_hits)
                 profiler.add_counter("packed hit bytes", recorder.packed_bytes)
+                profiler.add_counter("signature declarations reused", recorder.signature_hits)
                 profiler.add_counter("layout types reused", recorder.layout_hits)
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)
@@ -731,6 +795,7 @@ class Emission:
                 remaining -= size
                 kept.support[text] = names
         kept.environment, kept.facts = recorder.environment, contents.staged
+        kept.signature_types = recorder.signature_types
         kept.layouts = recorder.keep_layouts()
         kept.records = recorder.records
         if contents.calls is not None:

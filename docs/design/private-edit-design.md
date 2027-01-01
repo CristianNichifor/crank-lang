@@ -561,6 +561,36 @@ time, and **interface comparison** to **dependency validation**, for
 comparisons with #568. These scopes run only during the pass replay.
 Check the elapsed controls separately before claiming a latency gain.
 
+### Repeated declarations after #571
+
+Both sustained x64 runs passed the 240-request correctness schedule in
+each arm and peaked at 18.89 MB of retained Python allocations, within
+20 MB. The table counts 18 KV store edits and reversals through hosted C
+on each machine. Neither run establishes the 1% cold overhead limit.
+
+| Run | Host | Median ms | Range ms | ≤150 ms | ≤200 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [#568](https://github.com/CristianNichifor/crank-lang/actions/runs/53178067221) | Xeon 6975P-C | 145.3 | 139.1–157.1 | 17 | 18 |
+| [#571](https://github.com/CristianNichifor/crank-lang/actions/runs/53188982977) | EPYC 7763 | 222.6 | 211.8–240.5 | 0 | 0 |
+
+Compare changes on the same host. The separate instrumented replay spent
+3.81 and 6.00 ms respectively forming KV store signatures on edit, despite
+178 of 180 body hits on #571. Formatter signatures cost 10.15 and 15.47 ms.
+Checking remained the largest KV store phase at 42.21 and 65.53 ms.
+
+The incremental emitter now records the types requested by signatures.
+If their order, record definitions and name mappings agree, the next
+request can reuse declarations before emitting bodies. A changed or
+shortened sequence rebuilds the prefix. Every request still chooses the
+current linkage, calling conventions and symbols. Only a successful
+publication can replace the snapshot, with 128 KiB budgeted per store.
+[Replay tests](../../tests/test_module_signature_types.py) cover nested
+changes, descriptor passing, shorter sequences and unpublished requests.
+
+Check **Reused declarations** in the next hosted `emission.md` report.
+The records and names check moves from body work into signatures, so
+compare total generation time and uninstrumented latency as well.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
