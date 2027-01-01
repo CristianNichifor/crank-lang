@@ -18,6 +18,7 @@ can run is removed or moved:
 - byte sets on one local within a 32-value window, using an i32 mask;
 - byte masks made redundant by an unsigned range guard on a loaded byte;
 - unsigned left-shift overflow guards on zero-extended loads with enough spare bits;
+- overflow guards in a decimal accumulator limited to ten unsigned i32 inputs;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - adjacent writes of the same value to two otherwise unwritten locals;
 - writes of a local that no instruction reads.
@@ -36,7 +37,7 @@ from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
                                                        LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
                                                        MEMORY_FILL, RETURN, UNREACHABLE, Unsupported, _encode_u32,
-                                                       _instructions, _leb, _matching_end, _signed_leb, _stack_effect,
+                                                       _instructions, _leb, _matching_end, _signed_leb, _stack_effect, _straight,
                                                        coalesce_tee_copies)
 
 _OPENERS = (BLOCK, LOOP, IF)
@@ -673,6 +674,98 @@ def _hoist_distance(code, byte_budget):
     return code
 
 
+# A zero store must dominate entry to the loop. In particular, a store
+# before ELSE belongs to the opposite arm, even if no END intervenes.
+_CONTROL_BOUNDARIES = _STRUCTURE | {ELSE, RETURN, UNREACHABLE}
+_TEN = const(10, "i64")
+_TENTH_MAX = const(((1 << 64) - 1) // 10, "i64")
+_TRAP_IF = b"\x04\x40\x00\x0b"
+
+
+def _bounded_accumulator(code):
+    """Drop only the overflow traps in a ten-step unsigned decimal loop.
+
+    Both locals start at zero. Each step rejects count == 10 before
+    value = value * 10 + extend_u(input), then increments count once.
+    Even ten arbitrary u32 inputs give at most (2**32-1) * 1111111111,
+    below 2**64. No assumptions about the input's digits are needed.
+    """
+    loop = None
+    for at, (op, _, raw) in enumerate(code):
+        if op == LOOP:
+            loop = at
+        if (raw != _TENTH_MAX or loop is None or loop < 5 or not 8 <= at - loop <= 128
+                or at + 26 >= len(code) or code[loop][2] != b"\x03\x40"
+                or code[loop - 1][2] != b"\x02\x40"):
+            continue
+        # The three trap sites must be adjacent, with exactly these
+        # operand widths, local identities and branch bodies.
+        read, _, *multiply_check = code[at - 1:at + 5]
+        product = code[at + 5:at + 8]
+        inputs = code[at + 8:at + 11]
+        add, save, compare, *add_check = code[at + 11:at + 18]
+        advance = code[at + 18:at + 21]
+        increment, *count_check = code[at + 21:at + 26]
+        # Addition compares the result with whichever operand was saved.
+        # Keep the temporary write, including any uses after the loop.
+        operand, widen = inputs[1:] if inputs[0][0] == LOCAL_TEE else inputs[:2]
+        saved = inputs[0] if inputs[0][0] == LOCAL_TEE else inputs[-1]
+        value, count = read[1], advance[0][1]
+        if (read[0] != LOCAL_GET or product[0] != read or product[1][2] != _TEN or product[2][0] != _I64_MUL
+                or operand[0] != LOCAL_GET or widen[0] != _EXTEND_U or saved[0] != LOCAL_TEE
+                or add[0] != _I64_ADD or save[:2] != [LOCAL_TEE, value] or compare[:2] != [LOCAL_GET, saved[1]]
+                or advance[0][0] != LOCAL_GET or advance[1][2] != _ONE[1] or advance[2][0] != _I64_ADD
+                or increment[:2] != [LOCAL_TEE, count] or len({value, saved[1], count}) != 3
+                or any(b"".join(row[2] for row in check) != test + _TRAP_IF
+                       for check, test in ((multiply_check, b"\x56"), (add_check, b"\x54"), (count_check, b"\x50")))):
+            continue
+        # Require a straight-line preheader with both zero stores, then
+        # a linear loop prefix whose conditional exits leave the loop.
+        state = {count, value}
+        initial = set()
+        for pos in range(loop - 2, max(0, loop - 18), -1):
+            kind, slot, _ = code[pos]
+            if kind in _CONTROL_BOUNDARIES:
+                break
+            if kind in (LOCAL_SET, LOCAL_TEE) and slot in state:
+                if kind != LOCAL_SET or code[pos - 1][2] != _ZERO[1]:
+                    break
+                initial.add(slot)
+                if initial == state:
+                    break
+        if initial != state:
+            continue
+        guard = loop + 1
+        while guard < at and code[guard][0] != IF:
+            kind, slot, _ = code[guard]
+            if (kind in _CONTROL_BOUNDARIES and not (kind == BR_IF and slot > 0)
+                    or kind in (LOCAL_SET, LOCAL_TEE) and slot in state):
+                break
+            guard += 1
+        # No branch in the rejection handler may bypass its return.
+        if (guard < loop + 4 or guard >= at - 3 or code[guard][2] != b"\x04\x40"
+                or code[guard - 3] != advance[0] or code[guard - 2][2] != _TEN
+                or code[guard - 1][0] != _I64_EQ or code[at - 2][0] != END
+                or code[at - 3][0] != RETURN or not _straight(code, guard + 1, at - 3)):
+            continue
+        # Only a straight-line suffix can reach the same header again.
+        tail = at + 26
+        while tail < min(len(code), at + 48):
+            kind, slot, _ = code[tail]
+            if kind in _CONTROL_BOUNDARIES or kind in (LOCAL_SET, LOCAL_TEE) and slot in state:
+                break
+            tail += 1
+        if tail + 1 >= len(code) or code[tail][:2] != [BR, 0] or code[tail + 1][0] != END:
+            continue
+
+        def store(slot):
+            return [LOCAL_SET, slot, bytes((LOCAL_SET,)) + _encode_u32(slot)]
+
+        return (code[:at - 1] + product + inputs + [add, store(value)]
+                + advance + [store(count)] + code[at + 26:])
+    return code
+
+
 def tidy(code, params, results, locals_, arity):
     """(code, locals) without the leftovers the module comment lists.
 
@@ -696,6 +789,8 @@ def tidy(code, params, results, locals_, arity):
     # loses two instructions at a cost of two at entry and two on exit.
     if len(instructions) + 2 <= original_count and b'\x7d\x42' in code and b'\x03\x40' in code:
         instructions = _hoist_distance(instructions, len(code))
+    if _TENTH_MAX in code:
+        instructions = _bounded_accumulator(instructions)
     return _compact_locals(instructions, params, locals_)
 
 

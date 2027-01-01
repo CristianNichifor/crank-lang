@@ -2767,29 +2767,46 @@ class CBackend(NativeBoundsFacts):
         return local if re.fullmatch(r"u_\w+_\d+", local) else None
 
     def byte_sum_prefix(self, total, value, length, index):
-        # PSADBW against zero sums unsigned bytes. Its low half is at most
-        # 8 * 255. Adding each partial sum modulo the destination width gives
-        # exactly the scalar reduction, even when the initial total is nonzero.
+        # PSADBW against zero returns two sums of eight unsigned bytes.
+        # Accumulate both lanes modulo 2^64, then add once to the scalar
+        # seed. Narrowing to u32 preserves the same wrapping reduction.
         self._native_vectors_emitted = True
         vector, chunk = self.fresh("vector"), self.fresh("chunk")
+        lanes, sums = self.fresh("lanes"), self.fresh("sums")
         self.line(f"uni_u64 {index}=0;")
         self.lines.append("#if defined(__SSE2__) && defined(__has_builtin)")
         self.lines.append("#if __has_builtin(__builtin_ia32_psadbw128)")
         self.line(f"typedef char {vector} __attribute__((vector_size(16)));")
-        # Keep short slices scalar. Otherwise read the last eight bytes in
-        # bounds and shift away the zero to seven bytes already counted.
-        # On x86 these are the low bytes. The shift is at most 56 bits
-        # and is zero for a length divisible by eight.
+        self.line(f"if ({length} >= 16) {{")
+        self.indent += 1
+        self.line(f"typedef uni_u64 {lanes} __attribute__((vector_size(16)));")
+        self.line(f"{lanes} {sums} = {{0}};")
+        self.line("do {")
+        self.indent += 1
+        self.line(f"{vector} {chunk};")
+        self.line(f"__builtin_memcpy(&{chunk}, ({value}).data + {index}, 16);")
+        self.line(f"{sums} += ({lanes})__builtin_ia32_psadbw128({chunk}, ({vector}){{0}});")
+        self.line(f"{index} += 16;")
+        self.indent -= 1
+        self.line(f"}} while ({length} - {index} >= 16);")
+        self.line(f"{total} += {sums}[0] + {sums}[1];")
+        self.indent -= 1
+        self.line("}")
+        # A remainder of 9..15 needs one more full word. For the final
+        # 1..8 bytes, read the last word in bounds and shift away the
+        # already counted low bytes. Skip exact blocks to avoid shifting
+        # by 64. Whole slices shorter than eight keep the scalar loop.
         last, word = self.fresh("last"), self.fresh("word")
-        self.line(f"if ({length} >= 8) {{")
+        self.line(f"if ({length} >= 8 && {index} < {length}) {{")
         self.indent += 1
         self.line(f"uni_u64 {last} = {length} - 8;")
         self.line(f"{vector} {chunk} = {{0}};")
-        self.line(f"for (; {index} < {last}; {index} += 8) {{")
+        self.line(f"if ({index} < {last}) {{")
         self.indent += 1
         self.line(f"__builtin_memcpy(&{chunk}, ({value}).data + {index}, 8);")
         add = f"{total} += (uni_u64)__builtin_ia32_psadbw128({chunk}, ({vector}){{0}})[0];"
         self.line(add)
+        self.line(f"{index} += 8;")
         self.indent -= 1
         self.line("}")
         self.line(f"uni_u64 {word};")
