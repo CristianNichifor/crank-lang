@@ -58,6 +58,13 @@ callback types with fallible operations. The pass cases `trait-call-on-ref`,
 `traits-concrete-associated` and `catch-owned-values` check trait calls,
 associated type projections and early exits from handlers.
 
+Four files are direct dependencies of the prototypes and drivers.
+`core/mem.crk` supplies the errors imported as `base:mem`. The prototype
+lexer and parser store data in `core/owned_list.crk`. The parser uses
+`core/json.crk` to validate strings. Both drivers read through
+`core/io.crk`. The other direct dependencies, `core/host.crk` and
+`core/map.crk`, remain outside the baseline.
+
 A missing required file, an excluded input, a limit reached or a matching
 diagnostic fails this gate. No prefix check can count as a complete file.
 

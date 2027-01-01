@@ -1526,7 +1526,15 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
     }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927982) { // .
         // The frontend has special grammar for these namespaces.
-        if head == 288230377954435444 or head == 216172782121414249 or head == 288230377853380980 { // task, int, time
+        if head == 288230377954435444 { // task
+            take(tokens, mut state)
+            let member = record_identifier(source, tokens, mut state)
+            if state.failed { return at }
+            let name = source[tokens[member].start..tokens[member].end]
+            if name != "Error" and name != "Cancel" and name != "Executor" { mark_error(mut state, 60, member) }
+            return member
+        }
+        if head == 216172782121414249 or head == 288230377853380980 { // int, time
             mark_error(mut state, 9, at)
             return at
         }
@@ -2400,7 +2408,23 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             continue
         }
         mut fn_kind: u8 = 2
-        if (tag == 432473599072303205 or tag == 216172782120236400) and
+        if tag == 216172782120236400 and declaration_tag == 72057594037927976 { // pub(package) fn
+            take(tokens, mut state)
+            take(tokens, mut state)
+            let scope = record_identifier(source, tokens, mut state)
+            if state.failed { break }
+            if source[tokens[scope].start..tokens[scope].end] != "package" {
+                mark_error(mut state, 2, scope)
+                break
+            }
+            expect(source, tokens, mut state, 72057594037927977)
+            if state.failed { break }
+            if !is_text(source, tokens, current(tokens, mut state), 144115188075884134) {
+                mark_error(mut state, 9, start)
+                break
+            }
+            fn_kind = 150
+        } else if (tag == 432473599072303205 or tag == 216172782120236400) and
         is_text(source, tokens, record_next(tokens, start), 144115188075884134) { // export fn or pub fn
             take(tokens, mut state)
             fn_kind = 31
@@ -2411,6 +2435,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
             tag == 216172782120236400 or // pub
+            source[tokens[start].start..tokens[start].end] == "const" or
             is_keypolicy(source, tokens, start)
             if unsupported { mark_error(mut state, 9, start) }
             else { mark_error(mut state, 2, start) }

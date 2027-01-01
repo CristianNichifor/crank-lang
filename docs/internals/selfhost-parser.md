@@ -34,9 +34,11 @@ depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
 The constructors `Buffer`, `Slab` and `Id` take one element type. A local
 binding with a storage annotation retains its full type span (code 15).
-Qualified `Vector` and the specialized `int`, `time` and `task` namespaces
-remain outside this subset. Aliases, explicit alignment,
-and scoped visibility remain unsupported. The parser does no field
+The parser recognizes `task.Cancel`, `task.Executor` and `task.Error`.
+An unknown type in this namespace gives E309 at the member (driver code 60).
+Qualified `Vector` and the specialized `int` and `time` namespaces remain
+outside this subset. Aliases, explicit alignment and scoped record
+visibility remain unsupported. The parser does no field
 type checking or layout.
 
 Plain and public traits can be empty, as in `pub trait Integer {}`, or
@@ -96,7 +98,9 @@ A `with` initializer may construct a record before the body, as in
 `with IO = io.Writer { fd } { flush() }`.
 
 Functions accept plain `fn`, `pub fn` and `export fn`. Both public spellings
-set the same visibility flag in the Python frontend. Parameters accept
+set the same visibility flag in the Python frontend. A `pub(package) fn`
+uses a distinct node (150) to preserve its directory restriction.
+Parameters accept
 value, `ref` and `mut` modes. For example, the parser's own `prepare`
 takes `tokens: []Token` and `state: mut State`. Fields, parameters and
 results support slices of scalar, named, applied or other slice types.
@@ -108,7 +112,7 @@ specialization to the checker.
 
 An `export extern "C" fn` definition must have a body. The parser reports
 E210 for a different ABI or variadic parameters. External declarations
-without bodies, foreign types and allocators, and scoped visibility remain
+without bodies, foreign types and allocators remain
 outside the subset.
 
 Fixed array lengths accept integer literals, identifiers, parentheses,
@@ -518,5 +522,6 @@ python3 -m unittest -v \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_bound_catches tests.test_selfhost_comptime \
   tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
   tests.test_selfhost_closures tests.test_selfhost_storage tests.test_selfhost_generic_data \
-  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_impls tests.test_selfhost_lengths tests.test_selfhost_bounds
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_impls \
+  tests.test_selfhost_traits tests.test_selfhost_lengths tests.test_selfhost_bounds
 ```

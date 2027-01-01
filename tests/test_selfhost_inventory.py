@@ -204,7 +204,8 @@ class InventoryTests(unittest.TestCase):
                      "closures-escaping-views", "config-location", "json-lines", "json-lines-stream",
                      "error-context", "owning-rows", "storage-collections"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
-        for name in ("fixed_buffers", "key_error", "option", "search", "number", "io_source", "io_sink", "watch"):
+        for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
+                     "number", "io_source", "io_sink", "watch"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
         for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated", "catch-owned-values"):
             self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)

@@ -332,7 +332,9 @@ ordinary enums with positional payloads, variant matches, derived
 equality and `catch` fallback expressions. It recognizes generic records
 and enums, applied constructors, function types, storage types, affine
 array lengths and numeric `where` constraints. It supports trait bounds, closure
-literals and owned and fallible callback types.
+literals and owned and fallible callback types. It also handles trait declarations,
+concrete implementations, package functions, repeated array initializers
+and bound error handlers.
 It parses mutable bindings, assignments, branches, `while` and `for` loops,
 literal `match` arms, member access, indexing, slices, scalar casts and
 bitwise operations. It handles `with` blocks, record literals,
@@ -401,19 +403,28 @@ The additional examples exercise [buffers](examples/buffers.crk),
 [owned storage](examples/owning-buffer.crk) and [UTF-8 echo](examples/utf8-echo.crk).
 The echo program itself is ASCII source.
 
-The current [inventory](docs/internals/selfhost-inventory.md) requires
-**55 complete file matches** at each stage. The new cases include
+The next 17 cases include
 [generic functions](examples/generic-functions.crk), [typed errors](examples/errors.crk),
 eleven closure programs, the [generic bounds test](tests/pass/generic-data-bounds.crk)
 and three more core modules. They exercise borrowed, fallible and owned
 function types, typed and inferred closure parameters, explicit captures,
 and trait bounds on functions, records and enums.
 
-Next, compare statement handlers with a bound error and trait declarations.
-Interpreter probes reach `catch |why|` in [error context](examples/error-context.crk)
-and `pub trait Integer` in [number](core/number.crk). Verify complete trees
-and malformed examples against Python. Keep non-ASCII inputs outside these
-counts until the lexer supports them.
+The [inventory](docs/internals/selfhost-inventory.md) now requires
+**72 complete file matches** at each stage. It includes typed handlers
+in [error context](examples/error-context.crk), traits in [number](core/number.crk)
+and concrete implementations in [IO sources](core/io_source.crk). Four
+of the six modules directly imported by the prototypes and drivers are
+covered, including [memory errors](core/mem.crk), [owned lists](core/owned_list.crk),
+[IO](core/io.crk) and [JSON](core/json.crk).
+
+Next, finish syntax coverage of those direct imports. The interpreter
+stops at `const WORKING` in [host](core/host.crk) and at `Error!ref V`
+in [map](core/map.crk). Cover constants, borrowed and mutable function
+results and generic implementations. Require both complete files, then
+inventory their transitive imports. Python still performs name resolution,
+type checking, lowering and code generation. The inventory excludes
+non-ASCII source until the lexer supports it.
 
 Check the current sources before reusing work from
 [draft #124](https://github.com/CristianNichifor/crank-lang/pull/124).

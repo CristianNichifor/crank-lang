@@ -19,7 +19,7 @@ KIND_NAMES = {
     95: 'data_parameter', 96: 'record',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
-    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 68: 'fn',
+    28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 68: 'fn', 150: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name', 39: 'cast',
     42: 'for', 43: 'for', 44: 'break', 45: 'continue',
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
@@ -264,7 +264,9 @@ def canonical_tree(root):
                 children = [convert(capture) for capture in node.attrs['captures']]
             else:
                 visibility = int(node.attrs.get('export', False))
-                if 'c_export' in node.attrs:
+                if node.attrs.get('export_core'):
+                    visibility = 4
+                elif 'c_export' in node.attrs:
                     if not visibility or node.attrs['c_export'] != node.value:
                         raise AssertionError('Invalid C export')
                     visibility = 2
@@ -514,7 +516,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'fn':
             if token[1] != ('extern' if kind_code == 68 else 'fn'):
                 raise AssertionError('Invalid function keyword')
-            value = (tokens[aux_index].text, value_code, {31: 1, 68: 2, 122: 3}.get(kind_code, 0))
+            value = (tokens[aux_index].text, value_code, {31: 1, 68: 2, 122: 3, 150: 4}.get(kind_code, 0))
         elif kind in {'type', 'context'}:
             if token[1] != kind or value_code not in (0, 1) or type_code or tokens[aux_index].kind != 'id':
                 raise AssertionError('Invalid record declaration')

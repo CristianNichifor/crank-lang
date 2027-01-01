@@ -26,6 +26,10 @@ on:
       - examples/error-context.crk
       - examples/owning-rows.crk
       - examples/storage-collections.crk
+      - core/mem.crk
+      - core/owned_list.crk
+      - core/io.crk
+      - core/json.crk
       - core/number.crk
       - core/io_source.crk
       - core/io_sink.crk
