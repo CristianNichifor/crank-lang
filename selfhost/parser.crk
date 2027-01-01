@@ -1112,6 +1112,58 @@ fn destructure(source: []u8, tokens: []Token, state: mut State, depth: usize) ->
     return try append_node(mut state, 62, head, last, 0, 0, first, count)
 }
 
+// A chain of alternatives shares one statement depth. Save each condition
+// and its body range, then publish the nested if nodes from last to first.
+type IfArm {
+    keyword: usize
+    condition: usize
+    begin: usize
+    body_count: usize
+}
+
+fn if_chain(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
+    mut heap = system_allocator()
+    mut arms = try owned_list.with_capacity(IfArm, mut heap, 0)
+    mut body = try owned_list.with_capacity(usize, mut heap, 0)
+    while !state.failed {
+        let keyword = take(tokens, mut state)
+        let condition = try expr_mode(source, tokens, mut state, 0, depth + 1, false, false)
+        if state.failed { return 0 }
+        let begin = owned_list.len(usize, body)
+        try parse_block(source, tokens, mut state, depth + 1, mut body)
+        if state.failed { return 0 }
+        let body_count = owned_list.len(usize, body) - begin
+        try owned_list.push(IfArm, mut arms, IfArm { keyword, condition, begin, body_count })
+        if !is_text(source, tokens, current(tokens, mut state), 288230377853774949) { break } // else
+        take(tokens, mut state)
+        if is_text(source, tokens, current(tokens, mut state), 144115188075882089) { continue } // if
+        try parse_block(source, tokens, mut state, depth + 1, mut body)
+        if state.failed { return 0 }
+        break
+    }
+    let branches = owned_list.as_slice(IfArm, arms)
+    let statements = owned_list.as_slice(usize, body)
+    mut end = statements.len
+    mut nested: usize = 0
+    mut remaining = branches.len
+    while remaining > 0 {
+        // The reference parser accepts one optional semicolon per statement.
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+        remaining -= 1
+        let arm = branches[remaining]
+        let first = owned_list.len(usize, state.edges)
+        try append_edge(mut state, arm.condition, arm.keyword)
+        for child in statements[arm.begin..end] { try append_edge(mut state, child, arm.keyword) }
+        if remaining + 1 < branches.len { try append_edge(mut state, nested, arm.keyword) }
+        if state.failed { return 0 }
+        let count = owned_list.len(usize, state.edges) - first
+        nested = try append_node(mut state, 17, arm.keyword, arm.keyword, arm.body_count, 0, first, count)
+        if state.failed { return 0 }
+        end = arm.begin
+    }
+    return nested
+}
+
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
@@ -1189,9 +1241,9 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         let first = owned_list.len(usize, state.edges)
         return try append_node(mut state, kind, start, start, 0, 0, first, 0)
     }
-    let branch = is_text(source, tokens, start, 144115188075882089) // if
+    if binding == 144115188075882089 { return try if_chain(source, tokens, mut state, depth) }
     let has_context = binding == 288230377904171383 // with
-    if branch or has_context or binding == 360288405800183927 { // while
+    if has_context or binding == 360288405800183927 { // while
         take(tokens, mut state)
         mut auxiliary = start
         if has_context {
@@ -1208,20 +1260,6 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         let body_count = owned_list.len(usize, items)
         mut kind: u8 = 18
         if has_context { kind = 52 }
-        if branch {
-            kind = 17
-            if is_text(source, tokens, current(tokens, mut state), 288230377853774949) { // else
-                take(tokens, mut state)
-                if is_text(source, tokens, current(tokens, mut state), 144115188075882089) {
-                    let nested = try statement(source, tokens, mut state, depth + 1)
-                    if state.failed { return 0 }
-                    try owned_list.push(usize, mut items, nested)
-                } else {
-                    try parse_block(source, tokens, mut state, depth + 1, mut items)
-                    if state.failed { return 0 }
-                }
-            }
-        }
         if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
         let first = owned_list.len(usize, state.edges)
         try append_edge(mut state, header, start)
