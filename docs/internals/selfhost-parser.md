@@ -116,8 +116,7 @@ integer ranges, booleans and strings. One arm can group several patterns
 with commas, as in `1, 3..=5 { return true }`. A wildcard `_` stands
 alone and comes last (E700). E701 covers invalid literal bounds, mixing
 text with numeric or boolean patterns, and a variant after a literal.
-A borrowed literal match gives E704. Empty and variant-led matches
-remain unsupported (E900). The driver maps codes 12, 13 and 14 to
+A borrowed literal match gives E704. The driver maps codes 12, 13 and 14 to
 E700, E701 and E704. Type compatibility, exhaustiveness and overlapping
 ranges belong to checking. The subject and arm statements use one
 more level of depth than the match. Arms and patterns share the node
@@ -279,6 +278,17 @@ lower and upper bounds. Body statements follow these expressions in
 source order. A `value_code` of 1 means a mutable collection element or
 an inclusive upper bound. Bare `break` (44) and `continue` (45) point to
 their keywords and have no children.
+
+A variant match (89) points to `match`, with `value_code` set to one for
+`match borrow`. Its subject comes first, followed by zero or more arms.
+Each variant arm (90) points to the variant identifier, with the first
+owner token in `aux_token_index`. For `pkg.Choice.Item(item)` the two
+indices point to `Item` and `pkg`. The binding index in `value_code`
+points to `item`, or is zero for a pattern such as `Choice.None`.
+A final wildcard (91) points to `_`. Arm children are body statements.
+Python preserves only the wildcard line, so the comparison checks its
+line and body. Generic owners, shared arms and nested or field patterns
+remain outside this subset.
 
 A literal match (46) points to `match`. Its first child is the subject,
 followed by arms in source order. Each arm (47) points to its first

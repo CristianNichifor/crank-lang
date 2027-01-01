@@ -18,6 +18,7 @@ KIND_NAMES = {
     52: 'with', 53: 'record', 54: 'initializer', 57: 'fail',
     61: 'return_catch', 62: 'destructure', 63: 'destructure_field', 64: 'array',
     73: 'context', 74: 'defer',
+    89: 'match', 90: 'variant_arm', 91: 'variant_wildcard',
     46: 'literal_match', 47: 'arm', 48: 'pattern',
 }
 TYPE_CODES = {
@@ -205,6 +206,18 @@ def canonical_tree(root):
             children = [convert(node.children[0])]
             for field, local in node.attrs['pattern'].items():
                 children.append(('destructure_field', _token_key(local.token), (field, local.value), 0, ()))
+        elif kind == 'match':
+            value = int(node.attrs.get('borrowed', False))
+            children = [convert(node.children[0])]
+            for arm in node.attrs['arms']:
+                if arm.attrs.keys() != {'enum', 'payload_name'}:
+                    raise AssertionError('Unsupported variant pattern')
+                pattern = (arm.attrs['enum'], arm.value, arm.attrs['payload_name'])
+                body = tuple(convert(child) for child in _source_statements(arm.children))
+                children.append(('variant_arm', _token_key(arm.token), pattern, 0, body))
+            if node.attrs.get('wildcard'):
+                body = tuple(convert(child) for child in _source_statements(node.attrs['else']))
+                children.append(('variant_wildcard', None, node.attrs['wildcard_arm'][1], 0, body))
         elif kind == 'if' and node.attrs.get('match_scope'):
             return _literal_match(node, convert)
         elif kind in {'if', 'while'}:
@@ -481,6 +494,23 @@ def _flat_tree(source, stdout, *, tokens=None):
             if kind == 'prefix' and (value not in {'-', '!', '~', 'try', 'mut', 'move', 'ref'}
                                      or aux_index != token_index or type_code or value_code or count != 1):
                 raise AssertionError('Invalid prefix node')
+        elif kind == 'match':
+            if token[1] != 'match' or count < 1 or aux_index != token_index or value_code not in (0, 1) or type_code:
+                raise AssertionError('Invalid variant match')
+            value = value_code
+        elif kind == 'variant_arm':
+            if token[0] != 'id' or aux_index >= token_index or type_code:
+                raise AssertionError('Invalid variant arm')
+            path = [t for t in tokens[aux_index:token_index] if t.kind not in {'nl', 'space', 'comment'}]
+            if len(path) not in (2, 4) or any(t.kind != 'id' for t in path[::2]) or any(t.text != '.' for t in path[1::2]):
+                raise AssertionError('Invalid enum path')
+            if value_code and not (token_index < value_code < len(tokens) and tokens[value_code].kind == 'id'):
+                raise AssertionError('Invalid variant binding')
+            value = ('.'.join(t.text for t in path[::2]), token[1], tokens[value_code].text if value_code else None)
+        elif kind == 'variant_wildcard':
+            if token[1] != '_' or aux_index != token_index or value_code or type_code:
+                raise AssertionError('Invalid variant wildcard')
+            token, value = None, tokens[token_index].line
         elif kind == 'literal_match':
             if token[1] != 'match' or count < 2 or aux_index != token_index or value_code or type_code:
                 raise AssertionError('Invalid literal match')

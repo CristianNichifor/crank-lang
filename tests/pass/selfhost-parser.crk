@@ -553,3 +553,24 @@ test "ordinary enum variants retain unit and positional payload spans" {
     assert_equal(positional.kind, 81)
     assert_equal(positional.aux_token_index, positional.token_index + 2)
 }
+
+test "variant matches retain borrowing, qualified names and payload bindings" {
+    let result = try parse("fn f(){ match borrow x { pkg.Choice.Some(a) { return a } Choice.None {} _ {} } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let selection = nodes[edges[function.first_child]]
+    assert_equal(selection.kind, 89)
+    assert_equal(selection.value_code, 1)
+    assert_equal(selection.child_count, 4)
+    let first = nodes[edges[selection.first_child + 1]]
+    assert_equal(first.kind, 90)
+    assert(first.aux_token_index < first.token_index)
+    assert(first.token_index < first.value_code)
+    assert_equal(nodes[edges[first.first_child]].kind, 5)
+    let second = nodes[edges[selection.first_child + 2]]
+    assert_equal(second.kind, 90)
+    assert_equal(second.value_code, 0)
+    assert_equal(nodes[edges[selection.first_child + 3]].kind, 91)
+}
