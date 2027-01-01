@@ -1297,6 +1297,54 @@ fn function_result(source: []u8, tokens: []Token, state: mut State,
     return code
 }
 
+// Test labels keep their quoted spelling. Like the reference parser,
+// record host parameters and trap expectations before checking the body.
+fn test_decl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
+    let keyword = take(tokens, mut state)
+    let label = current(tokens, mut state)
+    if tokens[label].kind != 4 { mark_error(mut state, 2, label); return 0 }
+    take(tokens, mut state)
+    mut heap = system_allocator()
+    mut items = try owned_list.with_capacity(usize, mut heap, 0)
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927976) {
+        take(tokens, mut state)
+        while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
+            if owned_list.len(usize, items) >= 256 {
+                let excess = current(tokens, mut state)
+                mark_error(mut state, 4, excess)
+                return 0
+            }
+            let name = record_identifier(source, tokens, mut state)
+            expect(source, tokens, mut state, 72057594037927994)
+            let param = try annotated_node(source, tokens, mut state, 3, name, 0)
+            if state.failed { return 0 }
+            try owned_list.push(usize, mut items, param)
+            if !is_text(source, tokens, current(tokens, mut state), 72057594037927980) { break }
+            take(tokens, mut state)
+        }
+        expect(source, tokens, mut state, 72057594037927977)
+    }
+    let params = owned_list.len(usize, items)
+    let next = current(tokens, mut state)
+    if is_text(source, tokens, next, 360288465996313204) { // traps
+        take(tokens, mut state)
+        let code = current(tokens, mut state)
+        match source[tokens[code].start..tokens[code].end] {
+            "integer_overflow", "index_out_of_bounds", "division_by_zero", "wrong_variant",
+            "invalid_shift", "identities_exhausted", "assertion_failed", "stack_overflow",
+            "invalid_pointer", "pointer_out_of_bounds" {}
+            _ { mark_error(mut state, 17, code); return 0 }
+        }
+        take(tokens, mut state)
+        try signature_part(mut state, mut items, 79, next, code)
+    }
+    try parse_block(source, tokens, mut state, 0, mut items)
+    if state.failed { return 0 }
+    let first = owned_list.len(usize, state.edges)
+    for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, keyword) }
+    return try append_node(mut state, 78, keyword, label, params, 0, first, owned_list.len(usize, items))
+}
+
 fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!usize {
     mut heap = system_allocator()
     let first_token = current(tokens, mut state)
@@ -1310,6 +1358,13 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             if tag == 432473599072300393 { kind = 13 }
             let header = try line_decl(tokens, mut state, kind)
             try owned_list.push(usize, mut roots, header)
+            count += 1
+            continue
+        }
+        if tag == 288230378105431412 { // test
+            let declaration = try test_decl(source, tokens, mut state)
+            if state.failed { break }
+            try owned_list.push(usize, mut roots, declaration)
             count += 1
             continue
         }
@@ -1337,7 +1392,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
         } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
             tag == 288230377988124261 or // enum
-            tag == 288230378105431412 or tag == 537186632704356195 or // test, context
+            tag == 537186632704356195 or // context
             tag == 216172782120236400 or // pub
             is_keypolicy(source, tokens, start)
             if unsupported { mark_error(mut state, 9, start) }

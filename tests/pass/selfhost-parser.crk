@@ -451,3 +451,18 @@ test "destructuring preserves aliases and return catch keeps handler statements"
     assert_equal(nodes[edges[handler.first_child]].kind, 9)
     assert_equal(nodes[edges[handler.first_child + 1]].kind, 5)
 }
+
+test "test declarations keep host parameters and trap expectations before statements" {
+    let source = view("test \"bounds\" (host: core_host.Host) traps index_out_of_bounds { run(host) }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 78)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 3)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 3)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 79)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 36)
+}

@@ -1,10 +1,11 @@
 """Canonical source-backed trees shared by parser checks and corpus inventory."""
 from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
-                                           Node, Parser, lex)
+                                           Node, Parser, PORTABLE_TRAPS, lex)
 from crank_lang.integer_types import fixed_width
 
 
 KIND_NAMES = {
+    78: 'test', 79: 'traps',
     1: 'program', 2: 'fn', 3: 'param', 4: 'bind', 5: 'return',
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
@@ -124,7 +125,14 @@ def canonical_tree(root):
         token = _token_key(node.token)
         type_code = 0
         children = []
-        if kind == 'fn':
+        if kind == 'test':
+            params = node.attrs.get('params', ())
+            value = (node.value, len(params))
+            children = [convert(param) for param in params]
+            if 'traps' in node.attrs:
+                children.append(('traps', None, node.attrs['traps'], 0, ()))
+            children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'fn':
             value = (node.value, len(node.attrs['params']), int(node.attrs.get('export', False)))
             children = [convert(param) for param in node.attrs['params']]
             # The frontend records these as attributes without source tokens.
@@ -328,6 +336,17 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError(f'Invalid {kind} token range')
             value = ''.join(t.text for t in tokens[token_index + 1:aux_index + 1]
                             if t.kind not in trivia)
+        elif kind == 'test':
+            if (token[1] != 'test' or aux_index <= token_index or tokens[aux_index].kind != 'string'
+                    or type_code or not 0 <= value_code <= min(256, count)
+                    or any(nodes[edge][0] != 3 for edge in edges[first:first + value_code])):
+                raise AssertionError('Invalid test declaration')
+            value = (tokens[aux_index].text[1:-1], value_code)
+        elif kind == 'traps':
+            if (token[1] != 'traps' or aux_index <= token_index or type_code or value_code or count
+                    or tokens[aux_index].text not in PORTABLE_TRAPS):
+                raise AssertionError('Invalid trap expectation')
+            token, value = None, PORTABLE_TRAPS[tokens[aux_index].text]
         elif kind == 'record':
             if (token[0] != 'id' or not token[1][:1].isupper() or type_code or value_code
                     or aux_index > token_index or tokens[aux_index].kind != 'id'
