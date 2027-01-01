@@ -524,6 +524,12 @@ class ArenaProvenance:
             if value is not None: roots |= slab_at(value.pv, location.path)
         return roots
 
+    @staticmethod
+    def uses_actuals(summary):
+        """Effects requiring argument substitution, excluding unconditional facts."""
+        return bool(summary.returned or summary.return_backing or summary.stores or summary.borrow_stores
+                    or summary.allocates_from or summary.restricted or summary.deferred or summary.releases)
+
     def substitute_atoms(self, atoms, actuals):
         result = set()
         for atom in atoms:
@@ -820,21 +826,39 @@ class ArenaProvenance:
             result = fn.attrs['return']
             if self.enforce and not constructor and result.name == 'error' and result.elem == Ty('Arena'):
                 fail(node, 'Bind a fresh hosted arena with try or transfer it directly')
-            actuals, places, providers = [], [], []
+            summary = self.summaries[name]
+            # Read the current summary on each visit: a recursive component
+            # can acquire effects between rounds. Even a callee with no
+            # effects can pass a borrow back or participate in a task.
+            origins = fn.attrs.get('return_origins', ())
+            if origins and not (node.attrs['resolved'].name == 'slice' or borrowed_type(node.attrs['resolved'])):
+                origins = ()
+            track = self.enforce and self.ir.task_functions
+            collect = track or origins or self.uses_actuals(summary)
+            actuals = [] if collect else None
+            places = [] if summary.stores or summary.borrow_stores else None
+            providers = [] if summary.allocates_from else None
             for param, arg in zip(fn.attrs['params'], args):
                 actual = arg.children[0] if param.attrs['mutable'] else arg
                 is_arena = param.attrs['type'].name in AUTHORITY_TYPES
                 if self.enforce and is_arena and actual.kind != 'name': fail(arg, 'Arena arguments require a direct name')
                 value = self.expr(actual, arena_operand=is_arena)
-                # Whether a node is a place is fixed by its form, and address() changes no binding of a place.
+                # Keep place reads for fixed-point invalidation, and address
+                # evaluation for projections that can revisit their operands.
                 location = self.place(actual)
                 if param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice':
-                    value = Value(value.pv, value.backing | self.address(actual, location))
+                    roots = self.address(actual, location)
+                    if collect: value = Value(value.pv, value.backing | roots)
+                if not collect: continue
                 value = self.adapt(value, actual.attrs.get('resolved', VOID), param.attrs['type'])
-                actuals.append(value); places.append(location)
-                providers.append(self.provider_atoms(actual.attrs["resolved"], value) if is_arena else frozenset())
-            summary = self.summaries[name]
-            if self.enforce and self.ir.task_functions:
+                actuals.append(value)
+                if places is not None: places.append(location)
+                if providers is not None:
+                    providers.append(self.provider_atoms(actual.attrs["resolved"], value) if is_arena else frozenset())
+            self.found.unknown_foreign |= summary.unknown_foreign
+            self.found.constructs |= summary.constructs
+            if not collect: return self.empty
+            if track:
                 for index, (param, value) in enumerate(zip(fn.attrs['params'], actuals)):
                     atoms = {(self.function_node.value, atom) for atom in value.atoms()}
                     self.received[name, index] |= atoms
@@ -842,21 +866,22 @@ class ArenaProvenance:
                     if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
                         self.call_allocators[id(node)] |= atoms
                     elif 'task_spawn' in node.attrs: self.call_reads[id(node)] |= atoms
-            self.found.unknown_foreign |= summary.unknown_foreign
-            self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
-            self.found.constructs |= summary.constructs
-            restricted = self.substitute_atoms(summary.restricted, actuals)
-            self.found.restricted |= restricted
-            if self.enforce and any(a.kind in {'local', 'arena'} for a in restricted):
-                fail(node, 'Rooted arguments reach an unsupported alias or iteration authority')
-            deferred = self.substitute_atoms(summary.deferred, actuals)
-            self.found.deferred |= deferred
-            # The callee destroys replaced owners reached through these arguments:
-            # the call is the destruction point for the caller's Arenas.
-            released = self.substitute_atoms(summary.releases, actuals)
-            self.found.releases |= frozenset(a for a in released if a.kind == 'input')
-            self.mark_replaced(node, released)
-            if self.enforce and any(a.kind in {'local', 'arena'} for a in deferred):
+            if summary.allocates_from:
+                self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
+            if summary.restricted:
+                restricted = self.substitute_atoms(summary.restricted, actuals)
+                self.found.restricted |= restricted
+                if self.enforce and any(a.kind in {'local', 'arena'} for a in restricted):
+                    fail(node, 'Rooted arguments reach an unsupported alias or iteration authority')
+            if summary.deferred:
+                deferred = self.substitute_atoms(summary.deferred, actuals)
+                self.found.deferred |= deferred
+            if summary.releases:
+                # The call destroys replaced owners reached through its arguments.
+                released = self.substitute_atoms(summary.releases, actuals)
+                self.found.releases |= frozenset(a for a in released if a.kind == 'input')
+                self.mark_replaced(node, released)
+            if summary.deferred and self.enforce and any(a.kind in {'local', 'arena'} for a in deferred):
                 fail(node, 'Rooted arguments cannot reach a deferred operation')
             for (index, path), pv in summary.stores.items():
                 target = places[index]
@@ -870,11 +895,11 @@ class ArenaProvenance:
                 if target and target.binding in self.parameter_index:
                     pindex = self.parameter_index[target.binding]
                     self.found.borrow_stores[pindex] = self.found.borrow_stores.get(pindex, frozenset()) | roots
-            backing = self.substitute_atoms(summary.return_backing, actuals)
-            if node.attrs['resolved'].name == 'slice' or borrowed_type(node.attrs['resolved']):
-                for index in fn.attrs.get('return_origins', ()):
-                    if index >= 0: backing |= actuals[index].backing
-            return Value(self.substitute_pv(summary.returned, actuals), backing)
+            backing = self.substitute_atoms(summary.return_backing, actuals) if summary.return_backing else frozenset()
+            for index in origins:
+                if index >= 0: backing |= actuals[index].backing
+            if not summary.returned and not backing: return self.empty
+            return Value(self.substitute_pv(summary.returned, actuals) if summary.returned else {}, backing)
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
         if name in _DEFAULT_CONSTRUCTORS:

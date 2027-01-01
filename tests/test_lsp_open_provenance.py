@@ -72,3 +72,55 @@ class OpenProvenanceTests(unittest.TestCase):
         fresh = self.open(text, stores=0)
         self.assertEqual(server.published, fresh.published)
         self.assertEqual([d["code"] for d in server.published[str(self.path)][str(self.path)]], ["E172"])
+
+    def test_open_only_substitutes_populated_call_effects(self):
+        calls, substitutions = [], []
+
+        class Counted(arena.ArenaProvenance):
+            def call(self, node, constructor):
+                if node.children[0].value in self.summaries:
+                    calls.append(node.children[0].value)
+                return super().call(node, constructor)
+
+            def substitute_atoms(self, atoms, actuals):
+                substitutions.append(("atoms", bool(atoms)))
+                return super().substitute_atoms(atoms, actuals)
+
+            def substitute_effects(self, atoms, providers, actuals):
+                substitutions.append(("effects", bool(atoms)))
+                return super().substitute_effects(atoms, providers, actuals)
+
+            def substitute_pv(self, pv, actuals):
+                substitutions.append(("pv", bool(pv)))
+                return super().substitute_pv(pv, actuals)
+
+        with patch.object(arena, 'ArenaProvenance', Counted):
+            server = self.open(self.text)
+        self.assertIn(str(self.path), server.stores.held)
+        self.assertGreater(len(calls), len(substitutions))
+        self.assertEqual({kind for kind, present in substitutions if present}, {"atoms", "effects", "pv"})
+        self.assertTrue(all(present for _, present in substitutions))
+
+        with patch.object(arena.ArenaProvenance, 'uses_actuals', return_value=True):
+            eager = self.open(self.text)
+        self.assertEqual(server.published, eager.published)
+        invalid = self.text.replace("    print(data.len)\n", "").replace("    return", "    print(data.len)\n    return")
+        for version, text in enumerate((invalid, self.text), 2):
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": self.path.as_uri(), "version": version},
+                "contentChanges": [{"text": text}]}})
+            self.assertEqual(server.published, self.open(text, stores=0).published)
+            self.assertEqual([d["code"] for d in server.published[str(self.path)][str(self.path)]],
+                             ["E172"] if text == invalid else [])
+
+    def test_recursive_summary_growth_reenables_argument_collection(self):
+        from dataclasses import fields
+        # Every new summary field must explicitly be classified as an
+        # unconditional fact or an effect needing the caller's arguments.
+        for field in fields(arena.Summary):
+            with self.subTest(field=field.name):
+                summary = arena.Summary()
+                self.assertFalse(arena.ArenaProvenance.uses_actuals(summary))
+                setattr(summary, field.name, True)
+                self.assertEqual(arena.ArenaProvenance.uses_actuals(summary),
+                                 field.name not in {"checked", "constructs", "unknown_foreign"})
