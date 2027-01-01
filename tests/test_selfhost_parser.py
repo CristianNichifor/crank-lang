@@ -49,6 +49,17 @@ class SelfhostParserTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_matches_frontend(source)
 
+    def test_bounded_generic_with_a_fallible_callback(self):
+        self.assert_matches_frontend(
+            'error Read { Negative }\n'
+            'type Item { value: i32 }\n'
+            'impl Equal for Item from fields\n'
+            'fn apply(comptime T: Type, x: T, f: ref fn(T) -> Read!i32) -> Read!i32 '
+            'where T: Equal { return try f(x) }\n'
+            'fn scale(k: i32) -> Read!i32 { '
+            'return try apply(Item, Item { value: k }, fn [copy k](n) { '
+            'if n.value < 0 { fail Read.Negative } return n.value * k }) }', steps=500000)
+
     def test_record_handoff_and_recovery_share_one_tree(self):
         self.assert_matches_frontend(
             'error Read { Empty }\n'

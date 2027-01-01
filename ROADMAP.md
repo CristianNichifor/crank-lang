@@ -384,8 +384,9 @@ That includes twenty fixtures, the lexer and parser sources themselves,
 and both stdin drivers. Python still handles type checking, lowering and
 code generation.
 
-The current inventory requires **38 complete file matches** at each
-stage. It covers 22 fixtures, four prototype files,
+The [#560 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53154562333)
+matched Python on **38 of 38 complete files** for both lexer and parser.
+It covers 22 fixtures, four prototype files,
 [shared error declarations](core/key_error.crk) and eleven example programs.
 [Aggregates](examples/direct-aggregates.crk) now requires one complete
 tree including `enum Choice`, the variant match and derived equality.
