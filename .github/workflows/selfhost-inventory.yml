@@ -109,6 +109,23 @@ jobs:
         run: |
           python -m tools.checks.selfhost_diagnostics --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" > selfhost-diagnostics.json
+      - name: Inventory remaining parser diagnostics outside the pinned comparison
+        run: |
+          python - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          from tools.checks.selfhost_diagnostics import errors, paths
+          from tools.checks.selfhost_inventory import inventory
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          pinned = set(paths(False))
+          remaining = (path for path in paths(True) if path not in pinned)
+          report = inventory(remaining, root / "lexer/program", root / "parser/program")
+          report["diagnostic_errors"] = list(errors(report))
+          Path("selfhost-survey.json").write_text(json.dumps(report, indent=2, sort_keys=True))
+          print(report["corpus_sha256"], report["counts"])
+          PYTHON
       - name: Show diagnostic matches and regressions
         if: always() && hashFiles('selfhost-diagnostics.json') != ''
         run: |
@@ -145,5 +162,6 @@ jobs:
           path: |
             inventory.json
             selfhost-diagnostics.json
+            selfhost-survey.json
           if-no-files-found: error
           retention-days: 30
