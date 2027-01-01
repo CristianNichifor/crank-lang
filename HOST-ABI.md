@@ -105,6 +105,13 @@ Wasm status table.
 Native programs never get a file on descriptors 0 to 2: one that starts with a standard
 stream closed would print into it.
 
+The optional `core:fs` operations `writeback` and `sync_data` add no Wasm
+imports. Both Wasm emitters, including WASI, return the internal unsupported
+status (-13) after the library checks the write right and range. For these
+two operations the library returns `false`. Directory `file_sync` continues
+to map -13 to `SyncUnsupported`. Neither operation issues `file_sync` or
+`fd_sync` as a substitute.
+
 The `file_*` imports exist only in modules that call `core.fs`, each only when
 the program reaches the function that uses it. The handle is the one a
 `core.host.FileAccess` token carries (SPEC.md, "File handles"): `core.fs.read` is one

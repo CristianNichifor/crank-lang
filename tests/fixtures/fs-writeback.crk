@@ -1,0 +1,52 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+error Failure { include fs.Error, include path.Error }
+
+fn rejected(why: fs.Error) -> fs.Error!bool { fail why }
+
+fn write_log(file: mut host.FileAccess) -> fs.Error!void {
+    try fs.write(mut file, "head")
+    assert(fs.writeback(mut file, 0, 0) == rejected(fs.Error.SyncFailed))
+    assert(fs.writeback(mut file, 9223372036854775807, 1) == rejected(fs.Error.SyncFailed))
+    assert(fs.writeback(mut file, 18446744073709551615, 2) == rejected(fs.Error.SyncFailed))
+    assert(fs.writeback(mut file, 1, 18446744073709551615) == rejected(fs.Error.SyncFailed))
+    let hint = try fs.writeback(mut file, 1, 3)
+    let data = try fs.sync_data(mut file)
+    print(hint, data)
+    assert_equal(try fs.size(ref file), 4)
+    try fs.write(mut file, "tail")
+    try fs.sync(mut file)
+}
+
+fn run(system: ref host.Host) -> Failure!void {
+    mut heap = system_allocator()
+    let name = try path.parse(mut heap, "log.bin")
+    mut out = try dir.create_new(system.files, name)
+    write_log(mut out) catch |why| {
+        fs.discard(move out)
+        fail why
+    }
+    try fs.close(move out)
+    dir.sync(system.files) catch |why| {
+        if why != fs.Error.SyncUnsupported { fail why }
+        print("directory sync unsupported")
+    }
+    mut reader = try dir.open_read(system.files, name)
+    defer fs.discard(move reader)
+    assert(fs.writeback(mut reader, 0, 0) == rejected(fs.Error.NoWriteRight))
+    assert(fs.writeback(mut reader, 0, 4) == rejected(fs.Error.NoWriteRight))
+    assert(fs.sync_data(mut reader) == rejected(fs.Error.NoWriteRight))
+    assert_equal(try fs.size(ref reader), 8)
+    print("checked")
+}
+
+fn main(system: host.Host) -> i32 {
+    run(ref system) catch |why| {
+        print(error_name(why))
+        return 1
+    }
+    return 0
+}
