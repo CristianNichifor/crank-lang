@@ -144,6 +144,28 @@ in the driver's flat tree. The tool verifies both counts against the emitted
 records and checks each against its limit of 65,536. The workflow logs these
 counts for each prototype and example and saves the report even on failure.
 
+## Parser diagnostics
+
+Use the same prebuilt drivers to check the 11 pinned malformed sources
+in `tests/reject/`.
+
+```sh
+python3 -m tools.checks.selfhost_diagnostics \
+  --lexer out/selfhost-lexer/program --parser out/selfhost-parser/program
+```
+
+Every case must match the full token stream and Python’s first parser
+diagnostic code, byte range, line and scalar column. Acceptance, unsupported
+syntax and resource limits all fail this check. CI saves the results in
+`selfhost-diagnostics.json`.
+
+Append `--survey` to include every top-level rejection fixture that Python
+rejects during parsing. The command exits unsuccessfully on any mismatch
+in that expanded set. The hosted workflow reports the remaining 100 cases
+separately in `selfhost-survey.json`. Those results help prioritize work
+without affecting the pinned requirements. Files that fail only in
+type checking or lowering are outside the survey.
+
 ## Exploratory runs
 
 For an exploratory run, replace `--baseline` with individual files or

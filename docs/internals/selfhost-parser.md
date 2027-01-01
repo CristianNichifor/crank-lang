@@ -303,8 +303,11 @@ Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
 same line as `include` or the word names a case. Each case defaults to
 `Type.Case` for its message. An explicit message is a quoted string with
-the same decoding rules as expression strings. Payload fields and generic
-includes remain outside the subset (E900). The driver maps internal code 10 to E310 for duplicate
+the same decoding rules as expression strings. An error variant can have
+named fields with or without a message, as in
+`Token { wanted: tokens.Kind } = "a token is missing"`. The same field
+rules apply as for ordinary enum variants. Generic includes remain
+outside the subset (E900). The driver maps internal code 10 to E310 for duplicate
 names or decoded messages, empty error enums, positional payloads and
 non-string scalar messages. The driver checks syntax only and does not
 expand included enums.
@@ -494,7 +497,9 @@ An error enum points to the `error` keyword and its name. Its visibility
 code follows the record convention. Children preserve declaration order.
 An include points to `include` and the last token of the type. A variant
 points to its identifier and its explicit message token, or twice to its
-identifier for a default message.
+identifier for a default message. A payload-free case (21) has no
+children. A named error case (244) owns its field nodes (15) in source
+order, including when its message is implicit.
 
 A failure statement (57) points to `fail` and stores its operand as the
 only child. The comparison tool reconstructs the Python frontend's
