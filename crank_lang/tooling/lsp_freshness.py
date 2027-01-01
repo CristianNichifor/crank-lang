@@ -12,9 +12,10 @@ def _state(file, documents):
     # A missing target sibling is an input too. Do not follow a replacement
     # device or pipe, and keep the original bytes for newline-sensitive pins.
     # didChange and queued edits already refresh every open importer.
-    # Never substitute a disk stamp for an unsaved overlay.
-    if str(file) in documents: return "buffer"
+    # An overlay supplies the text, but target selection tests disk
+    # presence independently, including for a newly saved sibling.
     try:
+        if str(file) in documents: return "buffer", file.is_file()
         info = file.stat()
         if not S_ISREG(info.st_mode) or file.suffix not in {".crk", ".toml", ".lock", ".o", ".a"}:
             return "other", info.st_dev, info.st_ino, info.st_mode

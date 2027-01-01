@@ -78,6 +78,19 @@ class ActiveFreshness(unittest.TestCase):
                 self.compare(2)
                 self.assertIs(self.server.analyses.unfinished(str(other)), unrelated)
 
+    def test_buffered_target_sibling_still_tracks_disk_presence(self):
+        variant = self.worker.with_suffix(".native.crk")
+        self.notify(self.server, self.main)
+        self.notify(self.server, variant, self.original.decode())
+        self.compare(0)
+        variant.write_bytes(self.original)
+        self.compare(None)
+        variant.write_bytes(b"pub fn broken(\n")
+        with patch.object(self.server, "_refresh_entries", side_effect=AssertionError):
+            self.compare(None)
+        variant.unlink()
+        self.compare(0)
+
     def test_overlay_wins_until_close_and_failure_restores_probe(self):
         self.notify(self.server, self.main)
         self.notify(self.server, self.worker, "\n" + self.original.decode())
