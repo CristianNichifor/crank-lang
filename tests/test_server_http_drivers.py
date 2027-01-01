@@ -3,8 +3,9 @@ from contextlib import nullcontext, redirect_stderr
 from io import StringIO
 import os
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+from tests.test_http_reader_schedule import finish, MS
 from tools.bench import server_http_drivers as drivers
 from tools.bench import server_http_readers as readers
 
@@ -121,7 +122,12 @@ class DriverTrial(unittest.TestCase):
         channels = [Mock(), Mock()]
         sequence = []
         for i, channel in enumerate(channels):
-            rows = [({"peer": slot}, [1000] * 80) for slot, *_ in groups[i]]
+            rows = []
+            for slot, _, _, phase in groups[i]:
+                due = drivers.LEAD_NS + 10 + phase
+                rows.append(({"peer": slot, "late_send_ticks": 0, "unsent_final_ticks": 0,
+                              readers.RAW_START: [phase], readers.RAW_ATTEMPTS: [(due, due, due, due)]},
+                             [4_000_000_000]))
             channel.recv.side_effect = [("ready", None), ("finished", ((i + 1) * 1_000_000_000, None)), ("results", (50, rows))]
             channel.send.side_effect = lambda value: sequence.append(value)
         row = {"readers": 64, "drivers": 2}
@@ -133,6 +139,72 @@ class DriverTrial(unittest.TestCase):
         self.assertEqual([client["peer"] for client, _ in results], readers.slots(64))
         self.assertEqual([d["core_share"] for d in row["generators"]], [0.25, 0.5])
         self.assertEqual(row["service_task"]["cpu_ms"], 250)
+
+        for generator in row["generators"]:
+            self.assertEqual(generator["schedule"]["exchange_ticks"], 79 * 32)
+        self.assertNotIn(readers.RAW_ATTEMPTS, results[0][0])
+
+    def test_wakes_and_skips_reconcile_against_individual_phases(self):
+        # The 10 ms opportunity sends at 120, crossing 60 and 110.
+        # Its reply at 210 also crosses 160 and 210. The last wake
+        # misses all 15 remaining opportunities beginning at 260.
+        loop = Mock(sock_sendall=AsyncMock(), sock_recv=AsyncMock(return_value=b"ok"))
+        times = [0, 119, 120, 210, 220, 1002, 1003]
+        with patch.object(readers.time, "monotonic_ns", side_effect=[x * MS for x in times]), \
+                patch.object(readers.http, "WINDOW_SECONDS", 1), patch.object(readers.asyncio, "sleep"):
+            result = finish(readers.reader(loop, 0, Mock(), 0, 10 * MS, [(b"A", b"ok")], trace_schedule=True))
+            data = drivers.schedule([(0, None, None, 10 * MS)], [result], 0)
+        self.assertEqual([data[key] for key in drivers.MISS_COUNTS], [2, 2, 15])
+        self.assertEqual(data["final_by_cutoff"], {"timer": 15, "already_late": 0, "after_resume": 0})
+        self.assertEqual(data["timer_waits"], 2)
+        self.assertEqual(data["timer_late_us"]["p95"], 742000)
+        self.assertEqual(data["cutoff_overrun_us"]["p95"], 3000)
+        self.assertEqual(data["pre_send_us"]["p95"], 1000)
+        self.assertIsNone(data["entry_late_us"])
+
+    def test_early_reply_consumes_its_tick_and_cutoff_attribution_is_exclusive(self):
+        loop = Mock(sock_sendall=AsyncMock(), sock_recv=AsyncMock(return_value=b"ok"))
+        for last, reason in (([1000, 1001], "already_late"), ([50, 999, 1000], "after_resume")):
+            with self.subTest(reason=reason), patch.object(readers.http, "WINDOW_SECONDS", 1), \
+                    patch.object(readers.time, "monotonic_ns", side_effect=[x * MS for x in [0, 7, 8, 9] + last]), \
+                    patch.object(readers.asyncio, "sleep"):
+                result = finish(readers.reader(loop, 0, Mock(), 0, 10 * MS, [(b"A", b"ok")], trace_schedule=True))
+                self.assertEqual(result[0][readers.RAW_ATTEMPTS][1][0], 60 * MS)
+                data = drivers.schedule([(0, None, None, 10 * MS)], [result], 0)
+                self.assertEqual(data["final_by_cutoff"][reason], 19)
+                self.assertEqual(sum(data["final_by_cutoff"].values()), 19)
+
+    def test_lost_attempt_or_mismatched_miss_reason_fails_accounting(self):
+        group = [(0, None, None, 0)]
+        row = {"late_send_ticks": 0, "unsent_final_ticks": 0, readers.RAW_ATTEMPTS: []}
+        with self.assertRaisesRegex(AssertionError, "tick accounting"):
+            drivers.schedule(group, [(row, [])], 0)
+        end = readers.http.WINDOW_SECONDS * readers.http.SECOND
+        row[readers.RAW_ATTEMPTS] = [(0, end, end, end)]
+        with self.assertRaisesRegex(AssertionError, "tick accounting"):
+            drivers.schedule(group, [(row, [])], 0)
+
+    def test_compare_schedule_requires_all_drivers_and_matching_causes(self):
+        row = window(2)
+        row["send_schedule"].update(dict.fromkeys(drivers.MISS_COUNTS, 0))
+        for i, generator in enumerate(row["generators"]):
+            generator["schedule"] = {**dict.fromkeys(drivers.MISS_COUNTS, 0),
+                                     "final_by_cutoff": dict.fromkeys(drivers.CUTOFFS, 0),
+                                     "timer_late_us": {"p95": i + 1}, "pre_send_us": None}
+        reply = drivers.observe(row)
+        self.assertEqual(reply["max_driver_timer_late_p95_us"], 2)
+        self.assertNotIn("max_driver_pre_send_p95_us", reply)
+        first = row["generators"][0]["schedule"]
+        first["exchange_ticks"] = 1
+        with self.assertRaisesRegex(AssertionError, "miss totals"):
+            drivers.observe(row)
+        first["exchange_ticks"] = 0
+        first["final_by_cutoff"]["timer"] = 1
+        with self.assertRaisesRegex(AssertionError, "cutoff totals"):
+            drivers.observe(row)
+        del row["generators"][0]["schedule"]
+        with self.assertRaisesRegex(AssertionError, "incomplete HTTP driver schedules"):
+            drivers.observe(row)
 
     def test_pairs_show_busiest_cpu_and_omit_partial_service_totals(self):
         rows = [window(i) for i in range(1, 5)]

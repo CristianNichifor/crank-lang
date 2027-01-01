@@ -21,7 +21,7 @@ READERS = (64, 256, 1024)
 TICK_NS = 50_000_000
 
 
-async def reader(loop, index, peer, origin, phase, probes):
+async def reader(loop, index, peer, origin, phase, probes, *, trace_schedule=False):
     """Skip missed ticks. Only count responses completed inside the window."""
     end = origin + http.WINDOW_SECONDS * http.SECOND
     first = due = origin + phase
@@ -31,18 +31,23 @@ async def reader(loop, index, peer, origin, phase, probes):
     # apart from latency, which still runs from the actual send to the reply.
     behind = []
     starts = []
+    attempts = [] if trace_schedule else None
     late_ticks = unsent = 0
     unsent_late = None
     timeout = peer.gettimeout()
     peer.setblocking(False)
     try:
         while due < end:
-            now = time.monotonic_ns()
+            now = resumed = time.monotonic_ns()
             if now < due:
                 await asyncio.sleep((due - now) / http.SECOND)
+                if trace_schedule:
+                    resumed = time.monotonic_ns()
             request, expected = probes[(index + len(samples)) % len(probes)]
             start = time.monotonic_ns()
             if start >= end:
+                if trace_schedule:
+                    attempts.append((due, now, resumed, start))
                 # The wake came after the window: this tick and any left were never sent.
                 unsent = (end - 1 - due) // TICK_NS + 1
                 unsent_late = start - due
@@ -60,22 +65,29 @@ async def reader(loop, index, peer, origin, phase, probes):
                     raise AssertionError(f"reader {index} incorrect HTTP response at byte {offset}")
                 offset += len(block)
             finished = time.monotonic_ns()
+            if trace_schedule:
+                attempts.append((due, now, resumed, start))
             samples.append(finished - start)
             if finished < end:
                 counts[(finished - origin) // http.SECOND] += 1
-            due = first + ((finished - first) // TICK_NS + 1) * TICK_NS
+            # Even an early timer followed by an immediate reply consumes its tick.
+            due = max(due + TICK_NS, first + ((finished - first) // TICK_NS + 1) * TICK_NS)
     finally:
         peer.settimeout(timeout)
-    return {"peer": index, "replies_per_second": counts, "verified_replies": len(samples),
+    row = {"peer": index, "replies_per_second": counts, "verified_replies": len(samples),
             "latency_us": http.percentiles(samples) if samples else None,
             "late_send_ticks": late_ticks, "unsent_final_ticks": unsent,
             "unsent_final_late_us": None if unsent_late is None else round(unsent_late / 1000, 3),
             # Raw values for the window's pooled figures. summarize removes them.
-            RAW_LATE: behind, RAW_START: starts}, samples
+            RAW_LATE: behind, RAW_START: starts}
+    if trace_schedule:
+        row[RAW_ATTEMPTS] = attempts
+    return row, samples
 
 
 RAW_LATE = "send_late_ns"
 RAW_START = "send_start_ns"
+RAW_ATTEMPTS = "attempts_ns"
 
 
 def send_schedule(rows, raw, skipped):

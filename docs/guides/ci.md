@@ -843,6 +843,29 @@ of those differences. A missing scheduler counter stays unmeasured.
   at that pace only. Repeat on another host before inferring a service
   limit. The address index and service admission policy stay unchanged.
 
+For repeats after #532, inspect each window's `generators[].schedule`.
+The driver records the clock immediately after each timed sleep and
+keeps attempt timestamps until the coordinator checks the results.
+This adds one clock read per sleep and temporary storage to both arms.
+Compare arms within the same run. Older reports lack these measurements.
+
+- `timer_late_us` measures delay from due time to resuming after sleep,
+  clipped at zero. It includes event loop and host scheduling. For
+  attempts already due before sleeping, inspect `entry_late_us` instead.
+  `pre_send_us` measures the remaining time until the send decision.
+  All three include attempts that reached the cutoff without sending.
+- Each assigned tick must have a verified reply or be counted once in
+  `late_send_ticks`, `exchange_ticks` or `unsent_final_ticks`. The driver
+  comparison counts ticks during outstanding exchanges directly, ending
+  at the window boundary. Late replies still count as verified.
+- `final_by_cutoff` splits unsent ticks by where the driver first saw
+  the window end. Check `already_late` on entry, `timer` on waking and
+  `after_resume` at the send decision. One attempt can miss several ticks.
+  `cutoff_overrun_us` measures the excess past the window end per such
+  attempt. In each pair, compare `max_driver_timer_late_p95_us` with
+  `max_driver_pre_send_p95_us` and runnable wait. These are the highest
+  individual driver p95s and are omitted without a sample on every driver.
+
 [The #532 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53030165230)
 at `352d3da49` passed all 12 windows on one Linux EPYC 9V74 host with
 four available CPUs. All 100,000 sockets passed both checks per window,
