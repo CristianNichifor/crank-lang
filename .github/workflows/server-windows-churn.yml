@@ -12,6 +12,11 @@ on:
         type: choice
         options: ['1', '8', '32']
         default: '1'
+      round_seconds:
+        description: Seconds per round including idle time after drain (0 for unpaced)
+        type: choice
+        options: ['0', '15']
+        default: '0'
       repeats:
         description: Independent hosted runners in sequence
         type: choice
@@ -48,7 +53,8 @@ jobs:
         env:
           ROUNDS: ${{ inputs.rounds }}
           ARRIVALS: ${{ inputs.arrivals }}
-        run: python -m tools.bench.server_windows_churn --output windows-churn.json --rounds $env:ROUNDS --arrivals $env:ARRIVALS
+          ROUND_SECONDS: ${{ inputs.round_seconds }}
+        run: python -m tools.bench.server_windows_churn --output windows-churn.json --rounds $env:ROUNDS --arrivals $env:ARRIVALS --round-seconds $env:ROUND_SECONDS
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
