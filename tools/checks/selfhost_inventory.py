@@ -28,22 +28,36 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-exports.crk",
             "tests/fixtures/selfhost-parser-mutation.crk",
             "tests/fixtures/selfhost-parser-slices.crk",
-            "tests/fixtures/selfhost-parser-try.crk")
+            "tests/fixtures/selfhost-parser-try.crk",
+            "tests/fixtures/selfhost-parser-casts.crk",
+            "tests/fixtures/selfhost-parser-for.crk",
+            "tests/fixtures/selfhost-parser-match.crk")
+DRIVERS = ("selfhost/driver.crk", "selfhost/parser-driver.crk")
 # Completed declarations after imports, then the blocked declaration and
-# the first occurrence of the unsupported spelling within that declaration.
-PROTOTYPES = {
-    "selfhost/driver.crk": (["Error"], "drive", "for"),
-    "selfhost/parser-driver.crk": (["Error"], "drive", "for"),
+# the first occurrence of a significant token sequence in that declaration.
+PARTIAL = {
     "selfhost/lexer.crk": (["LexerError", "Token", "kind_code", "start", "end", "line", "col",
                             "digit", "ident_start", "ident_continue", "horizontal", "has",
-                            "number_prefix", "hex_digit"], "valid_byte", "match"),
+                            "number_prefix", "hex_digit", "valid_byte"], "lex", ("fail",)),
     "selfhost/parser.crk": (["ParserError", "Node", "ParseResult", "State", "trivia",
-                             "prepare", "current", "take"], "spelling", "as"),
+                             "prepare", "current", "take", "spelling", "is_text", "is_keypolicy",
+                             "is_unsupported_type_start", "is_comptime", "mark_error", "expect",
+                             "identifier", "binding_type_code", "scalar_code"], "append_node", ("Node", "{")),
 }
 
 
 def span(token):
     return [token.start, token.end, token.line, token.col]
+
+
+def first_gap_span(tokens, start, sequence):
+    # The Node type argument and Node constructor share a spelling. The
+    # diagnostic must identify the constructor, even with intervening trivia.
+    for i, token in enumerate(tokens):
+        if token.start >= start and token.text == sequence[0]:
+            if tuple(t.text for t in tokens[i:i + len(sequence)]) == sequence:
+                return span(token)
+    return None
 
 
 def lexer_result(tokens, output):
@@ -138,10 +152,12 @@ def inspect(path, lexer, parser, *, baseline=False):
     python = Parser(data.decode("ascii"))
     row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out))
     result = row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
-    if baseline and row["path"] in PROTOTYPES and "blocked" in result:
+    if baseline and row["path"] in PARTIAL and "blocked" in result:
         # A later diagnostic alone cannot prove that the preceding AST was
         # preserved. Compare that complete prefix independently of the full file.
         blocked = result["blocked"]
+        sequence = PARTIAL[row["path"]][2]
+        row["expected_gap_span"] = first_gap_span(python.tokens, blocked["start"], sequence)
         prefix = data[:blocked["start"]]
         check = compare(parser, prefix, lambda out: parser_result(Parser(prefix.decode("ascii")), out))
         # Credit only declarations with a matching AST, excluding module/import
@@ -173,7 +189,7 @@ def inventory(paths, lexer, parser, *, baseline=False):
 def baseline_errors(report):
     """Keep the supported fixtures and the first gap in each prototype explicit."""
     rows = {row["path"]: row for row in report["files"]}
-    for path in (*FIXTURES, *PROTOTYPES):
+    for path in (*FIXTURES, *DRIVERS, *PARTIAL):
         if path not in rows:
             yield f"{path}: missing from inventory"
             continue
@@ -181,15 +197,15 @@ def baseline_errors(report):
         if row["lexer"]["status"] != "match":
             yield f"{path}: expected lexer match, got {row['lexer']['status']}"
         result = row["parser"]
-        if path in FIXTURES:
+        if path not in PARTIAL:
             if result["status"] != "match":
                 yield f"{path}: expected parser match, got {result['status']}"
             continue
-        completed, name, token = PROTOTYPES[path]
+        completed, name, sequence = PARTIAL[path]
         blocked = result.get("blocked")
         if (result["status"] != "unsupported" or not blocked or blocked["after_imports"] != completed
-                or blocked["name"] != name or result["token"] != token or blocked["repeated"]):
-            yield f"{path}: expected first {token} in {name} after {completed}, got {result}"
+                or blocked["name"] != name or result["worker"]["span"] != row["expected_gap_span"]):
+            yield f"{path}: expected first {' '.join(sequence)} in {name} after {completed}, got {result}"
         elif row["prefix"]["parser"]["status"] != "match":
             yield f"{path}: expected preceding declarations to match, got {row['prefix']}"
 

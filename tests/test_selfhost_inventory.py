@@ -125,11 +125,22 @@ class InventoryTests(unittest.TestCase):
                 callee, argument = attempt.children[0].children
                 self.assertEqual((callee.children[0].value, callee.value, argument.value),
                                  ("io", "read_all", "mut"))
+            elif module == "inventory.casts":
+                body = declarations[-1].children
+                self.assertEqual([stmt.children[0].kind for stmt in body[1:3]], ["cast", "cast"])
+                self.assertEqual(body[-1].children[0].value, "|")
+            elif module == "inventory.loops":
+                loops = [n for fn in declarations for n in fn.children if n.kind == "for"]
+                self.assertEqual([len(loop.children) for loop in loops], [1, 2])
+            elif module == "inventory.patterns":
+                self.assertIn("literal_match", declarations[-1].children[0].attrs)
+                self.assertIn("..=", "".join(token.text for token in frontend.tokens))
         self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
                                       "inventory.records", "inventory.flow", "inventory.errors",
                                       "inventory.postfix", "inventory.results", "inventory.generics",
                                       "inventory.exports", "inventory.mutation", "inventory.slices",
-                                      "inventory.calls"])
+                                      "inventory.calls", "inventory.casts", "inventory.loops",
+                                      "inventory.patterns"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
         source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
@@ -151,49 +162,50 @@ class InventoryTests(unittest.TestCase):
 
         errors, prefixes = {}, set()
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare", side_effect=simulate):
-            for path, (_, name, token) in scan.PROTOTYPES.items():
+            for path, (_, name, sequence) in scan.PARTIAL.items():
                 data = Path(path).read_bytes()
                 frontend = Parser(data.decode("ascii"))
                 items = dict(declarations=[], constants={}, aliases={})
                 frontend.program(item_docs=items)
                 start = next(t for t, _, value in items["declarations"] if value == name)
                 prefixes.add(data[:start.start])
-                target = next(t for t in frontend.tokens if t.start >= start.start and t.text == token)
-                fields = " ".join(map(str, [frontend.lossless.index(target), *scan.span(target)]))
+                position = scan.first_gap_span(frontend.tokens, start.start, sequence)
+                self.assertIsNotNone(position)
+                index = next(i for i, t in enumerate(frontend.lossless) if t.start == position[0])
+                fields = " ".join(map(str, [index, *position]))
                 errors[data] = f"ERR E900 {fields}".encode()
             for prefix_status in ("match", "mismatch"):
                 seen = []
-                paths = list(map(Path, [*scan.FIXTURES, *scan.PROTOTYPES]))
+                paths = list(map(Path, [*scan.FIXTURES, *scan.DRIVERS, *scan.PARTIAL]))
                 report = scan.inventory(paths, "lexer", "parser", baseline=True)
                 self.assertCountEqual(seen, prefixes)
                 self.assertEqual(report["counts"]["parser"],
-                                 {"match": len(scan.FIXTURES), "unsupported": len(scan.PROTOTYPES)})
+                                 {"match": len(scan.FIXTURES) + len(scan.DRIVERS),
+                                  "unsupported": len(scan.PARTIAL)})
                 for row in report["files"]:
-                    if row["path"] in scan.PROTOTYPES:
-                        expected = len(scan.PROTOTYPES[row["path"]][0]) if prefix_status == "match" else 0
+                    if row["path"] in scan.PARTIAL:
+                        expected = len(scan.PARTIAL[row["path"]][0]) if prefix_status == "match" else 0
                         self.assertEqual(row["prefix"]["verified_after_imports"], expected)
                         self.assertEqual(row["parser"]["status"], "unsupported")
                     else:
                         self.assertNotIn("prefix", row)
                 self.assertEqual(len(list(scan.baseline_errors(report))),
-                                 0 if prefix_status == "match" else len(scan.PROTOTYPES))
+                                 0 if prefix_status == "match" else len(scan.PARTIAL))
 
-    def test_earlier_gap_in_driver_body_fails_even_with_a_matching_prefix(self):
-        rows = [dict(path=path, lexer=dict(status="match"), parser=dict(status="match"))
-                for path in scan.FIXTURES]
-        for path, (completed, name, token) in scan.PROTOTYPES.items():
-            blocked = dict(after_imports=completed, name=name, repeated=False)
-            result = dict(status="unsupported", blocked=blocked, token=token)
-            rows.append(dict(path=path, lexer=dict(status="match"), parser=result,
-                             prefix=dict(parser=dict(status="match"))))
-        report = dict(files=rows)
-        self.assertEqual(list(scan.baseline_errors(report)), [])
-        for token in ("Error", "mut", "try"):
-            with self.subTest(token=token):
-                for row in rows:
-                    if row["path"].endswith("driver.crk"):
-                        row["parser"]["token"] = token
-                self.assertEqual(len(list(scan.baseline_errors(report))), 2)
+    def test_full_drivers_cannot_regress_to_matching_prefixes(self):
+        rows = [dict(path=path, lexer=dict(status="match"),
+                     parser=dict(status="unsupported", token="for"),
+                     prefix=dict(parser=dict(status="match"))) for path in scan.DRIVERS]
+        failures = list(scan.baseline_errors(dict(files=rows)))
+        for path in scan.DRIVERS:
+            self.assertIn(f"{path}: expected parser match, got unsupported", failures)
+
+    def test_constructor_gap_distinguishes_the_type_argument_and_ignores_trivia(self):
+        source = "push(Node, mut nodes, Node // constructor\n { value: n })"
+        frontend = Parser(source)
+        position = scan.first_gap_span(frontend.tokens, 0, ("Node", "{"))
+        self.assertEqual(position[0], source.rindex("Node"))
+        self.assertIsNone(scan.first_gap_span(frontend.tokens, position[1], ("Node", "{")))
 
     def test_diagnostic_at_second_occurrence_cannot_mask_skipped_field(self):
         source = ("module example\nimport list.{List}\n"

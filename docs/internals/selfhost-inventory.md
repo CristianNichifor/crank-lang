@@ -19,7 +19,8 @@ python3 -m tools.checks.selfhost_inventory \
   --baseline
 ```
 
-The hosted baseline requires matching tokens and trees for fourteen fixtures.
+The hosted baseline requires matching tokens and trees for seventeen fixtures
+and both complete stdin drivers (`driver.crk` and `parser-driver.crk`).
 Three exercise scalar functions with no module header, a simple header and
 a dotted header with leading trivia. The others cover project selections,
 bundled imports and aliases, private and public scalar records, nested
@@ -28,29 +29,29 @@ and includes, and chained field, index and slice expressions. The corpus
 also tests typed error returns with `using IO`, qualified generic record
 fields, exported functions with `ref` parameters, mutable locals with
 assignments, borrowed and mutable slices, and `try` on qualified calls
-with explicit `mut` arguments. The parser does not resolve imports or names.
+with explicit `mut` arguments. The last three fixtures cover scalar casts
+and bitwise operators, collection and range loops, and literal matches with
+grouped patterns and inclusive ranges. The parser does not resolve imports
+or names. Matching a driver checks its syntax without compiling it in Crank.
 
-All four prototypes must have matching tokens and parse in Python without
-diagnostics. The bounded parser still reports E900 on each full file.
-The baseline checks the first occurrence of the specified token inside
-the blocked declaration. It also reruns the parser on the original bytes
+The lexer and parser sources must have matching tokens and parse in Python
+without diagnostics. The bounded parser still reports E900 on both full files.
+The baseline checks the first occurrence of the specified token sequence
+inside the blocked declaration. For `Node {`, the diagnostic must point
+at the constructor name, skipping the earlier `Node` type argument. It also reruns the parser on the original bytes
 up to that declaration and compares the resulting tree with Python.
 
-| Prototype | Checked prefix after module and imports | Blocked declaration | E900 token |
+| Prototype | Checked prefix after module and imports | Blocked declaration | E900 token sequence |
 | --- | --- | --- | --- |
-| `driver.crk` | `Error` | `drive` | `for` |
-| `parser-driver.crk` | `Error` | `drive` | `for` |
-| `lexer.crk` | `LexerError`, `Token`, five exported accessors and seven predicates through `hex_digit` | `valid_byte` | `match` |
-| `parser.crk` | `ParserError`, `Node`, `ParseResult`, `State`, `trivia`, `prepare`, `current`, `take` | `spelling` | `as` |
+| `lexer.crk` | 15 declarations through `valid_byte` | `lex` | `fail` |
+| `parser.crk` | 18 declarations through `scalar_code` | `append_node` | `Node {` |
 
 Python supplies the declaration starts, including visibility modifiers.
 The separate `prefix` result includes the byte length, count of complete
 declarations including headers, and parser comparison.
 `prefix.verified_after_imports` counts only complete declarations after the
 imports when the prefix AST matches. It is zero on a prefix failure.
-For example, both drivers now reach their first `for` loop. The prefix
-excludes the entire `drive` function. Separate fixtures check its signature
-and the `try io.read_all(mut heap)` call. Prefix matches
+Full driver matches count once per file. Prefix matches
 never increase the full-file match count. A change to the expected gap
 or a prefix mismatch fails the baseline. The workflow logs both results
 and saves the report on failure.
