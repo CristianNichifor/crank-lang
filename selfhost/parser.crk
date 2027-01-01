@@ -816,6 +816,31 @@ fn applied_variant_owner(source: []u8, tokens: []Token, start: usize) -> bool {
     return false
 }
 
+// Distinguish the braces of a field pattern from an ordinary arm body.
+// A single field or an empty list needs another brace for the body.
+fn field_pattern_follows(source: []u8, tokens: []Token, body: usize) -> bool {
+    let field = record_next(tokens, body)
+    if is_text(source, tokens, field, 72057594037928061) {
+        return is_text(source, tokens, record_next(tokens, field), 72057594037928059)
+    }
+    if tokens[field].kind != 5 { return false }
+    let after = record_next(tokens, field)
+    let separator = spelling(source, tokens[after])
+    if separator == 72057594037927980 { return true }
+    if separator == 72057594037927994 {
+        let next = spelling(source, tokens[record_next(tokens, after)])
+        return next != 360288405800183927 and next != 216172782121283430 // while, for labels
+    }
+    if separator != 72057594037928061 { return false }
+    let next = record_next(tokens, after)
+    if is_text(source, tokens, next, 72057594037928059) { return true }
+    if !is_text(source, tokens, next, 72057594037927980) { return false }
+    let owner = record_next(tokens, next)
+    if tokens[owner].kind != 5 { return false }
+    let tag = spelling(source, tokens[record_next(tokens, owner)])
+    return tag == 72057594037927982 or tag == 72057594037927976
+}
+
 // A variant arm points to its variant and the first identifier of its owner.
 // Token zero cannot be a payload binding because the match precedes it.
 fn variant_arm(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
@@ -850,29 +875,22 @@ fn variant_arm(source: []u8, tokens: []Token, state: mut State, depth: usize) ->
         mark_error(mut state, 9, body)
         return 0
     }
-    if tag == 72057594037928059 and payload == 0 {
-        let field = record_next(tokens, body)
-        if tokens[field].kind == 5 {
-            let after = record_next(tokens, field)
-            let separator = spelling(source, tokens[after])
-            if separator == 72057594037927980 or separator == 72057594037927994 or
-            (separator == 72057594037928061 and is_text(source, tokens, record_next(tokens, after), 72057594037928059)) {
-                mark_error(mut state, 9, body)
-                return 0
-            }
-        } else if is_text(source, tokens, field, 72057594037928061) and
-        is_text(source, tokens, record_next(tokens, field), 72057594037928059) {
-            mark_error(mut state, 9, body)
-            return 0
-        }
-    }
     mut heap = system_allocator()
     mut items = try owned_list.with_capacity(usize, mut heap, 0)
+    mut kind: u8 = 90
+    if tag == 72057594037928059 and payload == 0 and field_pattern_follows(source, tokens, body) {
+        try field_pattern(source, tokens, mut state, true, mut items)
+        if state.failed { return 0 }
+        let next = current(tokens, mut state)
+        if is_text(source, tokens, next, 72057594037927980) { mark_error(mut state, 9, next); return 0 }
+        kind = 247
+        payload = owned_list.len(usize, items)
+    }
     try parse_block(source, tokens, mut state, depth + 1, mut items)
     if state.failed { return 0 }
     let first = owned_list.len(usize, state.edges)
     for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, start) }
-    return try append_node(mut state, 90, variant, start, payload, 0, first, owned_list.len(usize, items))
+    return try append_node(mut state, kind, variant, start, payload, 0, first, owned_list.len(usize, items))
 }
 
 fn match_statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
@@ -1074,15 +1092,14 @@ fn pattern_head(source: []u8, tokens: []Token, index: usize) -> bool {
     return is_text(source, tokens, next, 72057594037928059) or is_text(source, tokens, next, 72057594037927976)
 }
 
-// Keep the source expression first, then field bindings in declaration order.
-fn destructure(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
-    let head = current(tokens, mut state)
-    let last = qualified_type(source, tokens, mut state, 0)
+// Variant patterns allow an explicit field: _ to ignore the value.
+// A destructuring let always binds every field that it lists.
+fn field_pattern(source: []u8, tokens: []Token, state: mut State, ignore: bool,
+    fields: mut owned_list.List(usize)) -> ParserError!void {
     expect(source, tokens, mut state, 72057594037928059)
-    if state.failed { return 0 }
+    if state.failed { return }
     mut heap = system_allocator()
     mut names = try map.new(bool, mut heap, 0)
-    mut fields = try owned_list.with_capacity(usize, mut heap, 0)
     while !state.failed and !is_text(source, tokens, current(tokens, mut state), 72057594037928061) {
         let field = record_identifier(source, tokens, mut state)
         mut local = field
@@ -1090,10 +1107,21 @@ fn destructure(source: []u8, tokens: []Token, state: mut State, depth: usize) ->
             take(tokens, mut state)
             local = record_identifier(source, tokens, mut state)
         }
-        if state.failed { return 0 }
+        if state.failed { return }
         let text = source[tokens[field].start..tokens[field].end]
-        if !try remember(mut names, text) { mark_error(mut state, 15, field); return 0 }
-        if is_text(source, tokens, local, 72057594037928031) { mark_error(mut state, 2, local); return 0 }
+        if !try remember(mut names, text) { mark_error(mut state, 15, field); return }
+        if is_text(source, tokens, local, 72057594037928031) and (!ignore or field == local) {
+            mark_error(mut state, 2, local)
+            return
+        }
+        if ignore {
+            let at = current(tokens, mut state)
+            let tag = spelling(source, tokens[at])
+            if tag == 72057594037927982 or tag == 72057594037927976 or tag == 72057594037928059 {
+                mark_error(mut state, 110, at)
+                return
+            }
+        }
         let first = owned_list.len(usize, state.edges)
         let child = try append_node(mut state, 63, local, field, 0, 0, first, 0)
         try owned_list.push(usize, mut fields, child)
@@ -1101,6 +1129,17 @@ fn destructure(source: []u8, tokens: []Token, state: mut State, depth: usize) ->
         take(tokens, mut state)
     }
     expect(source, tokens, mut state, 72057594037928061)
+}
+
+// Keep the source expression first, then field bindings in declaration order.
+fn destructure(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
+    let head = current(tokens, mut state)
+    let last = qualified_type(source, tokens, mut state, 0)
+    if state.failed { return 0 }
+    mut heap = system_allocator()
+    mut fields = try owned_list.with_capacity(usize, mut heap, 0)
+    try field_pattern(source, tokens, mut state, false, mut fields)
+    if state.failed { return 0 }
     expect(source, tokens, mut state, 72057594037927997)
     let value = try expr(source, tokens, mut state, 0, depth + 1)
     if state.failed { return 0 }
