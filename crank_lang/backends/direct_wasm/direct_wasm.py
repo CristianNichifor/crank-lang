@@ -1795,14 +1795,16 @@ class FunctionEmitter:
         """bytes_find: the first position of the byte at or after the start, or
         the length. Only searches shorter than eight bytes need a byte loop."""
         low, high = 0x0101010101010101, 0x8080808080808080
-        code, (source, byte, at) = self.eager_slots(args)
         if fields is None:
+            code, (source, byte, at) = self.eager_slots(args)
             layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
             length, last, pattern, word = (self.local(Ty("u64")) for _ in range(4))
             data = self.local(Ty("u32"))
             code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
             code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
         else:
+            # The first operand is already captured as two scalar locals.
+            code, (byte, at) = self.eager_slots(args[1:])
             data, length = fields
             last, pattern, word = (self.local(Ty("u64")) for _ in range(3))
         address = local_get(data) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
