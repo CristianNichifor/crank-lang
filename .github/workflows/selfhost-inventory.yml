@@ -6,6 +6,22 @@ on:
     paths:
       - .github/workflows/selfhost-inventory.yml
       - selfhost/**
+      - core/path.crk
+      - examples/freestanding-kernel.crk
+      - examples/kernel-allocator-hook.crk
+      - examples/kernel-arena-reuse.crk
+      - examples/kernel-mmio-register.crk
+      - examples/owning-key-policies.crk
+      - tests/pass/distinct-generic.crk
+      - tests/pass/distinct-types/ids.crk
+      - tests/pass/distinct-types/main.crk
+      - tests/pass/field-alignment-heap.crk
+      - tests/pass/field-alignment.crk
+      - tests/pass/key-policy-qualified.crk
+      - tests/pass/key-policy.crk
+      - tests/pass/map-set-owning.crk
+      - tests/pass/module-errors.crk
+      - tests/pass/new-value-before-mut.crk
       - examples/direct-errors.crk
       - examples/direct-scalar.crk
       - examples/direct-aggregates.crk

@@ -27,8 +27,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("distinct type Code = i32", b"ERR E900 0 0 8 1 1", "unsupported"),
-            ("distinct type Code = i32", b"ERR E900 2 0 8 1 1", "mismatch"),
+            ('extern "C" fn probe() -> i32;', b"ERR E900 0 0 6 1 1", "unsupported"),
+            ('extern "C" fn probe() -> i32;', b"ERR E900 2 0 6 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -220,7 +220,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub distinct type Fail = i32'
+        source = 'module tools\nimport "core:bytes"\n// note\npub enum Result { Value { item: i32 } }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -282,14 +282,18 @@ class InventoryTests(unittest.TestCase):
                      "closures-escaping-dispatch", "closures-escaping-exhausted", "closures-escaping-fields",
                      "closures-escaping-move", "closures-escaping-nested", "closures-escaping-owned-callbacks",
                      "closures-escaping-views", "config-location", "json-lines", "json-lines-stream",
-                     "error-context", "owning-rows", "storage-collections"):
+                     "error-context", "owning-rows", "storage-collections", "owning-key-policies",
+                     "freestanding-kernel", "kernel-allocator-hook", "kernel-arena-reuse", "kernel-mmio-register"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
         for name in ("fixed_buffers", "key_error", "option", "search", "mem", "owned_list", "io", "json",
-                     "number", "io_source", "io_sink", "watch", "sync"):
+                     "number", "io_source", "io_sink", "watch", "sync", "path"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
         for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated",
                      "catch-owned-values", "const-alias", "text-str-bytes", "str-bytes-view", "byte-escapes",
-                     "string-literal-bytes", "path", "grapheme", "unicode", "config-detail"):
+                     "string-literal-bytes", "path", "grapheme", "unicode", "config-detail",
+                     "distinct-generic", "new-value-before-mut", "distinct-types/ids", "distinct-types/main",
+                     "field-alignment", "field-alignment-heap", "key-policy", "key-policy-qualified",
+                     "map-set-owning", "module-errors"):
             self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")

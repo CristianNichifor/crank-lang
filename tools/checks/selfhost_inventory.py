@@ -67,7 +67,15 @@ EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "tests/pass/text-str-bytes.crk", "tests/pass/str-bytes-view.crk",
             "tests/pass/byte-escapes.crk", "tests/pass/string-literal-bytes.crk",
             "tests/pass/path.crk", "tests/pass/grapheme.crk", "tests/pass/unicode.crk",
-            "tests/pass/config-detail.crk")
+            "tests/pass/config-detail.crk",
+            "core/path.crk", "tests/pass/distinct-generic.crk", "tests/pass/new-value-before-mut.crk",
+            "tests/pass/distinct-types/ids.crk", "tests/pass/distinct-types/main.crk",
+            "tests/pass/field-alignment.crk", "tests/pass/field-alignment-heap.crk",
+            "examples/owning-key-policies.crk", "tests/pass/key-policy.crk",
+            "tests/pass/key-policy-qualified.crk", "tests/pass/map-set-owning.crk",
+            "tests/pass/module-errors.crk", "examples/freestanding-kernel.crk",
+            "examples/kernel-allocator-hook.crk", "examples/kernel-arena-reuse.crk",
+            "examples/kernel-mmio-register.crk")
 
 
 def span(token):

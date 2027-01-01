@@ -45,6 +45,9 @@ under `examples/`.
 | `config-location.crk`, `error-context.crk` | Captured error details, early returns and fixed array repetition |
 | `json-lines.crk`, `json-lines-stream.crk` | Handler blocks on bindings and calls, streaming callbacks |
 | `owning-rows.crk`, `storage-collections.crk` | Nested enum payloads, record arrays and collection calls |
+| `owning-key-policies.crk` | Explicit hash and equality functions for owned keys |
+| `freestanding-kernel.crk` | Exported checksum and wrapping arithmetic |
+| `kernel-allocator-hook.crk`, `kernel-arena-reuse.crk`, `kernel-mmio-register.crk` | Unsafe blocks in exported device and storage routines |
 
 The same checks cover `core/key_error.crk`, `core/fixed_buffers.crk`,
 `core/option.crk` and `core/search.crk`. The last combines a qualified
@@ -66,6 +69,14 @@ Eight pass cases cover literal and byte handling in complete programs.
 `text-str-bytes`, `str-bytes-view`, `byte-escapes` and `string-literal-bytes`
 combine raw Unicode, escapes and byte views. `path`, `grapheme`, `unicode`
 and `config-detail` use these literals in paths, text processing and errors.
+
+The distinct type checks cover `core/path.crk`, both files in
+`tests/pass/distinct-types/`, `distinct-generic` and `new-value-before-mut`.
+The two field alignment cases cover ordinary and C records, nested layouts
+and arrays. The inventory compares the declarations without computing
+native offsets or executing unsafe blocks. The pass cases `key-policy`,
+`key-policy-qualified`, `map-set-owning` and `module-errors` check key
+policies with local and qualified functions.
 
 ### Explicit imports
 
