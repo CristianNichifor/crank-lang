@@ -20,11 +20,24 @@ on:
       - examples/errors.crk
       - examples/generic-functions.crk
       - examples/closures*.crk
+      - examples/config-location.crk
+      - examples/json-lines.crk
+      - examples/json-lines-stream.crk
+      - examples/error-context.crk
+      - examples/owning-rows.crk
+      - examples/storage-collections.crk
+      - core/number.crk
+      - core/io_source.crk
+      - core/io_sink.crk
+      - core/watch.crk
       - core/key_error.crk
       - core/fixed_buffers.crk
       - core/option.crk
       - core/search.crk
       - tests/pass/generic-data-bounds.crk
+      - tests/pass/trait-call-on-ref.crk
+      - tests/pass/traits-concrete-associated.crk
+      - tests/pass/catch-owned-values.crk
       - tools/checks/selfhost_*.py
       - tests/fixtures/selfhost-parser-*.crk
       - tests/test_selfhost_inventory.py

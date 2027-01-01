@@ -26,8 +26,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 0 0 5 1 1", "unsupported"),
-            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 2 0 5 1 1", "mismatch"),
+            ("const Code: i32 = 42", b"ERR E900 0 0 5 1 1", "unsupported"),
+            ("const Code: i32 = 42", b"ERR E900 2 0 5 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -165,7 +165,7 @@ class InventoryTests(unittest.TestCase):
                                       "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub trait Fail { fn code(self: ref Self) -> i32 }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub const Fail: i32 = 42'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -201,11 +201,13 @@ class InventoryTests(unittest.TestCase):
                      "closures", "closures-values", "closures-escaping", "closures-escaping-callbacks",
                      "closures-escaping-dispatch", "closures-escaping-exhausted", "closures-escaping-fields",
                      "closures-escaping-move", "closures-escaping-nested", "closures-escaping-owned-callbacks",
-                     "closures-escaping-views"):
+                     "closures-escaping-views", "config-location", "json-lines", "json-lines-stream",
+                     "error-context", "owning-rows", "storage-collections"):
             self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
-        for name in ("fixed_buffers", "key_error", "option", "search"):
+        for name in ("fixed_buffers", "key_error", "option", "search", "number", "io_source", "io_sink", "watch"):
             self.assertIn(f"core/{name}.crk", scan.EXAMPLES)
-        self.assertIn("tests/pass/generic-data-bounds.crk", scan.EXAMPLES)
+        for name in ("generic-data-bounds", "trait-call-on-ref", "traits-concrete-associated", "catch-owned-values"):
+            self.assertIn(f"tests/pass/{name}.crk", scan.EXAMPLES)
         with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
             compare.return_value = dict(status="match")
             lexer, parser = Path(__file__).resolve(), FIXTURE.resolve()

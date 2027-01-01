@@ -14,7 +14,7 @@ KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
 LIMITS = dict(source_bytes=1 << 20, expression_depth=24, type_depth=24,
               nodes=65536, edges=65536, parameters=256, arguments=256, type_arguments=256, type_parameters=256,
               array_length_nodes=128, array_length_symbols=32, where_constraints=32,
-              traits_per_bound=32, closure_captures=256)
+              traits_per_bound=32, closure_captures=256, supertraits=32, trait_items=256)
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
 FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-module.crk",
@@ -49,8 +49,12 @@ EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
             "examples/closures-escaping-exhausted.crk", "examples/closures-escaping-fields.crk",
             "examples/closures-escaping-move.crk", "examples/closures-escaping-nested.crk",
             "examples/closures-escaping-owned-callbacks.crk", "examples/closures-escaping-views.crk",
+            "examples/config-location.crk", "examples/json-lines.crk", "examples/json-lines-stream.crk",
+            "examples/error-context.crk", "examples/owning-rows.crk", "examples/storage-collections.crk",
+            "core/number.crk", "core/io_source.crk", "core/io_sink.crk", "core/watch.crk",
             "core/key_error.crk", "core/fixed_buffers.crk", "core/option.crk", "core/search.crk",
-            "tests/pass/generic-data-bounds.crk")
+            "tests/pass/generic-data-bounds.crk", "tests/pass/trait-call-on-ref.crk",
+            "tests/pass/traits-concrete-associated.crk", "tests/pass/catch-owned-values.crk")
 
 
 def span(token):

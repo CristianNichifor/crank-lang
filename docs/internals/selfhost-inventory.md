@@ -41,12 +41,22 @@ under `examples/`.
 | `generic-functions.crk` | Explicit and inferred type arguments with applied records |
 | `closures.crk`, `closures-values.crk` | Nested closures, explicit captures and fallible callbacks |
 | `closures-escaping.crk` and its eight `closures-escaping-*.crk` examples | Owned function types, captured buffers, views and stored callbacks |
+| `config-location.crk`, `error-context.crk` | Captured error details, early returns and fixed array repetition |
+| `json-lines.crk`, `json-lines-stream.crk` | Handler blocks on bindings and calls, streaming callbacks |
+| `owning-rows.crk`, `storage-collections.crk` | Nested enum payloads, record arrays and collection calls |
 
 The same checks cover `core/key_error.crk`, `core/fixed_buffers.crk`,
 `core/option.crk` and `core/search.crk`. The last combines a qualified
 trait bound with a callback that borrows its argument. The pass case
 `tests/pass/generic-data-bounds.crk` exercises multiple bounds on generic
 records, enums and functions.
+
+`core/number.crk` covers marker traits and implementations.
+`core/io_source.crk` and `core/io_sink.crk` exercise method signatures and
+implementations for local and qualified types. `core/watch.crk` combines
+callback types with fallible operations. The pass cases `trait-call-on-ref`,
+`traits-concrete-associated` and `catch-owned-values` check trait calls,
+associated type projections and early exits from handlers.
 
 A missing required file, an excluded input, a limit reached or a matching
 diagnostic fails this gate. No prefix check can count as a complete file.
@@ -94,7 +104,7 @@ Record the compiler revision separately. Counts are per file and per stage.
   Computed array lengths allow up to 128 arithmetic nodes and 32 symbol
   occurrences. A declaration allows up to 32 constraints, with up to 32
   traits per bound. Closure literals allow up to 256 captures and 256
-  parameters.
+  parameters. Traits allow up to 32 supertraits and 256 body items.
   Input over 1 MiB or containing non-ASCII bytes is counted and skipped
   before dispatch.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
