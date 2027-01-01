@@ -51,7 +51,9 @@ class PlainData:
         if isinstance(value, Ty): return {"type": self.names.text(written(value))}
         if isinstance(value, Affine): return {"size": self.names.text(str(value))}
         if isinstance(value, str):
-            placed = _PLACED.fullmatch(value)
+            # Generated locals either begin with @ or include a double
+            # underscore. Ordinary names still need any made-name mapping.
+            placed = (value.startswith("@") or "__" in value) and _PLACED.fullmatch(value)
             return f"{placed[1]}{self.placed.setdefault(value, len(self.placed))}" if placed else self.names.text(value)
         if value is None or isinstance(value, (bool, int)): return value
         if isinstance(value, float): return {"float": value.hex()}

@@ -2350,12 +2350,36 @@ class MemoryEmitter(FunctionEmitter):
         if (index.kind != "name" or index.attrs["resolved"] != Ty("usize")
                 or step.kind != "literal" or step.value != 1 or step.attrs["resolved"] != Ty("usize")):
             return None
+        raw = self.audited_view_index(source, index)
+        return None if raw is None else raw + const(1, "i64") + OP["i64.add"]
+
+    def audited_view_index(self, source, index):
         if self.backend.audit_ir:
             from . import index_audit
-            raw = index_audit.proven(self, source, index)
-        else:
-            raw = self.proven_index(source, index)
-        return None if raw is None else raw + const(1, "i64") + OP["i64.add"]
+            return index_audit.proven(self, source, index)
+        return self.proven_index(source, index)
+
+    def guarded_search_start(self, n):
+        """For s[i..bytes_find(s, byte, i)], the hit or sentinel is in [i, len].
+
+        A search past the end returns len, so the lower bound needs a live
+        proof. Keep both reads of i identical by admitting only a simple
+        separator operand. The caller has already checked view stability.
+        """
+        source, start, stop = n.children
+        if (start.kind != "name" or start.attrs["resolved"] != Ty("usize")
+                or stop.kind != "call" or n.attrs.get("base_first")):
+            return None
+        ir = self.backend.ir
+        name, args = ir.call_parts(stop)
+        if name != "bytes_find" or name in ir.functions or len(args) != 3:
+            return None
+        data, byte, at = args
+        if (data.kind != "name" or data.attrs.get("binding") != source.attrs["binding"]
+                or byte.kind not in {"name", "literal"} or at.kind != "name"
+                or start.attrs.get("binding") is None or at.attrs.get("binding") != start.attrs["binding"]):
+            return None
+        return self.audited_view_index(source, start)
 
     def subslice(self, n, into=None):
         """Check the range once and materialize its descriptor at a fresh address.
@@ -2374,9 +2398,13 @@ class MemoryEmitter(FunctionEmitter):
         else:
             code, length = b"", local_get(fields[1])
         prefix = start.kind == "literal" and start.value == 0
-        suffix = self.guarded_suffix_start(n) if fields is not None and self.proven and not prefix else None
+        proved_start = None
+        if fields is not None and self.proven and not prefix:
+            proved_start = (self.guarded_search_start(n) if stop.kind == "call"
+                            else self.guarded_suffix_start(n))
         if not prefix:
-            part, first = self.capture(suffix if suffix is not None else self.index_value(start), Ty("i64"))
+            first_value = proved_start if proved_start is not None else self.index_value(start)
+            part, first = self.capture(first_value, Ty("i64"))
             code += part
         end = length if n.attrs.get("base_first") else self.index_value(stop)
         part, last = self.capture(end, Ty("i64"))
@@ -2384,7 +2412,7 @@ class MemoryEmitter(FunctionEmitter):
         # A zero start is at most every unsigned end. A cached length read
         # from the same Wasm local cannot be above itself.
         check_end = fields is None or end != length
-        if suffix is None and (not prefix or check_end):
+        if proved_start is None and (not prefix or check_end):
             failed = self.range_trap(n)
             if not prefix:
                 code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)

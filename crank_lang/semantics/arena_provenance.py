@@ -290,6 +290,7 @@ class ArenaProvenance:
         # Expressions only read their operands' values. Binding updates
         # replace values, so empty results can share one per analysis.
         self.empty = Value()
+        self.parameter_values = {}
         self.types = ClosureTypes(ir.records)
         self.enforce = False
         self.operands, self.epoch = {}, 0
@@ -454,7 +455,7 @@ class ArenaProvenance:
         self.aliases[identity] = location
 
     def bind(self, identity, value, node):
-        previous = self.values.get(identity) or Value()
+        previous = self.values.get(identity, self.empty)
         merged = previous
         if value.pv or value.backing:
             merged = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
@@ -608,7 +609,7 @@ class ArenaProvenance:
             return
         self.require_index(location.binding)
         self.check_store_order(location, all_atoms(pv), node, ty)
-        current = self.values.get(location.binding) or Value()
+        current = self.values.get(location.binding, self.empty)
         merged = current
         if pv:
             merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
@@ -634,7 +635,7 @@ class ArenaProvenance:
         """
         location = self.place(left)
         if location is None: return
-        old = all_atoms(at(self.values.get(location.binding, Value()).pv, location.path))
+        old = all_atoms(at(self.values.get(location.binding, self.empty).pv, location.path))
         if location.binding in self.parameter_index: self.found.releases |= frozenset(old)
         self.mark_replaced(node, old)
 
@@ -1144,6 +1145,32 @@ class ArenaProvenance:
         if weight > MAX_PATHS * 8:
             fail(function, 'Owner provenance exceeds the bounded root/effect budget', 'E183')
 
+    def parameter_value(self, index, param):
+        """Input atoms name a parameter position, never a particular function.
+
+        Reuse the initial value for matching signatures within this analysis.
+        A later store replaces the binding, leaving its initial value intact.
+        """
+        ty = param.attrs['type']
+        lent = bool(param.attrs.get('mutable') or param.attrs.get('readonly'))
+        key = index, ty, lent
+        value = self.parameter_values.get(key)
+        if value is not None: return value
+        if ty.name in {'Arena', 'NativeAllocator', 'Allocator'}:
+            kind = 'allocator' if ty.name == 'Allocator' else 'arena'
+            value = Value({ARENA: frozenset({Atom(kind, index)})})
+        else:
+            paths = self.shape(ty, param)
+            backed = lent or ty.name == 'slice' or borrowed_type(ty)
+            if not paths and not backed:
+                value = self.empty
+            else:
+                pv = {path: frozenset({Atom('input', index, path)}) for path in paths}
+                backing = frozenset({Atom('backing', index)}) if backed else frozenset()
+                value = Value(pv, backing)
+        self.parameter_values[key] = value
+        return value
+
     def function(self, function):
         self.function_runs += 1
         self.function_node, self.params = function, function.attrs['params']
@@ -1155,14 +1182,8 @@ class ArenaProvenance:
         self.read, self.tick, self.stale = {}, 0, 0
         self.operands, self.epoch = {}, 0
         for index, param in enumerate(self.params):
-            ty, identity = param.attrs['type'], param.attrs['binding']
-            if ty.name in {'Arena', 'NativeAllocator', 'Allocator'}:
-                value = Value({ARENA: frozenset({Atom('allocator' if ty.name == 'Allocator' else 'arena', index)})})
-            else:
-                pv = {path: frozenset({Atom('input', index, path)}) for path in self.shape(ty, param)}
-                backing = frozenset({Atom('backing', index)}) if param.attrs['mutable'] or param.attrs.get('readonly') or ty.name == 'slice' or borrowed_type(ty) else frozenset()
-                value = Value(pv, backing)
-            self.values[identity] = value
+            identity = param.attrs['binding']
+            self.values[identity] = self.parameter_value(index, param)
             self.annotate(identity, param)
         # Defers capture bindings, not immutable owner snapshots. Replaying the
         # body to a value-state fixed point conservatively analyzes every defer

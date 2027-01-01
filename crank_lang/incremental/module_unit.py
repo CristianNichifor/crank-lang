@@ -42,8 +42,12 @@ def names_in(value):
         if kind is str:
             if ("__" in part or "@" in part) and part not in found: found.add(part); found.update(_NUMBERED.findall(part))
         elif kind is Node:
-            if part.value is not None: push(part.value)
+            # A bare local name cannot mention an imported declaration.
+            # Keep composite values and generated names on the normal walk.
+            item = part.value
+            if item is not None and (item.__class__ is not str or "__" in item or "@" in item): push(item)
             if part.children: extend(part.children)
+            if not part.attrs: continue
             for held in part.attrs.values():
                 # Most attributes are flags, or a type that is already known.
                 if held is None or held is True or held is False: continue
@@ -52,7 +56,7 @@ def names_in(value):
             key = id(part)
             if key in types: continue
             types[key] = part
-            push(part.name)
+            if "__" in part.name or "@" in part.name: push(part.name)
             if part.elem is not None: push(part.elem)
             if part.size is not None: push(part.size)
             if part.args: extend(part.args)

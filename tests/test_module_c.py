@@ -77,6 +77,7 @@ class ModuleCTests(unittest.TestCase):
             for label in ("module setup", "source and import resolution", "source bytes and digest",
                           "module syntax", "import targets", "dependency validation",
                           "module recheck", "unit discovery", "unit preparation", "interface declarations",
+                          "local declaration mentions", "imported declaration copies", "interface comparison",
                           "interface inference", "interface retention", "program rules and warnings"):
                 self.assertIn(label, costs)
         with self.assertRaisesRegex(ValueError, "abort replay"):

@@ -6,6 +6,34 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #568
+
+The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53178067202)
+used Python 3.14.0 on an AMD EPYC 9V45. Each project ran six balanced
+orders of base `56ef87c2f`, candidate `0c312bc88` and an identical candidate
+control. Opening includes entry and import diagnostics after initialization.
+Times are medians in ms. Ratios pair openings within each round before
+taking the median or range.
+
+| Project | Base → candidate opening | Control opening | Candidate/base | Control/candidate range | Candidate first navigation | Candidate undo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1324.8 → 1301.2 | 1306.5 | 0.985 | 0.986–1.061 | 38.0 | 15.3 |
+| Build tool | 1074.3 → 1045.3 | 1062.8 | 0.975 | 0.991–1.044 | 55.9 | 44.4 |
+| KV | 593.8 → 605.2 | 601.6 | 1.012 | 0.964–1.050 | 36.6 | 22.9 |
+
+All 54 sessions matched fresh answers and met the 200 ms navigation and
+75 ms undo targets. None opened within 500 ms. Formatter and build tool
+opening ratios fell below their respective control ranges. KV remained
+within its control range. The CPU differs from #567.
+
+In two separate formatter entry traces, native evidence took less than
+0.08 ms. Arena provenance took 114.6–122.9 ms across 631 function runs
+and 890 passes. The follow-up shares initial parameter values within
+one analysis by parameter position, type and borrowing mode. A binding
+update replaces its value. This reduced `Value` constructions from 167
+to 62 in the imported allocator editor fixture. The effect on elapsed
+opening time still needs a paired replay.
+
 ## Editor opening after #567
 
 The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633292)

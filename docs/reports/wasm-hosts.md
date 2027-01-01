@@ -347,3 +347,21 @@ and one trap guard. Calls, loads and stores were unchanged.
 The median paired Direct / Clang guest-time ratio over four pairs was
 1.082 on the EPYC 9V74, versus 1.034 on the Xeon 6975P-C in #563.
 The host change precludes a timing conclusion about the suffix check.
+
+## Split-once search matches on #568
+
+The [#568 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53178067277)
+compared `56ef87c2f` with `0c312bc88`. All seven inputs and Direct base
+module hashes matched the [#566 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53168638133).
+Clang modules were unchanged. Only Direct split-once changed, from 2,971
+to 2,913 bytes and 14,691,963 to 14,123,983 instructions. It saved 32,768
+calls, 87,380 loads and 32,768 stores. Memory fills fell from 5,463 to
+one (32 bytes). The median paired Direct / Clang guest-time ratio over
+four pairs was 1.051 on an EPYC 9V45. The change of host from #566
+precludes a timing conclusion.
+
+Large KV ran 1,000,003 calls to `bytes.until` for 148,292,988 instructions
+including 2,000,006 trap guards. After excluding starts at or past the
+end, a search from the same start can only return a position between it
+and the slice length, inclusive. This makes both range guards redundant
+when the descriptor and start stay unchanged.

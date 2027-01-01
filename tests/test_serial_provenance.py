@@ -265,10 +265,10 @@ class InvalidationTests(unittest.TestCase):
 
     def test_binding_changes_bump_the_epoch(self):
         ir = compile_source(nested(1))
-        analysis = ArenaProvenance.__new__(ArenaProvenance)
-        analysis.operands, analysis.epoch, analysis.enforce = {1: Value()}, 0, False
+        analysis = ArenaProvenance(ir, defer_index=True)
+        analysis.operands = {1: Value()}
         analysis.values, analysis.aliases, analysis.read, analysis.stale = {}, {}, {}, 0
-        analysis.parameter_index, analysis.info, analysis.ir = {}, ir.binding_info, ir
+        analysis.parameter_index = {}
         analysis.bind(7, Value(), None)
         self.assertEqual((analysis.operands, analysis.epoch), ({}, 1))
         analysis.operands = {1: Value()}
