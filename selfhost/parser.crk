@@ -463,6 +463,46 @@ fn assignment_operator(op: u64) -> bool {
     op == 216172782117796924 or op == 216172782117797438 // <<= >>=
 }
 
+// A collection stores the iterable, a range stores both bounds. As in
+// Parser.stmt, range loops are anchored on the variable instead of "for".
+fn for_loop(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
+    mut anchor = take(tokens, mut state)
+    mut flag: usize = 0
+    if is_text(source, tokens, current(tokens, mut state), 216172782121416045) { // mut
+        take(tokens, mut state)
+        flag = 1
+    }
+    let variable = record_identifier(source, tokens, mut state)
+    expect(source, tokens, mut state, 144115188075884137) // in
+    let sequence = try expr(source, tokens, mut state, 0, depth + 1)
+    if state.failed { return 0 }
+    mut kind: u8 = 42
+    mut upper: usize = 0
+    if is_text(source, tokens, current(tokens, mut state), 144115188075867694) { // ..
+        take(tokens, mut state)
+        if flag != 0 { mark_error(mut state, 2, variable); return 0 }
+        anchor = variable
+        kind = 43
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927997) { // ..=
+            take(tokens, mut state)
+            flag = 1
+        }
+        upper = try expr(source, tokens, mut state, 0, depth + 1)
+        if state.failed { return 0 }
+    }
+    mut heap = system_allocator()
+    mut items = try owned_list.with_capacity(usize, mut heap, 0)
+    try parse_block(source, tokens, mut state, depth + 1, mut items)
+    if state.failed { return 0 }
+    if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    let first = owned_list.len(usize, state.edges)
+    try append_edge(mut state, sequence, anchor)
+    if kind == 43 { try append_edge(mut state, upper, anchor) }
+    for item in owned_list.as_slice(usize, items) { try append_edge(mut state, item, anchor) }
+    let count = owned_list.len(usize, state.edges) - first
+    return try append_node(mut state, kind, anchor, variable, flag, 0, first, count)
+}
+
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
@@ -505,6 +545,21 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if is_text(source, tokens, semi, 72057594037927995) { take(tokens, mut state) }
         return node
     }
+    if binding == 216172782121283430 { return try for_loop(source, tokens, mut state, depth) }
+    if binding == 360288431385178722 or source[tokens[start].start..tokens[start].end] == "continue" {
+        mut kind: u8 = 44
+        if binding != 360288431385178722 { kind = 45 }
+        take(tokens, mut state)
+        let next = current(tokens, mut state)
+        // A name on the same line may be a loop label. Do not lose it.
+        if tokens[next].kind == 5 and tokens[next].line == tokens[start].line {
+            mark_error(mut state, 9, next)
+            return 0
+        }
+        if is_text(source, tokens, next, 72057594037927995) { take(tokens, mut state) }
+        let first = owned_list.len(usize, state.edges)
+        return try append_node(mut state, kind, start, start, 0, 0, first, 0)
+    }
     let branch = is_text(source, tokens, start, 144115188075882089) // if
     let has_context = binding == 288230377904171383 // with
     if branch or has_context or binding == 360288405800183927 { // while
@@ -545,7 +600,7 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         return try append_node(mut state, kind, start, auxiliary, body_count, 0, first, 1 + owned_list.len(usize, items))
     }
     // Keep unsupported statement keywords out of the expression grammar.
-    if is_text(source, tokens, start, 288230377970557286) or is_text(source, tokens, start, 216172782121283430) or
+    if is_text(source, tokens, start, 288230377970557286) or
     is_text(source, tokens, start, 360288418534809965) or is_text(source, tokens, start, 360288461517120868) or
     is_text(source, tokens, start, 432457054623592053) {
         mark_error(mut state, 9, start)

@@ -171,8 +171,8 @@ class SelfhostParserTests(unittest.TestCase):
             ('fn checked()->Error!mut i32 { return 0 }', 'mut'),
             ('fn borrowed(x:ref []Buffer(u8))->void { return }', 'Buffer'),
             ('fn mutable(x:mut []ref i32)->void { return }', 'ref'),
-            ('fn call()->i32 { work() break }', 'break'),
-            ('fn call_then_let()->i32 { work() let value = 1 continue }', 'continue'),
+            ('fn call()->i32 { work() break outer }', 'outer'),
+            ('fn call_then_let()->i32 { work() let value = 1 continue outer }', 'outer'),
         )
         for source, unsupported in cases:
             with self.subTest(source=source):

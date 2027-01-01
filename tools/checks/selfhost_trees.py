@@ -13,6 +13,7 @@ KIND_NAMES = {
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn',
     35: 'assign', 36: 'expr', 37: 'literal', 38: 'name',
     52: 'with',
+    42: 'for', 43: 'for', 44: 'break', 45: 'continue',
 }
 TYPE_CODES = {
     fixed_width(8, signed=True): 12, fixed_width(16, signed=True): 13, fixed_width(16, signed=False): 14,
@@ -120,6 +121,14 @@ def canonical_tree(root):
             value = node.value
             children = [convert(node.children[0])]
             children.extend(convert(child) for child in node.attrs['body'])
+        elif kind == 'for':
+            if 'label' in node.attrs:
+                raise AssertionError('Unsupported labelled loop')
+            value = (node.value, len(node.children), int(node.attrs['mutable']), int(node.attrs.get('inclusive', False)))
+            children = [convert(child) for child in node.children]
+            children.extend(convert(child) for child in node.attrs['body'])
+        elif kind in {'break', 'continue'}:
+            value = node.value
         elif kind == 'assign':
             value = node.value
             children = [convert(child) for child in node.children]
@@ -298,6 +307,21 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError('Invalid postfix node')
             if kind == 'member':
                 value = tokens[token_index].text
+        elif kind == 'for':
+            name = tokens[aux_index]
+            if name.kind != 'id' or type_code or value_code not in (0, 1):
+                raise AssertionError('Invalid for loop')
+            if kind_code == 42:
+                if token[1] != 'for' or aux_index <= token_index or count < 1:
+                    raise AssertionError('Invalid collection loop')
+                value = (name.text, 1, value_code, 0)
+            else:
+                if aux_index != token_index or count < 2:
+                    raise AssertionError('Invalid range loop')
+                value = (name.text, 2, 0, value_code)
+        elif kind in {'break', 'continue'}:
+            if token[1] != kind or aux_index != token_index or type_code or value_code or count:
+                raise AssertionError('Invalid loop transfer')
         elif kind in {'if', 'while'}:
             if (tokens[token_index].text != kind or aux_index != token_index or type_code != 0
                     or not 0 <= value_code < count or kind == 'while' and count != value_code + 1):

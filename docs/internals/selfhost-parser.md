@@ -59,8 +59,16 @@ scalar expressions and nested statements as the function body. Blocks
 may be empty. The parser accepts all plain and compound assignment operators
 between supported expressions. Type checking determines whether the target
 is writable and the condition is boolean. Only calls can stand alone as
-expression statements. `break`, `continue`, labelled loops and `for` remain
-outside the supported subset.
+expression statements.
+
+Collection loops accept `for item in items` and `for mut item in items`.
+Range loops accept `for i in lo..hi` and `for i in lo..=hi`. A mutable
+range index gives E002 at the variable. Both bounds, the iterable and
+each body statement use one more level of depth than the loop itself.
+Bare `break` and `continue` are supported. Labelled loops remain outside
+the subset. An identifier immediately following either transfer on its
+line gives E900 because it could be a label. A semicolon or newline
+separates the next statement.
 
 String literals use the same JSON escape validation as error messages.
 The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
@@ -177,7 +185,15 @@ Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
 before the right expression. A call statement points to its first token
 and has one child, the call. A string literal has type code 10.
 
-A control-flow node points to the keyword. Its first child is the
+A collection loop (42) points to `for` and uses the variable name as its
+auxiliary token. Its first child is the iterable. A range loop (43) uses
+the index variable for both tokens and begins with two children, the
+lower and upper bounds. Body statements follow these expressions in
+source order. A `value_code` of 1 means a mutable collection element or
+an inclusive upper bound. Bare `break` (44) and `continue` (45) point to
+their keywords and have no children.
+
+An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
 nested `if` there. As in Python, an absent and an empty alternative both
@@ -200,6 +216,6 @@ base and start. The differential checker reconstructs Python's implicit
 
 Run the driver on source from stdin with
 `./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments -v`.
+checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops -v`.
 The [corpus inventory](selfhost-inventory.md) records unsupported forms
 and resource limits separately from mismatched answers.
