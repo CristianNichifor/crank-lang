@@ -310,6 +310,33 @@ Break down that remaining module work before expanding the instance
 cache. Verify fresh IR and C parity and repeat unprofiled paired timings
 on both architectures.
 
+### Linkage work on private edits
+
+A kept C request compares the ordered list of each function's call sites
+with the last successful emission. This includes duplicate calls. Equal
+lists let the emitter reuse both immutable adjacency maps and any computed
+mutual recursion set. Signature decisions still use the current types,
+parameters, body sizes and loop facts. An edge change rebuilds the index.
+The per-store budget for the extra index storage is 256 KiB. A graph
+that exceeds the budget is used only during the request.
+
+The [emitter checks](../../tests/test_module_c.py) change a return value
+inside a recursive pair while forbidding index construction. They then
+remove an edge and undo the change, comparing every C bundle with fresh
+emission. Another test sets the budget to zero. The [unit ordering
+checks](../../tests/test_native_unit_dependencies.py) compare the C
+assembly with the original newline and declaration order rules.
+
+Use the hosted private-edit workflow's `emission.md` table **Native unit
+assembly** to read the graph reuse flag and the three subtotals inside
+Other generation. Compare the signatures column separately, since it
+includes the first call graph query when the emitter needs it there.
+Use the paired KV controls for elapsed time, the sustained replay for
+retained allocations and [linked saves](../reports/build-watch.md) for
+the cost of invoking the external linker. The latter also covers the
+ordinary quoted Clang trace parser. Mixed or escaped arguments still use
+the full parser. Graph reuse alone does not establish a latency gain.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.

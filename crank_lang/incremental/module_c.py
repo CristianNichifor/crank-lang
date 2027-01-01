@@ -36,6 +36,7 @@ from functools import cached_property
 import zlib
 from sys import getsizeof
 from itertools import count
+from types import MappingProxyType
 from weakref import ref
 
 from crank_lang.backends.c.backend import CBackend
@@ -51,6 +52,7 @@ PACK = True
 LAYOUT_BYTES = 384 << 10  # assertion lines shared by module.c and the native units
 SUPPORT_BYTES = 512 << 10  # runtime and definition strings and the sets of names they mention
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
+CALL_GRAPH_BYTES = 256 << 10  # adjacency maps and their ordered input rows
 NAME_CHANGES = 16  # entries of the table of names that may differ before every text is scanned again
 _SERIAL = count(1)  # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
@@ -58,7 +60,7 @@ _UNKNOWN = object()  # a content that was not walked yet
 
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "layouts", "emitted")
+    __slots__ = ("fragments", "environment", "named", "names", "support", "facts", "digests", "records", "layouts", "emitted", "calls")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
@@ -68,6 +70,7 @@ class KeptC:
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.records = {}  # name -> (weak reference to the record, digest of its lowered declaration)
         self.layouts = {}  # type -> (C name, wasm32 lines, native64 lines, size)
+        self.calls = None  # ordered call sites, immutable maps and optional cycle members
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
 
@@ -114,7 +117,7 @@ def _record_entries(records, previous):
 
 class _Contents(_FunctionContents):
     """_FunctionContents in which a function of a kept module is known by itself, and any other by its content."""
-    __slots__ = ("joined", "prior", "named", "records", "_record_table", "_declarations", "_cleanup_key")
+    __slots__ = ("joined", "prior", "named", "records", "prior_calls", "calls", "_record_table", "_declarations", "_cleanup_key")
 
     def __init__(self, previous, held, functions):
         super().__init__(previous)
@@ -122,10 +125,35 @@ class _Contents(_FunctionContents):
         # program_join already indexes the original functions by name.
         # An emitter copy can have the same name but never the same identity.
         self.joined = functions
+        self.prior_calls, self.calls = held.calls, None
         self.prior = held.digests
         self.named = None
         self.records = held.records
         self._record_table = self._declarations = self._cleanup_key = None
+
+    def call_graph(self, backend, sites):
+        """Reuse only when every ordered edge, including repeated calls, agrees."""
+        rows = tuple(sites)
+        prior = self.prior_calls
+        if prior is not None and prior[0] == rows:
+            self.calls = prior
+            if prior[2] is not None:
+                backend.mutual_recursion = prior[2]
+            return prior[1]
+        maps = backend._index_calls(rows)
+        # Site tuples and names are already held by linkage facts. Bound
+        # the extra row and adjacency storage even for dense graphs.
+        size = getsizeof(rows) + sum(map(getsizeof, rows))
+        for table in maps:
+            size += getsizeof(table)
+            for name, edges in table.items():
+                frozen = table[name] = frozenset(edges)
+                size += getsizeof(frozen)
+                if size > CALL_GRAPH_BYTES: return maps
+        if size > CALL_GRAPH_BYTES: return maps
+        graph = tuple(map(MappingProxyType, maps))
+        self.calls = rows, graph, None, size
+        return graph
 
     def declarations(self, records):
         """Share ordered digests between setup, body replay and linkage in one request.
@@ -598,6 +626,7 @@ class Emission:
                     transaction.generation_timer = _generation_timer(profiler)
                     try: source, manifest = backend.generate()
                     finally: del transaction.generation_timer
+                profiler.add_counter("linkage graph reused", int(contents.calls is not None and contents.calls is contents.prior_calls))
                 profiler.add_counter("fragment validation ns", recorder.validation_ns)
                 profiler.add_counter("fragment decompression ns", recorder.decompression_ns)
                 profiler.add_counter("compressed hits", recorder.compressed_hits)
@@ -660,6 +689,11 @@ class Emission:
         kept.environment, kept.facts = recorder.environment, contents.staged
         kept.layouts = recorder.keep_layouts()
         kept.records = recorder.records
+        if contents.calls is not None:
+            rows, graph, _, size = contents.calls
+            cycles = vars(recorder.backend).get("mutual_recursion")
+            if size + getsizeof(cycles) <= CALL_GRAPH_BYTES:
+                kept.calls = rows, graph, cycles, size
         # Only functions of this program stay after an edit.
         kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
         kept.emitted = tuple(recorder.emitted_functions)

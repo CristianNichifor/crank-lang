@@ -27,6 +27,12 @@ def reference(names, given, needs, inline, definitions, signatures, symbols, sor
 
 
 class NativeUnitDependencies(unittest.TestCase):
+    def test_unit_assembly_preserves_blank_units_newlines_and_nonascii(self):
+        for prefix in ("", "header", "header\n"):
+            for lines in ([], [""], ["a", "b"], ["é\n", "", "last\n"]):
+                with self.subTest(prefix=prefix, lines=lines):
+                    self.assertEqual(backend._c_lines(prefix, lines), prefix + "\n".join(lines) + "\n")
+
     def test_self_references_and_common_header_do_not_trigger_more_sorts(self):
         names = {f"reader_{i}" for i in range(128)}
         needs = {name: frozenset((name, "common")) for name in names}

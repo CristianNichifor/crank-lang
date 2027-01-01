@@ -63,6 +63,26 @@ class ReceiptTests(unittest.TestCase):
                 native_build.foreign_bitcode_inputs([bitcode], "cc", "thin")
 
 
+class TraceWordTests(unittest.TestCase):
+    def test_large_quoted_job_preserves_empty_arguments_spaces_and_order(self):
+        import shlex
+        row = ' "/tool chain/ld" "-o" "image" "" "one #.o" ' + " ".join(
+            f'"path to objects/{n}.o"' for n in range(250))
+        expected = shlex.split(row)
+        with patch.object(native_build.shlex, "split", side_effect=AssertionError):
+            self.assertEqual(native_build._trace_words(row), expected)
+
+    def test_mixed_escaped_and_malformed_jobs_still_use_shlex(self):
+        import shlex
+        for line in ('"clang"  "-c"', '"a""b"', 'clang "job"', r'"a\"b" "c"',
+                     r'"C:\tools\ld.exe" "file"', '"tool" "-o" "one" --script=bad', '', '""'):
+            with self.subTest(line=line):
+                self.assertEqual(native_build._trace_words(line), shlex.split(line))
+        for line in ('"tool" "unfinished', '"tool" "x" "y', '"tool" \\'):
+            with self.assertRaises(ValueError):
+                native_build._trace_words(line)
+
+
 class LinkOrderTests(unittest.TestCase):
     def test_two_links_report_first_failure_after_joining_all_jobs(self):
         completed = []

@@ -116,7 +116,9 @@ class EmissionEvidenceTests(unittest.TestCase):
                 "counters": {"fragment hits": 0, "bodies emitted": 3, "fragments published": 3,
                              "C generation ns: signatures": 500_000, "C generation ns: bodies": 4_000_000,
                              "C generation ns: runtime selection": 1_000_000, "fragment validation ns": 1_500_000,
-                             "fragment decompression ns": 0, "compressed hits": 0}}
+                             "C generation ns: native references and linkage": 300_000,
+                             "C generation ns: native units": 400_000, "C generation ns: source assembly": 200_000,
+                             "linkage graph reused": 1, "fragment decompression ns": 0, "compressed hits": 0}}
 
     def test_fragment_clocks_partition_body_time_and_require_real_hits(self):
         profile = self.profile()
@@ -128,6 +130,15 @@ class EmissionEvidenceTests(unittest.TestCase):
                            ("C generation ns: signatures", 3_000_000), ("fragment decompression ns", None)):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "C generation counters"):
                 evidence.generation_row(dict(profile, counters={**counters, key: value}))
+
+    def test_linkage_summary_cannot_outgrow_other_generation(self):
+        profile = self.profile()
+        self.assertEqual(evidence.linkage_row(profile, 900_000), ([300_000, 400_000, 200_000], 1))
+        with self.assertRaisesRegex(ValueError, "linkage"):
+            evidence.linkage_row(profile, 899_999)
+        profile["counters"]["linkage graph reused"] = 2
+        with self.assertRaisesRegex(ValueError, "linkage"):
+            evidence.linkage_row(profile, 900_000)
 
     def test_profile_breakdown_does_not_count_nested_time_twice(self):
         times, counts = evidence.emission_row(self.profile())
@@ -203,6 +214,7 @@ class EmissionEvidenceTests(unittest.TestCase):
             self.assertIn(f"| {name} | 1 |", table)
         self.assertIn("| undo | 2.000 | 4.000 | 7.000 | 2.000 | 1.000 | 3.000 | 19.000 | 0 | 3 | 3 |", table)
         self.assertIn("| undo | 0.500 | 1.500 | 0.000 | 2.500 | 1.000 | 1.500 | 7.000 | 0 |", table)
+        self.assertIn("| undo | 0.300 | 0.400 | 0.200 | 1 |", table)
         kv = report["projects"]["kv"]["candidate"][0]
         kv["answers_compared"] -= 1
         with self.assertRaisesRegex(ValueError, "did not verify"):

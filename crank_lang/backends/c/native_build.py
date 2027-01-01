@@ -283,6 +283,21 @@ def is_script(program):
     with open(program, "rb") as stream: return stream.read(4) != b"\x7fELF"
 
 
+def _trace_words(line):
+    """Split ordinary Clang -### rows in bulk, preserving POSIX shlex semantics.
+
+    Fast rows are entirely double quoted with single spaces between
+    arguments. Escapes, adjacent strings and every other form still go
+    through shlex, including its diagnostics for malformed traces.
+    """
+    if "\\" not in line:
+        parts = line.strip(" \t").split('"')
+        if (len(parts) >= 3 and len(parts) % 2 and not parts[0] and not parts[-1]
+                and all(gap == " " for gap in parts[2:-1:2])):
+            return parts[1::2]
+    return shlex.split(line)
+
+
 def staged_elf_linker(command, compiler, driver, linking):
     """The traced linker only for ordinary Clang links with relocatable input paths.
 
@@ -296,11 +311,11 @@ def staged_elf_linker(command, compiler, driver, linking):
            for name in os.environ): return None
     if not linking.lstrip().startswith('"') or "\n" in linking: return None
     try:
-        jobs = [shlex.split(line) for line in driver.splitlines() if line.lstrip().startswith('"')]
+        jobs = [_trace_words(line) for line in driver.splitlines() if line.lstrip().startswith('"')]
         if len(jobs) != 1 or jobs[0][1:2] != ["-cc1"] or "-emit-obj" not in jobs[0]: return None
         if jobs[0][-5:] != ["-o", "unit.o", "-x", "c", "-"]: return None
         if Path(jobs[0][0]).resolve(strict=True) != compiler or is_script(compiler): return None
-        words = shlex.split(linking)
+        words = _trace_words(linking)
         if words.count("unit.o") != 1 or words[words.index("-o") + 1] != "a.out": return None
         selected = Path(words[0])
         if not selected.is_absolute() or selected.name not in {"ld", "ld.bfd", "ld.lld", "ld.gold"}: return None
@@ -337,7 +352,7 @@ class LinkInputs:
     """
 
     def __init__(self, linking, rule):
-        self.linking, self.rule = shlex.split(linking), rule
+        self.linking, self.rule = _trace_words(linking), rule
         self.started = time.time() - LINK_MARGIN
         # A linker does not list a file with options.
         self.known = not any(word.startswith("@") for word in self.linking)
@@ -505,7 +520,7 @@ class SharedObjectCache:
         with open(tool["path"], "rb") as stream:
             if stream.read(4) != b"\x7fELF":
                 return "the compiler is a script"  # it may do anything
-        jobs = [shlex.split(line) for line in tool["driver"].splitlines() if line.lstrip().startswith('"')]
+        jobs = [_trace_words(line) for line in tool["driver"].splitlines() if line.lstrip().startswith('"')]
         if len(jobs) != 1 or jobs[0][1:2] != ["-cc1"] or str(Path(jobs[0][0]).resolve()) != tool["path"]:
             return "the compiler starts other programs"
         return self._relative(self.dependencies)
@@ -1837,7 +1852,7 @@ def link_tool_identity(command, *, cwd=None, trace=None):
     for line in reversed(trace.splitlines()):
         if not line.lstrip().startswith('"'):
             continue
-        executable = shlex.split(line)[0]
+        executable = _trace_words(line)[0]
         selected = _driver_linker_path(executable)
         resolved = selected.resolve(strict=True)
         return {"path": str(selected), "resolved_path": str(resolved), "binary": digest_file(resolved)}
