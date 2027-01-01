@@ -545,12 +545,12 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
     } else if token.kind == 4 {
         let raw = source[token.start..token.end]
         mut decoded = try buffer(u8, mut heap, raw.len)
-        decode_literal(raw, mut decoded, mut state, token_index)
+        let size = try decode_literal(raw, mut decoded, mut state, token_index)
         if state.failed { return 0 }
         take(tokens, mut state)
         left_kind = 37
         let first = owned_list.len(usize, state.edges)
-        left = try append_node(mut state, left_kind, token_index, token_index, 0, 10, first, 0)
+        left = try append_node(mut state, left_kind, token_index, token_index, size, 10, first, 0)
     } else if token.kind == 3 {
         if !valid_number(source[token.start..token.end]) {
             mark_error(mut state, 1, token_index)
@@ -766,7 +766,7 @@ fn match_pattern(source: []u8, tokens: []Token, state: mut State, texts: bool, g
         mut heap = system_allocator()
         let raw = source[token.start..token.end]
         mut decoded = try buffer(u8, mut heap, raw.len)
-        decode_literal(raw, mut decoded, mut state, start)
+        try decode_literal(raw, mut decoded, mut state, start)
         take(tokens, mut state)
         let next = current(tokens, mut state)
         if is_text(source, tokens, next, 144115188075867694) { mark_error(mut state, 13, next) }
@@ -1731,26 +1731,80 @@ fn remember(table: mut map.Map(bool), key: []u8) -> ParserError!bool {
     return true
 }
 
-fn decode_literal(raw: []u8, decoded: mut []u8, state: mut State, index: usize) -> usize {
-    return json.decode_string(raw, mut decoded) catch {
-        // Crank also allows byte escapes outside JSON's string grammar.
-        mut at: usize = 1
-        while at + 1 < raw.len {
-            if raw[at] == '\\' {
-                at += 1
-                if raw[at] == '0' or raw[at] == 'x' { mark_error(mut state, 9, index); return 0 }
-            }
+fn hex_value(byte: u8) -> u8 {
+    if byte >= '0' and byte <= '9' { return byte - '0' }
+    return (byte | 32) - 'a' + 10
+}
+
+// Convert only Crank's extra byte escapes to JSON spelling. Raw bytes
+// above 127 stay adjacent so the final decoder validates the whole UTF-8
+// sequence. Control bytes, quotes and backslashes must remain quoted.
+fn expand_bytes(raw: []u8, out: mut []u8) -> usize {
+    mut at: usize = 1
+    mut used: usize = 1
+    out[0] = '"'
+    while at < raw.len - 1 {
+        if raw[at] != '\\' {
+            out[used] = raw[at]
             at += 1
+            used += 1
+            continue
         }
-        mark_error(mut state, 1, index)
-        return 0
+        let escape = raw[at + 1]
+        if escape != 'x' and escape != '0' {
+            mut width: usize = 2
+            if escape == 'u' { width = 6 }
+            if at + width >= raw.len { return 0 }
+            for byte in raw[at..at + width] { out[used] = byte; used += 1 }
+            at += width
+            continue
+        }
+        mut hi: u8 = '0'
+        mut lo: u8 = '0'
+        at += 2
+        if escape == 'x' {
+            if at + 2 >= raw.len { return 0 }
+            hi = raw[at]
+            lo = raw[at + 1]
+            if !hex_digit(hi) or !hex_digit(lo) { return 0 }
+            at += 2
+        }
+        let byte = hex_value(hi) * 16 + hex_value(lo)
+        if byte < 32 or byte == '"' or byte == '\\' {
+            out[used] = '\\'
+            out[used + 1] = 'u'
+            out[used + 2] = '0'
+            out[used + 3] = '0'
+            out[used + 4] = hi
+            out[used + 5] = lo
+            used += 6
+        } else {
+            out[used] = byte
+            used += 1
+        }
+    }
+    out[used] = '"'
+    return used + 1
+}
+
+fn decode_literal(raw: []u8, decoded: mut []u8, state: mut State, index: usize) -> ParserError!usize {
+    return json.decode_string(raw, mut decoded) catch {
+        // At worst every two bytes spell a NUL and expand to six bytes.
+        mut heap = system_allocator()
+        mut scratch = try buffer(u8, mut heap, raw.len * 3)
+        let size = expand_bytes(raw, mut scratch)
+        if size == 0 { mark_error(mut state, 1, index); return 0 }
+        return json.decode_string(view(scratch)[0..size], mut decoded) catch {
+            mark_error(mut state, 1, index)
+            return 0
+        }
     }
 }
 
 fn message_unique(names: mut ErrorNames, owner: []u8, raw: []u8, state: mut State, index: usize) -> ParserError!bool {
     mut heap = system_allocator()
     mut decoded = try buffer(u8, mut heap, raw.len)
-    let size = decode_literal(raw, mut decoded, mut state, index)
+    let size = try decode_literal(raw, mut decoded, mut state, index)
     if state.failed { return false }
     let text = view(decoded)[0..size]
     if size > owner.len and text[owner.len] == '.' and text[0..owner.len] == owner {

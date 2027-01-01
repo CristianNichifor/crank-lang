@@ -3,7 +3,7 @@ from array import array
 from copy import deepcopy
 
 from crank_lang.frontend.frontend import (ASSIGNMENTS, BUFFER_INTRINSICS, BYTE_BUILDER_INTRINSICS, NUMERIC_INTRINSICS,
-                                           Node, Parser, PORTABLE_TRAPS, integer_literal, lex)
+                                           Fault, Node, Parser, PORTABLE_TRAPS, integer_literal, lex)
 from crank_lang.integer_types import fixed_width
 
 
@@ -768,8 +768,15 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = tokens[aux_index].text
         elif kind == 'literal':
             value = tokens[token_index].text
-            if kind_code == 37 and (tokens[token_index].kind != 'string' or type_code != TYPE_CODES['str']):
-                raise AssertionError('Invalid string literal')
+            if kind_code == 37:
+                if token[0] != 'string' or type_code != TYPE_CODES['str'] or aux_index != token_index or count:
+                    raise AssertionError('Invalid string literal')
+                try:
+                    decoded = Parser.string(tokens[token_index]).value
+                except Fault as fault:
+                    raise AssertionError('Worker accepted invalid string literal') from fault
+                if value_code != len(decoded.encode('utf-8')):
+                    raise AssertionError('Incorrect decoded string byte length')
             if kind_code == 7:
                 expected = 1 if value == 'true' else 0
                 if value_code != expected:
