@@ -1,0 +1,4 @@
+fn local(value: i32) -> i32 {
+    mut temp = value
+    return temp
+}

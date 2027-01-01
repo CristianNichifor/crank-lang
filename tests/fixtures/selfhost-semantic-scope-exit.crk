@@ -1,0 +1,4 @@
+fn leak(gate: bool) -> i32 {
+    if gate { let local = 1 }
+    return local
+}

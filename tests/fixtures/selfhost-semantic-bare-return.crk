@@ -1,0 +1,4 @@
+fn empty(gate: bool) -> i32 {
+    if gate { return }
+    return 0
+}

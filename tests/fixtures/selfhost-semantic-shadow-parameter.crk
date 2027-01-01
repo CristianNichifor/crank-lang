@@ -1,0 +1,4 @@
+fn positive(value: i32) -> bool {
+    let value = value > 0
+    return value
+}

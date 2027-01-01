@@ -1,0 +1,8 @@
+// Δ
+fn choose(gate: bool, value: i32) -> i32 {
+    if gate {
+        let value = value + 1
+        return value
+    }
+    return value
+}

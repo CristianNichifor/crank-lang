@@ -2,6 +2,7 @@
 
 from collections import Counter
 from pathlib import Path
+import re
 import unittest
 
 from crank_lang.frontend.frontend import compile_source
@@ -15,7 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 10, "E101": 4, "E103": 7, "E382": 2, "unsupported": 3})
+                         {"match": 16, "E101": 8, "E103": 10, "E104": 3, "E105": 3,
+                          "E382": 2, "unsupported": 5})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -46,3 +48,20 @@ class SemanticCaseTests(unittest.TestCase):
                          {"+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "and", "or"})
         self.assertEqual(operators["tests/fixtures/selfhost-semantic-precedence.crk"],
                          ["*", "+", "+", "/", "-", "%"])
+
+    def test_shadowed_name_uses_restore_the_outer_type_and_declaration(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-nested.crk").read_bytes()
+        uses = reference(data.decode("utf-8"))["uses"]
+        outer, inner, initializer, condition, after = [list(m.span()) for m in re.finditer(rb"value", data)]
+        self.assertEqual([use for use in uses if data[slice(*use["use"])] == b"value"], [
+            {"use": initializer, "declaration": outer, "type": "i32"},
+            {"use": condition, "declaration": inner, "type": "bool"},
+            {"use": after, "declaration": outer, "type": "i32"},
+        ])
+
+    def test_else_if_covers_both_conditions_and_all_return_sites(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-else-if.crk").read_bytes()
+        flow = reference(data.decode("utf-8"))["flow"]
+        self.assertEqual([(site["kind"], data[slice(*site["expression"])], site["type"]) for site in flow],
+                         [("if", b"<", "bool"), ("return", b"-", "i32"), ("if", b"==", "bool"),
+                          ("return", b"0", "i32"), ("return", b"1", "i32")])

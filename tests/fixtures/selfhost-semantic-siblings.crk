@@ -1,0 +1,9 @@
+fn select(gate: bool, n: i32) -> i32 {
+    if gate {
+        let result = n + 1
+        return result
+    } else {
+        let result = n - 1
+        return result
+    }
+}

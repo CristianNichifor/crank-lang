@@ -1,0 +1,4 @@
+fn incomplete(a: bool, b: bool) -> bool {
+    if a { return true }
+    else if b { return false }
+}

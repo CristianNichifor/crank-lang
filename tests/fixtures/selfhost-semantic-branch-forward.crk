@@ -1,0 +1,8 @@
+fn late(gate: bool) -> i32 {
+    if gate {
+        let first = second
+        let second = 1
+        return first
+    }
+    return 0
+}
