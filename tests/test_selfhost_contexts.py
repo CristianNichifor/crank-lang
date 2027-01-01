@@ -25,6 +25,31 @@ class ContextTests(unittest.TestCase):
             'fn read(slot:ref Slots) -> Key { unsafe { return Key.wrap(slot.second) } }',
             steps=500000)
 
+    def test_task_scope_initializer_and_spawn_operand(self):
+        source = (parser.ROOT / 'tests/pass/task-givable.crk').read_text()
+        self.assert_matches_frontend(source, steps=1500000)
+        self.assert_matches_frontend(
+            'fn run() { try task_scope outer = task.scope(ex, task.Policy.join_all) { '
+            'try task_scope inner = task.scope(ex, task.Policy.fail_fast) { '
+            'let a = try spawn inner, f(42) print(try task.join(move a)) } } }',
+            steps=500000)
+
+    def test_task_spellings_only_introduce_scope_and_spawn_in_context(self):
+        self.assert_matches_frontend(
+            'fn task_scope(spawn:i32) -> i32 { return spawn } '
+            'fn spawn(task_scope:i32) -> i32 { return task_scope } '
+            'fn f(){ print(task_scope(2), spawn(3)) }')
+        for source in ('fn f(){ try task_scope s = {} }', 'fn f(){ let a = try spawn s, }'):
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                token = diagnostic.token
+                self.assertEqual((error[0], *map(int, error[2:])),
+                                 (diagnostic.code, token.start, token.end, token.line, token.col))
+
     def test_driver_entry_points(self):
         for file in ('driver.crk', 'parser-driver.crk'):
             with self.subTest(file=file):
