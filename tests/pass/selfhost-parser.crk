@@ -157,3 +157,51 @@ test "if records its body boundary and a nested while keeps its condition first"
     assert_equal(nodes[edges[loop_node.first_child + 1]].kind, 4)
     assert_equal(nodes[edges[loop_node.first_child + 2]].kind, 5)
 }
+
+test "public error includes and variants retain token ranges and message defaults" {
+    let result = try parse("pub error Foo { include mem.Error, include Bar, Bad = \"bad\", Empty }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 19)
+    assert_equal(declaration.token_index, 2)
+    assert_equal(declaration.aux_token_index, 4)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 4)
+    let included = nodes[edges[declaration.first_child]]
+    assert_equal(included.kind, 20)
+    assert_equal(included.token_index, 8)
+    assert_equal(included.aux_token_index, 12)
+    let variant = nodes[edges[declaration.first_child + 2]]
+    assert_equal(variant.kind, 21)
+    assert_equal(variant.token_index, 20)
+    assert_equal(variant.aux_token_index, 24)
+    let empty = nodes[edges[declaration.first_child + 3]]
+    assert_equal(empty.token_index, empty.aux_token_index)
+    let collision = try parse("error Foo { Empty, Bad = \"Foo.Empty\" }")
+    assert(!collision.ok)
+    assert_equal(collision.error_code, 10)
+}
+
+test "member and index edges keep the explicit operands of an open slice" {
+    let result = try parse("fn f(){ return a[i].data[1..] }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let returned = nodes[edges[function.first_child]]
+    let part = nodes[edges[returned.first_child]]
+    assert_equal(part.kind, 27)
+    assert_equal(part.value_code, 1)
+    assert_equal(part.child_count, 2)
+    assert_equal(nodes[edges[part.first_child + 1]].kind, 6)
+    let field = nodes[edges[part.first_child]]
+    assert_equal(field.kind, 25)
+    assert_equal(field.child_count, 1)
+    let index = nodes[edges[field.first_child]]
+    assert_equal(index.kind, 26)
+    assert_equal(index.child_count, 2)
+    assert_equal(nodes[edges[index.first_child]].kind, 8)
+    assert_equal(nodes[edges[index.first_child + 1]].kind, 8)
+}

@@ -1,0 +1,13 @@
+module inventory.postfix
+
+fn choose(at: usize) -> i32 {
+    if rows[at + 1].enabled {
+        return rows[at].cells[0].value
+    }
+    return item.count
+}
+
+fn count(at: usize) -> usize {
+    let tail = rows[at..]
+    return tail[0..2].len
+}

@@ -78,6 +78,15 @@ class SelfhostParserTests(unittest.TestCase):
             'while n > 1 { let x = height(n) return x } } return n }\n'
             'type Flags { ready: bool }')
 
+    def test_error_declarations_and_slice_expressions_share_one_tree(self):
+        self.assert_matches_frontend(
+            'module sample\r\nimport "core:io"\r\n'
+            'pub error Input { include io.Error, Empty = "empty input" }\r\n'
+            'fn remaining(text:str, at:usize)->usize { let data = view(text) '
+            'if at < data.len and data[at] != 0 { return data[at..].len } '
+            'return data[0..0].len }\r\n'
+            'error Other { include Input, Missing }')
+
     def test_narrow_scalars_and_number_spellings_match_frontend(self):
         self.assert_matches_frontend(
             "fn low(n:i8)->i8 { let signed:i8 = -128 return signed }\r\n"
@@ -128,8 +137,9 @@ class SelfhostParserTests(unittest.TestCase):
 
     def test_unsupported_declarations_statements_and_owned_cleanup_are_explicit(self):
         cases = (
-            ('module selfhost.parser\nimport "core:io"\npub error Parse { Bad }', 'pub'),
-            ('import a.{f}\nerror Parse { Bad }', 'error'),
+            ('pub error Parse { Bad { at:u8 } }', '{'),
+            ('import a.{f}\nerror Parse { include Other(i8) }', '('),
+            ('error Parse { Bad }\npub fn f() {}', 'pub'),
             ('type Pair {left:Other}', 'Other'),
             ('fn branch(x:bool)->i32 { if x {work()} return 0 }', 'work'),
             ('fn owner(x:Buffer(u8))->void { return }', 'Buffer'),

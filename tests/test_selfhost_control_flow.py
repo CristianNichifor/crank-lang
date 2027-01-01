@@ -47,8 +47,8 @@ class ControlFlowTests(unittest.TestCase):
         for source, spelling in (("fn f(){ while true { break } }", "break"),
                                  ("fn f(){ if x { mut y = 1 } }", "mut"),
                                  ("fn f(){ if x {} else { y = 1 } }", "y"),
-                                 ("fn f(){ if x.foo { return } }", "."),
-                                 ("fn f(){ while x[0] { return } }", "[")):
+                                 ("fn f(){ if x.foo { continue } }", "continue"),
+                                 ("fn f(){ while x[0] { break } }", "break")):
             with self.subTest(source=source):
                 error = self.error(source)
                 self.assertEqual(error[0], "E900")

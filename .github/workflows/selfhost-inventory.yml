@@ -25,7 +25,7 @@ jobs:
         run: |
           ./crank build selfhost/driver.crk --target native -o "$RUNNER_TEMP/lexer"
           ./crank build selfhost/parser-driver.crk --target native -o "$RUNNER_TEMP/parser"
-      - name: Check supported fixtures and the first declaration after imports
+      - name: Check fixtures, prototype prefixes and first unsupported tokens
         run: |
           python -m tools.checks.selfhost_inventory --lexer "$RUNNER_TEMP/lexer/program" \
             --parser "$RUNNER_TEMP/parser/program" --baseline > inventory.json
@@ -43,6 +43,10 @@ jobs:
               if result["status"] == "unsupported":
                   print(row["path"], "imports:", result["header_imports"],
                         "first gap:", result["token"], "span:", result["worker"]["span"])
+                  if "prefix" in row:
+                      prefix = row["prefix"]
+                      print("  Separate prefix check:", prefix["parser"]["status"],
+                            prefix["declarations"], "declarations,", prefix["bytes"], "bytes")
           for error in rows["baseline_errors"]:
               print(error)
           PY

@@ -1,0 +1,13 @@
+module inventory.errors
+
+import "base:mem"
+
+error Input { Empty, Missing = "missing input" }
+
+pub error Load {
+    include mem.Error,
+    include Input,
+    BadHeader = "bad header",
+}
+
+fn version() -> i32 { return 1 }

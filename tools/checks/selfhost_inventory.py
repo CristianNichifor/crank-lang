@@ -20,9 +20,17 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-dotted.crk",
             "tests/fixtures/selfhost-parser-imports.crk",
             "tests/fixtures/selfhost-parser-records.crk",
-            "tests/fixtures/selfhost-parser-control.crk")
-PROTOTYPES = ("selfhost/driver.crk", "selfhost/lexer.crk",
-              "selfhost/parser-driver.crk", "selfhost/parser.crk")
+            "tests/fixtures/selfhost-parser-control.crk",
+            "tests/fixtures/selfhost-parser-errors.crk",
+            "tests/fixtures/selfhost-parser-postfix.crk")
+# Completed declarations after imports, then the blocked declaration and
+# the first occurrence of the unsupported spelling within that declaration.
+PROTOTYPES = {
+    "selfhost/driver.crk": (["Error"], "drive", "Error"),
+    "selfhost/parser-driver.crk": (["Error"], "drive", "Error"),
+    "selfhost/lexer.crk": (["LexerError", "Token"], "kind_code", "export"),
+    "selfhost/parser.crk": (["ParserError", "Node"], "ParseResult", "owned_list"),
+}
 
 
 def span(token):
@@ -79,6 +87,17 @@ def parser_result(parser, output):
                     break
                 imports += 1
         result["header_imports"] = imports
+        if not reference and imports:
+            # E900 can now point inside a declaration (a field type or return
+            # type). Never count that declaration as part of the parsed prefix.
+            blocked = next((i for i in reversed(range(len(declarations)))
+                            if declarations[i][0].start <= position[0]), None)
+            if blocked is not None and blocked > imports:
+                start, _, name = declarations[blocked]
+                result["blocked"] = dict(name=name, start=start.start, index=blocked,
+                                         after_imports=[d[2] for d in declarations[imports + 1:blocked]],
+                                         repeated=any(start.start <= t.start < position[0]
+                                                      and t.text == tokens[index].text for t in parser.tokens))
     return result
 
 
@@ -95,7 +114,7 @@ def compare(executable, data, check):
         return dict(status="comparison_error", reason=type(error).__name__)
 
 
-def inspect(path, lexer, parser):
+def inspect(path, lexer, parser, *, baseline=False):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         data = stream.read(LIMITS["source_bytes"] + 1)
@@ -109,11 +128,18 @@ def inspect(path, lexer, parser):
         return dict(row, lexer=dict(status=reason), parser=dict(status=reason))
     python = Parser(data.decode("ascii"))
     row["lexer"] = compare(lexer, data, lambda out: lexer_result(python.lossless, out))
-    row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
+    result = row["parser"] = compare(parser, data, lambda out: parser_result(python, out))
+    if baseline and row["path"] in PROTOTYPES and "blocked" in result:
+        # A later diagnostic alone cannot prove that the preceding AST was
+        # preserved. Compare that complete prefix independently of the full file.
+        blocked = result["blocked"]
+        prefix = data[:blocked["start"]]
+        check = compare(parser, prefix, lambda out: parser_result(Parser(prefix.decode("ascii")), out))
+        row["prefix"] = dict(bytes=len(prefix), declarations=blocked["index"], parser=check)
     return row
 
 
-def inventory(paths, lexer, parser):
+def inventory(paths, lexer, parser, *, baseline=False):
     files = set()
     for path in paths:
         if path.is_dir():
@@ -122,7 +148,7 @@ def inventory(paths, lexer, parser):
             files.add(path)
     if not files:
         raise ValueError("empty corpus")
-    rows = [inspect(path, lexer, parser) for path in sorted(files)]
+    rows = [inspect(path, lexer, parser, baseline=baseline) for path in sorted(files)]
     identity = [[row["path"], row["sha256"]] for row in rows]
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
     counts = {stage: Counter(row[stage]["status"] for row in rows) for stage in ("lexer", "parser")}
@@ -145,10 +171,14 @@ def baseline_errors(report):
         if path in FIXTURES:
             if result["status"] != "match":
                 yield f"{path}: expected parser match, got {result['status']}"
-        elif (result["status"] != "unsupported" or result["python"] is not None
-              or not result["header_imports"]
-              or result["declaration_index"] != 1 + result["header_imports"]):
-            yield f"{path}: expected first declaration after module and imports, got {result}"
+            continue
+        completed, name, token = PROTOTYPES[path]
+        blocked = result.get("blocked")
+        if (result["status"] != "unsupported" or not blocked or blocked["after_imports"] != completed
+                or blocked["name"] != name or result["token"] != token or blocked["repeated"]):
+            yield f"{path}: expected first {token} in {name} after {completed}, got {result}"
+        elif row["prefix"]["parser"]["status"] != "match":
+            yield f"{path}: expected preceding declarations to match, got {row['prefix']}"
 
 
 def main(argv=None):
@@ -162,7 +192,8 @@ def main(argv=None):
         cli.error("specify either --baseline or one or more paths")
     paths = [*map(Path, FIXTURES), Path("selfhost")] if args.baseline else args.paths
     try:
-        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True))
+        report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True),
+                           baseline=args.baseline)
     except (OSError, ValueError) as error:
         cli.error(str(error))
     if args.baseline:
