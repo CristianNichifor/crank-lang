@@ -216,10 +216,14 @@ class ExecutionTests(unittest.TestCase):
                       {(item['kind'], item['metric']) for item in json.loads(out)['rows'] if not item['passed']})
 
     def test_lost_frame_elision_is_rejected_by_size_and_by_work(self):
-        # A real pessimisation: every function keeps its stack frame. The
-        # program still prints the right answer, so only the budgets notice.
-        with mock.patch('crank_lang.backends.direct_wasm.direct_wasm_memory.without_frame', return_value=None):
+        # Keep the packet reader call in this control. A proved direct
+        # word load has no callee frame to retain, so disabling frame
+        # elision alone no longer exercises that cost in the packet loop.
+        module = 'crank_lang.backends.direct_wasm.direct_wasm_memory'
+        with mock.patch(module + '.without_frame', return_value=None), \
+                mock.patch(module + '.MemoryEmitter.guarded_word_load', return_value=None) as fallback:
             status, out, _ = call('check', '--only', 'json/small', '--only', 'packets/small', '--json')
+        fallback.assert_called()
         self.assertEqual(status, 1)
         over = {(item['workload'], item['kind']) for item in json.loads(out)['rows'] if not item['passed']}
         self.assertIn(('json/small', 'static'), over)
