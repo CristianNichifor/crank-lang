@@ -33,7 +33,7 @@ depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
 Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
 remain outside this subset, as do the specialized `int`, `time` and `task`
-namespaces. Aliases, generic record declarations, explicit alignment,
+namespaces. Aliases, explicit alignment,
 and scoped visibility remain unsupported. The parser does no field
 type checking or layout.
 
@@ -44,11 +44,23 @@ it has only one equality implementation (E226). A malformed `from fields`
 clause also gives E220. Qualified traits, generic targets and handwritten
 method bodies remain outside this subset.
 
+Records and enums accept up to 256 explicit data parameters, as in
+`type Box(comptime T: Type) { value: T }` and
+`enum Choice(comptime T: Type) { Empty, Value(T) }`. Each parameter
+starts with `comptime` and needs a type annotation. A trailing comma
+gives E002. Bounds on data declarations remain unsupported.
+
 Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
 source order, allow a trailing comma and can contain nested expressions.
 Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
-Applied constructors and named-field enum payload literals remain outside this subset.
+Named-field enum payload literals remain outside this subset.
+
+Applied constructors such as `ns.Box(Pair(T, U)) { value }` retain
+their type arguments. Only the brace turns the preceding call into a
+record constructor. The parser checks named, qualified and nested type
+operands at that point. An invalid operand such as `42` in `Box(42) {}`
+gives E130 (driver code 33) at the operand.
 
 In `if`, `while`, `for` and `match` headers, a brace after a name starts
 the block. Parentheses, call arguments and subscripts start ordinary
@@ -139,8 +151,7 @@ payloads use the same type grammar and depth limit as parameters.
 `Choice.None` and `Choice.Number(7)` use ordinary member and call nodes.
 The parser leaves constructor resolution and duplicate checks to later
 stages. Private variants give E206 and an explicit `(void)` gives E190
-(driver code 21) at the variant name. Generic enum declarations and
-named-field payloads remain outside this subset.
+(driver code 21) at the variant name. Named-field payloads remain outside this subset.
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
@@ -353,6 +364,12 @@ For other qualified calls the callee is an ordinary member node.
 A cast (39) points to `as` and its `aux_token_index` marks the final
 token of the target type. The type code identifies a scalar, a named
 type (15), a slice (16), a fixed array (17) or a function type (18). Its only child is the expression being cast.
+
+A data parameter (95) points to its name and the last token of its
+annotation. These nodes precede fields or variants on their declaration.
+An applied record (96) points to its constructor name. Its first child
+is the complete type application, a call tree whose arguments supply
+the type operands. The remaining children are field initializers (54).
 
 A record literal (53) points to the type name and keeps the namespace
 token in `aux_token_index`, repeating the type name for a bare constructor.

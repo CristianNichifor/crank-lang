@@ -57,8 +57,8 @@ class RecordLiteralTests(unittest.TestCase):
                 self.assertEqual(tuple(map(int, error[1:])),
                                  (tokens.index(token), token.start, token.end, token.line, token.col))
 
-    def test_unsupported_constructors_do_not_lose_type_arguments_or_variant(self):
-        for expr, token in (('Pair(T) { x }', '{'), ('State.Ready { x }', 'Ready')):
+    def test_unsupported_constructors_do_not_lose_variant(self):
+        for expr, token in (('State.Ready { x }', 'Ready'), ('Mode.Active { n: 1 }', 'Active')):
             with self.subTest(expr=expr):
                 source = 'fn f(){ return ' + expr + ' }'
                 run = self.parse_worker(source)

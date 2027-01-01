@@ -10,6 +10,7 @@ KIND_NAMES = {
     6: 'literal', 7: 'literal', 8: 'name', 9: 'call', 10: 'prefix',
     11: 'binary', 12: 'module', 13: 'import', 14: 'type', 15: 'field',
     80: 'enum', 81: 'variant_decl',
+    95: 'data_parameter', 96: 'record',
     17: 'if', 18: 'while', 19: 'enum', 20: 'include', 21: 'variant_decl',
     25: 'member', 26: 'index', 27: 'slice',
     28: 'result_error', 29: 'using', 30: 'result_type', 31: 'fn', 68: 'fn',
@@ -149,6 +150,11 @@ def canonical_tree(root):
         if trait == 'Equal' and len(methods) == 1 and methods[0].attrs.get('from_fields'):
             derived[id(methods[0])] = ('derived_equal', _token_key(keyword), str(target), 0, ())
 
+    def data_children(node):
+        parameters = [('data_parameter', _token_key(p.token), (p.value, str(p.attrs['type'])), 0, ())
+                      for p in node.attrs.get('type_params', ())]
+        return parameters + [convert(child) for child in node.children]
+
     def convert(node):
         if id(node) in derived:
             return derived[id(node)]
@@ -183,10 +189,10 @@ def canonical_tree(root):
                 children.append(('using', None, node.attrs['using'], 0, ()))
             children.extend(convert(child) for child in _source_statements(node.children))
         elif kind in {'type', 'context'}:
-            if node.attrs.keys() - {'export'}:
+            if node.attrs.keys() - {'export', 'type_params'}:
                 raise AssertionError('Unsupported record attributes')
             value = (node.value, int(node.attrs.get('export', False)))
-            children = [convert(child) for child in node.children]
+            children = data_children(node)
         elif kind == 'field':
             if node.attrs.keys() - {'type', 'private', 'mutable'}:
                 raise AssertionError('Unsupported field attributes')
@@ -194,10 +200,10 @@ def canonical_tree(root):
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
         elif kind == 'enum':
-            if node.attrs.keys() - {'error_enum', 'export'}:
+            if node.attrs.keys() - {'error_enum', 'export', 'type_params'}:
                 raise AssertionError('Unsupported enum declaration attributes')
             value = (node.value, int(node.attrs.get('export', False)))
-            children = [convert(child) for child in node.children]
+            children = data_children(node)
         elif kind == 'include':
             value = str(node.attrs['type'])
         elif kind == 'variant_decl':
@@ -272,9 +278,9 @@ def canonical_tree(root):
         elif kind in {'name', 'module', 'import'}:
             value = node.value
         elif kind == 'record':
-            if node.attrs.keys() != {'fields'}:
+            if node.attrs.keys() - {'fields', 'instance_type'}:
                 raise AssertionError('Unsupported record literal form')
-            value = node.value
+            value = (node.value, str(node.attrs['instance_type'])) if 'instance_type' in node.attrs else node.value
             children = [('initializer', None, field, 0, (convert(item),))
                         for field, item in node.attrs['fields'].items()]
         elif kind == 'array':
@@ -299,6 +305,18 @@ def canonical_tree(root):
         return (kind, token, value, type_code, tuple(children))
 
     return convert(root)
+
+
+def _instance_type(tree):
+    """Read the type arguments of an applied constructor from its call tree."""
+    kind, _, value, _, children = tree
+    if kind == 'name':
+        return value
+    if kind == 'member' and children[0][0] == 'name':
+        return children[0][2] + '.' + value
+    if kind == 'call' and len(children) > 1:
+        return _instance_type(children[0]) + '(' + ', '.join(map(_instance_type, children[1:])) + ')'
+    raise AssertionError('Invalid instance type operand')
 
 
 def _flat_tree(source, stdout, *, tokens=None):
@@ -431,6 +449,15 @@ def _flat_tree(source, stdout, *, tokens=None):
                     or tokens[aux_index].text not in PORTABLE_TRAPS):
                 raise AssertionError('Invalid trap expectation')
             token, value = None, PORTABLE_TRAPS[tokens[aux_index].text]
+        elif kind == 'data_parameter':
+            if token[0] != 'id' or count or type_code or value_code:
+                raise AssertionError('Invalid generic data parameter')
+            value = (token[1], _annotation(tokens, token_index, aux_index))
+        elif kind_code == 96:
+            if (token[0] != 'id' or aux_index != token_index or type_code or value_code
+                    or not count or nodes[edges[first]][0] != 9
+                    or any(nodes[edge][0] != 54 for edge in edges[first + 1:first + count])):
+                raise AssertionError('Invalid applied constructor')
         elif kind == 'record':
             if (token[0] != 'id' or not token[1][:1].isupper() or type_code or value_code
                     or aux_index > token_index or tokens[aux_index].kind != 'id'
@@ -586,6 +613,11 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = value_code
         for child in edges[first:first + count]:
             children.append(convert(child, value[0] if kind == 'enum' else None))
+        if kind_code == 96:
+            application = children.pop(0)
+            if application[4][0][1] != token:
+                raise AssertionError('Applied constructor token differs from callee')
+            value = (_instance_type(application[4][0]), _instance_type(application))
         if kind == 'fail':
             if token[1] != 'fail' or aux_index != token_index or type_code or value_code or count != 1:
                 raise AssertionError('Invalid fail statement')

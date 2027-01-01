@@ -623,3 +623,21 @@ test "function value type spans survive parameters results and local bindings" {
     assert_equal(binding.type_code, 18)
     assert(binding.aux_token_index > binding.token_index)
 }
+
+test "generic data keeps parameter spans and applied constructors" {
+    let result = try parse("type Box(comptime T:Type) { value:T } fn f(){ return Box(i32) { value: 7 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let declaration = nodes[edges[root.first_child]]
+    assert_equal(declaration.child_count, 2)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 15)
+    let function = nodes[edges[root.first_child + 1]]
+    let returned = nodes[edges[function.first_child]]
+    let instance = nodes[edges[returned.first_child]]
+    assert_equal(instance.kind, 96)
+    assert_equal(nodes[edges[instance.first_child]].kind, 9)
+    assert_equal(nodes[edges[instance.first_child + 1]].kind, 54)
+}
