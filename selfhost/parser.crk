@@ -539,6 +539,7 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
             let head = spelling(source, tokens[start])
             mut code: u8 = 15
             if head == 72057594037928027 { code = bracket_type_code(source, tokens, start) }
+            else if head == 144115188075884134 { code = 18 }
             else if start == last and scalar_code(head) != 0 { code = scalar_code(head) }
             let first = owned_list.len(usize, state.edges)
             try append_edge(mut state, left, next)
@@ -962,6 +963,9 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
             } else if storage_type(spelling(source, tokens[typ])) {
                 declared = 15
                 aux = qualified_type(source, tokens, mut state, 0)
+            } else if is_text(source, tokens, typ, 144115188075884134) {
+                declared = 18
+                aux = qualified_type(source, tokens, mut state, 0)
             } else {
                 declared = binding_type_code(source, tokens, typ, mut state)
                 take(tokens, mut state)
@@ -1143,6 +1147,32 @@ fn bracket_type_code(source: []u8, tokens: []Token, at: usize) -> u8 {
     return 17
 }
 
+// A function value has unnamed parameter types and an optional result.
+// Unlike declarations, the parameter list does not allow a trailing comma.
+fn function_type_span(source: []u8, tokens: []Token, state: mut State, depth: usize) -> usize {
+    let keyword = take(tokens, mut state)
+    expect(source, tokens, mut state, 72057594037927976)
+    if state.failed { return keyword }
+    if !is_text(source, tokens, current(tokens, mut state), 72057594037927977) {
+        mut count: usize = 0
+        while !state.failed {
+            let start = current(tokens, mut state)
+            if count >= 256 { mark_error(mut state, 4, start); return start }
+            qualified_type(source, tokens, mut state, depth + 1)
+            if state.failed { return start }
+            count += 1
+            let next = current(tokens, mut state)
+            if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next); return next }
+            if !is_text(source, tokens, next, 72057594037927980) { break }
+            take(tokens, mut state)
+        }
+    }
+    let close = expect(source, tokens, mut state, 72057594037927977)
+    if state.failed or !is_text(source, tokens, current(tokens, mut state), 144115188075871789) { return close }
+    take(tokens, mut state)
+    return qualified_type(source, tokens, mut state, depth + 1)
+}
+
 // Each slice or array prefix and nested type argument uses one level of type depth.
 // Return the last significant token of the complete type, leaving any ! for
 // the enclosing production. The lossless token range owns no extra nodes.
@@ -1151,6 +1181,12 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
     if state.failed { return at }
     if depth >= 24 { mark_error(mut state, 3, at); return at }
     let head = spelling(source, tokens[at])
+    if head == 144115188075884134 { // fn
+        let end = function_type_span(source, tokens, mut state, depth)
+        let next = current(tokens, mut state)
+        if is_text(source, tokens, next, 72057594037927969) { mark_error(mut state, 9, next) }
+        return end
+    }
     if head == 72057594037928027 { // [
         mut close = record_next(tokens, at)
         if !is_text(source, tokens, close, 72057594037928029) {
@@ -1183,7 +1219,7 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
         return last
     }
     if head == 72057594037927969 { mark_error(mut state, 11, at); return at } // bare !
-    if head == 216172782120494450 or head == 144115188075884134 or // ref, fn
+    if head == 216172782120494450 or // ref
     head == 216172782121023343 or head == 216172782121416045 or head == 216172782121023844 { // own, mut, dyn
         mark_error(mut state, 9, at)
         return at
@@ -1241,6 +1277,7 @@ fn annotated_node(source: []u8, tokens: []Token, state: mut State, kind: u8, nam
     mut code: u8 = 15
     mut aux = last
     if is_text(source, tokens, at, 72057594037928027) { code = bracket_type_code(source, tokens, at) }
+    else if is_text(source, tokens, at, 144115188075884134) { code = 18 }
     else if last == at {
         let scalar = scalar_code(spelling(source, tokens[at]))
         if scalar == 11 { mark_error(mut state, 9, at); return 0 }
@@ -1534,6 +1571,7 @@ fn function_result(source: []u8, tokens: []Token, state: mut State,
             if code == 0 or start != last {
                 code = 15
                 if tag == 72057594037928027 { code = bracket_type_code(source, tokens, start) }
+                if tag == 144115188075884134 { code = 18 }
                 try signature_part(mut state, mut parts, 30, start, last)
             }
             break

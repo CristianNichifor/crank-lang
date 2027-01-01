@@ -1,9 +1,9 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, records and functions with scalar, named, slice or fixed array
+lines, error declarations, records and functions with scalar, named, slice, fixed array or function
 results. Function bodies support `let` and `mut` bindings with inferred
-or explicit scalar or fixed array types, assignments, `with` blocks, `return`, branches and loops.
+or explicit scalar, fixed array or function types, assignments, `with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
@@ -172,7 +172,7 @@ The parser preserves the syntax without checking modes or error propagation.
 
 An `as` cast binds below prefixes and above multiplication. For example,
 `~x as u64 << 1` shifts the converted complement. Chained casts associate
-to the left. Cast targets use the scalar, named, slice or fixed array type grammar.
+to the left. Cast targets use the scalar, named, slice, fixed array or function type grammar.
 The parser records the target without checking that the conversion
 is legal. Between addition and comparisons, the binary operators in
 decreasing precedence are shifts (`<<`, `>>`), `&`, `^` and `|`.
@@ -237,7 +237,8 @@ has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
-type uses code 15, a slice uses code 16 and a fixed array uses code 17.
+type uses code 15, a slice uses code 16, a fixed array uses code 17 and a
+function type uses code 18.
 All store the last significant
 type token in `aux_token_index`. The spelling follows the colon and any
 modifier, so nested applications and slices need no extra nodes. Parameters
@@ -246,8 +247,16 @@ parameters, 1 for `ref` and 2 for `mut`. Bit 2 marks `comptime` independently
 of these modes. Other nodes set both indices to
 their primary token.
 
-The function type code identifies the success type. Error type nodes
-(28) precede the success type node (30, for codes 15 through 17). Each spans
+A noncapturing function type such as `fn(i32) -> i32` can appear in
+fields, parameters, results, typed bindings and casts. Local bindings
+also keep the final type token in `aux_token_index`. Parameters are
+unnamed, with no trailing comma. An omitted result and an explicit
+`-> void` compare identically. Each parameter and result adds one level
+of type depth. A 257th parameter gives E004. Owned function types and
+fallible types inside function value signatures remain outside this subset.
+
+The function declaration's type code identifies the success type. Error type nodes
+(28) precede the success type node (30, for codes 15 through 18). Each spans
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
 do not count as parameters.
@@ -343,7 +352,7 @@ For other qualified calls the callee is an ordinary member node.
 
 A cast (39) points to `as` and its `aux_token_index` marks the final
 token of the target type. The type code identifies a scalar, a named
-type (15), a slice (16) or a fixed array (17). Its only child is the expression being cast.
+type (15), a slice (16), a fixed array (17) or a function type (18). Its only child is the expression being cast.
 
 A record literal (53) points to the type name and keeps the namespace
 token in `aux_token_index`, repeating the type name for a bare constructor.
@@ -385,6 +394,6 @@ python3 -m unittest -v \
   tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
   tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
   tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
-  tests.test_selfhost_arrays tests.test_selfhost_test_blocks \
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
   tests.test_selfhost_enums tests.test_selfhost_derived_equal
 ```

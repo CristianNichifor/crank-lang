@@ -35,6 +35,8 @@ def _token_key(token):
 
 
 def _type_code(text):
+    if text.startswith('fn('):
+        return 18
     if text.startswith('[]'):
         return 16
     if text.startswith('['):
@@ -46,9 +48,17 @@ def _type_text(tokens, start, end):
     """Normalize an inclusive type span to the frontend's Ty spelling."""
     if not 0 <= start <= end < len(tokens) or tokens[end].kind != 'id' and tokens[end].text != ')':
         raise AssertionError('Invalid type token range')
-    return ''.join(', ' if t.text == ',' else str(integer_literal(t)) if t.kind == 'number' else t.text
-                   for t in tokens[start:end + 1]
-                   if t.kind not in {'nl', 'space', 'comment'})
+    words = [str(integer_literal(t)) if t.kind == 'number' else t.text
+             for t in tokens[start:end + 1] if t.kind not in {'nl', 'space', 'comment'}]
+    # Ty omits an explicit void result even in a nested function type.
+    parts = []
+    for index, word in enumerate(words):
+        if word == 'void' and index and words[index - 1] == '->' and (
+                index + 1 == len(words) or words[index + 1] in {',', ')'}):
+            parts.pop()
+            continue
+        parts.append(', ' if word == ',' else ' -> ' if word == '->' else word)
+    return ''.join(parts)
 
 
 def _annotation(tokens, token_index, aux_index):
@@ -167,7 +177,7 @@ def canonical_tree(root):
                 children.append(('result_error', None, str(result.size), 0, ()))
                 result = result.elem
             type_code = _type_code(str(result))
-            if type_code in {15, 16, 17}:
+            if type_code in {15, 16, 17, 18}:
                 children.append(('result_type', None, str(result), 0, ()))
             if node.attrs['using'] is not None:
                 children.append(('using', None, node.attrs['using'], 0, ()))
@@ -351,7 +361,7 @@ def _flat_tree(source, stdout, *, tokens=None):
             value = (tokens[aux_index].text, value_code)
         elif kind in {'field', 'param'}:
             value = (tokens[token_index].text, value_code)
-            if type_code in {15, 16, 17}:
+            if type_code in {15, 16, 17, 18}:
                 annotation = _annotation(tokens, token_index, aux_index)
                 if _type_code(annotation) != type_code:
                     raise AssertionError('Mismatched annotation code')
@@ -459,7 +469,7 @@ def _flat_tree(source, stdout, *, tokens=None):
         elif kind == 'bind':
             if value_code not in (0, 1) or count != 1:
                 raise AssertionError('Invalid binding')
-            if type_code in {15, 17}:
+            if type_code in {15, 17, 18}:
                 annotation = _annotation(tokens, token_index, aux_index)
                 if _type_code(annotation) != type_code:
                     raise AssertionError('Invalid binding annotation')

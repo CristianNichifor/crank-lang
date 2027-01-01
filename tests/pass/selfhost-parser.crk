@@ -604,3 +604,22 @@ test "storage annotations and applied variant owners keep the full type span" {
     assert_equal(arm.kind, 90)
     assert(arm.token_index > arm.aux_token_index + 4)
 }
+
+test "function value type spans survive parameters results and local bindings" {
+    let result = try parse("fn choose(f: fn(i32) -> i32) -> fn() { let check: fn(i64) -> bool = positive }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.type_code, 18)
+    let param = nodes[edges[function.first_child]]
+    assert_equal(param.type_code, 18)
+    assert(param.aux_token_index > param.token_index)
+    let output = nodes[edges[function.first_child + 1]]
+    assert_equal(output.kind, 30)
+    assert(output.aux_token_index > output.token_index)
+    let binding = nodes[edges[function.first_child + 2]]
+    assert_equal(binding.kind, 4)
+    assert_equal(binding.type_code, 18)
+    assert(binding.aux_token_index > binding.token_index)
+}
