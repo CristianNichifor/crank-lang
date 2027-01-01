@@ -73,6 +73,19 @@ discards that store and runs the ordinary analysis. Enabling
 The first navigation request can still need to build an index. See the
 [opening and navigation measurements](../reports/build-watch.md#editing-before-navigation-in-453).
 
+With that project still open, reopening a sibling import can reuse its
+checked dependencies. The server checks the reopened file as a separate
+entry, including its tests. A second project can also reuse matching
+bundled modules after resolving its own imports, permissions and lockfile.
+Both optimizations work with standard clients. They require space in the
+current server's store and do not persist across server restarts.
+
+Before semantic requests the server rechecks recorded disk inputs, including
+paths where an import or target variant was missing. This also handles
+changes made without a file watcher notification. Unsaved source buffers
+continue to supply their text. Saving a new file can still affect which
+target variant the compiler selects.
+
 After an edit the server checks the modules that the edit can reach and
 publishes the result. Edits that arrive faster than that are checked together,
 as the newest text. The names, types and references of a new text take longer:
