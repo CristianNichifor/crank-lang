@@ -21,6 +21,8 @@ pub error Error {
     Stopping = "the service is asked to stop",
     PeerGone = "the name is not that of an open connection",
     Lost = "the connection failed",
+    UnsupportedOption = "the socket option is unsupported",
+    OptionFailed = "the system cannot set or read the socket option",
 }
 
 // Operations of host_net_serve; the runtime file says what they give.
@@ -34,6 +36,12 @@ const CLOSE: i32 = 6
 const FINISH: i32 = 7
 const DROP: i32 = 8
 const WATCH: i32 = 9
+const SET_NO_DELAY: i32 = 10
+const SET_KEEP_ALIVE: i32 = 11
+
+// host_net_serve_read operations that return a flag instead of filling the slice.
+const GET_NO_DELAY: i32 = 2
+const GET_KEEP_ALIVE: i32 = 3
 
 // The most ready peers of one wait. They are listed at the end of the table, each with
 // its name and what it is ready for: 1 to read, 2 to write.
@@ -59,6 +67,12 @@ impl cleanup.MustConsume for Server {}
 
 /// A copyable name of one connection. It gives no access without the server.
 pub type Peer { private name: u64 }
+
+/// Default leaves the accepted socket's existing setting untouched.
+pub enum Setting { Default, On, Off }
+
+/// The options to apply to one newly accepted connection.
+pub type AcceptPolicy { no_delay: Setting, keep_alive: Setting }
 
 /// One peer that is ready, or whose deadline has passed.
 pub type Event { peer: Peer, readable: bool, writable: bool, expired: bool }
@@ -169,6 +183,68 @@ export fn accept(door: mut Server) -> Error!Peer {
     let peer = Peer { name: name as u64 }
     door.used += 1
     settle(mut door, door.used - 1, Due { at: door.last, name: peer.name })
+    return peer
+}
+
+fn check_option(status: i64) -> Error!void {
+    if status == -3 { fail Error.PeerGone }
+    if status == -6 { fail Error.UnsupportedOption }
+    if status < 0 { fail Error.OptionFailed }
+}
+
+fn set_option(door: mut Server, peer: Peer, operation: i32, enabled: bool) -> Error!void {
+    mut value: i64 = 0
+    if enabled { value = 1 }
+    try check_option(ask(mut door.table, operation, peer.name, value))
+}
+
+fn get_option(door: ref Server, peer: Peer, operation: i32) -> Error!bool {
+    mut unused = [1]u8 { 0 }
+    let status = host_net_serve_read(operation, door.table, peer.name, mut unused)
+    try check_option(status as i64)
+    return status != 0
+}
+
+/// Set TCP_NODELAY for one live peer.
+export fn set_no_delay(door: mut Server, peer: Peer, enabled: bool) -> Error!void {
+    try set_option(mut door, peer, SET_NO_DELAY, enabled)
+}
+
+/// Read the current TCP_NODELAY flag from the socket.
+export fn no_delay(door: ref Server, peer: Peer) -> Error!bool {
+    return get_option(door, peer, GET_NO_DELAY)
+}
+
+/// Set SO_KEEPALIVE without changing the system's probe timings.
+export fn set_keep_alive(door: mut Server, peer: Peer, enabled: bool) -> Error!void {
+    try set_option(mut door, peer, SET_KEEP_ALIVE, enabled)
+}
+
+/// Read the current SO_KEEPALIVE flag from the socket.
+export fn keep_alive(door: ref Server, peer: Peer) -> Error!bool {
+    return get_option(door, peer, GET_KEEP_ALIVE)
+}
+
+fn configure(door: mut Server, peer: Peer, policy: AcceptPolicy) -> Error!void {
+    match policy.no_delay {
+        Setting.On { try set_no_delay(mut door, peer, true) }
+        Setting.Off { try set_no_delay(mut door, peer, false) }
+        Setting.Default {}
+    }
+    match policy.keep_alive {
+        Setting.On { try set_keep_alive(mut door, peer, true) }
+        Setting.Off { try set_keep_alive(mut door, peer, false) }
+        Setting.Default {}
+    }
+}
+
+/// Accept one connection, dropping it if either requested option fails.
+export fn accept_with(door: mut Server, policy: AcceptPolicy) -> Error!Peer {
+    let peer = try accept(mut door)
+    configure(mut door, peer, policy) catch |why| {
+        drop(mut door, peer)
+        fail why
+    }
     return peer
 }
 

@@ -9,6 +9,48 @@
    allocator that it is given and passes it with every call. Only this file
    reads or writes a socket in it. Every call compares the complete name
    (place and turn) with the live entry before it touches the socket. */
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef _WIN32
+#include <netinet/tcp.h>
+#endif
+
+/* Shared by the POSIX and Windows server tables after validating the
+   complete live name. Only these two flags cross the host boundary.
+   A negative request reads the current flag directly from the socket. */
+static int uni_serve_option(uni_listen_socket socket, int no_delay, int request) {
+    int level, option;
+    if (no_delay) {
+#ifdef TCP_NODELAY
+        level = IPPROTO_TCP;
+        option = TCP_NODELAY;
+#else
+        return -6;
+#endif
+    } else {
+#ifdef SO_KEEPALIVE
+        level = SOL_SOCKET;
+        option = SO_KEEPALIVE;
+#else
+        return -6;
+#endif
+    }
+    if (request < 0) {
+        int enabled = 0;
+        uni_listen_size size = sizeof enabled;
+        if (!getsockopt(socket, level, option, (void *)&enabled, &size))
+            return size == sizeof enabled ? enabled != 0 : -1;
+    } else if (!setsockopt(socket, level, option, (const void *)&request, sizeof request)) {
+        return 0;
+    }
+#ifdef _WIN32
+    int cause = WSAGetLastError();
+    return cause == WSAENOPROTOOPT || cause == WSAEOPNOTSUPP ? -6 : -1;
+#else
+    return errno == ENOPROTOOPT || errno == EOPNOTSUPP || errno == ENOTSUP ? -6 : -1;
+#endif
+}
+#endif
+
 #if defined(__linux__) || defined(__APPLE__)
 #include <signal.h>
 #include <time.h>
@@ -564,6 +606,7 @@ static void uni_serve_close(uni_u64 *table) {
 /* 0: the places of the grant. 1: the words of the table. 2: open. 3: give the grant back.
    With an open table, 4: wait, for value milliseconds and at most name peers. 5: accept.
    6: close everything. With a name, 7: end our side. 8: close. 9: watch for value.
+   10: set TCP_NODELAY. 11: set SO_KEEPALIVE. -6 for an unsupported option.
    -3 for a name that is not live. */
 static __attribute__((unused)) uni_i64 uni_net_serve(int operation, uni_u64 *table, uni_u64 len, uni_u64 name, uni_i64 value) {
     if (operation == 0) return uni_serve_stage == 1 ? (uni_i64)uni_serve_places : -1;
@@ -585,6 +628,8 @@ static __attribute__((unused)) uni_i64 uni_net_serve(int operation, uni_u64 *tab
     if (operation == 7) return shutdown(uni_serve_fd(line), SHUT_WR) ? -1 : 0;
     if (operation == 8) { uni_serve_drop(table, line); return 0; }
     if (operation == 9) { uni_serve_interest(table, line, (unsigned)value); return 0; }
+    if ((operation == 10 || operation == 11) && (value == 0 || value == 1))
+        return uni_serve_option(uni_serve_fd(line), operation == 10, (int)value);
     return -1;
 }
 
@@ -603,13 +648,16 @@ static int uni_serve_transfer(const uni_u64 *table, uni_u64 words, uni_u64 name,
     return (int)result;
 }
 
-/* 0: read. 1: the address of the peer, 4 or 16 bytes. */
+/* 0: read. 1: the address of the peer, 4 or 16 bytes.
+   2 and 3: return TCP_NODELAY and SO_KEEPALIVE respectively without writing into the slice. */
 static __attribute__((unused)) int uni_net_serve_read(int operation, const uni_u64 *table, uni_u64 words, uni_u64 name,
                                                       unsigned char *into, uni_u64 len) {
     if (operation == 0) return uni_serve_transfer(table, words, name, into, 0, len);
-    if (!uni_serve_table(table, words) || len < 16) return -1;
+    if (!uni_serve_table(table, words)) return -1;
     const uni_u64 *line = uni_serve_find(table, name);
     if (!line) return -3;
+    if (operation == 2 || operation == 3) return uni_serve_option(uni_serve_fd(line), operation == 2, -1);
+    if (operation != 1 || len < 16) return -1;
     memcpy(into, line + uni_serve_peer, 16);
     return (int)uni_listen_width;
 }
