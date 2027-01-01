@@ -25,8 +25,8 @@ class InventoryTests(unittest.TestCase):
             (SOURCE, TREE.replace(b" 11 ", b" 10 "), "mismatch"),
             (SOURCE, b"ERR E003 0 0 2 1 1", "depth_limit"),
             (SOURCE, b"ERR E004 0 0 2 1 1", "storage_or_list_limit"),
-            ("enum Code {Ok}", b"ERR E900 0 0 4 1 1", "unsupported"),
-            ("enum Code {Ok}", b"ERR E900 2 0 4 1 1", "mismatch"),
+            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 0 0 5 1 1", "unsupported"),
+            ("trait Code { fn code(self: ref Self) -> i32 }", b"ERR E900 2 0 5 1 1", "mismatch"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E002 8 16 18 1 17", "diagnostic_match"),
             ("fn broken(x:i32 -> i32 { return x }", b"ERR E001 8 16 18 1 17", "mismatch"),
         ):
@@ -145,16 +145,26 @@ class InventoryTests(unittest.TestCase):
                 body = declarations[-1].children
                 self.assertEqual(body[0].kind, "destructure")
                 self.assertTrue(any("catch_handler" in node.attrs for node in body))
+            elif module == "inventory.arrays":
+                self.assertEqual([str(node.attrs["return"]) for node in declarations if node.kind == "fn"],
+                                 ["Box", "[2]u8", "[0]u8"])
+            elif module == "inventory.variants":
+                _, enum, derived, value, _ = declarations
+                self.assertEqual([v.value for v in enum.children], ["Missing", "Sample", "Invalid"])
+                self.assertIn("from_fields", derived.attrs)
+                match = value.children[0]
+                self.assertEqual([arm.value for arm in match.attrs["arms"]], ["Missing", "Sample"])
+                self.assertTrue(match.attrs["wildcard"])
         self.assertCountEqual(names, [None, "quantities", "inventory.samples.bytes", "inventory.imports",
                                       "inventory.records", "inventory.flow", "inventory.errors",
                                       "inventory.postfix", "inventory.results", "inventory.generics",
                                       "inventory.exports", "inventory.mutation", "inventory.slices",
                                       "inventory.calls", "inventory.casts", "inventory.loops",
                                       "inventory.patterns", "inventory.failure", "inventory.construction",
-                                      "inventory.recovery"])
+                                      "inventory.recovery", "inventory.arrays", "inventory.variants"])
 
     def test_first_gap_uses_declaration_start_including_visibility(self):
-        source = 'module tools\nimport "core:bytes"\n// note\npub enum Fail { Missing }'
+        source = 'module tools\nimport "core:bytes"\n// note\npub trait Fail { fn code(self: ref Self) -> i32 }'
         result = scan.parser_result(Parser(source), b"ERR E900 10 41 44 4 1")
         self.assertEqual(result["status"], "unsupported")
         self.assertEqual(result["declaration_index"], 2)
@@ -162,7 +172,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_baseline_requires_complete_files_at_both_stages(self):
         rows = [dict(path=path, parser=dict(status="match"), lexer=dict(status="match"))
-                for path in (*scan.FIXTURES, *scan.PROTOTYPES, "selfhost/new.crk")]
+                for path in (*scan.FIXTURES, *scan.PROTOTYPES, *scan.EXAMPLES, "selfhost/new.crk")]
         report = dict(files=rows)
         self.assertEqual(list(scan.baseline_errors(report)), [])
         for row in rows:
@@ -173,8 +183,26 @@ class InventoryTests(unittest.TestCase):
                     self.assertEqual(len(failures), 1)
                     self.assertIn(row["path"], failures[0])
                     row[stage] = dict(status="match")
-        report["files"] = [row for row in rows if row["path"] not in scan.PROTOTYPES]
+        report["files"] = [row for row in report["files"] if row["path"] not in scan.PROTOTYPES]
         self.assertEqual(len(list(scan.baseline_errors(report))), 4)
+
+    def test_examples_are_checked_as_complete_files(self):
+        for name in ("direct-aggregates", "direct-ownership", "direct-scalar", "direct-capabilities",
+                     "buffers", "comptime", "function-values", "generic-data",
+                     "fallible-views", "utf8-echo", "owning-buffer"):
+            self.assertIn(f"examples/{name}.crk", scan.EXAMPLES)
+        with contextlib.chdir(FIXTURE.parents[2]), patch.object(scan, "compare") as compare:
+            compare.return_value = dict(status="match")
+            lexer, parser = Path(__file__).resolve(), FIXTURE.resolve()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(scan.main(["--lexer", str(lexer), "--parser", str(parser), "--baseline"]), 0)
+            report = json.loads(output.getvalue())
+            paths = [row["path"] for row in report["files"]]
+            self.assertTrue(set(scan.EXAMPLES).issubset(paths))
+            self.assertEqual([(call.args[0], call.args[1]) for call in compare.call_args_list],
+                             [(stage, Path(path).read_bytes()) for path in paths
+                              for stage in (lexer, parser)])
 
     def test_arena_counts_only_for_whole_tree_matches(self):
         source = "module x\n" + SOURCE
@@ -194,9 +222,9 @@ class InventoryTests(unittest.TestCase):
 
     def test_diagnostic_at_second_occurrence_cannot_mask_skipped_field(self):
         source = ("module example\nimport list.{List}\n"
-                  "type Pair { first: [4]i32, second: [4]i32 }")
+                  "type Pair { first: ref i32, second: ref i32 }")
         frontend = Parser(source)
-        target = next(t for t in frontend.tokens if t.start == source.rindex("["))
+        target = next(t for t in frontend.tokens if t.start == source.rindex("ref"))
         fields = " ".join(map(str, [frontend.lossless.index(target), *scan.span(target)]))
         result = scan.parser_result(frontend, f"ERR E900 {fields}".encode())
         self.assertEqual(result["blocked"]["name"], "Pair")

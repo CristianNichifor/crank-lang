@@ -1,0 +1,12 @@
+module inventory.arrays
+
+type Item { number: u8 }
+type Box { items: [2]Item }
+
+fn pair() -> Box {
+    return Box { items: [2]Item { Item { number: 7 }, Item { number: 11 } } }
+}
+
+fn first_two() -> [2]u8 { return [2]u8 { 7, 11 } }
+
+fn empty() -> [0]u8 { return [0]u8 {} }

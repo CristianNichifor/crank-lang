@@ -1,9 +1,9 @@
 # Bounded self-hosted parser
 
 `selfhost/parser.crk` uses `selfhost/lexer.crk` to parse module and import
-lines, error declarations, records and functions with scalar, named or slice
+lines, error declarations, records and functions with scalar, named, slice, fixed array or function
 results. Function bodies support `let` and `mut` bindings with inferred
-or scalar types, assignments, `with` blocks, `return`, branches and loops.
+or explicit scalar, fixed array or function types, assignments, `with` blocks, `return`, branches and loops.
 Expressions include numeric, string and boolean literals,
 names, named calls, field access, indexing, slices, parentheses, unary
 `-`, `~` and `!`, casts, arithmetic, bitwise operations, comparisons, `and` and `or`. Operator precedence follows
@@ -31,17 +31,37 @@ as in `Node`, `page.Entry`, `owned_list.List(Node)` or `Pair(Key, list.List(Valu
 A type has at most one namespace qualifier. Type arguments start at
 depth one. Reaching depth 24 gives E003, and a 257th argument in one
 application gives E004. Both point to the first token of the excess type.
-Special constructors such as `Buffer`, `Slab`, `Id` and qualified `Vector`
-remain outside this subset, as do the specialized `int`, `time` and `task`
-namespaces. Aliases, generic parameter declarations, explicit alignment,
+The constructors `Buffer`, `Slab` and `Id` take one element type. A local
+binding with a storage annotation retains its full type span (code 15).
+Qualified `Vector` and the specialized `int`, `time` and `task` namespaces
+remain outside this subset. Aliases, explicit alignment,
 and scoped visibility remain unsupported. The parser does no field
 type checking or layout.
+
+A standalone `impl Equal for Item from fields` can precede or follow its
+local record or enum. After parsing the declarations, the parser checks
+that each target exists and is eligible for this syntax (E220) and that
+it has only one equality implementation (E226). A malformed `from fields`
+clause also gives E220. Qualified traits, generic targets and handwritten
+method bodies remain outside this subset.
+
+Records and enums accept up to 256 explicit data parameters, as in
+`type Box(comptime T: Type) { value: T }` and
+`enum Choice(comptime T: Type) { Empty, Value(T) }`. Each parameter
+starts with `comptime` and needs a type annotation. A trailing comma
+gives E002. Bounds on data declarations remain unsupported.
 
 Record literals accept `Row { x, y: 1 }` and `data.Row { item: move value }`.
 An unqualified constructor starts with an uppercase letter. Fields keep
 source order, allow a trailing comma and can contain nested expressions.
 Shorthand `x` means `x: x`. Duplicate names give E002 at the second name.
-Applied constructors and enum payload literals remain outside this subset.
+Named-field enum payload literals remain outside this subset.
+
+Applied constructors such as `ns.Box(Pair(T, U)) { value }` retain
+their type arguments. Only the brace turns the preceding call into a
+record constructor. The parser checks named, qualified and nested type
+operands at that point. An invalid operand such as `42` in `Box(42) {}`
+gives E130 (driver code 33) at the operand.
 
 In `if`, `while`, `for` and `match` headers, a brace after a name starts
 the block. Parentheses, call arguments and subscripts start ordinary
@@ -55,8 +75,37 @@ value, `ref` and `mut` modes. For example, the parser's own `prepare`
 takes `tokens: []Token` and `state: mut State`. Fields, parameters and
 results support slices of scalar, named, applied or other slice types.
 Each `[]` uses one level of type depth. The parser records the spelling
-and mode without checking borrowing rules. Compile-time parameters,
-fixed-size arrays, scoped visibility and external linkage remain unsupported.
+and mode without checking borrowing rules. A function parameter may begin
+with `comptime`, as in `comptime T: Type` or `comptime N: usize`.
+The parser records the modifier and leaves type restrictions and generic
+specialization to the checker.
+
+An `export extern "C" fn` definition must have a body. The parser reports
+E210 for a different ABI or variadic parameters. External declarations
+without bodies, foreign types and allocators, and scoped visibility remain
+outside the subset.
+
+Fixed array lengths accept integer literals, identifiers, parentheses,
+unary minus, addition, subtraction and multiplication by a constant
+expression. For example, `[2 * N + 1]i32` retains its entire type span.
+The comparison tool normalizes that span to the frontend's affine type.
+
+The worker accepts at most 128 operands and operators in total and
+32 identifier occurrences per length. Each name contributes one to a
+conservative bound on the sum of absolute coefficients and the constant.
+An integer contributes its magnitude and a byte literal contributes 255.
+Unary minus leaves the bound unchanged, addition and subtraction add
+the two bounds, and multiplication multiplies them. An integer literal
+above 2⁶³ − 1 gives E180. An intermediate bound above that limit, a
+product with names on both sides or either count above its limit gives
+E900. This can exclude expressions that simplify by cancellation.
+Parentheses, unary operands and nested binary operands share the
+24-level type depth budget.
+Fields, parameters, results, casts and explicit local annotations can use
+nested arrays such as `[2][4]u8`. Each bracket pair uses one level of type
+depth. Array expressions list elements in source order, accept a trailing
+comma and allow empty lists such as `[0]Item {}`. Length and element count
+agreement belongs to type checking.
 
 Function results accept named error types such as `Error!void` and
 `io.Error!u32`, including an applied success type as in
@@ -64,17 +113,27 @@ Function results accept named error types such as `Error!void` and
 to the shared type depth limit. A bare `!T` gives E316 at the bang.
 A function may specify one `using` identifier after its return type or
 directly after its parameters. The parser records the context without
-checking capabilities. Mutable results and `where` clauses give E900.
+checking capabilities. Numeric `where` clauses accept up to 32 comma-separated
+conditions, for example `where N <= 1024`. The 33rd condition gives E004.
+The checker determines whether each expression is a valid affine
+comparison. Trait bounds and mutable results remain outside the subset.
 
 Statements may include `if`, `else if`, `else` and `while` with the same
 scalar expressions and nested statements as the function body. Blocks
 may be empty. The parser accepts all plain and compound assignment operators
 between supported expressions. Type checking determines whether the target
-is writable and the condition is boolean. Calls and `try` expressions
-can stand alone. For example, the driver uses `try outcome` inside
+is writable and the condition is boolean. Calls, `try` and `catch` fallback
+expressions can stand alone. For example, the driver uses `try outcome` inside
 `with IO = core_host.stdio(host) { ... }`. The parser records the
 capability name, initializer and nested statements. It leaves capability
 checking to the compiler.
+
+A `context` or `pub context` declaration (73) shares the record field
+layout, keyword and name token positions and visibility flag. A private
+modifier on a context field gives E206 (driver code 20). A field named
+`private` followed by a colon remains valid. A `defer` statement (74)
+points to its keyword and has one expression child. The type checker
+requires that expression to be a call.
 
 A `fail` statement needs an error expression starting on the same line.
 A bare `fail` gives E002 at the keyword. Writing `return fail E.Bad`
@@ -95,8 +154,7 @@ integer ranges, booleans and strings. One arm can group several patterns
 with commas, as in `1, 3..=5 { return true }`. A wildcard `_` stands
 alone and comes last (E700). E701 covers invalid literal bounds, mixing
 text with numeric or boolean patterns, and a variant after a literal.
-A borrowed literal match gives E704. Empty and variant-led matches
-remain unsupported (E900). The driver maps codes 12, 13 and 14 to
+A borrowed literal match gives E704. The driver maps codes 12, 13 and 14 to
 E700, E701 and E704. Type compatibility, exhaustiveness and overlapping
 ranges belong to checking. The subject and arm statements use one
 more level of depth than the match. Arms and patterns share the node
@@ -105,6 +163,14 @@ and edge limits.
 String literals use the same JSON escape validation as error messages.
 The extra Crank byte escapes `\0` and `\xNN` give E900. A malformed JSON
 escape gives E001 at the literal. The tree preserves the quoted spelling.
+
+Plain and `pub enum` declarations accept unit and positional variants,
+such as `enum Choice { None, Number(i32), Item(Item) }`. Positional
+payloads use the same type grammar and depth limit as parameters.
+`Choice.None` and `Choice.Number(7)` use ordinary member and call nodes.
+The parser leaves constructor resolution and duplicate checks to later
+stages. Private variants give E206 and an explicit `(void)` gives E190
+(driver code 21) at the variant name. Named-field payloads remain outside this subset.
 
 Plain and `pub error` declarations support named cases and includes such
 as `include LexerError` and `include mem.Error`. A type must start on the
@@ -136,7 +202,7 @@ The parser preserves the syntax without checking modes or error propagation.
 
 An `as` cast binds below prefixes and above multiplication. For example,
 `~x as u64 << 1` shifts the converted complement. Chained casts associate
-to the left. Cast targets use the scalar, named or slice type grammar.
+to the left. Cast targets use the scalar, named, slice, fixed array or function type grammar.
 The parser records the target without checking that the conversion
 is legal. Between addition and comparisons, the binary operators in
 decreasing precedence are shifts (`<<`, `>>`), `&`, `^` and `|`.
@@ -156,7 +222,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-fixed-size arrays and compile-time parameters. Malformed supported syntax
+trait bounds, `repeat` initializers and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -185,7 +251,7 @@ Node kind codes are program=1, function=2, parameter=3, binding=4, return=5,
 number=6, boolean=7, name=8, call=9, unary=10, binary=11, module=12, import=13,
 type=14, field=15, if=17, while=18, error enum=19, include=20,
 error variant=21, member=25, index=26, slice=27, result error=28,
-using=29, named or slice success type=30, exported function=31, assignment=35,
+using=29, named, slice or fixed array success type=30, exported function=31, assignment=35,
 expression statement=36, string literal=37, intrinsic name=38 and cast=39. Type codes are
 0 for no annotation, 1 through 10 for `i32`, `i64`, `u8`, `u32`, `u64`,
 `usize`, `f32`, `f64`, `bool`, and `str`, 11 for `void`, 12 for `i8`, 13 for `i16`
@@ -193,25 +259,49 @@ and 14 for `u16`. A function's children are its parameters, optional
 signature nodes and body statements. Its `value_code` is the parameter count. Calls contain callee then arguments, binary expressions
 contain left then right, and each other expression edge follows source AST
 child order. `token_index` points to the source token for the node; for
-functions it points to `fn`, while `aux_token_index` points to the function
-name. For a module or import, the indices point to the keyword and the last significant
+ordinary functions it points to `fn`, while `aux_token_index` points to the
+function name. A C export (68) points to `extern` and the function name,
+matching the frontend's C entry point. For a module or import, the indices point to the keyword and the last significant
 token of the line, both pointing to the keyword for an empty name. Each
 has no children and uses zero for both codes. A record points to `type`
 and its name. Its `value_code` is 1 for `pub`, otherwise 0. Its children
 are the fields in declaration order. A field points to its name and
 uses bit 0 for `private` and bit 1 for `mut` in `value_code`. A named field
-type uses code 15 and a slice uses code 16. Both store the last significant
+type uses code 15, a slice uses code 16, a fixed array uses code 17 and a
+function type uses code 18.
+All store the last significant
 type token in `aux_token_index`. The spelling follows the colon and any
 modifier, so nested applications and slices need no extra nodes. Parameters
 follow the same index convention, with a `value_code` of 0 for value
-parameters, 1 for `ref` and 2 for `mut`. Other nodes set both indices to
+parameters, 1 for `ref` and 2 for `mut`. Bit 2 marks `comptime` independently
+of these modes. Other nodes set both indices to
 their primary token.
 
-The function type code identifies the success type. Error type nodes
-(28) precede the success type node (30, for codes 15 and 16). Each spans
+A noncapturing function type such as `fn(i32) -> i32` can appear in
+fields, parameters, results, typed bindings and casts. Local bindings
+also keep the final type token in `aux_token_index`. Parameters are
+unnamed, with no trailing comma. An omitted result and an explicit
+`-> void` compare identically. Each parameter and result adds one level
+of type depth. A 257th parameter gives E004. Owned function types and
+fallible types inside function value signatures remain outside this subset.
+
+The function declaration's type code identifies the success type. Error type nodes
+(28) precede the success type node (30, for codes 15 through 18). Each spans
 the first to last token of its type. A `using` node (29) follows these
 and spans the keyword and identifier. Signature nodes are leaves and
-do not count as parameters.
+do not count as parameters. A `where` clause (100) follows any result and
+`using` nodes before the body, points to its keyword and stores its
+conditions in source order.
+
+An ordinary enum (80) points to `enum` and the declaration name. Its
+visibility bit follows the record convention. It has one child (81)
+per variant, in source order. The variant points to its name and the
+last token of its payload type, or twice to its name for a unit case.
+
+A derived equality declaration (85) points to `impl` and uses the target
+type name as its auxiliary token. It has no children. The comparison tool
+uses Python's pending implementation metadata to recover the same source
+declaration. It ignores the generated method's name and body.
 
 An error enum points to the `error` keyword and its name. Its visibility
 bit follows the record convention. Children preserve declaration order.
@@ -227,8 +317,8 @@ stores nodes for the source statement and its operand.
 Bindings point to the name. Their `value_code` is 1 for `mut` and 0 for
 `let`. An assignment points to its operator and stores the left expression
 before the right expression. An expression statement points to its first
-token and has one child, a call or a `try` prefix. A string literal has
-type code 10.
+token and has one child, a call, a `try` prefix or a `catch` fallback.
+A string literal has type code 10.
 
 A capability block (52) points to `with` and stores the capability name in
 `aux_token_index`. Its initializer is the first child, followed by
@@ -241,6 +331,18 @@ lower and upper bounds. Body statements follow these expressions in
 source order. A `value_code` of 1 means a mutable collection element or
 an inclusive upper bound. Bare `break` (44) and `continue` (45) point to
 their keywords and have no children.
+
+A variant match (89) points to `match`, with `value_code` set to one for
+`match borrow`. Its subject comes first, followed by zero or more arms.
+Each variant arm (90) points to the variant identifier, with the first
+owner token in `aux_token_index`. For `pkg.Choice.Item(item)` the two
+indices point to `Item` and `pkg`. The binding index in `value_code`
+points to `item`, or is zero for a pattern such as `Choice.None`.
+A final wildcard (91) points to `_`. Arm children are body statements.
+Python preserves only the wildcard line, so the comparison checks its
+line and body. An applied owner such as `Choice(Box(T)).Item(item)` retains
+the owner type arguments in its token span. Shared arms and nested or field patterns
+remain outside this subset.
 
 A literal match (46) points to `match`. Its first child is the subject,
 followed by arms in source order. Each arm (47) points to its first
@@ -262,8 +364,10 @@ A direct return such as `return read() catch { return 0 }` carries a
 handler node (61) at `catch`. Its children are the operand followed by
 the block statements. The differential checker reconstructs this form
 from Python's temporary binding, error test and success extraction.
-Captures, expression handlers and other catch placements remain outside
-this subset and give E900.
+An expression fallback such as `read() catch -1` uses an ordinary binary
+node (11). It has the lowest precedence, so `a catch b or c` groups as
+`a catch (b or c)`. Captures, immediate transfers such as `catch return 0`,
+and block handlers outside direct returns give E900.
 
 An `if` or `while` node points to the keyword. Its first child is the
 condition, followed by `value_code` body statements. Any remaining
@@ -281,7 +385,13 @@ For other qualified calls the callee is an ordinary member node.
 
 A cast (39) points to `as` and its `aux_token_index` marks the final
 token of the target type. The type code identifies a scalar, a named
-type (15) or a slice (16). Its only child is the expression being cast.
+type (15), a slice (16), a fixed array (17) or a function type (18). Its only child is the expression being cast.
+
+A data parameter (95) points to its name and the last token of its
+annotation. These nodes precede fields or variants on their declaration.
+An applied record (96) points to its constructor name. Its first child
+is the complete type application, a call tree whose arguments supply
+the type operands. The remaining children are field initializers (54).
 
 A record literal (53) points to the type name and keeps the namespace
 token in `aux_token_index`, repeating the type name for a bare constructor.
@@ -295,8 +405,35 @@ end. For an omitted end, `value_code` is 1 and the node holds only the
 base and start. The differential checker reconstructs Python's implicit
 `base.len` from the existing base tuple without duplicating arena nodes.
 
-Run the driver on source from stdin with
-`./crank run selfhost/parser-driver.crk`. Run the focused differential
-checks with `python3 -m unittest tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match tests.test_selfhost_fail tests.test_selfhost_handlers -v`.
-The [corpus inventory](selfhost-inventory.md) records unsupported forms
-and resource limits separately from mismatched answers.
+Array literals (64) point to the opening bracket and the last token of
+the element type. Their type code is 17 and their children are the listed
+expressions in order. An explicit fixed array binding stores the final
+type token in `aux_token_index` like an array parameter.
+
+A test declaration (78) points to `test` and uses the quoted label as its
+auxiliary token. The first `value_code` children are parameters, followed by
+an optional trap expectation (79) and the body statements in source order.
+The trap node spans `traps` and its name. An unknown portable trap name gives
+E717 (driver code 17). The inventory compares the body syntax without
+executing the test.
+
+For small inputs, run `./crank run selfhost/parser-driver.crk` on stdin.
+The interpreter CLI stops printing at 64 KiB, so use the native
+[corpus inventory](selfhost-inventory.md) to compare large trees such as
+the parser's own source. It records unsupported forms and resource limits
+separately from mismatched answers.
+
+Run the parser differential checks with
+
+```sh
+python3 -m unittest -v \
+  tests.test_selfhost_parser tests.test_selfhost_records tests.test_selfhost_record_literals \
+  tests.test_selfhost_errors tests.test_selfhost_control_flow tests.test_selfhost_postfix \
+  tests.test_selfhost_results tests.test_selfhost_functions tests.test_selfhost_slice_types \
+  tests.test_selfhost_calls tests.test_selfhost_assignments tests.test_selfhost_loops \
+  tests.test_selfhost_casts tests.test_selfhost_contexts tests.test_selfhost_match \
+  tests.test_selfhost_fail tests.test_selfhost_handlers tests.test_selfhost_comptime \
+  tests.test_selfhost_arrays tests.test_selfhost_test_blocks tests.test_selfhost_function_types \
+  tests.test_selfhost_storage tests.test_selfhost_generic_data \
+  tests.test_selfhost_enums tests.test_selfhost_derived_equal tests.test_selfhost_lengths
+```

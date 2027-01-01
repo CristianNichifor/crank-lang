@@ -48,3 +48,25 @@ class ContextTests(unittest.TestCase):
                 _, error = _flat_tree(source, run.stdout)
                 self.assertEqual((error[0], int(error[2]), int(error[3])),
                                  (diagnostic.code, diagnostic.token.start, diagnostic.token.end))
+
+    def test_scoped_counter_declarations_and_deferred_calls(self):
+        source = (parser.ROOT / 'examples/direct-capabilities.crk').read_text()
+        self.assert_matches_frontend(source[:source.index('export extern')], steps=500000)
+        self.assert_matches_frontend(
+            'pub context State { private: i32, nested: mut types.List(Item); bytes: []u8 } '
+            'context Empty {} fn f() using State { if ready { defer work() } '
+            'else { y = 1 defer cleanup(); defer context.nested } }')
+
+    def test_context_and_defer_diagnostic_spans(self):
+        for source in ('context State { private value: i32 }', 'pub context X { private // note\n key: u8 }',
+                       'context Box(T) {}', 'context C = X', 'context C {value:mut }',
+                       'fn f(){ defer }', 'fn f(){ defer finish( }'):
+            with self.subTest(source=source):
+                _, diagnostic = _python_tree(source)
+                self.assertIsNotNone(diagnostic)
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                token = diagnostic.token
+                self.assertEqual((error[0], *map(int, error[2:])),
+                                 (diagnostic.code, token.start, token.end, token.line, token.col))

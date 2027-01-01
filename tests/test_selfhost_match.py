@@ -50,10 +50,27 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(tuple(map(int, error[1:])), (tokens.index(token), token.start, token.end,
                                                       token.line, token.col))
 
-    def test_variant_match_remains_outside_slice(self):
-        source = 'fn f(){ match x { Foo.Bar {} } }'
-        run = self.parse_worker(source)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        _, error = _flat_tree(source, run.stdout)
-        self.assertEqual(error[0], 'E900')
-        self.assertEqual(int(error[2]), source.index('Foo'))
+    def test_variant_match_and_borrowed_wildcard(self):
+        source = (parser.ROOT / 'examples/direct-aggregates.crk').read_text()
+        self.assert_matches_frontend(source[source.index('fn read_choice('):source.index('export extern "C" fn choices')])
+        for body in ('match borrow x { pkg.Choice.Some(a) { use(a) }, Choice.Nil {}, _ { return 1 } };',
+                     'match x {} match borrow y {}',
+                     'match get(x) { E.A { match y { 0 {} } } E.B(_) { return 1 } }',
+                     'match x { pkg // path\n . Foo . Bar(n) { return n }, _ {} }'):
+            with self.subTest(body=body):
+                self.assert_matches_frontend('fn f(){ ' + body + ' }')
+
+    def test_variant_diagnostics(self):
+        for arms in ('E.A {} 1 {}', 'E.A {} _ {} E.B {}', 'E. {}', 'E.A() {}',
+                     'E.A(error) {}', 'E.A(a {}', 'E.A {} true {}', 'E.A {'):
+            with self.subTest(arms=arms):
+                self.assert_diagnostic('fn f(){ match x { ' + arms + ' } }')
+
+    def test_unsupported_variant_patterns(self):
+        for arms in ('E.A(F.B(x)) {}', 'E.A, E.B {}', 'E.A { x: y } {}', 'E(T).A, E(T).B {}'):
+            with self.subTest(arms=arms):
+                source = 'fn f(){ match x { ' + arms + ' } }'
+                run = self.parse_worker(source)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                _, error = _flat_tree(source, run.stdout)
+                self.assertEqual(error[0], 'E900')

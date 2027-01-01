@@ -45,9 +45,36 @@ class HandlerTests(unittest.TestCase):
                 self.assertEqual(tuple(map(int, error[1:])), (tokens.index(token), token.start, token.end,
                                                               token.line, token.col))
 
+    def test_variant_match_and_expression_fallback_share_exported_type(self):
+        self.assert_matches_frontend(
+            'pub enum Choice { Empty, Value(i32) }\n'
+            'impl Equal for Choice from fields\n'
+            'error Read { Missing }\n'
+            'fn read(item: Choice) -> Read!i32 { match item { '
+            'Choice.Empty { fail Read.Missing } Choice.Value(n) { return n } } }\n'
+            'test "payload" { let item = Choice.Value(7) '
+            'assert(item != Choice.Empty) assert_equal(read(item) catch -1, 7) }')
+
+    def test_expression_fallback_precedence_and_placement(self):
+        for body in ('let x = read() catch -1 return x', 'return read() catch 0',
+                     'return a + b catch c or d catch 1', 'print(get() catch f(x) * 2)',
+                     'return (read() catch 0) + 1', 'done() catch fallback()',
+                     'if read() catch false { return 1 } return 0'):
+            with self.subTest(body=body):
+                self.assert_matches_frontend('fn f(){ ' + body + ' }')
+
+    def test_missing_fallback_uses_frontend_error_span(self):
+        source = 'fn f(){ let value = read() catch }'
+        _, diagnostic = _python_tree(source)
+        run = self.parse_worker(source)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        _, error = _flat_tree(source, run.stdout)
+        self.assertEqual((error[0], int(error[2]), int(error[3])),
+                         (diagnostic.code, diagnostic.token.start, diagnostic.token.end))
+
     def test_non_return_handlers_and_captures_are_outside_slice(self):
         for body in ('let x = read() catch { return }', 'return read() catch |e| { return 0 }',
-                     'return read() catch 0', 'return get(read() catch { return 0 })'):
+                     'return read() catch return 0', 'return get(read() catch { return 0 })'):
             with self.subTest(body=body):
                 source = 'fn f(){ ' + body + ' }'
                 run = self.parse_worker(source)

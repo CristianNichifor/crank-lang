@@ -13,7 +13,8 @@ from tools.checks.selfhost_trees import _flat_tree, canonical_tree
 
 KINDS = ("space", "comment", "nl", "number", "string", "id", "op", "bad", "eof")
 LIMITS = dict(source_bytes=1 << 20, expression_depth=24, type_depth=24,
-              nodes=65536, edges=65536, parameters=256, arguments=256, type_arguments=256)
+              nodes=65536, edges=65536, parameters=256, arguments=256, type_arguments=256, type_parameters=256,
+              array_length_nodes=128, array_length_symbols=32, where_constraints=32)
 FAILURES = {"mismatch", "driver_error", "comparison_error"}
 FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-module.crk",
@@ -34,8 +35,15 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-match.crk",
             "tests/fixtures/selfhost-parser-fail.crk",
             "tests/fixtures/selfhost-parser-construct.crk",
-            "tests/fixtures/selfhost-parser-recovery.crk")
+            "tests/fixtures/selfhost-parser-recovery.crk",
+            "tests/fixtures/selfhost-parser-arrays.crk",
+            "tests/fixtures/selfhost-parser-variants.crk")
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/lexer.crk", "selfhost/parser.crk")
+EXAMPLES = ("examples/direct-scalar.crk", "examples/direct-capabilities.crk",
+            "examples/direct-aggregates.crk", "examples/direct-ownership.crk",
+            "examples/buffers.crk", "examples/comptime.crk", "examples/function-values.crk",
+            "examples/generic-data.crk", "examples/fallible-views.crk", "examples/utf8-echo.crk",
+            "examples/owning-buffer.crk", "core/key_error.crk")
 
 
 def span(token):
@@ -163,8 +171,8 @@ def inventory(paths, lexer, parser):
 
 
 def baseline_errors(report):
-    """Each baseline file must match both stages, including newly discovered sources."""
-    for path in sorted(set(FIXTURES + PROTOTYPES) - {row["path"] for row in report["files"]}):
+    """Require complete token and tree matches for every hosted input."""
+    for path in sorted(set(FIXTURES + PROTOTYPES + EXAMPLES) - {row["path"] for row in report["files"]}):
         yield f"{path}: missing from inventory"
     for row in report["files"]:
         for stage in ("lexer", "parser"):
@@ -182,7 +190,7 @@ def main(argv=None):
     args = cli.parse_args(argv)
     if args.baseline == bool(args.paths):
         cli.error("specify either --baseline or one or more paths")
-    paths = [*map(Path, FIXTURES), Path("selfhost")] if args.baseline else args.paths
+    paths = [*map(Path, FIXTURES + EXAMPLES), Path("selfhost")] if args.baseline else args.paths
     try:
         report = inventory(paths, args.lexer.resolve(strict=True), args.parser.resolve(strict=True))
     except (OSError, ValueError) as error:

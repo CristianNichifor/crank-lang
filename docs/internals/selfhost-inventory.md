@@ -22,10 +22,24 @@ python3 -m tools.checks.selfhost_inventory \
 ## Hosted baseline
 
 The baseline requires **complete token and syntax tree matches** for
-`selfhost/lexer.crk`, `selfhost/parser.crk`, both stdin drivers and twenty
-fixtures. It also checks any new `.crk` files under `selfhost/`. A missing
-required file, an excluded input, a limit reached or a matching diagnostic
-fails this gate. No prefix check can count as a complete file.
+all `.crk` files under `selfhost/`, including both prototypes and their
+stdin drivers, twenty-two syntax fixtures, `core/key_error.crk` and the
+following programs under `examples/`.
+
+| Programs | Syntax checked |
+| --- | --- |
+| `direct-scalar.crk`, `direct-capabilities.crk` | Exported C functions, contexts and test blocks |
+| `direct-aggregates.crk`, `direct-ownership.crk` | Payload patterns, derived equality, deferred calls and fallback expressions |
+| `buffers.crk` | Buffer parameters, fallible buffer results and transfers |
+| `comptime.crk` | Integer parameters, array length expressions and numeric constraints |
+| `function-values.crk` | Function types in fields, parameters, results and locals |
+| `generic-data.crk` | Generic declarations, nested applications, borrowed and consuming matches |
+| `fallible-views.crk` | Slice results, fallible calls and error propagation |
+| `utf8-echo.crk` | Error inclusions, imported aliases and IO contexts |
+| `owning-buffer.crk` | Buffer fields and ownership transfers |
+
+A missing required file, an excluded input, a limit reached or a matching
+diagnostic fails this gate. No prefix check can count as a complete file.
 
 This is a syntax check. The bounded frontend reads its own source as
 input. Python still builds the drivers and handles name resolution, type
@@ -33,15 +47,16 @@ checking and code generation.
 
 The fixtures exercise module and import lines, records, error declarations,
 typed returns, scalar and slice parameters, mutable bindings, calls, loops,
-casts, operators, control flow and literal patterns. The last three cover
-`fail`, nested record literals with shorthand fields, and destructuring
-followed by a block-form `catch`.
+casts, operators, control flow, literal patterns, `fail`, nested records,
+destructuring, block-form `catch`, fixed arrays including empty arrays,
+enum payloads, variant patterns and derived equality.
+The inventory parses test blocks without executing them.
 
 On a full parser match, `verified_after_imports` counts top-level source
 declarations excluding modules and imports. `nodes` and `edges` count records
 in the driver's flat tree. The tool verifies both counts against the emitted
 records and checks each against its limit of 65,536. The workflow logs these
-counts for each prototype and saves the report even on failure.
+counts for each prototype and example and saves the report even on failure.
 
 ## Exploratory runs
 
@@ -65,8 +80,11 @@ Record the compiler revision separately. Counts are per file and per stage.
   `unsupported_tokens` counts first gaps across files.
   E003 and E004 count separately as depth and storage/list limits.
   The report includes a named type nesting limit of 24 levels and a limit
-  of 256 arguments per type application. Input over 1 MiB or containing
-  non-ASCII bytes is counted and skipped before dispatch.
+  of 256 type parameters or arguments per declaration or application.
+  Computed array lengths allow up to 128 arithmetic nodes and 32 symbol
+  occurrences. A function signature allows up to 32 constraints.
+  Input over 1 MiB or containing non-ASCII bytes is counted and skipped
+  before dispatch.
 - Exit 1 indicates a mismatch, a failed driver (including the 30-second
   per-call timeout), a comparison failure or a nonempty `baseline_errors`
   list. In exploratory runs, exclusions and limits alone leave the exit

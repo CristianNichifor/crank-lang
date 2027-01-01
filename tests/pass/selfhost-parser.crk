@@ -451,3 +451,212 @@ test "destructuring preserves aliases and return catch keeps handler statements"
     assert_equal(nodes[edges[handler.first_child]].kind, 9)
     assert_equal(nodes[edges[handler.first_child + 1]].kind, 5)
 }
+
+test "test declarations keep host parameters and trap expectations before statements" {
+    let source = view("test \"bounds\" (host: core_host.Host) traps index_out_of_bounds { run(host) }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 78)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 3)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 3)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 79)
+    assert_equal(nodes[edges[declaration.first_child + 2]].kind, 36)
+}
+
+test "public contexts retain mutable fields and defer wraps a call" {
+    let result = try parse("pub context Counter { count: mut i32 } fn scoped() using Counter { defer finish() }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let counter = nodes[edges[root.first_child]]
+    assert_equal(counter.kind, 73)
+    assert_equal(counter.value_code, 1)
+    assert_equal(counter.child_count, 1)
+    let field = nodes[edges[counter.first_child]]
+    assert_equal(field.kind, 15)
+    assert_equal(field.value_code, 2)
+    let function = nodes[edges[root.first_child + 1]]
+    assert_equal(nodes[edges[function.first_child]].kind, 29)
+    let deferred = nodes[edges[function.first_child + 1]]
+    assert_equal(deferred.kind, 74)
+    assert_equal(deferred.child_count, 1)
+    assert_equal(nodes[edges[deferred.first_child]].kind, 9)
+}
+
+test "C exports and compile-time parameters preserve the source signature" {
+    let source = view("fn f(comptime T:Type, comptime N:usize, x:T) {} export extern \"C\" fn g() {}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let first = nodes[result.root].first_child
+    let generic = nodes[edges[first]]
+    assert_equal(generic.value_code, 3)
+    let item_type = nodes[edges[generic.first_child]]
+    assert_equal(item_type.value_code, 4)
+    assert_equal(item_type.type_code, 15)
+    let size = nodes[edges[generic.first_child + 1]]
+    assert_equal(size.value_code, 4)
+    assert_equal(size.type_code, 6)
+    assert_equal(nodes[edges[generic.first_child + 2]].value_code, 0)
+    assert_equal(nodes[edges[first + 1]].kind, 68)
+}
+
+test "fixed array literals retain the type span and ordered elements" {
+    let result = try parse("fn f()->[2]i32 { return [2]i32 {1,2} }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.type_code, 17)
+    let returned = nodes[edges[function.first_child + 1]]
+    let values = nodes[edges[returned.first_child]]
+    assert_equal(values.kind, 64)
+    assert_equal(values.type_code, 17)
+    assert_equal(values.aux_token_index, values.token_index + 3)
+    assert_equal(values.child_count, 2)
+    assert(nodes[edges[values.first_child]].token_index < nodes[edges[values.first_child + 1]].token_index)
+}
+
+test "catch fallback binds after arithmetic and before the next statement" {
+    let result = try parse("fn f(){ let x = read() catch -1 + 3 return x }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.child_count, 2)
+    let binding = nodes[edges[function.first_child]]
+    let fallback = nodes[edges[binding.first_child]]
+    assert_equal(fallback.kind, 11)
+    assert_equal(nodes[edges[fallback.first_child]].kind, 9)
+    assert_equal(nodes[edges[fallback.first_child + 1]].kind, 11)
+}
+
+test "ordinary enum variants retain unit and positional payload spans" {
+    let result = try parse("pub enum Choice { None, Number(i32), Item(Item) }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let declaration = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(declaration.kind, 80)
+    assert_equal(declaration.value_code, 1)
+    assert_equal(declaration.child_count, 3)
+    let unit = nodes[edges[declaration.first_child]]
+    assert_equal(unit.kind, 81)
+    assert_equal(unit.token_index, unit.aux_token_index)
+    let positional = nodes[edges[declaration.first_child + 1]]
+    assert_equal(positional.kind, 81)
+    assert_equal(positional.aux_token_index, positional.token_index + 2)
+}
+
+test "variant matches retain borrowing, qualified names and payload bindings" {
+    let result = try parse("fn f(){ match borrow x { pkg.Choice.Some(a) { return a } Choice.None {} _ {} } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let selection = nodes[edges[function.first_child]]
+    assert_equal(selection.kind, 89)
+    assert_equal(selection.value_code, 1)
+    assert_equal(selection.child_count, 4)
+    let first = nodes[edges[selection.first_child + 1]]
+    assert_equal(first.kind, 90)
+    assert(first.aux_token_index < first.token_index)
+    assert(first.token_index < first.value_code)
+    assert_equal(nodes[edges[first.first_child]].kind, 5)
+    let second = nodes[edges[selection.first_child + 2]]
+    assert_equal(second.kind, 90)
+    assert_equal(second.value_code, 0)
+    assert_equal(nodes[edges[selection.first_child + 3]].kind, 91)
+}
+
+test "derived equality retains only the original declaration and target" {
+    let result = try parse("type T {} impl Equal for T from fields")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let program = nodes[result.root]
+    assert_equal(program.child_count, 2)
+    let declaration = nodes[edges[program.first_child + 1]]
+    assert_equal(declaration.kind, 85)
+    assert_equal(declaration.token_index, 7)
+    assert_equal(declaration.aux_token_index, 13)
+    assert_equal(declaration.child_count, 0)
+}
+
+test "storage annotations and applied variant owners keep the full type span" {
+    let source = view("fn f(x: Buffer(u8)) { match x { m.E(Buffer(u8)).Some(v) { return v } } }")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let parameter = nodes[edges[function.first_child]]
+    assert_equal(parameter.type_code, 15)
+    assert_equal(parameter.aux_token_index, 10)
+    let branch = nodes[edges[function.first_child + 1]]
+    let arm = nodes[edges[branch.first_child + 1]]
+    assert_equal(arm.kind, 90)
+    assert(arm.token_index > arm.aux_token_index + 4)
+}
+
+test "function value type spans survive parameters results and local bindings" {
+    let result = try parse("fn choose(f: fn(i32) -> i32) -> fn() { let check: fn(i64) -> bool = positive }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.type_code, 18)
+    let param = nodes[edges[function.first_child]]
+    assert_equal(param.type_code, 18)
+    assert(param.aux_token_index > param.token_index)
+    let output = nodes[edges[function.first_child + 1]]
+    assert_equal(output.kind, 30)
+    assert(output.aux_token_index > output.token_index)
+    let binding = nodes[edges[function.first_child + 2]]
+    assert_equal(binding.kind, 4)
+    assert_equal(binding.type_code, 18)
+    assert(binding.aux_token_index > binding.token_index)
+}
+
+test "generic data keeps parameter spans and applied constructors" {
+    let result = try parse("type Box(comptime T:Type) { value:T } fn f(){ return Box(i32) { value: 7 } }")
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let root = nodes[result.root]
+    let declaration = nodes[edges[root.first_child]]
+    assert_equal(declaration.child_count, 2)
+    assert_equal(nodes[edges[declaration.first_child]].kind, 95)
+    assert_equal(nodes[edges[declaration.first_child + 1]].kind, 15)
+    let function = nodes[edges[root.first_child + 1]]
+    let returned = nodes[edges[function.first_child]]
+    let instance = nodes[edges[returned.first_child]]
+    assert_equal(instance.kind, 96)
+    assert_equal(nodes[edges[instance.first_child]].kind, 9)
+    assert_equal(nodes[edges[instance.first_child + 1]].kind, 54)
+}
+
+test "computed widths keep their type span and where precedes the body" {
+    let source = view("fn f(x:[2*N+1]i32) where N < 5, N >= 1 {return}")
+    let result = try parse(source)
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    assert_equal(function.value_code, 1)
+    assert_equal(function.child_count, 3)
+    let parameter = nodes[edges[function.first_child]]
+    assert_equal(parameter.type_code, 17)
+    assert_equal(parameter.aux_token_index, 13)
+    let clause = nodes[edges[function.first_child + 1]]
+    assert_equal(clause.kind, 100)
+    assert_equal(clause.child_count, 2)
+    assert_equal(nodes[edges[clause.first_child]].kind, 11)
+    assert_equal(nodes[edges[function.first_child + 2]].kind, 5)
+}
