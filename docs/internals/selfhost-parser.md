@@ -229,7 +229,7 @@ A minus sign forms a separate unary node. This parser does not compute
 numeric values or check whether a literal fits its annotated type.
 
 Unsupported forms return E900 at the first unsupported construct, including
-`repeat` initializers and foreign imports. Malformed supported syntax
+trait objects and foreign imports. Malformed supported syntax
 generally returns E002 at the frontend’s first error token. The exceptions
 above include E310 for invalid error cases and E316 for a bare `!T`.
 E001 marks bad or non-ASCII input. E003 marks statement, expression or
@@ -439,7 +439,14 @@ base and start. The differential checker reconstructs Python's implicit
 
 Array literals (64) point to the opening bracket and the last token of
 the element type. Their type code is 17 and their children are the listed
-expressions in order. An explicit fixed array binding stores the final
+expressions in order. An initializer such as `[96]u8 { repeat 0 }` uses
+`value_code` 1 and one child regardless of the array length. The parser
+checks the operand for unsupported operations such as `move` or `try`.
+The checker decides which calls build copyable data. The comparison uses
+one original operand when Python makes copies. For zero-length arrays
+Python can discard the operand, so only its syntax and the repeat flag
+are checked. A call such as `repeat(4)` remains a listed element.
+An explicit fixed array binding stores the final
 type token in `aux_token_index` like an array parameter.
 
 A test declaration (78) points to `test` and uses the quoted label as its

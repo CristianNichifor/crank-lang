@@ -329,11 +329,17 @@ def canonical_tree(root):
             children = [('initializer', None, field, 0, (convert(item),))
                         for field, item in node.attrs['fields'].items()]
         elif kind == 'array':
-            if node.attrs.keys() != {'type'}:
+            if node.attrs.keys() - {'type', 'repeat', 'filled'}:
                 raise AssertionError('Unsupported array initializer')
             type_code = 17
             value = str(node.attrs['type'])
-            children = [convert(child) for child in node.children]
+            if 'repeat' in node.attrs:
+                # The frontend may copy, defer, fill, or erase this operand.
+                # Compare one source operand independently of the array size.
+                children = [] if value.startswith('[0]') else [convert(node.children[0])]
+                value = (value, 'repeat')
+            else:
+                children = [convert(child) for child in node.children]
         elif kind == 'cast':
             annotation = str(node.attrs['type'])
             type_code = TYPE_CODES.get(annotation, annotation)
@@ -559,7 +565,7 @@ def _flat_tree(source, stdout, *, tokens=None):
                 raise AssertionError('Invalid call node')
         elif kind == 'array':
             value = _type_text(tokens, token_index, aux_index)
-            if value_code or type_code != 17 or _type_code(value) != 17:
+            if value_code not in (0, 1) or (value_code and count != 1) or type_code != 17 or _type_code(value) != 17:
                 raise AssertionError('Invalid array literal')
         elif kind == 'bind':
             if value_code not in (0, 1) or count != 1:
@@ -700,6 +706,10 @@ def _flat_tree(source, stdout, *, tokens=None):
             name = ('name', token, 'fail', 0, ())
             call = ('call', token, None, 0, (name, children[0]))
             return ('return', token, None, 0, (call,))
+        if kind == 'array' and value_code:
+            if value.startswith('[0]'):
+                children.clear()
+            value = (value, 'repeat')
         if kind == 'slice' and value_code:
             # Python synthesizes base.len at the opening bracket. Reuse the
             # canonical tuple, leaving the worker's edges a strict tree.

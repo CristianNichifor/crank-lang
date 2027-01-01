@@ -386,6 +386,26 @@ fn record_literal(source: []u8, tokens: []Token, state: mut State, name: usize, 
     return try append_node(mut state, kind, name, base, 0, 0, first, count)
 }
 
+// A repeated value has already been parsed in postorder. Walk its contiguous
+// node range once without recursing through a long member or operator chain.
+// As in the Python frontend, checking whether calls build data comes later.
+fn repeatable(source: []u8, tokens: []Token, nodes: []Node) -> bool {
+    for node in nodes {
+        match node.kind {
+            6, 7, 8, 9, 25, 26, 37, 38, 39, 53, 54, 64, 96 {}
+            10 {
+                let op = spelling(source, tokens[node.token_index])
+                if op != 72057594037927981 and op != 72057594037927969 and op != 72057594037928062 { return false }
+            }
+            11 {
+                if is_text(source, tokens, node.token_index, 360288418534809955) { return false }
+            }
+            _ { return false }
+        }
+    }
+    return true
+}
+
 fn array_literal(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if bracket_type_code(source, tokens, start) == 16 { mark_error(mut state, 9, start); return 0 }
@@ -396,8 +416,27 @@ fn array_literal(source: []u8, tokens: []Token, state: mut State, depth: usize) 
     let word = current(tokens, mut state)
     if is_text(source, tokens, word, 432473525890082162) and
     !is_text(source, tokens, record_next(tokens, word), 72057594037927976) {
-        mark_error(mut state, 9, word)
-        return 0
+        take(tokens, mut state)
+        let next = spelling(source, tokens[current(tokens, mut state)])
+        if next == 72057594037927980 or next == 72057594037928061 {
+            mark_error(mut state, 2, word)
+            return 0
+        }
+        let begin = owned_list.len(Node, state.nodes)
+        let item = try expr(source, tokens, mut state, 0, depth + 1)
+        if state.failed { return 0 }
+        let nodes = owned_list.as_slice(Node, state.nodes)
+        if !repeatable(source, tokens, nodes[begin..nodes.len]) {
+            let at = nodes[item].token_index
+            mark_error(mut state, 2, at)
+            return 0
+        }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
+        expect(source, tokens, mut state, 72057594037928061)
+        if state.failed { return 0 }
+        let first = owned_list.len(usize, state.edges)
+        try append_edge(mut state, item, start)
+        return try append_node(mut state, 64, start, last, 1, 17, first, 1)
     }
     mut heap = system_allocator()
     mut items = try owned_list.with_capacity(usize, mut heap, 0)
