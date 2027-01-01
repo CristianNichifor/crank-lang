@@ -9,6 +9,7 @@ from crank_lang.integer_types import fixed_width
 
 KIND_NAMES = {
     210: 'distinct', 211: 'distinct_base', 212: 'distinct_operation',
+    230: 'keypolicy', 231: 'policy_type', 232: 'policy_member',
     130: 'impl', 151: 'impl', 160: 'const', 180: 'type_alias',
     120: 'trait', 121: 'fn', 122: 'fn', 123: 'supertrait', 124: 'associated_type',
     170: 'result_mode', 240: 'unsafe',
@@ -345,6 +346,10 @@ def canonical_tree(root, *, spans=None):
                 conditions.extend(convert(item) for item in node.attrs['constraints'])
                 children.append(('where', None, None, 0, tuple(conditions)))
             children.extend(convert(child) for child in _source_statements(node.children))
+        elif kind == 'type' and 'key_policy_type' in node.attrs:
+            kind = 'keypolicy'
+            value = (node.value, visibility_code(node), str(node.attrs['key_policy_type']),
+                     node.attrs['key_policy_hash'], node.attrs['key_policy_equal'])
         elif kind in {'type', 'context'}:
             if node.attrs.keys() - {'export', 'export_core', 'type_params', 'bounds'}:
                 raise AssertionError('Unsupported record attributes')
@@ -532,7 +537,22 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
         kind = KIND_NAMES[kind_code]
         token = token_key(tokens[token_index])
         value, children = None, []
-        if kind == 'impl':
+        if kind == 'keypolicy':
+            if (token[1] != 'keypolicy' or aux_index <= token_index or tokens[aux_index].kind != 'id'
+                    or type_code or value_code not in (0, 1, 2) or count != 3):
+                raise AssertionError('Invalid key policy declaration')
+        elif kind == 'policy_type':
+            if count or type_code or value_code:
+                raise AssertionError('Invalid key policy type')
+            value = _type_text(tokens, token_index, aux_index)
+        elif kind == 'policy_member':
+            path = [t for t in tokens[token_index + 1:aux_index + 1] if t.kind not in {'nl', 'space', 'comment'}]
+            if (token[1] not in {'hash', 'equal'} or count or type_code or value_code
+                    or len(path) not in (2, 4) or path[0].text != ':' or path[1].kind != 'id'
+                    or len(path) == 4 and (path[2].text != '.' or path[3].kind != 'id')):
+                raise AssertionError('Invalid key policy member')
+            value = (token[1], ''.join(t.text for t in path[1:]))
+        elif kind == 'impl':
             if token[1] != 'impl' or not token_index < value_code <= aux_index or type_code:
                 raise AssertionError('Invalid implementation metadata')
             trivia = {'space', 'nl', 'comment'}
@@ -888,6 +908,14 @@ def _flat_tree(source, stdout, *, tokens=None, spans=None):
             value = value_code
         for child in edges[first:first + count]:
             children.append(convert(child, value[0] if kind == 'enum' else None))
+        if kind == 'keypolicy':
+            if [c[0] for c in children] != ['policy_type', 'policy_member', 'policy_member']:
+                raise AssertionError('Invalid key policy children')
+            members = dict(c[2] for c in children[1:])
+            if len(members) != 2:
+                raise AssertionError('Duplicate key policy member')
+            value = (tokens[aux_index].text, value_code, children[0][2], members['hash'], members['equal'])
+            children = []
         if kind_code == 96:
             application = children.pop(0)
             if application[4][0][1] != token:

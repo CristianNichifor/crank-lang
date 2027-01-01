@@ -2305,7 +2305,7 @@ fn check_implementations(source: []u8, tokens: []Token, state: mut State, roots:
     let nodes = owned_list.as_slice(Node, state.nodes)
     for root in roots {
         let node = nodes[root]
-        if node.kind == 14 or node.kind == 19 or node.kind == 80 or node.kind == 210 {
+        if node.kind == 14 or node.kind == 19 or node.kind == 80 or node.kind == 210 or node.kind == 230 {
             let name = tokens[node.aux_token_index]
             try map.set(mut targets, source[name.start..name.end], false)
         }
@@ -2524,6 +2524,46 @@ fn check_traits(source: []u8, tokens: []Token, state: mut State, roots: []usize)
     }
 }
 
+// Keep the type and both operation paths in source order. The frontend
+// checks the operation signatures after module resolution.
+fn keypolicy_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
+    let keyword = take(tokens, mut state)
+    let name = record_identifier(source, tokens, mut state)
+    expect(source, tokens, mut state, 72057594037927976)
+    if state.failed { return 0 }
+    let start = current(tokens, mut state)
+    let last = type_span(source, tokens, mut state, 0)
+    expect(source, tokens, mut state, 72057594037927977)
+    expect(source, tokens, mut state, 72057594037928059)
+    if state.failed { return 0 }
+    let first = owned_list.len(usize, state.edges)
+    let key = try append_node(mut state, 231, start, last, 0, 0, first, 0)
+    try append_edge(mut state, key, start)
+    mut has_hash = false
+    mut has_equal = false
+    while !state.failed {
+        let at = current(tokens, mut state)
+        if tokens[at].kind == 8 or is_text(source, tokens, at, 72057594037928061) { break }
+        let member = record_identifier(source, tokens, mut state)
+        if state.failed { return 0 }
+        let text = source[tokens[member].start..tokens[member].end]
+        if text == "hash" and !has_hash { has_hash = true }
+        else if text == "equal" and !has_equal { has_equal = true }
+        else { mark_error(mut state, 101, member); return 0 }
+        expect(source, tokens, mut state, 72057594037927994)
+        let end = impl_path(source, tokens, mut state)
+        if state.failed { return 0 }
+        let child = try append_node(mut state, 232, member, end, 0, 0, first, 0)
+        try append_edge(mut state, child, member)
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927980) { take(tokens, mut state) }
+        if is_text(source, tokens, current(tokens, mut state), 72057594037927995) { take(tokens, mut state) }
+    }
+    expect(source, tokens, mut state, 72057594037928061)
+    if state.failed { return 0 }
+    if !has_hash or !has_equal { mark_error(mut state, 101, name); return 0 }
+    return try append_node(mut state, 230, keyword, name, visibility, 0, first, 3)
+}
+
 fn constant_decl(source: []u8, tokens: []Token, state: mut State, visibility: usize) -> ParserError!usize {
     take(tokens, mut state) // const
     let name = record_identifier(source, tokens, mut state)
@@ -2604,6 +2644,13 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             count += 1
             continue
         }
+        if is_keypolicy(source, tokens, at) {
+            let declaration = try keypolicy_decl(source, tokens, mut state, visibility)
+            if state.failed { break }
+            try owned_list.push(usize, mut roots, declaration)
+            count += 1
+            continue
+        }
         if declaration_tag == 360288470342463331 { // const
             let declaration = try constant_decl(source, tokens, mut state, visibility)
             if state.failed { break }
@@ -2654,8 +2701,7 @@ fn parse_impl(source: []u8, tokens: []Token, state: mut State) -> ParserError!us
             fn_kind = 68
         } else if tokens[start].kind != 5 or tag != 144115188075884134 {
             let unsupported = tag == 432473599072303205 or tag == 432467001835026533 or // export, extern
-            tag == 216172782120236400 or // pub
-            is_keypolicy(source, tokens, start)
+            tag == 216172782120236400 // pub
             if unsupported { mark_error(mut state, 9, start) }
             else { mark_error(mut state, 2, start) }
             break
