@@ -273,16 +273,27 @@ def compute_library_uses(ir, libraries):
     return {library: graph.charged(starts[library]) for library in sorted(starts)}
 
 
-def module_calls(graph, bundled):
-    """What join_library_uses needs of one module: function -> (the file that answers for it or None, its uses, the functions it names).
+def module_calls(graph, bundled, *, exported=()):
+    """Return library calls and the host uses exported to importing modules.
 
-    graph is of a program that has the facts of other modules in place of their bodies."""
-    libraries, calls = Libraries({}, bundled), {}
+    Each function needs its direct edges, including calls to helpers whose
+    file does not answer for a library. If no direct use exists anywhere
+    (including in imported summaries), no walk from any root can find one.
+    """
+    libraries, calls, summaries = Libraries({}, bundled), {}, {}
+    imported = graph.ir.imported
+    active = any(facts.host for facts in imported.values()) or any(
+        graph.direct(name)[0] for name in graph.ir.functions if name not in imported)
+    for name in exported:
+        summaries[name] = tuple(graph.charged([name])) if active else ()
     for name in graph.ir.functions:
-        if name in graph.ir.imported: continue
+        if name in imported: continue
         file = answering_file(graph, name, libraries)
-        calls[name] = file, () if file is None else tuple(graph.charged([name])), tuple(dict.fromkeys(edge.target for edge in graph.direct(name)[1]))
-    return calls
+        uses = ()
+        if active and file is not None:
+            uses = summaries[name] if name in summaries else tuple(graph.charged([name]))
+        calls[name] = file, uses, tuple(dict.fromkeys(edge.target for edge in graph.direct(name)[1]))
+    return calls, summaries
 
 
 def join_library_uses(modules, entry, libraries):
