@@ -540,6 +540,13 @@ fn expr_mode(source: []u8, tokens: []Token, state: mut State, minimum: i32, dept
     let token = tokens[token_index]
     mut left: usize = 0
     mut left_kind: u8 = 0
+    if is_text(source, tokens, token_index, 216172782121023343) { // own
+        let next = record_next(tokens, token_index)
+        if tokens[next].line == token.line and is_text(source, tokens, next, 144115188075884134) {
+            mark_error(mut state, 33, token_index)
+            return 0
+        }
+    }
     if closure_start(source, tokens, token_index) {
         left_kind = 110
         left = try closure_literal(source, tokens, mut state, depth)
@@ -1255,10 +1262,34 @@ fn if_chain(source: []u8, tokens: []Token, state: mut State, depth: usize) -> Pa
     return nested
 }
 
+// A name following a transfer can be a label only when it is not one
+// of the reference parser's fixed spellings.
+fn label_word(text: []u8) -> bool {
+    match text {
+        "and", "as", "borrow", "break", "catch", "comptime", "context", "continue",
+        "else", "enum", "export", "extern", "false", "fn", "for", "if", "import",
+        "in", "keypolicy", "let", "module", "move", "mut", "or", "private", "ref",
+        "return", "test", "true", "try", "type", "unsafe", "while", "allocator",
+        "defer", "match", "using", "where", "with", "trait", "impl", "traps" { return false }
+        _ { return true }
+    }
+}
+
 fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> ParserError!usize {
     let start = current(tokens, mut state)
     if depth >= 24 { mark_error(mut state, 3, start); return 0 }
     let binding = spelling(source, tokens[start])
+    if tokens[start].kind == 5 {
+        let colon = record_next(tokens, start)
+        if is_text(source, tokens, colon, 72057594037927994) {
+            record_identifier(source, tokens, mut state)
+            if state.failed { return 0 }
+            let loop = spelling(source, tokens[record_next(tokens, colon)])
+            if loop != 360288405800183927 and loop != 216172782121283430 { mark_error(mut state, 150, start) }
+            else { mark_error(mut state, 9, start) }
+            return 0
+        }
+    }
     if binding == 216172782121411948 or binding == 216172782121416045 { // let, mut
         mut mutable: usize = 0
         if binding == 216172782121416045 { mutable = 1 }
@@ -1323,8 +1354,19 @@ fn statement(source: []u8, tokens: []Token, state: mut State, depth: usize) -> P
         if binding != 360288431385178722 { kind = 45 }
         take(tokens, mut state)
         let next = current(tokens, mut state)
-        // A name on the same line may be a loop label. Do not lose it.
-        if tokens[next].kind == 5 and tokens[next].line == tokens[start].line {
+        if tokens[next].kind == 5 and tokens[next].line == tokens[start].line and
+        label_word(source[tokens[next].start..tokens[next].end]) {
+            // A labelled loop itself stops at E900, so an enclosing label
+            // cannot be in scope here. Respect catch operand terminators.
+            record_identifier(source, tokens, mut state)
+            if state.failed { return 0 }
+            let after = tokens[current(tokens, mut state)]
+            if after.kind != 8 and after.line == tokens[start].line {
+                match source[after.start..after.end] {
+                    "}", ";", ")", "]", ",", "{" {}
+                    _ { mark_error(mut state, 151, start); return 0 }
+                }
+            }
             mark_error(mut state, 9, next)
             return 0
         }
@@ -1643,15 +1685,17 @@ fn qualified_type(source: []u8, tokens: []Token, state: mut State, depth: usize)
     }
     if is_text(source, tokens, current(tokens, mut state), 72057594037927982) { // .
         // The frontend has special grammar for these namespaces.
-        if head == 288230377954435444 { // task
+        if head == 288230377954435444 or head == 288230377853380980 { // task, time
             take(tokens, mut state)
             let member = record_identifier(source, tokens, mut state)
             if state.failed { return at }
             let name = source[tokens[member].start..tokens[member].end]
-            if name != "Error" and name != "Cancel" and name != "Executor" { mark_error(mut state, 60, member) }
+            if head == 288230377853380980 {
+                if name != "Clock" and name != "Instant" and name != "Duration" { mark_error(mut state, 60, member) }
+            } else if name != "Error" and name != "Cancel" and name != "Executor" { mark_error(mut state, 60, member) }
             return member
         }
-        if head == 216172782121414249 or head == 288230377853380980 { // int, time
+        if head == 216172782121414249 { // int
             mark_error(mut state, 9, at)
             return at
         }
@@ -3016,6 +3060,7 @@ export fn parse(source: []u8) -> ParserError!ParseResult {
     let token_view = owned_list.as_slice(Token, scanned)
     mut state = State { pos: 0, failed: false, error_code: 0, error_token: 0,
         nodes: try owned_list.with_capacity(Node, mut heap, 32), edges: try owned_list.with_capacity(usize, mut heap, 64) }
+    mut internal = token_view.len
     for token in token_view {
         if state.failed { break }
         if token.kind == 7 {
@@ -3024,8 +3069,13 @@ export fn parse(source: []u8) -> ParserError!ParseResult {
             mark_error(mut state, 1, token_index)
             break
         }
+        if token.kind == 5 and internal == token_view.len and token.end - token.start >= 6 {
+            let name = source[token.start..token.end]
+            if name == "EnvPtr" or name == "closure_env_read" or name == "closure_env_address" { internal = state.pos }
+        }
         state.pos += 1
     }
+    if !state.failed and internal < token_view.len { mark_error(mut state, 152, internal) }
     state.pos = 0
     mut root: usize = 0
     if !state.failed {
