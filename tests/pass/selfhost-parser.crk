@@ -973,3 +973,23 @@ test "generic equality keeps the target application and bounds without generated
     assert_equal(nodes[edges[declaration.first_child]].kind, 95)
     assert_equal(nodes[edges[declaration.first_child + 1]].kind, 105)
 }
+
+test "else if arms retain separate condition, body and alternative ranges" {
+    let source = "fn f(){ if a {} else if b { first() second() } else if c {} else { return } }"
+    let result = try parse(view(source))
+    assert(result.ok)
+    let nodes = owned_list.as_slice(result.nodes)
+    let edges = owned_list.as_slice(result.edges)
+    let function = nodes[edges[nodes[result.root].first_child]]
+    let first = nodes[edges[function.first_child]]
+    assert_equal(first.value_code, 0)
+    assert_equal(first.child_count, 2)
+    let middle = nodes[edges[first.first_child + 1]]
+    assert_equal(middle.kind, 17)
+    assert_equal(middle.value_code, 2)
+    assert_equal(middle.child_count, 4)
+    let last = nodes[edges[middle.first_child + 3]]
+    assert_equal(last.kind, 17)
+    assert_equal(last.child_count, 2)
+    assert_equal(nodes[edges[last.first_child + 1]].kind, 5)
+}

@@ -569,7 +569,12 @@ condition, followed by `value_code` body statements. Any remaining
 children of an `if` belong to its alternative. An `else if` is a single
 nested `if` there. As in Python, an absent and an empty alternative both
 contribute zero children. A top-level function statement has depth zero.
-Each condition, nested statement and recursive expression adds one level.
+The parser collects consecutive `else if` arms at one statement depth
+and emits their nodes from last to first. Each condition, statement in
+a braced block and recursive expression adds one level. A chain remains
+bounded by the node and edge limits. For example, the dispatch in
+`examples/compiler-workload/main.crk` can have more than 24 arms
+while a condition reaching expression depth 24 still gives E003.
 
 The prefix node (10) holds the operator token and its single operand.
 A call (9) points to the opening parenthesis. Its first child is the callee.
