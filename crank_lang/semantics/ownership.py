@@ -512,7 +512,8 @@ class Ownership:
                 if n.attrs["resolved"].name=="error" and n.value!="_" and not n.value.startswith("@") \
                         and not reads_binding(body[index+1:],n.value):
                     raise Fault("E151",f"{n.value!r} holds an error that nothing looks at",n.token,
-                                "Use try or catch. To ignore the error on purpose, write let _ = instead.")
+                                "Handle the error with catch, or use try if the function can propagate it. "
+                                "Omit the binding if you do not need the success value.")
                 if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \
                         and not any(n.value in names_used(later) for later in body[index+1:]):
                     if n.value.startswith("@"):  # the compiler named it: the value of a match of which every arm is _
