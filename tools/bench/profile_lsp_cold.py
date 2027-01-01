@@ -6,11 +6,13 @@ the overlap of idle work with the first request, once per navigation order.
 The instrumented replays contribute no latency samples.
 The stdio replays also attribute each document's didOpen, and the idle pass
 after it, to discovery, module checks, indexing and collection by method.
+Discovery separates source reads, lexing, parsing and following imports.
+Implicit modules parsed later remain charged to their enclosing check.
 Each open entry lists reused modules and exclusive check time per module.
 Cold means no previous module in this store. Other checks distinguish changed
 source, changed import targets and invalidation below an unchanged module.
 Each opening also splits its BufferStore._check time by module and by subphase
-(parse, load, declare, check, lower, infer, keep, other) under "checks". Both
+(parse, load, declare, check, capture, lower, infer, keep, other) under "checks". Both
 splits are exclusive and sum to that method's time in "module checks".
 "details" splits a subphase in turn, lower by ownership, liveness and its other
 compiler phases, and sums to that subphase. "call_graphs" records how many
@@ -173,15 +175,24 @@ def breakdown(report):
 def _check_subphases():
     """What one module check calls, in its order. The rest of a check is "other"."""
     from crank_lang.incremental import module_unit
+    from crank_lang.tooling import lsp_index
 
-    return (("parse", BufferStore, "_parse"), ("load", module_unit.ModuleUnit, "discover"),
+    # _ReferenceUnit wraps ModuleUnit.check. Only time outside the nested
+    # compiler check belongs to capture, including header snapshots.
+    capture = (("capture", lsp_index._ReferenceUnit, "check"),) if hasattr(lsp_index, "_ReferenceUnit") else ()
+    return (*capture, ("parse", BufferStore, "_parse"), ("load", module_unit.ModuleUnit, "discover"),
             ("declare", module_unit.CheckedModule, "_declare"), ("check", module_unit.ModuleUnit, "check"),
             ("lower", module_unit, "_lower_owned_fresh"), ("infer", module_unit.CheckedModule, "_infer"),
             ("keep", module_unit.CheckedModule, "keep"))
 
 
 # Calls inside one subphase that the compiler marks with no phase: subphase, part, module, name.
-_DETAILS = (("load", "declaration reach", "crank_lang.incremental.module_unit", "ModuleUnit._reached"),
+_DETAILS = (("load", "resolve module", "crank_lang.frontend.modules", "ModuleLoader.visit"),
+            ("load", "resolve traits", "crank_lang.frontend.modules", "ModuleLoader._resolve_traits"),
+            ("capture", "project headers", "crank_lang.tooling.lsp_index", "_Sink.forms"),
+            ("capture", "detach headers", "crank_lang.tooling.lsp_index", "_detach_headers"),
+            ("check", "early headers", "crank_lang.tooling.lsp_index", "_Sink.declared"),
+            ("load", "declaration reach", "crank_lang.incremental.module_unit", "ModuleUnit._reached"),
             ("load", "import copies", "crank_lang.incremental.module_unit", "ModuleUnit._take_imports"),
             ("check", "function blocks", "crank_lang.frontend.frontend", "Checker.block"),
             ("lower", "function blocks", "crank_lang.frontend.frontend", "Checker.block"),
@@ -508,13 +519,18 @@ def trace_opens(workload):
             return idle(server, inbox)
         return observe("idle", "_idle", idle, server, inbox)
 
-    def trace(phase, owner, name):
+    discovery_depth = 0
+
+    def trace(phase, owner, name, *, discovery_only=False):
         original = getattr(owner, name)
         module_check = owner is BufferStore and name == "_check"
+        discover = phase == "discovery" and not discovery_only
 
         def measured(*args, **kwargs):
-            if active is None:
+            nonlocal discovery_depth
+            if active is None or discovery_only and (not discovery_depth or checking):
                 return original(*args, **kwargs)
+            if discover: discovery_depth += 1
             stack.append(0)
             below.append(0)
             if module_check:
@@ -526,6 +542,7 @@ def trace_opens(workload):
                 return original(*args, **kwargs)
             finally:
                 elapsed = perf_counter_ns() - begin
+                if discover: discovery_depth -= 1
                 own = elapsed - stack.pop()
                 stack[-1] += elapsed
                 inner = below.pop()
@@ -554,6 +571,11 @@ def trace_opens(workload):
           trace("indexing", lsp_server.Server, "_index_declarations"),
           trace("indexing", lsp_server.Server, "_index_imports"),
           trace("gc", lsp_server.gc, "collect")):
+        from crank_lang.frontend import frontend
+        for owner, name in ((BufferStore, "_text"), (BufferStore, "_follow"),
+                            (frontend, "lex"), (frontend.Parser, "program")):
+            if hasattr(owner, name):
+                hooks.enter_context(trace("discovery", owner, name, discovery_only=True))
         for hook in _check_subphases():
             hooks.enter_context(subphase(*hook))
         for hook in _check_details():

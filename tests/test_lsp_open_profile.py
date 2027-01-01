@@ -67,6 +67,80 @@ class OpenProfile(unittest.TestCase):
         self.assertEqual(rows["Open 2 (stdio) — options.crk — idle — indexing"], 3)
         self.assertEqual(sum(rows.values()), 2 * (5 + 7))
 
+    def test_discovery_only_attributes_work_inside_the_initial_walk(self):
+        from crank_lang.frontend import frontend
+        root = Path.cwd() / "formatter"
+        lex = frontend.lex
+
+        def handle(server, message):
+            cold.BufferStore._start(None)
+            cold.BufferStore._check(None, root / "main.crk")
+            frontend.lex("")  # Outside discovery and module checks.
+
+        def discover(store):
+            cold.BufferStore._text(None)
+            frontend.lex("")
+            frontend.Parser.program(None)
+            cold.BufferStore._follow(None)
+
+        def check(store, path):
+            frontend.lex("")  # An implicit dependency inside a check.
+
+        with (patch.object(lsp_server.Server, "handle", handle),
+              patch.object(cold.BufferStore, "_start", discover),
+              patch.object(cold.BufferStore, "_text", lambda *_: None),
+              patch.object(cold.BufferStore, "_follow", lambda *_: None),
+              patch.object(cold.BufferStore, "_check", check),
+              patch.object(frontend, "lex", lambda *_: None),
+              patch.object(frontend.Parser, "program", lambda *_: None),
+              patch.object(cold, "perf_counter_ns", side_effect=count(0, 10**6)),
+              cold.trace_opens(root) as opens):
+            lsp_server.Server.handle(None, opening(root / "main.crk"))
+        self.assertIs(frontend.lex, lex)
+        row = opens[0]["notification"]
+        methods = row["phases"]["discovery"]
+        self.assertEqual(methods["BufferStore._start"], {"calls": 1, "ms": 5})
+        for name in ("BufferStore._text", "BufferStore._follow", frontend.__name__ + ".lex", "Parser.program"):
+            self.assertEqual(methods[name], {"calls": 1, "ms": 1})
+        self.assertEqual(row["phases"]["module checks"]["BufferStore._check"]["ms"], 1)
+        self.assertEqual(row["total_ms"], 13)
+        self.assertEqual(sum(call["ms"] for phase in row["phases"].values() for call in phase.values()), 13)
+
+    def test_capture_excludes_nested_compiler_work_and_resolution_excludes_traits(self):
+        from crank_lang.frontend.modules import ModuleLoader
+        from crank_lang.incremental.module_unit import ModuleUnit
+        from crank_lang.tooling import lsp_index
+        root = Path.cwd() / "formatter"
+
+        def check(store, path):
+            ModuleUnit.discover(None)
+            lsp_index._ReferenceUnit.check(None)
+
+        def capture(unit):
+            ModuleUnit.check(None)
+            lsp_index._detach_headers(lsp_index._Sink.forms(None))
+
+        with (patch.object(lsp_server.Server, "handle", lambda *_: cold.BufferStore._check(None, root / "main.crk")),
+              patch.object(cold.BufferStore, "_check", check),
+              patch.object(ModuleUnit, "discover", lambda *_: ModuleLoader.visit(None)),
+              patch.object(ModuleLoader, "visit", lambda *_: ModuleLoader._resolve_traits(None)),
+              patch.object(ModuleLoader, "_resolve_traits", lambda *_: None),
+              patch.object(lsp_index._ReferenceUnit, "check", capture),
+              patch.object(ModuleUnit, "check", lambda *_: lsp_index._Sink.declared(None)),
+              patch.object(lsp_index._Sink, "declared", lambda *_: None),
+              patch.object(lsp_index._Sink, "forms", lambda *_: None),
+              patch.object(lsp_index, "_detach_headers", lambda *_: None),
+              patch.object(cold, "perf_counter_ns", side_effect=count(0, 10**6)),
+              cold.trace_opens(root) as opens):
+            lsp_server.Server.handle(None, opening(root / "main.crk"))
+        row = opens[0]["checks"]["notification"]
+        self.assertEqual(row["details"], {
+            "load": {"resolve module": 2, "resolve traits": 1, "other": 2},
+            "check": {"early headers": 1, "other": 2},
+            "capture": {"project headers": 1, "detach headers": 1, "other": 4}})
+        self.assertEqual(row["subphases"], {"load": 5, "check": 3, "capture": 6, "other": 3})
+        self.assertEqual(sum(row["subphases"].values()), row["ms"])
+
     def test_a_static_index_hook_keeps_its_arguments(self):
         class Server(lsp_server.Server):
             def __init__(self): pass
