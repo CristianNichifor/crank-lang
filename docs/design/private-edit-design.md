@@ -707,6 +707,46 @@ lowered declaration with positions removed. `paired-phases.md` separates
 prior and current walk counts and times inside emitter setup. Compare
 them with the uninstrumented latencies before claiming a speedup.
 
+### Declaration walks after #595
+
+[Run 53258810233](https://github.com/CristianNichifor/crank-lang/actions/runs/53258810233)
+compared `3fbc99d30fde` with `284129a25d75` on Python 3.14. Counts
+include store edits and undos through hosted C. Changes are medians
+of paired round ratios. Each control job also ran six rounds of the
+candidate against itself.
+
+| Job and CPU | Candidate ≤150 ms | ≤200 ms | Paired store change | Same-revision store range | Paired cold change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two paired rounds, EPYC 7763 | 0/12 | 1/12 | −0.99% | — | +0.01% |
+| Six control rounds, EPYC 9V45 | 36/36 | 36/36 | −5.31% | −1.42% to +9.58% | −1.94% |
+| Six control rounds, Neoverse N2 | 0/36 | 36/36 | +0.00% | −0.93% to +3.00% | +0.02% |
+| Three sustained rounds, Xeon 6973P-C | 18/18 | 18/18 | — | — | — |
+
+On EPYC 7763 both trees missed 200 ms on 11 of 12 requests. On EPYC
+9V45 the paired changes spanned −20.02% to +0.45%. The cold overhead
+limit of 1% remains unresolved on both control runners. The sustained
+median was 134.5 ms (130.8–140.1). All isolated arms passed the
+240-request schedule and peak retained Python allocations stayed below
+19 MB. The different CPUs preclude a direct sustained comparison to #590.
+
+The separate Xeon candidate replay measured these declaration walks
+within emitter setup. Times are milliseconds. The base lacked walk
+counters.
+
+| Store request | Prior count / ms | Current count / ms | Emitter setup ms |
+| --- | ---: | ---: | ---: |
+| First edit | 60 / 6.442 | 60 / 5.068 | 19.564 |
+| Repeat edit | 0 / 0.000 | 60 / 5.647 | 14.095 |
+| Undo after repeat | 0 / 0.000 | 60 / 5.536 | 13.773 |
+
+An independent candidate replay also walked 60 prior declarations on
+first edit (6.139 ms) and zero on repeat. These measurements locate
+the extra work. They do not establish an end-to-end speedup from the
+compact encoding. The paired candidate's total instrumented first edit
+was 1.62 ms faster than repeat despite 5.47 ms more setup. Keep cold
+requests lazy and evaluate further reductions in current declaration
+work across both edit and undo.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
