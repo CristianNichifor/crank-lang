@@ -527,14 +527,14 @@ with zero errors.
 The [#567 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633260)
 matched Python on **150 of 150 complete files** for both lexer and parser.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires **174
+The [inventory](docs/internals/selfhost-inventory.md) now requires **177
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
 [aliases with constant lengths](tests/pass/const-alias.crk). The
 comparison preserves alias spellings and initializers before substitution.
 
-The inventory includes all explicit native imports of the six prototype
+The inventory includes all explicit native imports of the nine prototype
 and driver files. Seven direct imports include [host](core/host.crk)
 and [map](core/map.crk). The lexer now imports [UTF-8](core/utf8.crk)
 directly and accepts the original comments in that module. Eleven

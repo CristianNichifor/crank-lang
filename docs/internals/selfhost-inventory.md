@@ -98,7 +98,7 @@ renaming or removing a source in either directory.
 
 ### Explicit imports
 
-The six prototype and driver files import seven bundled modules directly.
+The nine prototype and driver files import seven bundled modules directly.
 Their imports reach eleven additional modules. The baseline pins each file
 once, even when several modules import it. The lexer and parser compare each file
 independently against Python.
