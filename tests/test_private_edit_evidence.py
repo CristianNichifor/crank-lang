@@ -186,6 +186,21 @@ class EmissionEvidenceTests(unittest.TestCase):
         return {"emit_c": True, "profile_passes": True, "profile_bodies": True, "samples": 1,
                 "rounds": 1, "failures": [], "projects": {"kv": workers}}
 
+    def test_first_edit_compares_against_a_repeat_on_each_tree(self):
+        report = self.paired_profiles()
+        workers = report["projects"]["kv"]
+        workers["base"][0]["first_store_pass"] = self.profile()
+        with self.assertRaisesRegex(ValueError, "both trees"):
+            evidence.describe_paired_profiles(report)
+        first = workers["candidate"][0]["first_store_pass"] = self.profile()
+        first["events"][0].update(exclusive_ns=42_000_000, inclusive_ns=42_000_000)
+        text = evidence.describe_paired_profiles(report).split("### First store.crk edit, round 1")[1]
+        self.assertIn("| module request | 40.000 | 40.000 | +0.000 | 42.000 | 40.000 | +2.000 |", text)
+        self.assertIn("| Total | 59.000 | 59.000 | +0.000 | 61.000 | 59.000 | +2.000 |", text)
+        first["events"][0]["error"] = True
+        with self.assertRaisesRegex(ValueError, "Unreconciled phase"):
+            evidence.describe_paired_profiles(report)
+
     def test_paired_profiles_charge_repeated_passes_once_and_keep_undo_separate(self):
         report = self.paired_profiles()
         profile = report["projects"]["kv"]["candidate"][0]["passes"]["store.crk"][0]
@@ -335,6 +350,14 @@ class PairedKVEvidenceTests(unittest.TestCase):
         self.assertIn("| candidate | 200.00 | 12/18 | 205.00 | 0/18 | 20,000,001 |", text)
         self.assertIn("| base | 204.00 | 0/18 | 206.00 | 0/18 | 20,000,001 |", text)
 
+    def test_store_sequence_keeps_first_edit_per_round_and_counts_all_undos(self):
+        report = self.report()
+        one, two = report["projects"]["kv"]["candidate"]
+        one["requests"]["store.crk"]["ms"] = [214, 200, 150, 100, 140, 80]
+        two["requests"]["store.crk"]["ms"] = [210, 220, 160, 90, 170, 110]
+        self.assertIn("| candidate | 212.00 | 155.00 | 105.00 | 1/2 | 6/12 | 9/12 |",
+                      evidence.describe_paired_kv(report))
+
     def test_control_requires_matching_architecture_and_python(self):
         for key in ("machine", "python"):
             comparison, control = self.six_rounds()
@@ -436,6 +459,7 @@ class KVEvidenceTests(unittest.TestCase):
         self.assertFalse(failures)
         self.assertIsNone(kv["compiler_instructions"])
         display = evidence.describe({**record, "kv": kv})
+        self.assertIn("| candidate | 210.00 | n/a | 230.00 | 0/1 | 0/2 | 0/2 |", display)
         self.assertIn("Round 1 reported denied", display)
         self.assertIn("| commands.crk | 2 | 210.0 | 220.0 | 230.0 |", display)
         requests["store.crk"]["ms"].pop()

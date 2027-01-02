@@ -103,6 +103,27 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
             self.assertEqual(sum(times[:-1]), times[-1])
             self.assertGreater(counts[-1], 0)
 
+    def test_first_store_pass_uses_fresh_verification_before_repeat_profiles(self):
+        config = bench.prepare("small", self.folder / "small")
+        config["edits"][0]["name"] = "store.crk"
+        stores, profiled = [], []
+        emit = module_c.emit
+
+        def observe(store):
+            stores.append(store)
+            if active() is not None:
+                profiled.append((store, stores.count(store)))
+            return emit(store)
+
+        with patch.object(module_c, "emit", observe):
+            found = bench.measure({**config, "project": "kv", "samples": 1, "emit_c": True, "profile_passes": True})
+        self.assertFalse(found["failures"])
+        self.assertEqual(found["answers_compared"], 10)
+        self.assertEqual(found["first_store_pass"]["direction"], "new")
+        first, repeat, undo = profiled
+        self.assertIsNot(first[0], stores[0])
+        self.assertEqual([first, repeat, undo], [(first[0], n) for n in (2, 4, 5)])
+
     def test_pass_profile_only_bundle_drift_fails_in_both_directions(self):
         original = module_c.emit
 

@@ -429,37 +429,48 @@ def measure(config):
             if emitting and (emitted is None or emitted != reference_c):
                 failures.append(f"{state}: the C bundle of request {label} differs from a fresh compilation")
 
+    def profile_request(edit, text, state):
+        from crank_lang.support.compiler_profile import CompilerProfiler, phase
+
+        gc.collect()
+        was_enabled = gc.isenabled()
+        if not collects: gc.disable()
+        try:
+            with CompilerProfiler() as profiler:
+                with _module_scopes(store, profiler), phase("module request"):
+                    found = program_join.check_program(store) if keeping else store.check_modules()
+                result = None
+                if emitting:
+                    with phase("C emission"): result = module_c.emit(store)
+        finally:
+            if was_enabled: gc.enable()
+        verify(store, state, found, result, label=f"pass profile {edit['name']} {text}")
+        return {"direction": text, "events": profiler.events, "counters": profiler.counters}
+
+    # Timings and retained memory are complete. Replay verification on a fresh
+    # store to observe the first store.crk edit before the normal repeat profile.
+    trace_first = emitting and config.get("project") == "kv" and config.get("profile_passes")
+    first_store_pass = None
+    if trace_first:
+        store = new()
     verify(store, "original", *request(store))
     for edit in edits:
         write(edit, "new")
-        verify(store, edit["name"], *request(store))
+        if trace_first and edit["name"] == "store.crk":
+            first_store_pass = profile_request(edit, "new", edit["name"])
+        else:
+            verify(store, edit["name"], *request(store))
         write(edit, "old")
         if emitting: verify(store, "original", *request(store))
     if not emitting: verify(store, "original", *request(store))
 
     phases = {}
     if config.get("profile_passes", False):
-        from crank_lang.support.compiler_profile import CompilerProfiler, phase
-
         for edit in edits:
             rows = phases[edit["name"]] = []
             for text, state in (("new", edit["name"]), ("old", "original")):
                 write(edit, text)
-                gc.collect()
-                was_enabled = gc.isenabled()
-                if not collects: gc.disable()
-                try:
-                    with CompilerProfiler() as profiler:
-                        with _module_scopes(store, profiler), phase("module request"):
-                            found = program_join.check_program(store) if keeping else store.check_modules()
-                        result = None
-                        if emitting:
-                            with phase("C emission"): result = module_c.emit(store)
-                finally:
-                    if was_enabled: gc.enable()
-                verify(store, state, found, result, label=f"pass profile {edit['name']} {text}")
-                del found, result
-                rows.append({"direction": text, "events": profiler.events, "counters": profiler.counters})
+                rows.append(profile_request(edit, text, state))
 
         # A failed check must suppress emission, and the next valid edit must
         # reproduce its fresh output. Keep this recovery sequence out of timings.
@@ -480,6 +491,8 @@ def measure(config):
                 finally:
                     write(edit, "old")
     measured = {"requests": requests, "memory": memory, "passes": phases, "counter_unavailable": unavailable}
+    if first_store_pass is not None:
+        measured["first_store_pass"] = first_store_pass
     if config.get("profile_bodies", False):
         from crank_lang.frontend import frontend
 

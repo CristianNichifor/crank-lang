@@ -637,6 +637,48 @@ zero diagnostic-order requests. Both versions made 67 mentioned-root
 requests. Compare KV counts in `sort_by_trace` and
 uninstrumented edit, undo and cold times separately.
 
+### KV timing and first edits after #588
+
+[Run 53238889892](https://github.com/CristianNichifor/crank-lang/actions/runs/53238889892)
+compared `5965c4b3393d` with `7f3962130959` on Python 3.14. The times below
+are uninstrumented candidate medians in milliseconds. Each round measures
+three store edits alternating with three undos. The first edit follows
+earlier requests in the same process. Counts cover all six requests.
+
+| Job and CPU | First edit | Later edits | Undo | ≤150 ms | ≤200 ms | Paired store change | Paired cold change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two paired rounds, EPYC 7763 | 231.2 | 213.6 | 207.2 | 0/12 | 0/12 | −4.66% | −0.88% |
+| Six control rounds, Xeon 6975P-C | 138.5 | 133.1 | 132.2 | 36/36 | 36/36 | −2.04% | −0.15% |
+| Six control rounds, Neoverse N2 | 172.7 | 163.1 | 163.9 | 0/36 | 36/36 | −1.09% | −0.82% |
+| Three sustained rounds, Xeon 6975P-C | 144.6 | 136.9 | 135.9 | 17/18 | 18/18 | — | — |
+
+The sustained median was 136.9 ms (133.3–150.5). The first store edit
+was slowest in 16 of 17 candidate rounds, including the sole sustained
+miss at 150 ms. On EPYC both trees missed 200 ms throughout. Even later
+edits need work there. Round medians moved from 229.5 to 214.2 and
+215.4 to 209.7 ms. Candidate wall time exceeded process CPU time by at
+most 0.04 ms per store request. The EPYC job lacked a phase breakdown
+and a same-revision control.
+
+On Xeon, store change fell inside same-revision variation (−5.42% to
++6.78%). On ARM64 the paired range (−3.98% to +1.14%) overlapped
+zero and the same-revision range (−0.25% to +2.09%). Both control jobs
+met the 1% cold limit in all six paired rounds, with control variation
+still too wide to resolve that budget. Every isolated arm passed the
+240-request schedule. Peak retained Python allocations stayed below
+19 MB and module worker peak RSS was 95.5 MiB. Instruction counts
+were unavailable.
+
+The separate Xeon phase replay measured 41.11 and 41.37 ms checking
+on edit and undo, then 17.04 and 16.69 ms generating C. Both generated
+`sort_by` traces recorded 44 shared-root, 67 mentioned-root and zero
+diagnostic-order requests. The phase replay measured repeat edits.
+The next replay starts verification on a fresh module store and records
+the first store edit alongside the existing repeat profile in
+`paired-phases.md`. Both paths check the same outputs against fresh
+compilation. Compare them within each tree before attributing the
+difference to a compiler pass.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
