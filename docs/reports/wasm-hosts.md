@@ -471,3 +471,47 @@ for the next test and replacing two private rotation counts with literals.
 The initial test still skips empty ranges. Each round saves one branch
 and one counter read. Confirm counts on the full workload and compare
 both revisions on the same host before drawing a timing conclusion.
+
+## Word reads and counted loops on #594
+
+The [#594 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53256873512)
+compared `0f43d5f3a` with `8d3d79633`. All seven inputs and Direct base
+modules matched the [#589 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313).
+All Clang modules remained byte-identical across the two candidates.
+Instrumented runs showed the following changes to Direct.
+
+| Large input | Module bytes, base → candidate | Instructions, base → candidate | Instructions saved |
+| --- | ---: | ---: | ---: |
+| log-summary | 36,757 → 36,703 | 1,213,215,621 → 1,195,247,421 | 17,968,200 |
+| hash-mix | 2,424 → 2,419 | 96,000,809 → 92,000,805 | 4,000,004 |
+
+All log-summary savings came from `parse_line_from`, including 1,796,820
+fewer trap guards. In hash-mix, the loop removed 2,000,000 control
+instructions and 6,000,002 local operations while adding 3,999,998
+constants. Group-by, config-check and KV each shrank by 18 bytes with
+unchanged executed instruction counts. Split-once and sort were byte-identical.
+
+The table reports median paired Direct / Clang guest times over four
+fresh-instance pairs per workload on Node 24.11.1. A ratio below one
+favors Direct. The range shows the lowest and highest observed pairs.
+
+| Large input | #589 EPYC 9V45 | #594 EPYC 7763 | #594 range |
+| --- | ---: | ---: | ---: |
+| log-summary | 1.020 | 1.106 | 1.098–1.115 |
+| group-by | 1.128 | 1.100 | 0.974–1.189 |
+| config-check | 1.056 | 1.088 | 0.938–1.375 |
+| KV | 1.111 | 1.204 | 1.199–1.256 |
+| hash-mix | 1.449 | 1.001 | 0.965–1.062 |
+| split-once | 1.079 | 0.966 | 0.496–1.058 |
+| sort | 0.935 | 1.104 | 1.025–1.293 |
+
+Even unchanged sort crossed parity on different hosts. Hash-mix ran
+close to Clang in #594, but these runs cannot isolate the effect of the
+loop change on guest time. Replay both revisions on the same hosts with
+alternating order and unchanged sort and split-once as controls.
+
+Prioritize log-summary and KV, where all four #594 pairs favored Clang.
+Trace the remaining 10,171,027 guards in `parse_line_from` and 10,009,338
+in KV's `m29__add` to individual source operations. Check which bounds
+survive writes before removing checks. KV timings include file access
+and sync, so measure CPU work separately and verify identical final files.
