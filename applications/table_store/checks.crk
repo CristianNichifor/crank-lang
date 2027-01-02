@@ -121,6 +121,18 @@ fn is_broken(data: []u8) -> changes.Error!bool {
     return false
 }
 
+test "change headers retain six adjacent length bytes at odd offsets" {
+    mut heap = system_allocator()
+    mut c = try changes.new(mut heap)
+    try changes.put(mut c, "t", "k", "v")
+    try changes.put(mut c, "t", "ab", "xyz")
+    let first = view("\x01\x01\x01\x00\x01\x00\x00\x00tkv")
+    let second = view("\x01\x01\x02\x00\x03\x00\x00\x00tabxyz")
+    assert(c.bytes[0..first.len] == first)
+    assert(c.bytes[first.len..] == second)
+    for end in 1..changes.HEAD { assert(try is_broken(second[0..end])) }
+}
+
 test "a change in the log is not trusted" {
     assert(!try is_broken("\x01\x01\x01\x00\x01\x00\x00\x00tkv"))
     assert(!try is_broken("\x02\x01\x01\x00\x00\x00\x00\x00tk"))

@@ -114,3 +114,38 @@ pub fn read_usize(data: []u8, offset: usize, order: Endian) -> Error!usize {
 pub fn write_usize(out: mut []u8, offset: usize, value: usize, order: Endian) -> Error!usize {
     return try write(mut out, offset, 8, value as u64, order)
 }
+
+// Two adjacent integer fields in wire order. Only the encoded form is unpadded.
+pub type Pair(comptime A: Type, comptime B: Type) { first: A, second: B }
+
+// Zero has one leading zero per bit of T, including the sign bit.
+fn field_width(comptime T: Type) -> usize {
+    return (int.leading_zeros(int.truncate(T, 0 as u64)) as usize) / 8
+}
+
+/// Read two adjacent 16-, 32- or 64-bit integers. Byte order applies to each field.
+pub fn read_pair(comptime A: Type, comptime B: Type, data: []u8, offset: usize, order: Endian) -> Error!Pair(A, B) {
+    let split = field_width(A)
+    if !fits(data.len, offset, split + field_width(B)) { fail Error.IntegerTruncated }
+    let first = load_little_endian(data, A, offset)
+    let second = load_little_endian(data, B, offset + split)
+    if order == Endian.Big {
+        return Pair(A, B) { first: int.byte_swap(first), second: int.byte_swap(second) }
+    }
+    return Pair(A, B) { first, second }
+}
+
+/// Check room for both fields before writing either one. Return the next offset.
+pub fn write_pair(comptime A: Type, comptime B: Type, out: mut []u8, offset: usize, first: A, second: B, order: Endian) -> Error!usize {
+    let split = field_width(A)
+    let size = split + field_width(B)
+    if !fits(out.len, offset, size) { fail Error.NoRoom }
+    if order == Endian.Big {
+        store_little_endian(mut out, A, offset, int.byte_swap(first))
+        store_little_endian(mut out, B, offset + split, int.byte_swap(second))
+    } else {
+        store_little_endian(mut out, A, offset, first)
+        store_little_endian(mut out, B, offset + split, second)
+    }
+    return offset + size
+}

@@ -1,6 +1,7 @@
 module pages.changes
 
 import "base:mem"
+import "core:binary"
 import "core:bytes"
 import "core:map"
 import "core:sort_by"
@@ -81,8 +82,7 @@ fn add(c: mut Changes, act: u8, table: []u8, key: []u8, value: []u8) -> Error!vo
     mut head = [HEAD]u8 { repeat 0 }
     head[0] = act
     head[1] = table.len as u8
-    bytes.write_le(u16, mut head, 2, key.len as u16)
-    bytes.write_le(u32, mut head, 4, value.len as u32)
+    binary.write_pair(mut head, 2, key.len as u16, value.len as u32, binary.Endian.Little) catch fail Error.Broken
     try buffer.append(mut c.bytes, head)
     try buffer.append(mut c.bytes, table)
     try buffer.append(mut c.bytes, key)
@@ -95,11 +95,11 @@ fn add(c: mut Changes, act: u8, table: []u8, key: []u8, value: []u8) -> Error!vo
 pub fn read_new(c: mut Changes) -> Error!void {
     while c.read < c.bytes.len {
         let at = c.read
-        if c.bytes.len - at < HEAD { fail Error.Broken }
+        let lengths = binary.read_pair(u16, u32, c.bytes, at + 2, binary.Endian.Little) catch fail Error.Broken
         let act = c.bytes[at]
         let name = c.bytes[at + 1] as usize
-        let key = bytes.read_le(u16, c.bytes, at + 2) as usize
-        let value = bytes.read_le(u32, c.bytes, at + 4) as usize
+        let key = lengths.first as usize
+        let value = lengths.second as usize
         if name == 0 or name > layout.LONGEST_TABLE or key > layout.LONGEST_KEY or value > layout.LONGEST_VALUE { fail Error.Broken }
         if act < PUT or act > DROP or (key == 0) != (act == DROP) or (value > 0 and act != PUT) { fail Error.Broken }
         let start = at + HEAD + name
