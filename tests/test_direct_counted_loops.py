@@ -110,15 +110,16 @@ class CountedLoopTests(unittest.TestCase):
         with mock.patch.object(direct_wasm, 'drop_decided_checks', lambda code, arity: code):
             binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
-        expected = {'skip': 0, 'total': 1, 'late': 1, 'reversed': 1, 'moved': 1, 'header': 2, 'ahead': 2, 'beyond': 4,
+        expected = {'skip': 0, 'total': 1, 'late': 1, 'reversed': 1, 'moved': 1, 'header': 2, 'ahead': 2, 'beyond': 3,
                     'twice': 1, 'either': 2}
         found = {name: sum(block['classes']['trap_guard'] for block in blocks
                            if block['function'] == backend.functions[name]) for name in expected}
         # A step no larger than the proven slack loses its addition check, so
         # skip keeps none and total only its sum; late, reversed and moved
         # keep their index check. header keeps its subtraction and one
-        # addition, ahead two additions; beyond (one index past its proof)
-        # keeps the index addition and bound. twice checks its index once:
+        # addition, ahead two additions. In beyond, i + 2 cannot overflow
+        # but may equal data.len. Keep the index bound, subtraction and
+        # checked sum. twice checks its index once:
         # the check dominates the later reads. either reads first on the
         # right of an or, which proves nothing for the body.
         self.assertEqual(found, expected)
