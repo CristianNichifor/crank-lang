@@ -1,0 +1,7 @@
+// π exercises UTF-8 byte coordinates.
+import east.{rise}
+import west.{fall}
+
+fn combine(value: i32) -> i32 {
+    return rise(value) + fall(value)
+}

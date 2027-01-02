@@ -627,8 +627,10 @@ breaks can exit a `while true` loop and reports E106 for jumps outside
 loops. It also checks boolean negation, integer negation and bitwise
 complement against the original operands before lowering.
 
-Local fixed arrays support explicit lists, repeated initializers, local
-copies, indexed reads and arithmetic updates. The comparison checks the target declaration, element
+Fixed arrays support explicit lists, repeated initializers, local copies,
+whole-array assignment, indexed reads and arithmetic updates. Plain functions
+can accept and return arrays by value, including through nested calls.
+The comparison checks the target declaration, element
 type and length. Separate interpreter tests verify runtime bounds traps
 and compare the [inventory program](tests/fixtures/selfhost-semantic-inventory-bin.crk)
 against 348 combinations of bin, order size and inspection status.
@@ -637,13 +639,16 @@ checks all 60 departure minutes and both out-of-range boundaries against
 an independently enumerated timetable.
 
 The [current semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
-pins 166 outcomes, covering 64 valid programs, 82 first diagnostics and
-20 explicit refusals. The [stock audit](tests/fixtures/selfhost-semantic-stock-audit.crk)
+pins 178 outcomes, covering 71 valid programs, 89 first diagnostics and
+18 explicit refusals. The [stock audit](tests/fixtures/selfhost-semantic-stock-audit.crk)
 checks that changes to a copy leave the original intact across 960 transfers.
 
-Next, compare whole-array reassignment and arrays in function signatures.
-Keep labelled jumps, `for` loops and other unhandled forms separate from
-matches and verify resolution across files before adding imported names.
+The [four-file import test](tests/test_selfhost_modules.py) checks six
+call targets and five diagnostic cases against Python. The Crank parser
+accepts all four files. The checker still declines each module boundary.
+Next, compare the defining file and declaration of each imported call
+against Python before counting cross-file matches. Keep borrowed array parameters, nested arrays, labelled jumps and `for` loops
+separate from matches until their checks cover the full comparison.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.

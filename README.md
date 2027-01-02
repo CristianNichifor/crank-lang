@@ -83,12 +83,12 @@ This is a development snapshot. The [versioning policy](docs/guides/versioning.m
 uses Git commits to identify builds. Syntax, APIs and artifact formats can
 change. The Python compiler remains authoritative.
 The [experimental Crank frontend](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
-now checks a subset of scalar functions, loops and local fixed arrays.
+now checks a subset of functions and loops, including fixed arrays passed by value.
 In the [#591 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53246212515),
 it matched Python on 53 valid programs and 74 first diagnostics and
 reported 20 cases as unsupported. The current comparison adds repeated
-initializers, array copies and indexed arithmetic updates for 166 cases
-in total. The [self-hosting checklist](ROADMAP.md#before-self-hosting)
+initializers, array copies, indexed arithmetic updates, whole-array
+assignments and array signatures for 178 cases in total. The [self-hosting checklist](ROADMAP.md#before-self-hosting)
 tracks the remaining work before bootstrapping.
 
 - The [#290 qualification](docs/status/qualification-290.md) records the

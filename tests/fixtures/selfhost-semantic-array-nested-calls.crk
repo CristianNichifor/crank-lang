@@ -1,0 +1,7 @@
+fn first(x: [2]bool, y: [2]bool) -> bool { return x[0] and y[1] }
+
+fn echo(x: [2]bool) -> [2]bool { return x }
+
+fn flags(flag: bool) -> bool {
+    return first([2]bool { flag, true }, echo([2]bool { repeat flag }))
+}

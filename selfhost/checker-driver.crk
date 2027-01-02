@@ -1,6 +1,6 @@
 module selfhost.checker_driver
 
-import checker.{Use, Expression, Flow, Call, Argument, Mutable, Assignment, Jump, ArrayFact, IndexFact, check, CheckError}
+import checker.{signature_shape, Use, Expression, Flow, Call, Argument, Mutable, Assignment, Jump, ArrayFact, IndexFact, check, CheckError}
 import parser.{Node, ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
@@ -9,7 +9,8 @@ import "core:io"
 
 error Error { include ParserError, include CheckError, include io.Error }
 
-fn scalar(code: u8) -> str {
+fn type_name(code: u8) -> str {
+    if code == 17 { return "array" }
     if code == 1 { return "i32" }
     assert_equal(code, 9)
     return "bool"
@@ -17,15 +18,20 @@ fn scalar(code: u8) -> str {
 
 // A successful check guarantees one plain signature per root. Parameter
 // entries precede the body and remain in declaration order.
-fn signatures(stream: []Token, nodes: []Node, edges: []usize, roots: []usize) {
+fn signatures(source: []u8, stream: []Token, nodes: []Node, edges: []usize, roots: []usize) {
     for index in roots {
         let function = nodes[index]
         let name = stream[function.aux_token_index]
-        print(name.start, name.end, scalar(function.type_code), function.value_code)
+        let output = signature_shape(source, stream, nodes, edges, function)
+        if output.is_array {
+            print(name.start, name.end, type_name(output.code), function.value_code, output.length)
+        } else { print(name.start, name.end, type_name(output.code), function.value_code) }
         for child in edges[function.first_child..function.first_child + function.value_code] {
             let parameter = nodes[child]
             let at = stream[parameter.token_index]
-            print(at.start, at.end, scalar(parameter.type_code))
+            let shape = signature_shape(source, stream, nodes, edges, parameter)
+            if shape.is_array { print(at.start, at.end, type_name(shape.code), shape.length) }
+            else { print(at.start, at.end, type_name(shape.code)) }
         }
     }
 }
@@ -36,10 +42,10 @@ fn calls(stream: []Token, sites: []Call, arguments: []Argument) {
         let callee = stream[site.callee_token]
         let declaration = stream[site.declaration_token]
         print(open.start, open.end, callee.start, callee.end, declaration.start, declaration.end,
-            scalar(site.type_code), site.argument_count)
+            type_name(site.type_code), site.argument_count)
         for argument in arguments[site.argument_start..site.argument_start + site.argument_count] {
             let at = stream[argument.token_index]
-            print(at.start, at.end, scalar(argument.type_code))
+            print(at.start, at.end, type_name(argument.type_code))
         }
     }
 }
@@ -48,7 +54,7 @@ fn writes(stream: []Token, mutables: []Mutable, assignments: []Assignment) {
     for site in mutables {
         let name = stream[site.token_index]
         let initial = stream[site.expression_token]
-        print("mut", name.start, name.end, initial.start, initial.end, scalar(site.type_code))
+        print("mut", name.start, name.end, initial.start, initial.end, type_name(site.type_code))
     }
     for site in assignments {
         let op = stream[site.token_index]
@@ -56,7 +62,7 @@ fn writes(stream: []Token, mutables: []Mutable, assignments: []Assignment) {
         let declaration = stream[site.declaration_token]
         let value = stream[site.expression_token]
         print("assignment", op.start, op.end, target.start, target.end, declaration.start, declaration.end,
-            value.start, value.end, scalar(site.type_code))
+            value.start, value.end, type_name(site.type_code))
     }
 }
 
@@ -66,13 +72,17 @@ fn arrays(stream: []Token, bindings: []ArrayFact, accesses: []IndexFact) {
         let initial = stream[site.initializer_token]
         mut kind: str = "let"
         if site.mutable { kind = "mut" }
+        if site.kind == 35 { kind = "assign" }
+        else if site.kind == 9 { kind = "argument" }
+        else if site.kind == 5 { kind = "return" }
         if site.copy_token == stream.len {
             mut form: str = "list"
             if site.repeat { form = "repeat" }
-            print(kind, name.start, name.end, initial.start, initial.end, scalar(site.type_code), site.length, form)
+            if site.from_call { form = "call" }
+            print(kind, name.start, name.end, initial.start, initial.end, type_name(site.type_code), site.length, form)
         } else {
             let original = stream[site.copy_token]
-            print(kind, name.start, name.end, initial.start, initial.end, scalar(site.type_code), site.length,
+            print(kind, name.start, name.end, initial.start, initial.end, type_name(site.type_code), site.length,
                 "copy", original.start, original.end)
         }
     }
@@ -85,10 +95,10 @@ fn arrays(stream: []Token, bindings: []ArrayFact, accesses: []IndexFact) {
             let op = stream[site.assignment_token]
             let value = stream[site.expression_token]
             print("write", open.start, open.end, name.start, name.end, declaration.start, declaration.end,
-                index.start, index.end, scalar(site.type_code), site.length, op.start, op.end, value.start, value.end)
+                index.start, index.end, type_name(site.type_code), site.length, op.start, op.end, value.start, value.end)
         } else {
             print("read", open.start, open.end, name.start, name.end, declaration.start, declaration.end,
-                index.start, index.end, scalar(site.type_code), site.length)
+                index.start, index.end, type_name(site.type_code), site.length)
         }
     }
 }
@@ -139,7 +149,7 @@ fn drive() -> Error!void using IO {
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
-        print(use_at.start, use_at.end, declaration.start, declaration.end, scalar(site.type_code))
+        print(use_at.start, use_at.end, declaration.start, declaration.end, type_name(site.type_code))
     }
     // Postorder retains operand identity even for adjacent or nested
     // occurrences of the same operator. Literals carry no child spans.
@@ -147,14 +157,14 @@ fn drive() -> Error!void using IO {
         let at = stream[item.token_index]
         if item.left_token == item.token_index {
             assert_equal(item.right_token, item.token_index)
-            print(at.start, at.end, scalar(item.type_code))
+            print(at.start, at.end, type_name(item.type_code))
         } else if item.right_token == item.token_index {
             let operand = stream[item.left_token]
-            print(at.start, at.end, operand.start, operand.end, scalar(item.type_code))
+            print(at.start, at.end, operand.start, operand.end, type_name(item.type_code))
         } else {
             let left = stream[item.left_token]
             let right = stream[item.right_token]
-            print(at.start, at.end, left.start, left.end, right.start, right.end, scalar(item.type_code))
+            print(at.start, at.end, left.start, left.end, right.start, right.end, type_name(item.type_code))
         }
     }
     // Conditions precede their arms, including the nested if in an else if.
@@ -165,9 +175,9 @@ fn drive() -> Error!void using IO {
         if site.kind == 17 { kind = "if" }
         else if site.kind == 18 { kind = "while" }
         else { assert_equal(site.kind, 5) }
-        print(kind, keyword.start, keyword.end, root.start, root.end, scalar(site.type_code))
+        print(kind, keyword.start, keyword.end, root.start, root.end, type_name(site.type_code))
     }
-    signatures(stream, nodes, edges, roots)
+    signatures(view(source), stream, nodes, edges, roots)
     calls(stream, owned_list.as_slice(Call, result.calls), owned_list.as_slice(Argument, result.arguments))
     writes(stream, owned_list.as_slice(Mutable, result.mutables), owned_list.as_slice(Assignment, result.assignments))
     for jump in owned_list.as_slice(Jump, result.jumps) {

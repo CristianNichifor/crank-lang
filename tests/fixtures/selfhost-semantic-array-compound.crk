@@ -1,0 +1,5 @@
+fn wrong() -> i32 {
+    mut pair = [2]i32 { 1, 2 }
+    pair += pair
+    return pair[0]
+}
