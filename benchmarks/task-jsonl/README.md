@@ -145,7 +145,45 @@ The ten cases use 3,050 invocations per host. The summary compares checked
 search with cap 128 against adaptive. Inspect warm wins, p95 and wall time
 alongside the serial control. The artifact includes `claim_bytes` in row
 order per policy so the largest claim and its position can be verified.
-These are planned measurements.
+
+### Cluster placement results
+
+[Run 53256668909](https://github.com/CristianNichifor/crank-lang/actions/runs/53256668909)
+measured `0f43d5f3a` with four available CPUs per runner. Both policies
+used checked LF search. When one adaptive claim contained every long
+record, cap 128 won **288 of 288 warm comparisons** and **287 of 288
+whole-process comparisons with eight batches**. This held for the first,
+ninth and last adaptive claims. It extends the prefix result in #530 and
+#589 to clusters that start later.
+
+Each cell is the median of 24 paired adaptive / cap 128 warm totals.
+The totals include index preparation. Above 1 favors cap 128. Identical
+serial code in the two index modes gave ratios of 0.996–1.007×.
+
+| Host | Rows | Prefix | Midpoint | Suffix | Straddle | Spread |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Xeon 6975P-C | 16,384 | 1.211× | 1.234× | 1.215× | 0.922× | 0.982× |
+| Xeon 6975P-C | 65,536 | 1.205× | 1.332× | 1.374× | 1.165× | 0.993× |
+| ARM64 part 0xd49 | 16,384 | 1.542× | 1.595× | 1.438× | 1.063× | 1.002× |
+| ARM64 part 0xd49 | 65,536 | 1.574× | 1.783× | 1.884× | 1.183× | 0.987× |
+
+At 16,384 rows the long block occupied 256 records. Moving it across
+the middle claim boundary reduced the largest adaptive claim from
+1,087,488 to 565,248 bytes. The cap still produced a largest claim of
+527,616 bytes but increased claim count from 16 to 128. On x64 the cap
+won only 3 of 24 warm straddle pairs and raised p95 from 0.945 to 0.963 ms.
+On ARM64 it won all 24. At 65,536 rows the cap won 22 of 24 warm straddle
+pairs on x64 and all 24 on ARM64. With long records spread evenly across
+claims it won only 24 of 96 warm pairs overall.
+
+**Check the cost of the whole command.** On x64 with 16,384 rows, cap 128
+lost to serial on single-process wall time by median in all four clustered
+layouts (0.910–0.950×), even though it beat adaptive on three. With eight
+batches per process it beat serial in those layouts (1.720–1.890×).
+Keep adaptive as the default. Test a cap when one claim concentrates the
+work, and check several alignments, batch sizes and host types before
+choosing it for an application. These synthetic layouts use resident
+input and a fixed long-record fraction.
 
 ## Inputs and policies
 

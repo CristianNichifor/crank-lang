@@ -269,6 +269,16 @@ favored caps of 64 or 128 on the clustered input. The expanded trial
 compares checked byte search with a byte loop and verifies identical
 line offsets before timing both paths.
 
+For a workload with adjacent long records, run
+`gh workflow run task-scaling.yml --ref dev -f jsonl_clusters=true` alone.
+The [placement trial](../../benchmarks/task-jsonl/README.md#cluster-placement-results)
+moved the same expensive records through the batch. Cap 128 won all
+288 paired warm comparisons when the long records fit in one adaptive
+claim. Splitting them across two adjacent claims reversed the result
+on x64 at 16,384 rows. Test a boundary shift as well as a heavy prefix.
+Compare single-process wall time against serial for one-shot commands
+and wall time per batch for a resident worker.
+
 ### Interpret pool eligibility
 
 The driver reports the number of pool-eligible spawn sites from
