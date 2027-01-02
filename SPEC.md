@@ -322,7 +322,9 @@ are private. A vector or composite containing a vector cannot cross the C ABI
 (E389).
 
 The following operations evaluate their runtime arguments in order, copying
-their values. None needs an allocator or can fail for admitted inputs.
+their values. The operations themselves require no allocator or host
+permission and cannot fail for admitted inputs. Evaluating an argument
+retains its effects and permission requirements.
 
 | Operation | Result |
 | --- | --- |
