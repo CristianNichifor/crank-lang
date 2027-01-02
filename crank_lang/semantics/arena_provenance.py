@@ -145,6 +145,9 @@ class Atom:
     path: tuple = ()
 
 
+_SYSTEM_ALLOCATION = frozenset({Atom('system', 0)})
+
+
 def joined(*pvs):
     result = {}
     for pv in pvs:
@@ -525,7 +528,18 @@ class ArenaProvenance:
 
     def address(self, node, location=_UNSET):
         """The roots of the storage a node names. location: its place(), when the caller has just taken it."""
-        if location is _UNSET: location = self.place(node)
+        if location is _UNSET:
+            # A direct binding's backing and slab are already indexed. An
+            # alias still needs the target binding and its projection path.
+            if node.kind == 'name' and self.skip_unused_places:
+                identity = node.attrs.get('binding')
+                if identity is not None and identity not in self.aliases:
+                    self.read[identity] = self.tick
+                    value = self.values.get(identity, self.empty)
+                    if node.attrs.get('resolved', VOID).name in {'buffer', 'ByteBuilder'}:
+                        return value.backing | frozenset(value.pv.get(SLAB, ()))
+                    return value.backing
+            location = self.place(node)
         if location is None:
             # Origins rejects borrowed temporaries. Value projections must not
             # recursively reevaluate themselves while asking for an address.
@@ -557,7 +571,8 @@ class ArenaProvenance:
     def uses_actuals(summary):
         """Effects requiring argument substitution, excluding unconditional facts."""
         return bool(summary.returned or summary.return_backing or summary.stores or summary.borrow_stores
-                    or summary.allocates_from or summary.restricted or summary.deferred or summary.releases)
+                    or summary.restricted or summary.deferred or summary.releases
+                    or summary.allocates_from and summary.allocates_from != _SYSTEM_ALLOCATION)
 
     def substitute_atoms(self, atoms, actuals):
         result = set()
@@ -569,9 +584,9 @@ class ArenaProvenance:
         return frozenset(result)
 
     def provider_atoms(self, ty, value):
-        if ty == _SYSTEM_TYPE: return frozenset({Atom('system', 0)})
+        if ty == _SYSTEM_TYPE: return _SYSTEM_ALLOCATION
         # Only allocator_of an owner that no arena holds names no source: its storage is on the system heap.
-        return frozenset(value.pv.get(ARENA, ())) or frozenset({Atom('system', 0)})
+        return frozenset(value.pv.get(ARENA, ())) or _SYSTEM_ALLOCATION
 
     @staticmethod
     def substitute_effects(atoms, providers, actuals):
@@ -579,7 +594,7 @@ class ArenaProvenance:
         for atom in atoms:
             if atom.kind in {'arena', 'allocator'}: result.update(providers[atom.index])
             elif atom.kind == 'input':
-                result.update(actuals[atom.index].pv.get(atom.path, ()) or {Atom('system', 0)})
+                result.update(actuals[atom.index].pv.get(atom.path, ()) or _SYSTEM_ALLOCATION)
             else: result.add(atom)
         return frozenset(result)
 
@@ -851,7 +866,7 @@ class ArenaProvenance:
                 old = at(self.values.get(location.binding, self.empty).pv, location.path + ELEMENT) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             if name in _BUFFER_GROWTH:
-                self.found.allocates_from |= slab or frozenset({Atom('system', 0)})
+                self.found.allocates_from |= slab or _SYSTEM_ALLOCATION
             if name in {'buffer.push', 'buffer.replace'}:
                 incoming = operands[0] if name == 'buffer.push' else operands[1]
                 offered = args[1] if name == 'buffer.push' else args[2]
@@ -876,7 +891,13 @@ class ArenaProvenance:
             collect = track or origins or self.uses_actuals(summary)
             actuals = [] if collect else None
             places = [] if summary.stores or summary.borrow_stores else None
-            providers = [] if summary.allocates_from else None
+            # A system allocation has no parameter to substitute. Propagate
+            # it even if the rest of the summary needs no argument values.
+            if summary.allocates_from == _SYSTEM_ALLOCATION:
+                self.found.allocates_from |= _SYSTEM_ALLOCATION
+                providers = None
+            else:
+                providers = [] if summary.allocates_from else None
             for param, arg in zip(fn.attrs['params'], args):
                 actual = arg.children[0] if param.attrs['mutable'] else arg
                 is_arena = param.attrs['type'].name in AUTHORITY_TYPES
@@ -895,11 +916,13 @@ class ArenaProvenance:
                         if loan.kind == 'prefix' and loan.value == 'ref' and loan.children[0].kind == 'name':
                             continue
                 lent = param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice'
-                if lent or places is not None or not self.skip_unused_places:
+                location = _UNSET
+                if places is not None or not self.skip_unused_places or (lent and actual.kind != 'name'):
                     location = self.place(actual)
                 if lent:
                     roots = self.address(actual, location)
-                    if collect: value = Value(value.pv, value.backing | roots)
+                    if collect and roots and not roots.issubset(value.backing):
+                        value = Value(value.pv, value.backing | roots)
                 if not collect: continue
                 value = self.adapt(value, actual.attrs.get('resolved', VOID), param.attrs['type'])
                 actuals.append(value)
@@ -917,7 +940,7 @@ class ArenaProvenance:
                     if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
                         self.call_allocators[id(node)] |= atoms
                     elif 'task_spawn' in node.attrs: self.call_reads[id(node)] |= atoms
-            if summary.allocates_from:
+            if providers is not None:
                 self.found.allocates_from |= self.substitute_effects(summary.allocates_from, providers, actuals)
             if summary.restricted:
                 restricted = self.substitute_atoms(summary.restricted, actuals)
@@ -954,10 +977,10 @@ class ArenaProvenance:
         # Intrinsic summaries. These calls never store owning arguments into
         # unknown destinations; constructors allocate in the default domain.
         if name in _DEFAULT_CONSTRUCTORS:
-            self.found.allocates_from |= frozenset({Atom('system', 0)})
+            self.found.allocates_from |= _SYSTEM_ALLOCATION
         values = [self.expr(arg) for arg in expression_children(node)]
         if name in _BUILDER_GROWTH:
-            self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or frozenset({Atom('system', 0)})
+            self.found.allocates_from |= frozenset(values[0].pv.get(SLAB, ())) or _SYSTEM_ALLOCATION
         if name == 'view': return self.slice_value(values[0], self.address(args[0]))
         if name == 'byte_builder.into_bytes': return Value({SLAB: values[0].pv.get(SLAB, frozenset())})
         if name == 'closure_env_address':
