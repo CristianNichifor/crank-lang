@@ -74,6 +74,8 @@ def searched(ty, records):
 class Reference(ArenaProvenance):
     """The analysis as it was: every place taken again, every node asked for ownership, absent blocks entered."""
 
+    skip_unused_places = False
+
     def index_scope(self, body, scope):
         for index, node in enumerate(body):
             if node.kind == 'bind':
@@ -310,6 +312,30 @@ pub fn pick(x: []u8) -> []u8 { return x }
         self.assertEqual(analysis.violations, [])
         for name, (found, expected) in compared.indexed.items(): self.assertEqual(found, expected, name)
         return analysis
+
+    def test_value_arguments_do_not_rebuild_places(self):
+        class Counted(ArenaProvenance):
+            visits = 0
+
+            def place(self, node):
+                self.visits += 1
+                return super().place(node)
+
+        # Direct, projected and nested arguments. The helper also has a
+        # borrowed argument whose backing still needs address evaluation.
+        source = program('    show(combine(cells[0].n, pick(ref cells[1]), ref cells[0]))',
+                         extra='fn combine(a: usize, b: usize, c: ref Cell) -> usize { return a + b + c.n }')
+        ir = compiled(source)
+        twin = copy.deepcopy(ir)
+        reference, current = Counted(twin), Counted(ir)
+        reference.skip_unused_places = False
+        expected = Differential.outcome(reference, twin)
+        self.assertIsNone(expected[0])
+        self.assertEqual(Differential.outcome(current, ir), expected)
+        self.assertEqual(current.summaries, reference.summaries)
+        self.assertEqual((current.passes, current.replays), (reference.passes, reference.replays))
+        self.assertGreater(current.visits, 0)
+        self.assertGreaterEqual(reference.visits - current.visits, 4)
 
     def test_accepted_programs_keep_every_fact(self):
         handed = 0

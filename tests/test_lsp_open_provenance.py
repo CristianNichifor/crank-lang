@@ -164,6 +164,50 @@ class OpenProvenanceTests(unittest.TestCase):
                 self.assertGreaterEqual(len(eager) - len(lazy), 32)
                 self.assertEqual(lazy.count("main"), int(bool(statement)))
 
+    def test_cleanup_replay_visits_only_functions_with_editor_obligations(self):
+        def replay(text, full):
+            owners, regions = [], []
+            verify = arena.verify_arena_cleanup
+
+            class Owners(arena.ArenaCleanupVerifier):
+                def block(self, body, *args, **kwargs):
+                    owners.append(self.function.value)
+                    return super().block(body, *args, **kwargs)
+
+            class Regions(arena.RegionLoanVerifier):
+                def block(self, body, *args, **kwargs):
+                    regions.append(body)
+                    return super().block(body, *args, **kwargs)
+
+            def cleanup(ir, *, opening=None):
+                verify(ir, opening=None if full else opening)
+
+            with (patch.object(arena, 'verify_arena_cleanup', cleanup),
+                  patch.object(arena, 'ArenaCleanupVerifier', Owners),
+                  patch.object(arena, 'RegionLoanVerifier', Regions)):
+                server = self.open(text)
+            return server, owners, regions
+
+        helpers = ''.join(f'fn read{i}(a: []u8) -> usize {{ return a.len }}\n' for i in range(32))
+        text = self.text.replace("fn main", helpers + "fn main").replace(
+            "    return", "    mut raw = [64]u8 { repeat 1 }\n"
+            "    mut region = try arena_from_slice(mut raw)\n"
+            "    print(arena_remaining(mut region))\n    return")
+        server, owners, regions = replay(text, False)
+        eager, all_owners, all_regions = replay(text, True)
+        self.assertIn(str(self.path), server.stores.held)
+        self.assertEqual(server.published, eager.published)
+        self.assertIn("main", owners)
+        self.assertEqual(len(regions), 1)
+        self.assertGreaterEqual(len(all_owners) - len(owners), 32)
+        self.assertGreaterEqual(len(all_regions) - len(regions), 32)
+        for invalid in (text.replace('    print(data.len)\n', '').replace('    return', '    print(data.len)\n    return'),
+                        text.replace('    print(arena_remaining', '    print(raw[0])\n    print(arena_remaining')):
+            server, _, _ = replay(invalid, False)
+            eager, _, _ = replay(invalid, True)
+            self.assertTrue(any(server.published[str(self.path)].values()))
+            self.assertEqual(server.published, eager.published)
+
     def test_deferred_index_preserves_loop_store_rejection(self):
         from crank_lang.frontend.frontend import Fault
         from tests.test_arena_provenance_passes import CARRIED, LIST, CHILDREN

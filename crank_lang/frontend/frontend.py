@@ -3559,6 +3559,12 @@ class Checker(ViewTypes):
 
         With payloads, one in an enum payload counts too. The traversal is iterative, so type depth never consumes host stack.
         """
+        while ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
+            ty = ty.elem
+        if ty.name not in self.records: return False
+        return self.ask_type(Checker._find_capability, ty, payloads)
+
+    def _find_capability(self, ty, payloads):
         pending, seen = [ty], set()
         while pending:
             ty = pending.pop()
@@ -3945,6 +3951,9 @@ class Checker(ViewTypes):
         Views, errors, contexts, ByteBuilder and recursive nominal types are not storable.
         The traversal is iterative, so graph depth never consumes host stack.
         """
+        if (element is not None and element.name in _SCALAR_NAMES and element.elem is None
+                and element.size is None and not element.args and element.name not in self.records):
+            return "copy"
         if node is not None: self.refuse_stored_token(element, node)
         info = self._storable(element, node)
         if info is None:
@@ -3964,11 +3973,11 @@ class Checker(ViewTypes):
             self.fail("E183", f"Storage type nests more than {self.STORAGE_LEVELS} levels", where)
         return info[0]
 
-    def _children(self, ty):
+    def _children(self, ty, declaration=None):
         """Child types of a storage node, or None when the node is not a storable shape."""
         if ty.name in {"array", "buffer"}:
             return [ty.elem]
-        declaration = self.nominal_declaration(ty)
+        if declaration is None: declaration = self.nominal_declaration(ty)
         if declaration is None or declaration.kind not in {"type", "enum"}:
             return None
         return [field.attrs["type"] for field in declaration.children if field.attrs["type"] != VOID]
@@ -3994,7 +4003,12 @@ class Checker(ViewTypes):
     def _storable(self, root, node):
         """Exact (kind, height) of root, or None. Iterative post-order DP; cached when complete."""
         memo = self.__dict__.setdefault("_storable_memo", {})
-        binders = tuple(sorted(self.generics))
+        binders = tuple(sorted(self.generics)) if self.generics else ()
+        known = memo.get((root, binders))
+        if known is not None: return known
+        return self._storage_graph(root, node, memo, binders)
+
+    def _storage_graph(self, root, node, memo, binders):
         def enter(ty):
             """Return ('done', info) or ('push', frame)."""
             if ty is None:
@@ -4011,25 +4025,28 @@ class Checker(ViewTypes):
                 return "done", ("copy", 0)  # the bytes of a str are static (SPEC.md): a copy needs no origin
             if ty.name in self.generics or ty.name == "@simd.Vector":
                 return "done", ("dependent", 0)
-            if (ty, binders) in memo:
-                return "done", memo[(ty, binders)]
+            if ty is not root:
+                known = memo.get((ty, binders))
+                if known is not None: return "done", known
             if ty in gray:
                 return "done", None  # recursive storage
             if ty.name == "array":
                 if not (type(ty.size) is int and 0 <= ty.size <= affine.MAX_ARRAY
                         or isinstance(ty.size, affine.Affine) and self.data.depends(ty, self.generics)):
                     return "done", None
-                shape = "array"
+                declaration = None
             elif ty.name == "buffer":
-                shape = "buffer"
+                declaration = None
             else:
                 declaration = self.nominal_declaration(ty, node)
                 if declaration is None or declaration.kind not in {"type", "enum"}:
                     return "done", None
-                shape = "nominal"
-            children = self._children(ty)
+            # Keep the resolved declaration through post-order processing.
+            # Resolving it again for its fields and ownership would repeat
+            # generic application and record synchronization.
+            children = self._children(ty, declaration)
             gray.add(ty)
-            return "push", [ty, shape, children, 0, []]
+            return "push", [ty, declaration, children, 0, []]
         gray = set()
         frames, result = [], None
         status, value = enter(root)
@@ -4038,7 +4055,7 @@ class Checker(ViewTypes):
         frames.append(value)
         while frames:
             frame = frames[-1]
-            ty, shape, children, index, infos = frame
+            ty, declaration, children, index, infos = frame
             failed = bool(infos) and infos[-1] is None
             if not failed and index < len(children):
                 frame[3] += 1
@@ -4052,16 +4069,15 @@ class Checker(ViewTypes):
             gray.discard(ty)
             if failed:
                 info = None
-            elif shape == "array":
+            elif ty.name == "array":
                 info = (infos[0][0], infos[0][1] + 1)
-            elif shape == "buffer":
+            elif ty.name == "buffer":
                 info = ("dependent" if infos[0][0] == "dependent" else "owning", infos[0][1] + 1)
             else:
                 kinds = [kind for kind, _ in infos]
-                decl = self.nominal_declaration(ty)
                 # Bulk buffer operations copy elements without invoking atomic loads.
-                if decl.attrs.get("drop") or (decl.attrs.get("base_atomic") and any(
-                        field.attrs.get("private") for field in decl.children)):
+                if declaration.attrs.get("drop") or (declaration.attrs.get("base_atomic") and any(
+                        field.attrs.get("private") for field in declaration.children)):
                     kinds.append("owning")
                 info = ("owning" if "owning" in kinds else "dependent" if "dependent" in kinds else "copy",
                         max((height + 1 for _, height in infos), default=0))

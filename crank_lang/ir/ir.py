@@ -1011,9 +1011,10 @@ class Lowerer:
                 # The editor's module observer needs checked summaries and
                 # cleanup roots, but never exports this IR. Native callbacks
                 # and verification still require the complete annotations.
+                opening = None
                 if (self._observe is not None and not audit and not self.ir.native_providers
                         and getattr(self.checker, "_discard_editor_ir", False)):
-                    provenance = analyze_arena_provenance(self.ir, export_effects=False)
+                    opening = provenance = analyze_arena_provenance(self.ir, export_effects=False)
                 else:
                     provenance = analyze_arena_provenance(self.ir)
             if self.ir.task_functions: refuse_extern(self.ir)
@@ -1034,7 +1035,8 @@ class Lowerer:
         from crank_lang.ir.captured_bases import capture_bases
         capture_bases(self.ir, indexes)
         with phase("cleanup verification"):
-            verify_arena_cleanup(self.ir)
+            if opening is None: verify_arena_cleanup(self.ir)
+            else: verify_arena_cleanup(self.ir, opening=opening)
         if endless is not None:
             try: raise endless
             finally: del endless  # else this frame and the traceback of the fault hold each other

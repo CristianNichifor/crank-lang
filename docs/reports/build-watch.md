@@ -699,3 +699,61 @@ requests that validate disk state. Each handler records these observations.
 
 Use the instrumented sessions for attribution only. The paired wall times
 come from independent processes with all profiling hooks disabled.
+
+### Matched editor results for #578
+
+[Hosted x64 run 53211560269](https://github.com/CristianNichifor/crank-lang/actions/runs/53211560269)
+compared `be6d820c5` with `9570e1675` over six rounds per mode. Full opening
+includes entry and import. The control repeats the candidate independently.
+Times are medians in milliseconds. Ratios and preview cost use paired samples
+before taking the median.
+
+| Project | Ordinary base → candidate | Ordinary control | Candidate/base | Control/candidate range | Candidate preview cost on full opening |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1533.57 → 1471.03 | 1476.48 | 0.974 | 0.949–1.047 | +7.68 |
+| Build tool | 1120.61 → 1120.72 | 1144.32 | 0.999 | 0.976–1.049 | +5.57 |
+| KV | 669.82 → 672.91 | 656.09 | 1.004 | 0.932–1.080 | −1.58 |
+
+Every ordinary opening ratio lies inside the control range, including
+through first navigation. The build tool's earlier increase on #574 used
+a different base. This run leaves its cause unresolved. All three projects
+still exceed 500 ms. In the separate `opener.json` trial, enabling the
+initial store reduced opening through navigation from 3968 to 1526 ms
+for Formatter, 2978 to 1365 ms for Build tool and 1747 to 801 ms for KV.
+
+In the ordinary candidate profiles, checking and lowering dominated the
+entry handler. The largest module times include multiple phases.
+
+| Project | Check / lower (ms) | Largest module (ms) | Freshness reads, base → candidate |
+| --- | ---: | --- | ---: |
+| Formatter | 600 / 570 | `syntax/constants.crk` (181) | 47 → 2 |
+| Build tool | 568 / 467 | `main.crk` (132) | 47 → 2 |
+| KV | 374 / 241 | `store.crk` (157) | 32 → 2 |
+
+KV's preview-enabled warm reopen needs another sample. Its paired ratio
+of 1.068 exceeded the observed control range of 0.810–1.046. In the separate
+candidate profiles, collection after the close barrier took 234 ms for
+Formatter and 69 ms for KV. The next syntax preview took about 0.07 ms
+in both, with no parser runs. Build tool spent 0.10 ms waiting for input
+instead. Those whole collections may overlap only part of the client wait.
+
+Subsequent instrumented replays align `client_wait` with the server's
+monotonic clock. The initialize row separates process launch through the
+initialize reply (`launch_to_ready_ms`) from document opening. Each opening
+records first and full feedback plus time before the handler began. Only
+the portion of the previous handler and idle pass overlapping that wait
+counts. `idle_collect_ms`, `idle_finish_analyses_ms` and `idle_quiet_ms`
+are inclusive parts of `idle_ms`. Inspect the two following navigation
+requests and shutdown for displaced work. Reopening an import still uses
+a live server and does not measure restoration across processes.
+
+The same entry profiles charged 31.4 ms, 33.5 ms and 50.2 ms respectively
+to function blocks in those three modules. Subsequent checker changes keep
+the resolved declaration through storage classification. The nested
+`Box(Pair)` fixture in `tests/test_checker_storage_work.py` has three
+distinct records, including a repeated leaf. Ten queries now require one
+storage traversal and three declaration resolutions, down from nine
+resolutions on the first traversal. The tests also exercise generic binder
+changes and repeat diagnostics after a capability lookup. These counts
+establish less work on the fixture. The effect on opening times still
+needs a hosted comparison.

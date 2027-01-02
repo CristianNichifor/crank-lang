@@ -33,11 +33,12 @@ def trace_inputs(workload):
     def observe(row, call, *args):
         nonlocal active
         previous, active = active, row
-        start = perf_counter_ns()
+        start = row["begin_ns"] = perf_counter_ns()
         try:
             return call(*args)
         finally:
-            row["total_ms"] = (perf_counter_ns() - start) / 1e6
+            row["end_ns"] = perf_counter_ns()
+            row["total_ms"] = (row["end_ns"] - start) / 1e6
             active = previous
 
     def request(server, message):
@@ -65,7 +66,8 @@ def trace_inputs(workload):
             try:
                 return original(*args, **kwargs)
             finally:
-                elapsed = perf_counter_ns() - start
+                end = perf_counter_ns()
+                elapsed = end - start
                 if probe:
                     freshness_depth -= 1
                 totals = active["timings"]
@@ -75,6 +77,8 @@ def trace_inputs(workload):
                 field = totals.setdefault(name, {"calls": 0, "ms": 0.0})
                 field["calls"] += 1
                 field["ms"] += elapsed / 1e6
+                if name in ("collect", "finish_analyses", "quiet"):
+                    field.setdefault("intervals_ns", []).append((start, end))
 
         return patch.object(owner, name, measured)
 
