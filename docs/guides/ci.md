@@ -887,6 +887,38 @@ raised CPU headroom on the busiest generator from 7.4–7.5% to
 Delivery differed, so leave service policy unchanged and repeat on
 another host before comparing response latency or inferring saturation.
 
+##### HTTP timer results at 100,000 connections
+
+The [Xeon 6975P-C run](https://github.com/CristianNichifor/crank-lang/actions/runs/53267089771)
+and [EPYC 9V45 repeat](https://github.com/CristianNichifor/crank-lang/actions/runs/53267417006)
+used #596 (`b0c288a1a`) on Linux with four available CPUs each.
+All 24 windows passed the 100,000-socket checks before and after timing.
+Each run closed 99,999 idle sockets and recovered all 13 items on restart.
+The table shows missed sends per four-second window in execution order.
+
+| Host | Readers | Scheduled per window | One driver | Two drivers | One driver |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Xeon | 64 | 5,120 | 0 | 0, 0 | 0 |
+| Xeon | 256 | 20,480 | 4 | 3, 3 | 1 |
+| Xeon | 1,024 | 81,920 | 3 | 15, 18 | 11 |
+| EPYC | 64 | 5,120 | 0 | 0, 1 | 1 |
+| EPYC | 256 | 20,480 | 4 | 0, 1 | 0 |
+| EPYC | 1,024 | 81,920 | 0 | 5, 1 | 0 |
+
+Both hosts sent all 424,704 requests scheduled on the first 79 ticks
+per reader. Of 5,376 final ticks per host, the Xeon missed 58 and the
+EPYC missed 13. Every miss was due within the last 1.075 ms, and the
+driver resumed from sleep at or after the cutoff. The EPYC also verified
+nine replies after the window. Those requests counted as sent.
+
+At 1,024 readers the highest driver p95 in each window ranged from
+1.039 to 1.066 ms for timer delay and 0.441 to 0.696 µs from resumption
+or entry to the send decision. Two drivers missed more sends in both
+orders on both hosts. Keep one driver as the baseline. Retain the strict
+four-second count and report final ticks separately by time remaining
+at their scheduled send. No tick was lost to an outstanding exchange.
+These loopback trials leave the service's sustained capacity unknown.
+
 ##### Reader results at 100,000 connections
 
 [The #507 sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52895767876)
