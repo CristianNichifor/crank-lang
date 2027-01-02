@@ -882,13 +882,13 @@ class CBackend(NativeBoundsFacts):
     def note_runtime(self, *names):
         """The files of runtime/c that this program's C holds: inputs of the build, for build.json."""
         self.__dict__.setdefault("runtime_headers", set()).update(names)
-    def listener_runtime(self, grants, bodies, scheduled):
+    def listener_runtime(self, grants, search, scheduled):
         """The grant runtime, or that of core:listener and core:server for a native program that names them.
 
         A listener and connections fixed at the build (crank-stream --grant-fd) or task
         I/O under --parallel-io do not go together yet: such a build gets ListenerUnavailable."""
-        serves = any(SERVE_CALL in body for body in bodies)
-        if not serves and not any(LISTEN_CALL in body for body in bodies): return grants
+        serves = search.has(SERVE_CALL)
+        if not serves and not search.has(LISTEN_CALL): return grants
         fixed = (getattr(self, "_network_grants", None) is not None or getattr(self, "_windows_network_grants", None) is not None
                  or getattr(self, "worker_network", False) == "slots")
         absent = LISTEN_ABSENT + (SERVE_ABSENT if serves else "")
@@ -5215,8 +5215,7 @@ class CBackend(NativeBoundsFacts):
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
         if measure: measure("bodies")
-        changing = {fn.value for parts in native_modules.values() for fn, body, _ in parts
-                    if any(f"uni_dir_{call}(" in body for call in ("create", "change", "rename"))} if getattr(self, "uses_dirs", False) else ()
+        changing = search.directory_changes(self.ir.functions.values()) if getattr(self, "uses_dirs", False) else ()
         if changing:
             # Under --wasi a directory asks for the right to change it only when the program can.
             from crank_lang.semantics.host_uses import library_roots
@@ -5395,7 +5394,7 @@ void crank_run_guarded(void (*test)(void)) {
             grant_header = ("c_worker_grants.h" if getattr(self, "worker_network", False) == "slots"
                             else "c_network_grants.h")
             if getattr(self, "wasi_socket", False) != "grants":
-                header += "\n" + self.listener_runtime(self.runtime_text(grant_header), bodies, has_grant_group or has_fibers)
+                header += "\n" + self.listener_runtime(self.runtime_text(grant_header), search, has_grant_group or has_fibers)
             elif search.has(LISTEN_CALL):
                 header += "\n" + LISTEN_ABSENT
             if getattr(self, "wasi_socket", False) == "grants" and search.has(SERVE_CALL): header += "\n" + SERVE_ABSENT
@@ -5815,9 +5814,10 @@ class _BodySearch:
                "uni_float(", *_SMALL_INTEGERS.values(), "uni_stream_write_cancel(",
                "uni_file_read_at_cancel(", "uni_process_pipeline(", "uni_process_inherit(",
                "uni_process_start(", "uni_process_stop(", "uni_process_wait_any(",
-               "uni_file_writeback(")
+               "uni_file_writeback(", "uni_dir_lock(")
 
     bits = {marker: 1 << index for index, marker in enumerate(markers)}
+    directory_bit = 1 << len(markers)
 
     def __init__(self, bodies):
         self.bodies = bodies
@@ -5859,6 +5859,35 @@ class _BodySearch:
             self.known |= bit
         return (any(marker in text for text in self.unchecked)
                 or any(marker in text for text in self.bodies[self.functions:]))
+
+    def directory_changes(self, functions):
+        """Find every directory writer before wrappers are added.
+
+        Reachability can change across edits. Cache the text predicate only,
+        and collect the current function names even on a complete replay.
+        """
+        bit = self.directory_bit
+        changing = set()
+        if not self.unchecked and self.known & bit and not self.present & bit:
+            return changing
+        # Indexed bodies form an ordered subsequence. Skip gaps for
+        # uncached and rewritten text without building a second index.
+        indexed = iter(self.indexed)
+        record = next(indexed, None)
+        for fn, text in zip(functions, self.bodies, strict=True):
+            facts = None
+            if record is not None and text is record.text:
+                facts = record.markers
+                record = next(indexed, None)
+                if facts.known & bit:
+                    if facts.present & bit: changing.add(fn.value)
+                    continue
+            writes = ("uni_dir_create(" in text or "uni_dir_change(" in text or "uni_dir_rename(" in text)
+            if writes: changing.add(fn.value)
+            if facts is not None:
+                if writes: facts.present |= bit
+                facts.known |= bit
+        return changing
 
     def os_host(self):
         return any(self.has(symbol) for symbol in OS_HOST_SYMBOLS)

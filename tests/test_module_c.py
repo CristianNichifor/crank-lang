@@ -220,6 +220,26 @@ fn main() { print(fail_or(4) catch 0) }
         self.assertTrue(unchanged.isdisjoint(call.args[0] for call in scan.call_args_list))
         self.assertIsNone(self.wrong(changed))
 
+    def test_directory_runtime_follows_reachable_calls_across_private_edits_and_undo(self):
+        source = """import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:path"
+error Failure { include fs.Error, include path.Error }
+fn main(host: core_host.Host) -> Failure!void {
+    mut space = system_allocator()
+    let at = try path.parse(mut space, "store")
+    let file = try dir.create_new(host.files, at)
+    try fs.close(move file)
+}
+"""
+        for call, writes in (("create_new", True), ("open_read", False), ("create_new", True)):
+            self.write("main.crk", source.replace("create_new", call))
+            result = self.request(verified=True)
+            self.assertIsNotNone(result)
+            self.assertEqual("#define UNI_DIR_CHANGES 1" in result.source, writes)
+            self.assertIsNone(self.wrong(result))
+
     def test_passed_buffer_change_rechecks_callers_with_unchanged_sources(self):
         from crank_lang.backends.c import backend
 

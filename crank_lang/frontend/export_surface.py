@@ -265,8 +265,9 @@ class CrankError(Exception):
     def __init__(self, code):
         self.code, self.name = code, self.names.get(code)
         super().__init__(self.messages.get(code) or self.name or f"error code {{code}}")
+'''
 
-
+_PY_SLICE = '''
 def _buffer_matches(view, element, size):
     """Match native scalar formats by representation. C long can be 32 or 64 bits."""
     from builtins import issubclass, len, memoryview
@@ -289,26 +290,26 @@ def _slice(element, value, mutable, keepalive=False):
     """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
     if isinstance(value, ctypes.Array) and value._type_ is element:
         if len(value) and ctypes.addressof(value) % ctypes.alignment(element):
-            raise ValueError(f"unaligned buffer for {{element.__name__}}")
+            raise ValueError(f"unaligned buffer for {element.__name__}")
         return value, len(value)
     size = ctypes.sizeof(element)
     if mutable or isinstance(value, (bytes, bytearray, memoryview)):
         view = memoryview(value)
         if mutable and view.readonly: raise TypeError("a mut slice needs a writable buffer, such as a bytearray")
         if view.nbytes and not _buffer_matches(view, element, size):
-            raise TypeError(f"buffer format {{view.format}} does not match {{element.__name__}}")
-        if view.nbytes % size: raise ValueError(f"{{view.nbytes}} bytes are not a whole number of {{element.__name__}}")
+            raise TypeError(f"buffer format {view.format} does not match {element.__name__}")
+        if view.nbytes % size: raise ValueError(f"{view.nbytes} bytes are not a whole number of {element.__name__}")
         count = view.nbytes // size
         if not count: return None, 0
         if not mutable:
-            array = (element * count).from_buffer_copy(view.tobytes())
+            array = (element * count).from_buffer_copy(view if view.c_contiguous else view.tobytes())
             # The caller can release its view immediately after the call.
             if keepalive: array._crank_keepalive = view.obj
             return array, count
         if not view.c_contiguous: raise TypeError("a mut slice needs a C-contiguous buffer")
         array = (element * count).from_buffer(view)
         if ctypes.addressof(array) % ctypes.alignment(element):
-            raise ValueError(f"unaligned buffer for {{element.__name__}}")
+            raise ValueError(f"unaligned buffer for {element.__name__}")
         return array, count
     values = list(value)
     if not values: return None, 0
@@ -413,6 +414,10 @@ def python_binding(surface):
         if ty.name in classes: return classes[ty.name]
         raise ValueError(f"{ty} has no ctypes spelling")
     lines = [_PY_PRELUDE.format(library=surface.library)]
+    # Reserve both helper names even when they are absent so adding a
+    # slice export cannot rename an existing Python function.
+    if any(p.type.name == "slice" for f in surface.functions for p in f.params):
+        lines.append(_PY_SLICE)
     if layouts: lines.append(_PY_LAYOUT_CHECK)
     if checked: lines.append(_PY_SLICE_CHECK)
     for record in records:  # every class before any field: a pointer may name a record that comes later

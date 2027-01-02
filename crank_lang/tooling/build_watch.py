@@ -153,6 +153,7 @@ class Rounds(Watch):
     def __init__(self, check, publish, *, incremental=False, **options):
         super().__init__(check, publish, **options)
         self.incremental = incremental
+        self._previous_store = None  # one other resolved entry, never a second configuration of this entry
         self.used_incremental = False
         self.foreign_inputs = False
         self.shared = False
@@ -186,7 +187,7 @@ class Rounds(Watch):
                 or args.strict_unsafe or args.verify_ir
                 or args.borrowed_dispatch or args.parallel_file_reads or args.parallel_file_writes
                 or args.parallel_io or args.file_read_deadlines or args.no_trap or compiler_jobs != 1):
-            self.store = None
+            self.store = self._previous_store = None
             return None
 
         from crank_lang.incremental import module_c, program_join
@@ -195,8 +196,16 @@ class Rounds(Watch):
 
         entry = Path(args.file).resolve()
         imports = linked_imports(args)
+        # A project can switch [build].entry between saves. Keep at most
+        # two independent stores. Only the current one supplies the backend,
+        # and even a return to a previous entry runs discovery and validation.
+        if self.store is None or self.store.entry != entry:
+            if self._previous_store is not None and self._previous_store.entry == entry:
+                self.store, self._previous_store = self._previous_store, self.store
+            elif self.store is not None:
+                self._previous_store, self.store = self.store, None
         store = self.store
-        if (store is None or store.entry != entry or store.explicit_provider != imports
+        if (store is None or store.explicit_provider != imports
                 or store.library_name != args.library_name or store.crowded()):
             store = ModuleStore(entry)
             # Trap hooks and error names participate in checking even if the files have not changed.

@@ -125,6 +125,37 @@ class BindingImport(unittest.TestCase):
                 exec(source, {"__file__": str(Path(folder) / "module_ctypes.py")})
             load.assert_not_called()
 
+    def test_scalar_client_omits_slice_helpers_and_calls_the_library(self):
+        from crank_lang.frontend.export_surface import python_binding
+        from tests.test_export_surface import emitter
+        source = 'export extern "C" fn adjust(value: i32) -> i32 { return value + 1 }'
+        binding = python_binding(emitter({"lib.crk": source}, "lib.crk").surface)
+        with patch("ctypes.CDLL") as load, patch("os.path.isfile", return_value=True):
+            namespace = {"__file__": __file__}
+            exec(binding, namespace)
+            for name in ("_slice", "_buffer_matches", "_check_slices"):
+                self.assertNotIn(name, namespace)
+            load.return_value.adjust.return_value = 41
+            self.assertEqual(namespace["adjust"](40), 41)
+            load.return_value.adjust.assert_called_once_with(40)
+
+    def test_readonly_arguments_copy_contiguous_and_gather_strided_bytes(self):
+        import ctypes
+        binding, _ = golden()
+        with patch("ctypes.CDLL"), patch("os.path.isfile", return_value=True):
+            namespace = {"__file__": __file__}
+            exec(binding, namespace)
+        convert = namespace["_slice"]
+        data = bytearray(b"012345")
+        direct, count = convert(ctypes.c_ubyte, memoryview(data)[1:4], False)
+        gathered, other = convert(ctypes.c_ubyte, memoryview(data)[::2], False)
+        data[:] = b"abcdef"
+        self.assertEqual((count, bytes(direct), other, bytes(gathered)), (3, b"123", 3, b"024"))
+        self.assertEqual(convert(ctypes.c_ubyte, b"", False), (None, 0))
+        borrowed, _ = convert(ctypes.c_ubyte, data, True)
+        borrowed[0] = 65
+        self.assertEqual(data, b"Abcdef")
+
     def test_path_export_keeps_its_public_name(self):
         from crank_lang.frontend.export_surface import python_binding
         from tests.test_export_surface import emitter

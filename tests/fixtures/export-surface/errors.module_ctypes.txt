@@ -57,7 +57,7 @@ def _slice(element, value, mutable, keepalive=False):
         count = view.nbytes // size
         if not count: return None, 0
         if not mutable:
-            array = (element * count).from_buffer_copy(view.tobytes())
+            array = (element * count).from_buffer_copy(view if view.c_contiguous else view.tobytes())
             # The caller can release its view immediately after the call.
             if keepalive: array._crank_keepalive = view.obj
             return array, count

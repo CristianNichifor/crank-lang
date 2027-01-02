@@ -9,6 +9,22 @@ from crank_lang.backends.shared.resource_profile import PROFILE_ARTIFACT
 from crank_lang.tooling.check_watch import stamp
 
 
+_INTERFACES = frozenset(("module.h", "module.hpp", "module.imports.h", "module_ctypes.py"))
+
+
+def _same_interface(path, source, seen):
+    """Keep small, unchanged bindings stable for make and Python bytecode caches."""
+    # The watcher owns the output directory. Never follow an output link
+    # or retain a file whose ownership has lapsed since the last round.
+    if not stat.S_ISREG(seen[0]) or seen[3] > 65536: return False
+    try:
+        staged = source.lstat()
+        return (staged.st_mode == seen[0] and staged.st_size == seen[3]
+                and source.read_bytes() == path.read_bytes())
+    except OSError:
+        return False  # let the ordinary journal handle replacement or failure
+
+
 def install(staged, output, previous):
     """Replace individual files atomically, publishing the receipt last.
 
@@ -22,13 +38,19 @@ def install(staged, output, previous):
     # exists. Only retire those we still own. The ordinary hosted build
     # always removes obsolete facts and profile evidence.
     obsolete = (owned | {output / "build.json", output / PROFILE_ARTIFACT}) - sources.keys()
+    # Keep these in the result and ownership table, but leave the staged
+    # copies to the caller's temporary directory cleanup. Always publish the
+    # image and receipt even if the interface is unchanged.
+    updates = {path: source for path, source in sources.items()
+               if path not in owned or path.name not in _INTERFACES
+               or not _same_interface(path, source, previous[path])}
     journal = Path(tempfile.mkdtemp(dir=output, prefix=".watch-rollback-"))
     changed = []
     saved = set()
     try:
         # Keep the original inodes available even if a later rename fails.
         # Hard links leave the old image accessible until its replacement.
-        for path in sources.keys() | obsolete:
+        for path in updates.keys() | obsolete:
             try: mode = path.lstat().st_mode
             except FileNotFoundError: continue
             if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
@@ -39,8 +61,8 @@ def install(staged, output, previous):
             path.unlink()
             changed.append(path)
         order = {"module.so": 1, "build.json": 2}
-        for path in sorted(sources, key=lambda p: order.get(p.name, 0)):
-            sources[path].replace(path)
+        for path in sorted(updates, key=lambda p: order.get(p.name, 0)):
+            updates[path].replace(path)
             changed.append(path)
     except BaseException as error:
         failed = []
