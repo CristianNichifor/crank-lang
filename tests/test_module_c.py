@@ -61,8 +61,10 @@ class ModuleCTests(unittest.TestCase):
 
         self.request()
         original = CheckedModule.check
-        for state in (1, 0):
-            self.write("lib.crk", STATES["lib.crk"][state])
+        # A leaf skips local reachability. Exercise the importer as well
+        # so the profiler still has to report that work when it happens.
+        for file, state in (("lib.crk", 1), ("lib.crk", 0), ("main.crk", 1), ("main.crk", 0)):
+            self.write(file, STATES[file][state])
             with CompilerProfiler() as profiler:
                 with private._module_scopes(self.store, profiler), profiler.scope("module request"):
                     program_join.check_program(self.store)
@@ -76,10 +78,14 @@ class ModuleCTests(unittest.TestCase):
                                                       if event["parent_id"] is None))
             for label in ("module setup", "source and import resolution", "source bytes and digest",
                           "module syntax", "import targets", "dependency validation",
-                          "module recheck", "unit discovery", "unit preparation", "interface declarations",
-                          "local declaration mentions", "imported declaration copies", "interface comparison",
+                          "module recheck", "unit discovery", "unit preparation",
+                          "imported declaration copies",
                           "interface inference", "interface retention", "program rules and warnings"):
                 self.assertIn(label, costs)
+            if file == "lib.crk":
+                self.assertIn("interface declarations", costs)
+                self.assertIn("interface comparison", costs)
+            self.assertEqual("local declaration mentions" in costs, file == "main.crk")
         with self.assertRaisesRegex(ValueError, "abort replay"):
             with CompilerProfiler() as profiler, private._module_scopes(self.store, profiler):
                 raise ValueError("abort replay")
