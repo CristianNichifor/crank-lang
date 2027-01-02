@@ -2365,15 +2365,21 @@ class MemoryEmitter(FunctionEmitter):
         Recognize the specialized bytes.read_le wrapper before late inlining
         loses the relation between the caller's index and slice length.
         """
-        from crank_lang.frontend.frontend import Node, core_module_path
-        from crank_lang.ir.bounds_facts import offset_name
+        from crank_lang.frontend.frontend import core_module_path
         ir = self.backend.ir
-        fn = ir.functions.get(name)
         ty = n.attrs["resolved"]
         if (self.backend.line_table or self.backend.trap_reports or self.backend.no_trap
-                or not self.backend.inline_calls or not fn or not fn.attrs.get("core_module")
+                or ty.name not in INTEGER_TYPES):
+            return None
+        if name == "load_little_endian":
+            if (name in ir.functions or len(args) != 3 or args[0].attrs["resolved"] != Ty("slice", Ty("u8"))
+                    or args[2].attrs["resolved"] != Ty("usize")):
+                return None
+            return self.proven_word_read(args[0], args[2], ty)
+        fn = ir.functions.get(name)
+        if (not self.backend.inline_calls or not fn or not fn.attrs.get("core_module")
                 or core_module_path(fn.token) != "bytes" or fn.attrs.get("using")
-                or len(args) != 2 or len(fn.children) != 1 or ty.name not in INTEGER_TYPES):
+                or len(args) != 2 or len(fn.children) != 1):
             return None
         params = fn.attrs["params"]
         types = [Ty("slice", Ty("u8")), Ty("usize")]
@@ -2390,7 +2396,12 @@ class MemoryEmitter(FunctionEmitter):
                 or any(arg.kind != "name" or arg.attrs.get("binding") != param.attrs["binding"]
                        for arg, param in zip(operands[::2], params))):
             return None
-        source, index = args
+        return self.proven_word_read(args[0], args[1], ty)
+
+    def proven_word_read(self, source, index, ty):
+        """Share the last-byte proof for the intrinsic and its checked wrapper."""
+        from crank_lang.frontend.frontend import Node
+        from crank_lang.ir.bounds_facts import offset_name
         fields = self.view_fields(source)
         parsed = offset_name(index)
         if fields is None or parsed is None:
@@ -3955,7 +3966,7 @@ class MemoryEmitter(FunctionEmitter):
             return code if into is not None else code + result
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
-        if "__read_le__ct_" in name and self.proven:
+        if (name == "load_little_endian" or "__read_le__ct_" in name) and self.proven:
             word = self.guarded_word_load(n, name, args)
             if word is not None:
                 return word
