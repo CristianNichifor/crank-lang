@@ -79,7 +79,7 @@ class EditorRestartTests(unittest.TestCase):
             result, _ = restart._restore(self.entry, {str(self.entry): MAIN}, self.folder, partial=True)
             self.assertEqual(result.modules, [str(self.worker), str(self.entry)])
 
-    def test_selective_relocates_calls_and_rejects_multiple_changes(self):
+    def test_selective_relocates_calls_and_rejects_changed_transitive_import(self):
         self.snapshot()
         seed = self.record.read_bytes()
 
@@ -101,6 +101,43 @@ class EditorRestartTests(unittest.TestCase):
         self.worker.write_text(WORKER, encoding="utf-8", newline="")
         self.assertEqual(selective()[0].modules, [])
         self.assertEqual(self.record.read_bytes(), seed)
+
+    def test_two_direct_changes_may_share_an_unchanged_leaf_but_not_import_each_other(self):
+        second = self.worker.with_name("second.crk")
+        second.write_text(WORKER, encoding="utf-8", newline="")
+        source = 'import "project:second"\n' + MAIN.replace("worker.value()", "worker.value(), second.value()")
+        self.entry.write_text(source, encoding="utf-8", newline="")
+        buffers = {str(self.entry): source}
+
+        def fresh():
+            store = OpeningStore(self.entry, buffers)
+            store.ownership = False
+            self.assertEqual(store.check_resident().diagnostics, [])
+            return store
+
+        self.assertTrue(restart.save(fresh(), self.folder))
+        self.worker.write_text("// first\n" + WORKER, encoding="utf-8", newline="")
+        second.write_text("// other\n\n" + WORKER, encoding="utf-8", newline="")
+        with self.assertRaises(module_cache.Miss):
+            restart._restore(self.entry, buffers, self.folder)
+        result, restored = restart._restore(self.entry, buffers, self.folder, selective=True)
+        self.assertCountEqual(result.modules, [str(self.worker), str(second)])
+        current = fresh()
+        for path in current.modules:
+            self.assertEqual(restored.opening_parts[path][1][0].occurrences,
+                             current.opening_parts[path][1][0].occurrences)
+        self.leaf.write_text(LEAF.replace("7", "8"), encoding="utf-8", newline="")
+        with self.assertRaises(module_cache.Miss):
+            restart._restore(self.entry, buffers, self.folder, selective=True)
+
+        linked = WORKER.replace("project:leaf", "project:worker").replace("leaf.answer()", "worker.value()")
+        second.write_text(linked, encoding="utf-8", newline="")
+        self.assertTrue(restart.save(fresh(), self.folder))
+        self.worker.write_text(WORKER, encoding="utf-8", newline="")
+        second.write_text("\n" + linked, encoding="utf-8", newline="")
+        for mode in ("selective", "partial"):
+            with self.assertRaises(module_cache.Miss):
+                restart._restore(self.entry, buffers, self.folder, **{mode: True})
 
     def test_selective_never_guesses_an_unverified_target(self):
         self.snapshot()
