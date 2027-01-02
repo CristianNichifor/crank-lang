@@ -40,3 +40,23 @@ class InventoryBinTests(unittest.TestCase):
                 with self.assertRaises(Fault) as trapped:
                     Interpreter(program, limit=1_000).invoke(program.functions[function], args)
                 self.assertEqual(trapped.exception.diagnostic.code, "R004")
+
+    def test_stock_audit_retains_the_original_ledger(self):
+        path = Path(__file__).with_name("fixtures") / "selfhost-semantic-stock-audit.crk"
+        program = checked(path)
+        vm = Interpreter(program, limit=150_000)
+        self.assertEqual(vm.run(), 0)
+        # Compare net movement directly, without copying or mutating a ledger.
+        for source in range(4):
+            for target in range(4):
+                for units in range(-1, 14):
+                    for shelf in range(4):
+                        expected = -99
+                        if 0 <= units <= 12:
+                            expected = units * ((target == shelf) - (source == shelf))
+                        with self.subTest(source=source, target=target, units=units, shelf=shelf):
+                            result = vm.invoke(program.functions["change"], {
+                                "source": Cell(source), "target": Cell(target),
+                                "units": Cell(units), "shelf": Cell(shelf),
+                            })
+                            self.assertEqual(result, expected)
