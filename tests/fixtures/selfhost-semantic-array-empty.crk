@@ -1,0 +1,4 @@
+fn empty() -> i32 {
+    let values = [0]i32 {}
+    return 0
+}

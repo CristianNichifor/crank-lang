@@ -1,0 +1,5 @@
+fn flag(i: i32, ready: bool) -> bool {
+    mut flags: [2]bool = [2]bool { false, ready }
+    flags[i] = !flags[1]
+    return flags[0]
+}

@@ -1,0 +1,5 @@
+fn update(n: i32) -> i32 {
+    mut totals = [3]i32 { 3, 5, 7 }
+    totals[n + 1] += totals[n]
+    return totals[n + 1]
+}

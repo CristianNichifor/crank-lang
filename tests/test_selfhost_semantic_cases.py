@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 45, "E101": 12, "E103": 24, "E104": 4, "E105": 6, "E106": 2,
-                          "E108": 3, "E110": 2, "E130": 2, "E140": 2, "E382": 4, "unsupported": 14})
+                         {"match": 53, "E101": 12, "E103": 32, "E104": 4, "E105": 6, "E106": 2,
+                          "E108": 3, "E110": 3, "E130": 2, "E140": 2, "E382": 4, "unsupported": 18})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -144,3 +144,23 @@ class SemanticCaseTests(unittest.TestCase):
                          [b"runs", b"earliest", b"earliest", b"earliest", b"earliest"])
         outer, inner = [site["keyword"] for site in facts["flow"] if site["kind"] == "while"]
         self.assertEqual([jump["loop"] for jump in facts["jumps"]], [outer, inner, inner, inner])
+
+    def test_indexed_reads_recover_the_outer_array_after_shadowing(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-array-shadow.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        outer, inner, first, second = [list(m.span()) for m in re.finditer(rb"row", data)]
+        self.assertEqual([(a["declaration"], a["length"], a["type"]) for a in facts["arrays"]],
+                         [(outer, 2, "i32"), (inner, 1, "bool")])
+        self.assertEqual([(i["target"], i["declaration"], i["type"]) for i in facts["indices"]],
+                         [(first, inner, "bool"), (second, outer, "i32")])
+
+    def test_inventory_bin_separates_reads_from_writes(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-inventory-bin.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        self.assertEqual([(a["kind"], a["length"], a["type"]) for a in facts["arrays"]],
+                         [("mut", 4, "i32"), ("let", 4, "bool")])
+        self.assertEqual(Counter(i["kind"] for i in facts["indices"]), {"read": 4, "write": 1})
+        write, = [i for i in facts["indices"] if i["kind"] == "write"]
+        self.assertEqual(write["declaration"], facts["arrays"][0]["declaration"])
+        self.assertEqual([data[slice(*write[key])] for key in ("target", "expression", "assignment", "value")],
+                         [b"stock", b"shelf", b"=", b"-"])

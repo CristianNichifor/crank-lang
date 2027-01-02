@@ -1,0 +1,5 @@
+fn invalid() -> i32 {
+    mut values = [1]i32 { 1 }
+    values[0] = true
+    return 0
+}
