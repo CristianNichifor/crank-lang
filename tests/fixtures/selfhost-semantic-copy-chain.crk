@@ -1,0 +1,7 @@
+fn copied(seed: i32) -> i32 {
+    let values = [2]i32 { repeat seed }
+    mut snapshot: [2]i32 = values
+    snapshot[0] += 1
+    let final = snapshot
+    return final[0] - values[0]
+}

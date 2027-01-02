@@ -1,0 +1,5 @@
+fn replace(n: i32) -> i32 {
+    mut values = [2]i32 { 3, 5 }
+    values = [2]i32 { repeat n }
+    return values[0]
+}

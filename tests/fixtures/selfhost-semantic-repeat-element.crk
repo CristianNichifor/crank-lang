@@ -1,0 +1,4 @@
+fn invalid() -> i32 {
+    let flags = [3]bool { repeat 1 }
+    return 0
+}

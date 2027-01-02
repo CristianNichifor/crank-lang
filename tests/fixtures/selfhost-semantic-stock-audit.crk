@@ -1,0 +1,20 @@
+// Each shelf opens with 12 units. Replay one transfer and report the
+// change at a requested shelf, preserving the original ledger for audit.
+fn change(source: i32, target: i32, units: i32, shelf: i32) -> i32 {
+    if source < 0 or source >= 4 or target < 0 or target >= 4 { return -99 }
+    if shelf < 0 or shelf >= 4 or units < 0 { return -99 }
+    let opening = [4]i32 { repeat 12 }
+    if units > opening[source] { return -99 }
+    mut closing = opening
+    closing[source] -= units
+    closing[target] += units
+    return closing[shelf] - opening[shelf]
+}
+
+fn main() -> i32 {
+    if change(0, 3, 5, 0) != -5 { return 1 }
+    if change(0, 3, 5, 3) != 5 { return 2 }
+    if change(2, 2, 12, 2) != 0 { return 3 }
+    if change(1, 0, 13, 0) != -99 { return 4 }
+    return 0
+}

@@ -1,0 +1,6 @@
+fn one() -> i32 { return 1 }
+
+fn invalid() -> i32 {
+    let values = [2]i32 { repeat one() }
+    return 0
+}

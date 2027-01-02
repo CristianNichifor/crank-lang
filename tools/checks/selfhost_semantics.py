@@ -30,6 +30,10 @@ class _Names:
             if ty.name == "array":
                 self.array_bindings[token.start] = self.spans(declaration.token)[:2]
                 return
+            # The checker visits each expanded repeat copy. There is only
+            # one source occurrence for a name in the repeated expression.
+            if token.start in self.bindings:
+                return
             self.bindings[token.start] = self.spans(declaration.token)[:2]
             self.uses.append(dict(use=self.spans(token)[:2], declaration=self.bindings[token.start], type=str(ty)))
         elif declaration is not None and declaration.kind == "fn":
@@ -48,7 +52,10 @@ def _source_nodes(node, loop=None):
     Nodes themselves stay live so the result types come from the reference checker.
     Unlabelled jumps target the innermost enclosing while in the accepted subset.
     """
-    for child in node.children:
+    # Positive repeats have either one child or multiple copies of the
+    # same expression. Zero-length repeats have no checked operand.
+    children = node.children[:1] if node.kind == "array" and node.attrs.get("repeat") else node.children
+    for child in children:
         yield from _source_nodes(child, loop)
     operand = node.children[0] if node.kind == "prefix" else None
     yield node, operand, loop
@@ -91,7 +98,7 @@ def _projectable(program, declarations, nodes, tokens):
                 if not _array_type(ty) or not _literal_length(tokens, positions[node.token.start] + 2):
                     return False
         elif node.kind == "array":
-            if (node.token.start not in initializers or node.attrs.get("repeat") or not _array_type(node.attrs["type"])
+            if (node.token.start not in initializers or not _array_type(node.attrs["type"])
                     or not _literal_length(tokens, positions[node.token.start])):
                 return False
         elif node.kind == "index":
@@ -107,9 +114,7 @@ def _projectable(program, declarations, nodes, tokens):
             if node.value not in {"!", "-", "~"}:
                 return False
         elif node.kind == "assign":
-            if node.children[0].kind == "index" and node.value == "=":
-                continue
-            if node.children[0].kind != "name" or node.value not in {"=", "+=", "-=", "*=", "/=", "%="}:
+            if node.children[0].kind not in {"name", "index"} or node.value not in {"=", "+=", "-=", "*=", "/=", "%="}:
                 return False
         elif node.kind == "literal":
             if node.token.text not in {"true", "false"} and not node.token.text.isdecimal():
@@ -122,7 +127,7 @@ def _projectable(program, declarations, nodes, tokens):
     return True
 
 
-def _facts(program, names, tokens, nodes):
+def _facts(program, names, tokens, nodes, repeats):
     expressions, flow, signatures, calls = [], [], [], []
     mutables, assignments, jumps = [], [], []
     arrays, indices = [], []
@@ -137,21 +142,31 @@ def _facts(program, names, tokens, nodes):
                                    parameters=params))
     writes = {n.children[0].token.start: n for n, _, _ in nodes
               if n.kind == "assign" and n.children[0].kind == "index"}
-    indexed = set()
+    array_uses = set()
     for node, operand, loop in nodes:
         if operand is not None:
             expressions.append(dict(operator=spans(node.token)[:2], operand=spans(operand.token)[:2],
                                     type=str(node.attrs["resolved"])))
         elif node.kind in {"break", "continue"}:
             jumps.append(dict(kind=node.kind, keyword=spans(node.token)[:2], loop=spans(loop)[:2]))
-        elif node.kind == "bind" and node.children[0].kind == "array":
+        elif node.kind == "bind" and _array_type(node.attrs["resolved"]):
             ty = node.attrs["resolved"]
-            arrays.append(dict(kind="mut" if node.attrs["mutable"] else "let", declaration=spans(node.token)[:2],
-                               expression=spans(node.children[0].token)[:2], type=str(ty.elem), length=ty.size))
+            initial = node.children[0]
+            start = initial.token.start
+            fact = dict(kind="mut" if node.attrs["mutable"] else "let", declaration=spans(node.token)[:2],
+                        expression=spans(initial.token)[:2], type=str(ty.elem), length=ty.size)
+            if initial.kind == "array":
+                fact["initializer"] = "repeat" if start in repeats else "list"
+            elif initial.kind == "name" and start in names.array_bindings:
+                array_uses.add(start)
+                fact.update(initializer="copy", source=names.array_bindings[start])
+            else:
+                return dict(outside_protocol=True)
+            arrays.append(fact)
         elif node.kind == "index":
             base, index = node.children
             write = writes.get(node.token.start)
-            indexed.add(base.token.start)
+            array_uses.add(base.token.start)
             fact = dict(kind="write" if write else "read", operator=spans(node.token)[:2], target=spans(base.token)[:2],
                         declaration=names.array_bindings[base.token.start], expression=spans(index.token)[:2],
                         type=str(node.attrs["resolved"]), length=base.attrs["resolved"].size)
@@ -194,8 +209,8 @@ def _facts(program, names, tokens, nodes):
             args = [dict(span=spans(arg.token)[:2], type=str(arg.attrs["resolved"])) for arg in node.children[1:]]
             calls.append(dict(call=spans(node.token)[:2], callee=spans(callee)[:2], declaration=declaration,
                               type=str(node.attrs["resolved"]), arguments=args))
-    if indexed != names.array_bindings.keys():
-        # A whole-array value cannot be represented by an indexed access.
+    if array_uses != names.array_bindings.keys():
+        # Only local copy bindings and indexed accesses consume array names.
         return dict(outside_protocol=True)
     return dict(uses=names.uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls,
                 mutables=mutables, assignments=assignments, jumps=jumps, arrays=arrays, indices=indices)
@@ -210,6 +225,8 @@ def reference(source):
     diagnostics = parser.diagnostics
     if not diagnostics:
         nodes = list(_source_nodes(program))
+        # Checking consumes the repeat flag on the array literal.
+        repeats = {n.token.start for n, _, _ in nodes if n.kind == "array" and n.attrs.get("repeat")}
         projectable = _projectable(program, items["declarations"], nodes, parser.tokens)
         construct_units(program)
         checker = Checker(program)
@@ -221,7 +238,7 @@ def reference(source):
         return dict(code=first.code, span=names.spans(first.token)[:2])
     if not projectable:
         return dict(outside_protocol=True)
-    return _facts(checker.program, names, parser.tokens, nodes)
+    return _facts(checker.program, names, parser.tokens, nodes, repeats)
 
 
 def _number(text):
@@ -320,11 +337,17 @@ def _reply(output):
             raise ValueError("invalid loop jump")
         jumps.append(dict(kind=kind, keyword=[_number(start), _number(end)], loop=[_number(a), _number(b)]))
     for _ in range(array_count):
-        kind, start, end, a, b, ty, length = fields()
+        kind, start, end, a, b, ty, length, initializer, *tail = fields()
         if kind not in {"let", "mut"}:
             raise ValueError("invalid array binding")
-        arrays.append(dict(kind=kind, declaration=[_number(start), _number(end)], expression=[_number(a), _number(b)],
-                           type=_scalar(ty), length=_number(length)))
+        fact = dict(kind=kind, declaration=[_number(start), _number(end)], expression=[_number(a), _number(b)],
+                    type=_scalar(ty), length=_number(length), initializer=initializer)
+        if initializer == "copy":
+            first, last = map(_number, tail)
+            fact["source"] = [first, last]
+        elif initializer not in {"list", "repeat"} or tail:
+            raise ValueError("invalid array initializer")
+        arrays.append(fact)
     for _ in range(index_count):
         kind, start, end, a, b, c, d, e, f, ty, length, *tail = fields()
         fact = dict(kind=kind, operator=[_number(start), _number(end)], target=[_number(a), _number(b)],
@@ -374,7 +397,7 @@ def inventory(checker, cases):
         rows.append(dict(path=path, expected=expected, sha256=hashlib.sha256(data).hexdigest(), **result))
     if not rows:
         raise ValueError("empty semantic corpus")
-    return dict(format="crank.selfhost.semantics.v7", counts=Counter(row["status"] for row in rows),
+    return dict(format="crank.selfhost.semantics.v8", counts=Counter(row["status"] for row in rows),
                 files=rows, errors=errors)
 
 

@@ -70,20 +70,32 @@ lists the pages by topic: language, storage, text and data, I/O and network, tas
 element offset and use [lane masks](docs/reference/simd-mask.md) to find
 the first matching lane. Both widths use 16-byte alignment. Native Clang
 builds can count equal bytes directly with `simd_mask.count(simd_mask.equal(a, b))`.
-See the [matched scan results](ROADMAP.md#simd-and-runtime-measurements).
+The [search application](benchmarks/simd-scan/README.md#integrated-search-results-on-582)
+uses 32-byte blocks to count newlines and a scalar loop for the tail.
+On the #582 streaming input, the complete command ran 1.395× as fast as
+the scalar baseline on x64 and 1.540× on ARM64. Short and dense inputs
+showed no clear gain. [512-bit vectors](docs/design/wider-simd.md#application-decision)
+remain deferred.
 
 ## State
 
 This is a development snapshot. The [versioning policy](docs/guides/versioning.md)
 uses Git commits to identify builds. Syntax, APIs and artifact formats can
 change. The Python compiler remains authoritative.
-The [self-hosting checklist](ROADMAP.md#before-self-hosting) separates the
-bounded lexer and parser experiments from the work needed to bootstrap
-the compiler.
+The [experimental Crank frontend](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
+now checks a subset of scalar functions, loops and local fixed arrays.
+In the [#591 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53246212515),
+it matched Python on 53 valid programs and 74 first diagnostics and
+reported 20 cases as unsupported. The current comparison adds repeated
+initializers, array copies and indexed arithmetic updates for 166 cases
+in total. The [self-hosting checklist](ROADMAP.md#before-self-hosting)
+tracks the remaining work before bootstrapping.
 
-- The [#290 qualification](docs/status/qualification-290.md) covers Linux, macOS and Windows on four backends.
-- [What works, and its limits](docs/status/capabilities.md) goes by area, and the
-  [readiness checks](docs/status/production-readiness.md) say how each part is tested.
+- The [#290 qualification](docs/status/qualification-290.md) records the
+  Linux, macOS and Windows checks and exclusions for that revision.
+  See the [platform matrix](docs/status/capabilities.md) for individual
+  workloads and the [readiness checks](docs/status/production-readiness.md)
+  for how each feature is tested.
 - On hosted Linux, [incremental builds](docs/guides/compiler-guide.md#build-on-every-save)
   can rebuild executables and shared libraries with linked C inputs and
   preserve explicit library names. Use `--watch --watch-compiler incremental`.
@@ -91,9 +103,11 @@ the compiler.
   can reuse an unchanged linked image.
 - [Aliases for concrete generic records and enums](docs/reference/generic-data-contract.md#identity-and-validity)
   now work in nested explicit type arguments and `buffer.reserve`.
-- The [#534 x64 editor replay](docs/reports/python-compiler-priorities.md#editor-opening-on-534)
-  met 200 ms for first navigation and 75 ms for undo in all 18 candidate
-  sessions. Opening medians ranged from 665 to 1,371 ms, above the 500 ms goal.
+- Editors can [show syntax diagnostics while the project loads](docs/guides/editor-projects.md#show-syntax-diagnostics-while-the-project-loads).
+  In the [#590 x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729033),
+  median entry previews took 2.6–7.2 ms across three projects. Full opening
+  medians ranged from 649 to 1,303 ms, above the 500 ms goal. All 18 candidate
+  sessions met 200 ms for first navigation and 75 ms for undo.
 - [Select workspace members](docs/reference/workspace.md) with repeated
   `--member` options. Inspect [local dependencies](docs/guides/local-dependencies.md)
   with `crank lock --graph` and verify pins with `crank lock --check`.

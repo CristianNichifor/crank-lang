@@ -1,0 +1,4 @@
+fn flag(ready: bool) -> bool {
+    let flags: [3]bool = [3]bool { repeat !ready }
+    return flags[1]
+}

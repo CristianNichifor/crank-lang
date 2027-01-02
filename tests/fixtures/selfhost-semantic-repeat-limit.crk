@@ -1,0 +1,4 @@
+fn last() -> i32 {
+    let values = [8192]i32 { repeat 7 }
+    return values[8191]
+}

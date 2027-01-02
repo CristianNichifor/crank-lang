@@ -376,7 +376,7 @@ class SemanticComparisonTests(unittest.TestCase):
         source = "fn f() -> i32 { mut x = [1]i32{3} x[0] = 4 return x[0] }"
         rows = [
             "OK 0 4 1 1 0 0 0 0 1 2", "31 32 i32", "36 37 i32", "41 42 i32", "52 53 i32",
-            "return 43 49 51 52 i32", "3 4 i32 0", "mut 20 21 24 25 i32 1",
+            "return 43 49 51 52 i32", "3 4 i32 0", "mut 20 21 24 25 i32 1 list",
             "write 35 36 34 35 20 21 36 37 i32 1 39 40 41 42",
             "read 51 52 50 51 20 21 52 53 i32 1",
         ]
@@ -388,12 +388,53 @@ class SemanticComparisonTests(unittest.TestCase):
         self.assertEqual(check(rows[:-1]), "mismatch")
         self.assertEqual(check(rows + rows[-1:]), "mismatch")
         self.assertEqual(check(rows[:-2] + rows[-2:][::-1]), "mismatch")
-        for index, replacement in ((0, "OK 0 4 1 1 0 0 0 0 1 1"), (7, "let 20 21 24 25 i32 1"),
-                                   (7, "mut 20 21 24 25 i32 2"), (8, rows[8].replace("41 42", "31 32")),
+        for index, replacement in ((0, "OK 0 4 1 1 0 0 0 0 1 1"), (7, "let 20 21 24 25 i32 1 list"),
+                                   (7, "mut 20 21 24 25 i32 2 list"), (8, rows[8].replace("41 42", "31 32")),
                                    (8, rows[8].replace("write", "read")), (8, rows[8].rsplit(" ", 4)[0]),
                                    (9, rows[9].replace("20 21", "34 35")), (9, rows[9].replace("i32", "bool"))):
             with self.subTest(replacement=replacement):
                 self.assertEqual(check(rows[:index] + [replacement] + rows[index + 1:]), "mismatch")
+
+    def test_array_copy_target_and_compound_operator_cannot_be_omitted(self):
+        source = "fn f() -> i32 { let x = [2]i32{repeat 1} mut y = x y[0] += 4 return y[1] }"
+        rows = [
+            "OK 0 4 1 1 0 0 0 0 2 2", "38 39 i32", "53 54 i32", "59 60 i32", "70 71 i32",
+            "return 61 67 69 70 i32", "3 4 i32 0",
+            "let 20 21 24 25 i32 2 repeat", "mut 45 46 49 50 i32 2 copy 20 21",
+            "write 52 53 51 52 45 46 53 54 i32 2 56 58 59 60",
+            "read 69 70 68 69 45 46 70 71 i32 2",
+        ]
+
+        def check(lines):
+            return semantics.compare(source, "\n".join(lines).encode())["status"]
+
+        self.assertEqual(check(rows), "match")
+        for index, replacement in ((7, rows[7].replace("repeat", "list")), (7, rows[7] + " 20 21"),
+                                   (8, rows[8].replace("20 21", "45 46")), (8, rows[8].rsplit(" ", 2)[0]),
+                                   (8, rows[8].replace("copy", "alias")), (9, rows[9].replace("56 58", "57 58"))):
+            with self.subTest(replacement=replacement):
+                self.assertEqual(check(rows[:index] + [replacement] + rows[index + 1:]), "mismatch")
+
+    def test_repeat_visits_one_source_expression_except_for_zero_length(self):
+        for size in (0, 1, 2, 21, 22, 2730):
+            with self.subTest(size=size):
+                source = (f"fn f(n:i32) -> i32 {{ let a = [1]i32 {{ 3 }} "
+                          f"let b = [{size}]i32 {{ repeat a[n] + 1 }} return 0 }}")
+                facts = semantics.reference(source)
+                self.assertEqual([a["initializer"] for a in facts["arrays"]], ["list", "repeat"])
+                self.assertEqual(len(facts["uses"]), int(size > 0))
+                self.assertEqual(len(facts["indices"]), int(size > 0))
+                self.assertEqual(len(facts["expressions"]), 4 if size else 2)
+
+    def test_array_copy_uses_lexical_source_before_shadowing(self):
+        source = ("// λ\nfn f(flag:bool) -> i32 { let x = [1]i32 {3} if flag { mut x:[1]i32 = x "
+                  "x[0] *= 2 let y = x return y[0] } return x[0] }")
+        facts = semantics.reference(source)
+        outer, inner, copy = facts["arrays"]
+        self.assertEqual(inner["source"], outer["declaration"])
+        self.assertEqual(copy["source"], inner["declaration"])
+        self.assertEqual([i["declaration"] for i in facts["indices"]],
+                         [inner["declaration"], copy["declaration"], outer["declaration"]])
 
     def test_index_operands_precede_the_write_and_rhs_reads_follow_it(self):
         source = ("// λ\nfn f(i:i32) -> bool { let order = [1]i32 {0} mut flags = [2]bool {true, false} "
@@ -416,6 +457,10 @@ class SemanticComparisonTests(unittest.TestCase):
             ("let x = [1]i32 {1} x[true] = 1", "E103", "["),
             ("let x = [1]i32 {1} x[0] = 1", "E110", "["),
             ("mut x = [1]i32 {1} x[0] = false", "E103", "false"),
+            ("let x = [1]i32 {1} let y:[2]i32 = x", "E103", "x"),
+            ("mut x = [1]bool {true} x[0] += false", "E103", "+="),
+            ("let x = [1]i32 {1} x[0] += false", "E110", "["),
+            ("let x = [8193]i32 {repeat 1}", "E181", "["),
         ):
             with self.subTest(body=body):
                 source = "fn f() -> i32 { " + body + " return 0 }"
@@ -473,10 +518,10 @@ class SemanticComparisonTests(unittest.TestCase):
             "fn f(p:ref i32) -> i32 {return p}", "fn f(p:mut i32) -> i32 {return p}",
             "fn f() -> i32 {mut n:u32=2 n=1 return 0}", "fn f() -> i32 {outer: while true {break outer} return 1}",
             "fn f() -> i32 {mut n=2 n &= 1 return n}", "fn f() -> i32 {outer: while true {return 1}}",
-            "fn f() -> i32 {let x = [1]i32 {repeat 1} return x[0]}",
+            "fn f() -> i32 {let x = [1]u32 {repeat 1} return 0}",
             "fn f() -> i32 {let x = [1+1]i32 {1,2} return x[0]}",
-            "fn f() -> i32 {mut x = [1]i32 {1} x[0] += 1 return x[0]}",
-            "fn f() -> i32 {let x = [1]i32 {1} let y = x return y[0]}",
+            "fn f() -> i32 {mut x = [1]i32 {1} x[0] &= 1 return x[0]}",
+            "fn f() -> i32 {let x = [1]i32 {1} mut y = x y = x return y[0]}",
             "fn f() -> i32 {return 1 & 2}", "fn f() -> i32 {let unused = f return 1}",
         ):
             with self.subTest(source=source):

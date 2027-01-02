@@ -1,0 +1,4 @@
+fn invalid() -> i32 {
+    let values = [8193]i32 { repeat 0 }
+    return 0
+}

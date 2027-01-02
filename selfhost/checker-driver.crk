@@ -66,7 +66,15 @@ fn arrays(stream: []Token, bindings: []ArrayFact, accesses: []IndexFact) {
         let initial = stream[site.initializer_token]
         mut kind: str = "let"
         if site.mutable { kind = "mut" }
-        print(kind, name.start, name.end, initial.start, initial.end, scalar(site.type_code), site.length)
+        if site.copy_token == stream.len {
+            mut form: str = "list"
+            if site.repeat { form = "repeat" }
+            print(kind, name.start, name.end, initial.start, initial.end, scalar(site.type_code), site.length, form)
+        } else {
+            let original = stream[site.copy_token]
+            print(kind, name.start, name.end, initial.start, initial.end, scalar(site.type_code), site.length,
+                "copy", original.start, original.end)
+        }
     }
     for site in accesses {
         let open = stream[site.token_index]
@@ -114,6 +122,7 @@ fn drive() -> Error!void using IO {
             110 { print("ERR", "E110", at.start, at.end) }
             130 { print("ERR", "E130", at.start, at.end) }
             140 { print("ERR", "E140", at.start, at.end) }
+            181 { print("ERR", "E181", at.start, at.end) }
             182 { print("ERR", "E382", at.start, at.end) }
             _ { print("UNSUPPORTED", at.start, at.end) }
         }

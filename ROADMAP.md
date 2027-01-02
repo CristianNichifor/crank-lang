@@ -114,19 +114,80 @@ interface with borrowed slices and bounded buffers.
 
 ## Next work
 
-1. Bring median editor opening below 500 ms on the formatter, build tool
-   and KV. In the [#565 replay](docs/reports/python-compiler-priorities.md#editor-opening-after-565)
-   x64 medians were 1,387, 1,081 and 629 ms. All 54 sessions met navigation
-   and undo targets. Repeat the paired KV measurement. Separate checking
-   outside function bodies from lowering on the formatter and verify
-   fresh diagnostics and repeated close behavior.
-2. Profile generated `quick_sort` checks and the remaining module request
-   costs before caching more instances. In the [#565 KV replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs)
-   the sustained median was 147.9 ms. Thirteen of 18 edits and undos met
-   150 ms. One x64 control runner missed 200 ms on both revisions. Check
-   the 1% cold overhead limit on both architectures and keep comparing
-   edits with fresh IR and C.
-3. Compare Direct Wasm against Clang Wasm on split-once and log-summary.
+1. Reduce full editor opening below 500 ms. Keep the
+   [#565 opening replay](docs/reports/python-compiler-priorities.md#editor-opening-after-565)
+   as a baseline. After [syntax previews in #574](docs/reports/python-compiler-priorities.md#editor-opening-after-574)
+   and reuse changes in [#578](https://github.com/CristianNichifor/crank-lang/actions/runs/53211560269)
+   and [#585](https://github.com/CristianNichifor/crank-lang/actions/runs/53230752583),
+   the [#590 x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729033)
+   still missed that target on all three projects. These are candidate
+   medians in milliseconds over six rounds per project.
+
+   | Project | First syntax reply | Full open | Reopen in the same process |
+   | --- | ---: | ---: | ---: |
+   | Formatter | 2.6 | 1,303 | 15.3 |
+   | Build tool | 7.2 | 1,085 | 31.4 |
+   | KV | 5.5 | 649 | 16.7 |
+
+   Profile checking and lowering on the first open. Verify fresh answers
+   after private edits, close and undo. The [#580 restart experiment](docs/internals/editor-restart.md)
+   uses an offline adapter. In the [#586 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53233254330)
+   fresh processes reading validated summaries opened unchanged projects
+   in 106–175 ms at the median across x64 and ARM64. Ordinary `crank lsp`
+   does not use this path.
+
+   Two #592 experiments measured different ways to reuse prior work.
+
+   - In the [partial restart trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866451),
+     all 18 sessions matched fresh answers after a private change and
+     a one-line move. Only the provider and entry needed rechecking.
+     The slowest open was 449 ms. Build tool medians through navigation
+     were 533 ms on x64 and 540 ms on ARM64. Measure validation by module
+     before narrowing checks. Test multiple changes and shared providers.
+   - In the [second-project trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866497),
+     aligning module slots with a project already open in the same process
+     cut median paired time through navigation by 10–16% across six
+     project and host combinations. All 54 sessions matched fresh answers.
+     Only KV on ARM64 opened within 500 ms with alignment. Reverse the
+     project order and measure longer sessions before adopting it.
+
+   Both improvements require reusable state. Cold opening remains a separate target.
+
+2. Resolve the KV edit timing differences between hosts. In the
+   [#595 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53258810233),
+   the candidate and base each met 200 ms on only 1 of 12 store edits
+   and undos on EPYC 7763. The candidate met 150 ms on all 36 requests
+   on EPYC 9V45. On Neoverse N2 all 36 met 200 ms and none met 150 ms.
+   A separate Xeon 6973P-C sustained job recorded a 134.5 ms median over
+   18 requests. The [second sustained run](https://github.com/CristianNichifor/crank-lang/actions/runs/53263053689)
+   took 207.3 ms at the median, with all 18 requests above 200 ms.
+   Both runs retained 18.91 MB. Different CPUs prevent a speedup claim against the
+   [#590 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729011).
+
+   Repeat on the same hosts with independent controls. Keep the 1% cold
+   overhead target open on both architectures. The first store edit
+   walked 60 prior declarations. Repeated edits skipped that walk but
+   still visited all 60 current declarations, as did undo. Measure that
+   remaining work without moving it into cold requests. Compare IR and C
+   against fresh builds. Earlier measurements cover the [#565 replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs),
+   [C declaration reuse in #583](docs/design/private-edit-design.md#kv-edit-latency-after-583)
+   and [#588 checking changes](docs/design/private-edit-design.md#kv-timing-and-first-edits-after-588).
+3. Prioritize KV and log-summary in Direct Wasm. In the
+   [#594 guest comparison](docs/reports/wasm-hosts.md#word-reads-and-counted-loops-on-594),
+   Clang Wasm won all four pairs on each workload. Median Direct/Clang
+   guest time was 1.204× on KV and 1.106× on log-summary. Trace the
+   remaining bounds checks in KV’s `m29__add` and log-summary’s
+   `parse_line_from`. Separate KV CPU work from file and sync costs
+   and verify identical final files.
+
+   Log-summary executed 17,968,200 fewer instructions than the matched
+   Direct base. The [#594 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53256873512)
+   measured 1.001× on hash-mix, compared with 1.449× in the
+   [#589 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313)
+   and 1.073× in [#584](docs/reports/wasm-hosts.md#kv-fixed-steps-and-table-indices-on-584).
+   Different hosts confound timing comparisons. Even unchanged sort
+   moved from 0.935× to 1.104× between #589 and #594. Alternate both
+   revisions on the same hosts with sort and split-once as controls.
    [Immediate byte search matches](docs/reports/wasm-hosts.md#immediate-byte-search-matches-on-561)
    removed 800,731 calls on log-summary. Compare guest times on matched
    hosts before inferring a speedup from instruction counts.
@@ -143,15 +204,25 @@ interface with borrowed slices and bounded buffers.
    removed 36.4% of fresh instruction decodes in the plain trial.
    Include the cost of unused records when measuring wall time.
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
-   on fresh inputs and independent hosts. Compare whole-process costs
-   for single batches and sustained workloads. Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+   on fresh inputs and independent hosts. In the [#593 placement trial](benchmarks/task-jsonl/README.md#cluster-placement-results)
+   splitting a cluster across two claims at 16,384 rows reversed the
+   result on x64. Vary cluster sizes and positions. Compare single-batch
+   process costs with sustained workloads before choosing a cap.
+   Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
    on another host. At 1,024 readers a single driver sent every request.
    Two drivers missed final sends despite more CPU headroom. Keep one
    driver as the baseline and measure scheduling delay before attributing
    a throughput limit to the server.
    Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
-5. Measure linked saves through program start, alternating revisions with
-   an independent control. In [#527](docs/reports/build-watch.md#observed-linker-overlap-in-527)
+5. Separate linked save costs from client startup. In the
+   [#590 linked replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53246022207),
+   [shared Python clients](docs/reports/linked-saves.md) spent 73–74% less
+   time from launch through verified exit by paired median. All 96 client
+   intervals improved, as did 95 of 96 save-to-exit times. Publication
+   still took most of the time. Incremental shared-library body edits
+   reached publication, launch and client completion at median times of 109.4, 109.7 and 132.0 ms
+   on x64 and 116.4, 116.8 and 143.2 ms on ARM64. Repeat ARM64 comment
+   edits where incremental publication slowed in 11 of 12 pairs. In [#527](docs/reports/build-watch.md#observed-linker-overlap-in-527)
    all 18 linker queries overlapped the driver completely. The linked
    profiles omitted total save latency. The [Zstandard watch case](tests/test_watch_linked_io.py)
    stays incremental through supported cancellation polling (#509). Extend
@@ -162,18 +233,20 @@ interface with borrowed slices and bounded buffers.
    with consent. The [dispatch exercise](tests/fixtures/dispatch_exercise/README.md)
    separates correct behavior from an explanation of ownership. Record
    first attempts, hints and time to repair before judging readability.
-7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
-   with the [hosted churn workflow](.github/workflows/server-windows-churn.yml). The #538 loopback
-   run completed 16 full 512-slot rounds, with 16,384 replies and a
-   5.59 MiB peak child working set. Across four 24-round runs in #540,
-   the server returned all 98,304 replies. Parallel arrivals shortened
-   the runs from minutes to seconds. In #544 four six-minute trials
-   showed private commit growth of 388–464 KiB with serial arrivals and
-   66–68 KiB with 32 simultaneous arrivals. In the 48-round [#548 trials](docs/reference/server.md#windows-trial)
-   handle counts returned to baseline after each drain. Private commit
-   continued to rise in the serial run. Repeat with matched connection
-   lifetimes before considering a larger table.
-
+7. Measure how much live Crank storage could explain the rise in Windows
+   private commit. In the [#548 trials](docs/reference/server.md#windows-trial)
+   client lifetimes differed. The [serial](https://github.com/CristianNichifor/crank-lang/actions/runs/53247757345)
+   and [32-client](https://github.com/CristianNichifor/crank-lang/actions/runs/53250267527)
+   follow-ups at `d86b4af7` matched 13-second lifetimes. Each verified
+   49,152 replies over 48 rounds of 512 clients. Handles returned to 68
+   after every drain. Private commit rose from 940 to 2,108 KiB and from
+   960 to 2,132 KiB respectively, including one idle minute. One run per
+   mode on separate hosts cannot establish a plateau. Keep the 512-slot
+   opt-in limit. Use the #593 [allocation counters](docs/reference/server.md#windows-trial)
+   in the [hosted churn workflow](.github/workflows/server-windows-churn.yml).
+   Compare peak live bytes with private commit growth in each run.
+   The counters exclude Winsock and heap retention. Measure latency
+   separately without instrumentation.
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
@@ -208,6 +281,18 @@ load. Even with 65,392 of 65,467 calls eligible in #577, the production
 word scan beat the 64-byte record on both hosts. Keep 512-bit vectors
 deferred.
 
+[Search](applications/search/README.md) now counts line feeds in complete
+32-byte blocks and uses a scalar loop for the tail. This applies to gaps
+between displayed matches. The [#579 trial](benchmarks/simd-scan/README.md#search-results-on-579)
+led to the [#582 integration](benchmarks/simd-scan/README.md#integrated-search-results-on-582).
+In the [first run](https://github.com/CristianNichifor/crank-lang/actions/runs/53222701458)
+and [repeat](https://github.com/CristianNichifor/crank-lang/actions/runs/53224715809),
+the integrated counter beat scalar in all 24 paired process timings per
+host on each of mixed, sparse and streaming input. Median scalar/production
+time on streaming input was 1.395× then 1.379× on x64 and 1.540× then
+1.499× on ARM64. Short and dense inputs never reached a full block.
+Keep the single-block path and watch dense-input tail latency.
+
 Use checked line-feed search for JSONL indexing. In the [#530 sustained trial](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
 it beat the byte loop in all 864 warm comparisons. With heavy records
 clustered at the start, cap 128 beat adaptive scheduling in all 96 warm
@@ -215,6 +300,15 @@ comparisons at 16,384 and 65,536 rows. Uniform and spread inputs showed
 little difference at those sizes. At 1,024 rows the capped policy lost
 to serial on single-batch process wall time across all three layouts on
 both hosts. Keep adaptive as the default.
+
+In the [#593 placement trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53256668909),
+cap 128 beat adaptive in all 288 warm pairs for a heavy block placed
+at the start, midpoint or end of the input. This covers two sizes,
+two hosts and 24 pairs per case using checked index search. Splitting
+the block across two adaptive claims changed the result. At 16,384 rows
+cap 128 won only 3 of 24 pairs on x64 and all 24 on ARM64. The cap
+limits how many rows a worker takes at once. Work per thread still depends on row costs and
+how many claims each thread takes.
 
 All 16 runs of the [#506 HTTP quota trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52892575955)
 passed. At 8,192 connections the address index took longer to fill and
@@ -224,7 +318,7 @@ and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/application.md). Compare bulk newline counts in [search](applications/search/README.md) with scalar, word and grouped controls. Measure actual gaps between matching lines and check complete output. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/application.md) and 256-bit counts in [search](applications/search/README.md). Check dense p95 and full output on independent files before further unrolling. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Use the [workspace scaling trial](docs/design/collection-graph-proposal.md#hosted-workspace-scaling-trial) to compare fresh and warm edits at three sizes. Keep direct mode for Git and registry changes. |
 | 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
@@ -315,13 +409,13 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 | Phase | State | Scope |
 | --- | --- | --- |
-| A2. SIMD | 128 and 256 bits built | [Portable vectors](docs/design/wider-simd.md), checked slice transfers and [native mask and count measurements](#simd-and-runtime-measurements). The 512-bit decision remains open. |
+| A2. SIMD | 128 and 256 bits built | [Portable vectors](docs/design/wider-simd.md), checked slice transfers and [native mask and count measurements](#simd-and-runtime-measurements). 512 bits remain deferred pending application evidence and a mask design. |
 | B. Language core depth | Built; the open parts are listed in each [design](docs/design/) | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | Built for #290 | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | Built for #290 | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |
 | E. Portability | Built for #290 | Linux, macOS and Windows, built and tested in CI on the free GitHub-hosted runners (`macos-latest`, `windows-latest`); then cross targets |
 | A. Performance | Paused as a phase; single improvements go on | 1.0x C on every workload, instructions and wall time (see the [current baseline](#performance)); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
-| F. Self-hosting | Not started | starts after phase A and only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
+| F. Self-hosting | Frontend experiments underway. Migration has not started. | [Compare bounded subsets with Python](#before-self-hosting). Begin incremental migration only after Phase A, four-backend qualification of concurrency, threads and SIMD on all three platforms, and evidence that migration benefits the language (owner, 2026-12-17). CrankOS follows at kernel step K5 ([kernel suitability](docs/status/kernel-suitability.md)). |
 
 Order approved by the owner (2026-12-24): A2, B, C, D, E, the
 general-purpose plan, language work from real programs, then A, then F. Self-hosting starts
@@ -521,15 +615,20 @@ matched **174 complete syntax inputs and 111 parser diagnostics**.
 The semantic comparison matched 33 programs and 53 first diagnostics.
 Fourteen valid programs correctly reported unsupported constructs.
 
-The 147 fixtures require **53 complete matches, 74 first diagnostics and
-20 explicit unsupported results**. The checker resolves each unlabelled
-`break` and `continue` to the nearest enclosing loop. It tracks which
+The [#591 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53246212515)
+matched **174 complete syntax inputs and 111 parser diagnostics**.
+The separate semantic inventory recorded **53 complete matches,
+74 first diagnostic matches and 20 explicit unsupported results** across
+147 fixtures. Unsupported programs remain outside the checked subset.
+
+The checker resolves each unlabelled `break` and `continue` to the nearest
+enclosing loop. It tracks which
 breaks can exit a `while true` loop and reports E106 for jumps outside
 loops. It also checks boolean negation, integer negation and bitwise
 complement against the original operands before lowering.
 
-Local fixed arrays now support explicit element lists, reads and plain
-indexed writes. The comparison checks the target declaration, element
+Local fixed arrays support explicit lists, repeated initializers, local
+copies, indexed reads and arithmetic updates. The comparison checks the target declaration, element
 type and length. Separate interpreter tests verify runtime bounds traps
 and compare the [inventory program](tests/fixtures/selfhost-semantic-inventory-bin.crk)
 against 348 combinations of bin, order size and inspection status.
@@ -537,7 +636,12 @@ The [route planner](tests/fixtures/selfhost-semantic-route-plan.crk)
 checks all 60 departure minutes and both out-of-range boundaries against
 an independently enumerated timetable.
 
-Next, compare repeat initializers, array copies and compound updates.
+The [current semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
+pins 166 outcomes, covering 64 valid programs, 82 first diagnostics and
+20 explicit refusals. The [stock audit](tests/fixtures/selfhost-semantic-stock-audit.crk)
+checks that changes to a copy leave the original intact across 960 transfers.
+
+Next, compare whole-array reassignment and arrays in function signatures.
 Keep labelled jumps, `for` loops and other unhandled forms separate from
 matches and verify resolution across files before adding imported names.
 
@@ -552,8 +656,8 @@ and transitive collection migration each have their own acceptance
 tests. They do not add gates to Phase F. The 512-bit vector proposal still
 needs an application benefit and a mask design decision.
 
-**First experiment after those gates.** Run the Crank lexer side by side
-with Python on valid and malformed source. Compare token kinds, spelling,
+**Before migrating the frontend.** Expand the existing side-by-side
+lexer and parser comparisons to the full qualified corpus. Compare token kinds, spelling,
 byte spans, locations and errors. Inventory unsupported inputs separately.
 Then compare parser trees, precedence, diagnostic codes and ranges on the
 same corpus. Include compiler sources and the showcase programs. Keep

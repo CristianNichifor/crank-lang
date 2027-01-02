@@ -94,6 +94,14 @@ cannot tell you how many compare-exchange retries occurred or how much
 time a worker spent waiting. Compare several caps with your own input
 order. For equal-cost inputs, larger claims can reduce scheduling overhead.
 
+Start with adaptive scheduling when costs are spread evenly. If most
+expensive inputs fit in one claim, try a maximum small enough to divide
+that run across several claims. In the
+[JSONL placement trial](../../benchmarks/task-jsonl/README.md#cluster-placement-results),
+128 helped when all long records fell in one adaptive claim, even at
+the end of the batch. Moving the same records across a claim boundary
+sometimes removed the advantage.
+
 A zero maximum returns `work.Error.ZeroGrain`, even for zero inputs.
 For `work.result_batch`, pass the size from `work.bounded_grain`, which takes
 the same arguments. It returns zero for a zero maximum, and the batch
