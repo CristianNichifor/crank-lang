@@ -83,7 +83,8 @@ class Arm:
                 self.launched = perf_counter_ns()
                 try:
                     stdout, stderr = child.communicate(timeout=30)
-                except subprocess.TimeoutExpired:
+                except BaseException:
+                    # Cancellation must reap the launched client too.
                     child.kill()
                     child.communicate()
                     raise
@@ -409,6 +410,32 @@ def linked_body(case, edit):
     return FOREIGN_BODY
 
 
+# Only after all interleaved saves. Linux perf_counter_ns shares one clock
+# across processes. The child may enter Python before Popen returns.
+SHARED_PROBE = """import sys, time
+sys.path.insert(0, sys.argv[1])
+entered = time.perf_counter_ns()
+import module_ctypes as library
+loaded = time.perf_counter_ns()
+answer = library.scalar_adjust(40)
+called = time.perf_counter_ns()
+print(answer, entered, loaded, called)
+"""
+
+
+def shared_client_probe(output, expected):
+    """Attribute one extra execution of the final shared image, outside the save clocks."""
+    command = [sys.executable, "-I", "-B", "-c", SHARED_PROBE, str(output)]
+    start = perf_counter_ns()
+    run = subprocess.run(command, capture_output=True, timeout=30, check=True)
+    end = perf_counter_ns()
+    answer, entered, loaded, called = map(int, run.stdout.split())
+    if run.stderr or answer != expected or not start <= entered <= loaded <= called <= end:
+        raise ValueError("invalid shared client probe")
+    return {"answer": answer, "startup_ns": entered - start, "binding_import_ns": loaded - entered,
+            "call_ns": called - loaded, "exit_ns": end - called}
+
+
 def linked_benchmark(folder, samples, before_save):
     """Keep distinct watch histories for four edit types and exclude every seed."""
     projects = {case: linked_arms(folder / case, case.startswith("shared"), record_launch=True)
@@ -438,7 +465,10 @@ def linked_benchmark(folder, samples, before_save):
                 if edit:
                     rows[case].append({"edit": edit, **evidence, **{name: results[name][1] for name in ARMS}})
         before_save(samples + 1)  # Match the coordinator's final result boundary.
-    return {"flags": [*FLAGS, "--build-facts"], "cases": rows, "parity_comparisons": samples + 1}
+        probes = {name: shared_client_probe(arm.output, rows["shared_body"][-1]["expected"])
+                  for name, arm in projects["shared_body"].items()}
+    return {"flags": [*FLAGS, "--build-facts"], "cases": rows, "parity_comparisons": samples + 1,
+            "shared_client_probe": probes}
 
 
 def compare_linked(base, candidate):

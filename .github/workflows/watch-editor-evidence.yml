@@ -37,6 +37,7 @@ on:
       - tools/bench/profile_lsp_navigation.py
       - tools/bench/editor_pairs.py
       - tools/bench/profile_lsp_open.py
+      - tools/bench/profile_lsp_modules.py
       - tests/test_lsp_editor_pairs.py
       - tools/bench/profile_lsp_cold.py
       - tools/bench/profile_lsp_opener.py

@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from crank_lang.frontend.frontend import Checker
 from crank_lang.incremental.module_unit import ModuleUnit
 from crank_lang.tooling import lsp_server
+from tools.bench import profile_lsp_modules as costs
 from tools.bench import editor_pairs as pairs, profile_lsp_cold as cold, profile_lsp_open as profile
 
 
@@ -111,6 +112,8 @@ class EditorPairs(unittest.TestCase):
               patch.object(pairs.shutil, "copytree"), patch.object(pairs, "oracle", return_value=("shared",)) as oracle,
               patch.object(pairs.subprocess, "check_output", side_effect=["old", "new", "new"]),
               patch.object(pairs, "session", side_effect=session) as sessions,
+              patch.object(pairs, "module_costs", return_value={
+                  "main.crk": {"Checker.valid_type": {"calls": 2, "ms": 1.5}}}) as measured,
               patch.object(pairs, "profile", return_value=trace) as traced):
             result = pairs.compare(base, target, 6, profile_open=True)
         oracle.assert_called_once()
@@ -128,6 +131,8 @@ class EditorPairs(unittest.TestCase):
         self.assertEqual(result["commits"], dict(base="old", candidate="new", control="new"))
         with redirect_stdout(StringIO()) as output:
             pairs.report(result)
+        self.assertEqual([call.args[0] for call in measured.call_args_list], [base, target])
+        self.assertIn("Checker.valid_type | 2 | 2 | 1.50 | 1.50", output.getvalue())
         self.assertIn("≤500 ms · 6/6/6", output.getvalue())
         self.assertIn("candidate | ordinary | reopen | 0.00 | 0/4 |", output.getvalue())
 
@@ -233,6 +238,52 @@ class ProfileWindows(unittest.TestCase):
             client._wait_for(None, "full")
             client.write({"method": "textDocument/didClose"})
         self.assertEqual(windows, [dict(method="textDocument/didOpen", begin_ns=1, first_ns=2, end_ns=3)])
+
+
+class ModuleCosts(unittest.TestCase):
+    def test_exclusive_header_queries_and_function_attribution_by_consumer(self):
+        root = Path.cwd() / "project"
+        token = SimpleNamespace(file=str(root / "lib.crk"), line=7, col=2)
+        fn = SimpleNamespace(token=token)
+        lower = SimpleNamespace(checker=SimpleNamespace(functions={"helper": fn}))
+
+        def valid(checker):
+            costs.Checker.capability_type(checker)
+
+        def body(checker):
+            costs.Checker.valid_type(checker)
+
+        def specialize(lowerer, name):
+            costs.Lowerer._copy_function(lowerer, fn)
+            costs.Checker.valid_type(None)
+
+        def check(store, path):
+            if path.name == "main.crk":
+                costs.BufferStore._check(store, root / "lib.crk")
+                costs.Checker.valid_type(None)
+                self.assertIs(object.__new__(costs.Checker)._unit_variants(fn), fn)
+                costs.Checker.block(None)
+            costs.Lowerer._lower(lower)
+
+        with (patch.object(costs, "perf_counter_ns", side_effect=count(0, 1000000)),
+              patch.object(costs.BufferStore, "_check", check),
+              patch.object(costs.Checker, "_unit_variants", staticmethod(lambda decl: decl), create=True),
+              patch.object(costs.Checker, "block", body), patch.object(costs.Checker, "valid_type", valid),
+              patch.object(costs.Checker, "capability_type"),
+              patch.object(costs.Lowerer, "_lower", lambda owner: costs.Lowerer.specialize(owner, "helper")),
+              patch.object(costs.Lowerer, "specialize", specialize), patch.object(costs.Lowerer, "_copy_function")):
+            with costs.trace_modules(root) as modules:
+                costs.BufferStore._check(None, root / "main.crk")
+            self.assertIs(costs.Checker.valid_type, valid)
+        main = modules["main.crk"]
+        self.assertEqual(main["Checker.valid_type"], {"calls": 1, "ms": 2, "inclusive_ms": 3})
+        self.assertEqual(main["Checker.block"]["ms"], 1)
+        self.assertEqual(main["Checker._unit_variants"]["calls"], 1)
+        self.assertNotIn("Checker.valid_type", modules["lib.crk"])
+        for module in modules.values():
+            self.assertEqual(module["lower/Checker.valid_type"]["calls"], 1)
+            self.assertEqual(module["Lowerer.specialize"]["functions"]["lib.crk:7:2"], {"calls": 1, "ms": 3})
+            self.assertEqual(module["Lowerer._copy_function"]["functions"]["lib.crk:7:2"], {"calls": 1, "ms": 1})
 
 
 class OpeningStages(unittest.TestCase):

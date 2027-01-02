@@ -407,6 +407,7 @@ Experiments and their measurements.
 - [Python compiler performance and cleanup](reports/python-compiler-priorities.md)
 - [Paired Direct and Clang Wasm results on x64 and ARM64](reports/wasm-hosts.md)
 - [Native watch and editor save latency](reports/build-watch.md)
+- [Linked saves through client exit](reports/linked-saves.md)
 - [Native gzip and SQLite streaming](reports/native-streaming.md)
 - [KV private edits through hosted C](reports/private-edit-c-profile.md)
 - [Small compiler-style workload](reports/compiler-workload.md)

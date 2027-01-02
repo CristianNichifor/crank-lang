@@ -19,7 +19,9 @@ CLOCKS = ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms")
 DRIVER = "tools/bench/benchmark_build_watch.py"
 FORMAT = "crank.native-watch-pairs.v2"
 LEGACY = "crank.native-watch-pairs.v1"
-LINKED = "crank.linked-watch-pairs.v1"
+LINKED_LEGACY = "crank.linked-watch-pairs.v1"
+LINKED = "crank.linked-watch-pairs.v2"
+PROBE_FIELDS = ("startup_ns", "binding_import_ns", "call_ns", "exit_ns")
 STAGES = ("_link_reusing", "link_driver", "publish_cache", "install")
 
 
@@ -136,23 +138,59 @@ def driver():
     return benchmark_build_watch
 
 
-def linked_identity(run, samples, bench):
+def linked_identity(run, samples, bench, *, probe):
     """Match Crank and provider bytes across workers. Runtime files belong to each revision."""
     if (set(run["cases"]) != set(bench.LINKED_CASES) or run["flags"] != [*bench.FLAGS, "--build-facts"]
             or type(run["parity_comparisons"]) is not int or run["parity_comparisons"] != samples + 1):
         raise ValueError("incomplete linked watch comparison")
+    if probe:
+        probes = run["shared_client_probe"]
+        if set(probes) != set(ARMS):
+            raise ValueError("incomplete shared client probes")
+        for sample in probes.values():
+            if (type(sample["answer"]) is not int or sample["answer"] != 41 + samples
+                    or any(type(sample[key]) is not int or sample[key] < 0 for key in PROBE_FIELDS)):
+                raise ValueError("invalid shared client probe")
     providers = []
+    executable = None
     for case in bench.LINKED_CASES:
         rows = run["cases"][case]
         if not isinstance(rows, list) or len(rows) != samples:
             raise ValueError(f"{case} missing linked samples")
         bench.validate_timing_rows(rows, bench.LINKED_CLOCKS)
+        shared = case.startswith("shared")
+        public = set(bench.ARTIFACTS)
+        public.update(("module.hpp", "module_ctypes.py") if shared else ("module.imports.h",))
+        files = public | {"module.ir.json"}
         for index, row in enumerate(rows, 1):
             body = bench.linked_body(case, index)
             expected = 41 if case == "shared_comment" else 41 + index
             if (row["inputs"]["main.crk"] != sha256(body.encode()).hexdigest() or row["expected"] != expected
                     or any(not row["outputs"][arm] for arm in ARMS)):
                 raise ValueError(f"{case} linked save identity differs")
+            for arm in ARMS:
+                outputs = row["outputs"][arm]
+                # The producer's target determines the executable name.
+                # All edits, lowerings and workers must agree on one name.
+                image = "module.so"
+                if not shared:
+                    matches = outputs.keys() & {"program", "program.exe"}
+                    if len(matches) != 1:
+                        raise ValueError(f"{case} expected one executable")
+                    image = matches.pop()
+                    if executable is not None and image != executable:
+                        raise ValueError(f"{case} executable changed during replay")
+                    executable = image
+                total, reused = row[arm]["objects"], row[arm]["objects_reused"]
+                if (type(total) is not int or type(reused) is not int or total < 1 or not 0 <= reused <= total
+                        or not files <= outputs.keys() or image not in outputs
+                        or any(not re.fullmatch("[0-9a-f]{64}", outputs[key]) for key in (*files, image))):
+                    raise ValueError(f"{case} invalid objects or output receipt")
+            # IR includes lowering-specific metadata. Compare the public
+            # artifacts that the live harness requires to match byte for byte.
+            if any(row["outputs"]["fresh"][key] != row["outputs"]["incremental"][key]
+                   for key in public):
+                raise ValueError(f"{case} public artifacts differ")
             if case.startswith("foreign"):
                 digest = row["foreign_object"]
                 if not re.fullmatch("[0-9a-f]{64}", digest):
@@ -162,14 +200,14 @@ def linked_identity(run, samples, bench):
             distinct = len({row["foreign_object"] for row in rows})
             if distinct != (samples if case == "foreign_object" else 1):
                 raise ValueError(f"{case} unexpected provider changes")
-    return providers
+    return executable, providers
 
 
 def validate(report):
     bench = driver()
     try:
         commits, workers = report["commits"], report["workers"]
-        if (report["format"] not in (FORMAT, LEGACY, LINKED) or set(commits) != set(NAMES) or set(workers) != set(NAMES)
+        if (report["format"] not in (FORMAT, LEGACY, LINKED, LINKED_LEGACY) or set(commits) != set(NAMES) or set(workers) != set(NAMES)
                 or not all(re.fullmatch("[0-9a-f]{40}", commits[name]) for name in NAMES)
                 or commits["base"] == commits["candidate"] or commits["control"] != commits["candidate"]):
             raise ValueError("expected two revisions and an independent candidate control")
@@ -184,10 +222,10 @@ def validate(report):
             run = workers[name]
             if (report["format"] != LEGACY or "revision" in run) and run.get("revision") != commits[name]:
                 raise ValueError(f"{name} revision changed during replay")
-            if report["format"] == LINKED:
-                identity = linked_identity(run, samples, bench)
+            if report["format"] in (LINKED, LINKED_LEGACY):
+                identity = linked_identity(run, samples, bench, probe=report["format"] == LINKED)
                 if reference is not None and reference != identity:
-                    raise ValueError(f"{name} linked provider differs")
+                    raise ValueError(f"{name} linked executable or provider differs")
                 reference = identity
                 continue
             identity = bench.validate_saves(run)
@@ -211,7 +249,7 @@ def validate(report):
 def describe(report):
     workers = validate(report)
     commits = report["commits"]
-    linked = report["format"] == LINKED
+    linked = report["format"] in (LINKED, LINKED_LEGACY)
     flags = " ".join(workers["base"].get("flags", ())) or "unrecorded in legacy artifact"
     lines = ["### Interleaved native saves", "",
              f"Base `{commits['base']}`, candidate and control `{commits['candidate']}`.",
@@ -226,6 +264,28 @@ def describe(report):
             series = {name: workers[name]["cases"][case] for name in NAMES}
             append_timings(lines, series, bench.LINKED_CLOCKS, case + " / ")
         lines += ["", "Launch records client process creation. Running includes its verified execution through exit."]
+        lines += ["", "Candidate intervals in ms, medians of differences within each save.",
+                  "Reuse is the sum of reused objects over total generated objects across saves.", "",
+                  "| Lowering | C to publication | Publication to launch | Launch to exit | Reuse |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for case in bench.LINKED_CASES:
+            for arm in ARMS:
+                rows = [row[arm] for row in workers["candidate"]["cases"][case]]
+                intervals = [median(row[b] - row[a] for row in rows)
+                             for a, b in zip(bench.LINKED_CLOCKS, bench.LINKED_CLOCKS[1:])]
+                times = " | ".join(f"{value:.3f}" for value in intervals)
+                reused = sum(row["objects_reused"] for row in rows)
+                total = sum(row["objects"] for row in rows)
+                lines.append(f"| {case} / {arm} | {times} | {reused}/{total} |")
+        if report["format"] == LINKED:
+            lines += ["", "Final shared_body image, one extra client per arm after all saves, excluded from medians.", "",
+                      "| Revision | Lowering | Startup ms | Binding import ms | Call ms | Print and exit ms |",
+                      "| --- | --- | ---: | ---: | ---: | ---: |"]
+            for name in NAMES:
+                for arm in ARMS:
+                    probe = workers[name]["shared_client_probe"][arm]
+                    times = " | ".join(f"{probe[key]/1e6:.6f}" for key in PROBE_FIELDS)
+                    lines.append(f"| {name} | {arm} | {times} |")
         return "\n".join(lines)
     append_timings(lines, {name: workers[name]["samples"] for name in NAMES}, CLOCKS)
     lines += ["", "### Separate attribution save", "",

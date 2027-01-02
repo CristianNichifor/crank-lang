@@ -3718,6 +3718,22 @@ class Checker(ViewTypes):
         for field in children:
             if field.value == name: return field
         return None
+    @staticmethod
+    def _unit_variants(declaration):
+        """One pass over an enum made solely of distinct unit variants.
+
+        Imports bring error enums along even when only a builtin needs them.
+        Leave mixed and duplicate declarations to the ordinary diagnostic path,
+        including its ordering of payload errors before duplicate names.
+        """
+        tags = {}
+        for tag, variant in enumerate(declaration.children, 1):
+            if (variant.attrs["type"] != VOID or variant.attrs.get("dyn_trait")
+                    or variant.value in tags):
+                return None
+            tags[variant.value] = tag
+        return tags
+
     def constructor_variant(self, declaration, name):
         """A constructor selects the first matching variant, even after E104."""
         children = declaration.children
@@ -4493,9 +4509,9 @@ class Checker(ViewTypes):
         self.diagnostics.extend(self.data.invalid_cells.values())
         reported_cells = len(self.data.invalid_cells)
         policies = []
+        unit_enums = {}
         for n in self.records.values():
             if "key_policy_type" in n.attrs: policies.append(n)
-            positions = {}
             if n.attrs.get("c_layout"):
                 try:
                     for f in n.children:
@@ -4506,9 +4522,18 @@ class Checker(ViewTypes):
                 continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
+            elif n.kind == "enum" and VOID.name not in self.records:
+                tags = self._unit_variants(n)
+                if tags is not None:
+                    # No value edges or views. Seed both graph walks and the
+                    # body lookup table while the expanded variants are live.
+                    unit_enums[n.value] = n.children, tags
+                    self.__dict__.setdefault("_views_held", {})[Ty(n.value)] = False
+                    continue
             if n.attrs.get("error_enum") and any(f.attrs["type"] != VOID for f in n.children):
                 from crank_lang.frontend.error_data import check_declaration
                 check_declaration(self, n)
+            positions = {}
             for f in n.children:
                 try:
                     if f.value in positions: self.fail("E104", f"Duplicate field {f.value}", f)
@@ -4548,7 +4573,7 @@ class Checker(ViewTypes):
                     self.diagnostics.append(found)
             if n.kind != "enum" and positions and len(positions) == len(n.children):
                 self._field_positions[n.value] = n.children, positions
-        visited, visiting = set(), set()
+        visited, visiting = set(unit_enums), set()
         def record_children(name):
             for f in self.records[name].children:
                 t = f.attrs["type"]
@@ -4594,7 +4619,7 @@ class Checker(ViewTypes):
         closures.collect_templates(self)
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         if self.index_sink is not None: self.index_sink.bodies()
-        self._enum_tags = {}
+        self._enum_tags = unit_enums
         for n in self.bodies():
             if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
@@ -7214,7 +7239,8 @@ class Checker(ViewTypes):
         mapping = {}
         # Only a pair with a mutable argument can overlap. Nested calls still
         # check their own arguments, and every call records places for origins.
-        check_overlap = len(args) > 1 and any(p.attrs.get("mutable") for p in params)
+        remaining_mut = sum(1 for p in params if p.attrs.get("mutable")) if len(args) > 1 else 0
+        check_overlap = remaining_mut != 0
         if check_overlap:
             accesses, lenders, lent = {}, [], set()
         for p, arg in pairs:
@@ -7315,18 +7341,31 @@ class Checker(ViewTypes):
             bounds = self.subslice_bounds(actual)
             if bounds: arg.attrs["subslice_span"] = True
             if not check_overlap: continue
-            root = self.root(actual)
-            # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
+            # After the last mutable parameter, reads can conflict only with
+            # earlier loans. mentioned_roots includes every shared root plus
+            # index operands, record fields and callees. A disjoint result
+            # needs neither a second walk nor an entry for a future writer.
+            trailing = not remaining_mut
+            if trailing and not lent: continue
+            settled = False
+            if not explicit and not readonly and lent and not fn.attrs.get("foreign") and not arg.attrs.get("capture"):
+                if lent.isdisjoint(self.mentioned_roots(arg)):
+                    if trailing: continue
+                else:
+                    settled = self.mark_settled_read(arg, want, lent, n, lenders, mentions_lent=True)
+                    if trailing and settled: continue
             roots = self.shared_roots(actual)
-            settled = (not explicit and not readonly and not fn.attrs.get("foreign")
-                       and self.mark_settled_read(arg, want, lent, n, lenders))
+            previous = accesses.keys() if explicit else lent
+            possible_overlap = not settled and not previous.isdisjoint(roots)
             if explicit:
                 lenders.append((actual, VOID if injected else want))
                 lent.update(roots)
-            for r in self.report_order(actual, roots):
+                remaining_mut -= 1
+            if possible_overlap: root = self.root(actual)
+            for r in self.report_order(actual, roots) if possible_overlap else ():
                 here = bounds if bounds and r == bounds[0] else None
                 for old_place, old_path, was_mut, span, taken in accesses.get(r, ()):
-                    if settled or not (explicit or was_mut): continue
+                    if not (explicit or was_mut): continue
                     # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
                     if self.shown_apart(actual, old_place, r): continue
@@ -7342,6 +7381,7 @@ class Checker(ViewTypes):
                               else "Make an explicit value copy before the call." if explicit and was_mut
                               else KEPT_VIEW if self.shows(actual) or not explicit and self.shows(old_place)
                               else "Bind the value with let before the call.")
+            if trailing: continue
             taken = None if explicit or readonly else want
             for r in roots:
                 span = bounds if bounds and r == bounds[0] else None
@@ -7961,7 +8001,7 @@ class Checker(ViewTypes):
         while made.attrs.get("distinct_operation") in {"wrap", "unwrap"}: made = made.children[1]
         return (made.kind == "call" or made.kind in _NEW_VALUES) and all(
             ty is not None and self.plain_data(ty) for ty in (want, argument.attrs.get("resolved")))
-    def mark_settled_read(self, argument, want, lent, call=None, lenders=()):
+    def mark_settled_read(self, argument, want, lent, call=None, lenders=(), *, mentions_lent=False):
         """Whether a call argument may read the roots that earlier arguments lend as mut.
 
         A mut argument is only an address until the callee starts, and arguments
@@ -7979,7 +8019,7 @@ class Checker(ViewTypes):
         the callee sees what the inner call left. settled_write tells the origin
         checker."""
         if argument.attrs.get("capture") or not lent: return False
-        if not lent & self.mentioned_roots(argument): return False
+        if not mentions_lent and lent.isdisjoint(self.mentioned_roots(argument)): return False
         if any(ty is None or not self.plain_data(ty) for ty in (want, argument.attrs.get("resolved"))): return False
         again = lenders if lenders and "task_spawn" not in call.attrs else ()
         wrote = False
@@ -8022,6 +8062,8 @@ class Checker(ViewTypes):
         return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in operand_nodes(n))
     def mentioned_roots(self, n):
         """shared_roots of every name in n, index operands included."""
+        if not n.children and n.kind != "record":
+            return self.with_view_sources({n.value}) if n.kind == "name" and n.value else set()
         names, pending = set(), [n]
         while pending:
             item = pending.pop()

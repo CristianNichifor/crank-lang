@@ -207,6 +207,15 @@ def profile(tree, root, inputs, preview, output):
     return {"syntax_preview": row["syntax_preview"], **trace}
 
 
+def module_costs(tree, root, inputs, output):
+    worker = Path(__file__).resolve().with_name("profile_lsp_modules.py")
+    session(tree, inputs, False, command=[sys.executable, str(worker), str(root), str(output)])
+    modules = json.loads(output.read_text())
+    if not modules or "main.crk" not in modules:
+        raise ValueError(f"{root.name}: missing cold entry work")
+    return modules
+
+
 def compare(base, candidate, samples, *, profile_open=False):
     schedule = orders(samples)
     trees = {"base": base, "candidate": candidate, "control": candidate}
@@ -224,6 +233,9 @@ def compare(base, candidate, samples, *, profile_open=False):
                     arm: {mode: profile(trees[arm], root, inputs, mode == "requested",
                                         root.parent / f"{name}-{arm}-{mode}.json")
                           for mode in ("ordinary", "requested")}
+                    for arm in ("base", "candidate")}
+                projects[name]["cold_modules"] = {
+                    arm: module_costs(trees[arm], root, inputs, root.parent / f"{name}-{arm}-modules.json")
                     for arm in ("base", "candidate")}
     return {"format": "crank.editor-pairs.v3", "commits": commits, "samples": samples,
             "targets_ms": TARGETS, "projects": projects}
@@ -298,6 +310,24 @@ def report(result):
                               f"{reads}/{stats} | {parses} | {checks}/{reuse} | "
                               f"{wait['first_ms']:.2f}/{wait['complete_ms']:.2f} | {wait['before_handler_ms']:.2f} | "
                               f"{wait['idle_ms']:.2f}/{wait['idle_collect_ms']:.2f} |")
+
+        print()
+        print("### Cold module work on separate ordinary servers")
+        print("Exclusive times in ms. Type queries inside function blocks stay with their enclosing block.")
+        print()
+        print("| Project | Method | Base calls | Candidate calls | Base ms | Candidate ms |")
+        print("| --- | --- | ---: | ---: | ---: | ---: |")
+        for project, data in result["projects"].items():
+            modules = data["cold_modules"]
+            methods = {key for arm in modules.values() for module in arm.values() for key in module
+                       if key != "other_ms"}
+            for method in sorted(methods):
+                totals = []
+                for metric in ("calls", "ms"):
+                    for arm in ("base", "candidate"):
+                        values = [module[method][metric] for module in modules[arm].values() if method in module]
+                        totals.append(format(sum(values), ".2f" if metric == "ms" else "d") if values else "—")
+                print(f"| {project} | {method} | " + " | ".join(totals) + " |")
 
 
 def main():

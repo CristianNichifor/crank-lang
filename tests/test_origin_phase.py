@@ -25,6 +25,8 @@ MISSING = object()
 class Reference(Origins):
     """Every summary round reads its whole group, and every function is checked afterwards."""
 
+    defer_call_loans = False
+
     def run(self):
         functions = {name: fn for name, fn in self.ir.functions.items() if name not in self.ir.imported}
         callees = {name: {node.children[0].value for node in every_node(self.ir.functions[name].children)
@@ -114,6 +116,37 @@ fn size(bytes: []u8) -> usize { return outer(bytes, bytes).len }
 ''')
         self.assertEqual(found[1], {"outer": [STATIC, 1], "inner": [STATIC, 0]})
         self.assertEqual(reads, {"outer": 1, "inner": 1, "size": 1})
+
+    def test_call_loans_only_construct_sets_and_paths_for_later_checks(self):
+        count = 32
+        source = ('fn length(bytes: []u8) -> usize { return bytes.len }\n'
+                  'fn size(data: []u8) -> usize { return ' + ' + '.join(['length(data)'] * count) + ' }\n')
+        costs = []
+
+        def compare(ir, **options):
+            for lazy in (False, True):
+                analysis = Origins(ir)
+                analysis.defer_call_loans = lazy
+                with (patch.object(origins, 'set', wraps=set, create=True) as sets,
+                      patch.object(analysis, 'places', wraps=analysis.places) as paths):
+                    costs.append((outcome(analysis), sets.call_count, paths.call_count))
+            Origins(ir).run()
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(origins, 'analyze_origins', compare):
+            path = Path(folder) / 'main.crk'
+            path.write_text(source)
+            checked(path)
+        eager, lazy = costs
+        self.assertEqual(eager[0], lazy[0])
+        self.assertEqual(eager[1] - lazy[1], 2 * count)
+        self.assertEqual(eager[2] - lazy[2], count)
+
+    def test_final_loans_match_eager_calls_across_nested_and_implicit_uses(self):
+        for name in ('pass/field-borrow-call-arguments', 'pass/dyn-loan', 'pass/io-context',
+                     'pass/task-arena-owners', 'fixtures/affine-subslices', 'fixtures/guarded-subslices'):
+            with self.subTest(name=name):
+                found, _ = self.analyze(ROOT / 'tests' / f'{name}.crk')
+                self.assertIsInstance(found[0], dict)
 
     def test_self_recursion_checks_in_its_last_round(self):
         found, reads = self.analyze('''
