@@ -185,11 +185,19 @@ def _encode(store, path, generation, slots):
     return record
 
 
+def _remaining_spans(parts):
+    """Charge all captures already resident, including new checks in a partial restore."""
+    remaining = MAX_SPANS
+    for _, (sink, _, _, _) in parts.values():
+        remaining -= len(sink.closures) + sum(map(len, sink.occurrences.values()))
+        _require(remaining >= 0)
+    return remaining
+
+
 def _document(store):
     _complete(store)
     _require(store.opening_parts is not None and store.opening_parts.keys() == store.modules.keys())
-    _require(sum(len(record[1][0].closures) + sum(map(len, record[1][0].occurrences.values()))
-                 for record in store.opening_parts.values()) <= MAX_SPANS)
+    _remaining_spans(store.opening_parts)
     files = list(map(str, store.files))
     slots = {name: index for index, name in enumerate(files)}
     generation = _generation(files, store.digests)
@@ -309,7 +317,7 @@ def _attach(store, captures, original):
     # No restored span may touch either newly checked source. Only fresh
     # captures can refer to a declaration whose position might have moved.
     lengths = {str(path): len(text) for path, text in store.sources.items() if path not in store.opening_parts}
-    remaining = MAX_SPANS
+    remaining = _remaining_spans(store.opening_parts)
 
     def valid(file, start, end):
         _require(type(start) is int and type(end) is int and 0 <= start < end <= lengths[file])

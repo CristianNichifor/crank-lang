@@ -67,6 +67,18 @@ class EditorRestartTests(unittest.TestCase):
         self.leaf.unlink()
         self.assertIsNone(self.restore())
 
+    def test_fresh_parts_alone_can_exceed_the_restore_budget(self):
+        with patch.object(restart, "MAX_SPANS", 2):
+            self.snapshot()
+            self.assertIsNotNone(self.restore())
+            changed = WORKER.replace("return leaf.answer()", "let n = leaf.answer() return n + n")
+            self.worker.write_text(changed, encoding="utf-8", newline="")
+            with self.assertRaises(module_cache.Miss):
+                restart._restore(self.entry, {str(self.entry): MAIN}, self.folder, partial=True)
+        with patch.object(restart, "MAX_SPANS", 5):
+            result, _ = restart._restore(self.entry, {str(self.entry): MAIN}, self.folder, partial=True)
+            self.assertEqual(result.modules, [str(self.worker), str(self.entry)])
+
     def test_overlays_and_other_entry_do_not_reuse_the_record(self):
         self.snapshot()
         self.assertIsNone(self.restore({str(self.entry): "// edit\n" + MAIN}))

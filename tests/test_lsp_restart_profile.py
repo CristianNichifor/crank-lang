@@ -76,6 +76,21 @@ class RestartProfileTests(unittest.TestCase):
         self.worker.write_bytes(original)
         self.assertEqual(self.opening()["status"], "hit")
 
+    def test_partial_span_budget_includes_restored_and_fresh_occurrences(self):
+        seed = self.opening(publish=True)
+        record = self.folder / "restart.json"
+        original = record.read_bytes()
+        modules = restart._read(self.folder)["modules"]
+        spans = sum(len(m["closures"]) + sum(map(len, m["occurrences"].values())) for m in modules)
+        changed = self.worker.read_text().replace("return 7", "let n = 7 return n + n")
+        self.worker.write_text(changed, newline="")
+        with patch.object(restart, "MAX_SPANS", spans):
+            rejected = self.opening(partial=True)
+            self.assertEqual(rejected["status"], "miss")
+            self.assertEqual(rejected["rechecked"], seed["modules"])
+        self.assertEqual(self.opening(partial=True)["status"], "partial")
+        self.assertEqual(record.read_bytes(), original)
+
     def test_partial_refuses_changed_permissions_graph_and_shared_provider(self):
         manifest = self.entry.with_name("crank.toml")
         manifest.write_text('[permissions]\nproject = ["output"]\n')
