@@ -35,6 +35,8 @@ _PROJECTIONS = frozenset({"member", "index", "slice", "enum_borrow", "deref"})
 
 
 class Origins:
+    defer_call_loans = True
+
     def __init__(self, ir, *, _analysis_reuse=None):
         if _analysis_reuse is not None:
             from crank_lang.incremental.incremental_functions import _Transaction
@@ -1097,14 +1099,23 @@ class Origins:
         name, arguments = self.ir.call_parts(node)
         if name == "native_allocator": return set()
         function = self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
-        held = set(borrowed)
-        writes = set(exclusive)
-        # Roots held or written only by subslices the checker proved disjoint.
-        span_held, span_writes = {}, {}
-        # Field paths of the roots that arguments lend. What an outer call lends is
-        # apart from a nested argument too: its callee has not started either.
+        # Only later arguments consume these loans. A call using context
+        # has an implicit write after its final explicit argument. Its
+        # result, tasks and tokens separately consume actual_origins.
+        using = function and function.attrs.get("using")
+        retain = len(arguments)
         outer_partial, outer_held_partial = self.partial, self.held_partial
-        self.partial, self.held_partial = outer_partial.copy(), {}
+        self.held_partial = {}
+        if self.defer_call_loans:
+            if not using: retain -= 1
+            # Copy the outer sets and field paths only before extending
+            # them. Only disjoint subslices need the span dictionaries.
+            held, writes = borrowed, exclusive
+            span_held = span_writes = None
+        else:
+            held, writes = set(borrowed), set(exclusive)
+            span_held, span_writes = {}, {}
+            self.partial = outer_partial.copy()
         outer_keeps, keeps = self.keeps_view, self.keeps_view is None or self.keeps_view and self.shows(node)
         summary = self.summaries.get(name)
         shown = {} if (self.enforce or self.settling) and (name == "view" or summary is not None) else None
@@ -1121,10 +1132,18 @@ class Origins:
             parameter, mutable, is_view, writes_trait, takes_trait = parameters[index] if function else (None, False, False, False, False)
             mutable = mutable or changes_first and index == 0
             actual = argument.children[0] if mutable else argument
+            trait_loan = parameter and (takes_trait or index == 0 and function.attrs.get("dyn_loan") == "caller")
+            # A trait descriptor can lend its backing before this argument's
+            # own write check. Detach first so seen_* observes that update.
+            if trait_loan or index < retain and mutable:
+                if writes is exclusive: writes = set(exclusive)
+                if self.partial is outer_partial: self.partial = outer_partial.copy()
+            if held is borrowed and (trait_loan or index < retain and not mutable and (is_view or inspected)):
+                held = set(borrowed)
             base = self.place_identity(actual) if argument.attrs.get("subslice_span") else None
             if base is not None and argument.attrs.get("disjoint_subslice"):
-                seen_held = {root for root in held if span_held.get(root) != base}
-                seen_writes = {root for root in writes if span_writes.get(root) != base}
+                seen_held = {root for root in held if span_held.get(root) != base} if span_held else set(held)
+                seen_writes = {root for root in writes if span_writes.get(root) != base} if span_writes else set(writes)
             else:
                 seen_held, seen_writes = held, writes
             if argument.attrs.get("settled_read"):
@@ -1153,7 +1172,7 @@ class Origins:
                 elif self.enforce and (parameter.attrs.get("dyn_write") or parameter.attrs.get("dyn_mut")):
                     if holder in self.loans(actual) | held | self.kept_temporaries | self.waiting:
                         self.fail("E172", "Cannot mutate or forward a trait view while a method result is live", actual)
-            if parameter and (takes_trait or index == 0 and function.attrs.get("dyn_loan") == "caller"):
+            if trait_loan:
                 # The erased descriptor travels by value, but its lender
                 # stays borrowed until every argument has been consumed.
                 if parameter.attrs.get("dyn_mut"):
@@ -1171,7 +1190,12 @@ class Origins:
                 outer_calling, self.calling = self.calling, node
                 self.check_write(roots, seen_held, seen_writes, actual)
                 self.calling = outer_calling
-                if base is not None or span_writes: self.track_spans(span_writes, roots, writes, base)
+                if index >= retain:
+                    self.settled, self.rewritten = outer_settled, outer_rewritten
+                    continue
+                if base is not None or span_writes:
+                    if span_writes is None: span_writes = {}
+                    self.track_spans(span_writes, roots, writes, base)
                 place = self.node_path(actual) if self.field_argument(actual) else None
                 # The outer call lets this argument change these roots, so only this call's own loans count.
                 again = outer_rewritten.get(place[0], frozenset()).difference(*(lent for _, _, lent in lenders)) if outer_rewritten and place else ()
@@ -1185,8 +1209,10 @@ class Origins:
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
-                if is_view or inspected:
-                    if base is not None or span_held: self.track_spans(span_held, roots, held, base)
+                if index < retain and (is_view or inspected):
+                    if base is not None or span_held:
+                        if span_held is None: span_held = {}
+                        self.track_spans(span_held, roots, held, base)
                     # The same projection also describes the loan held
                     # during this call. No other operand has run since.
                     found = shown[index] if shown is not None and index in shown else self.places(actual, roots)
@@ -1202,8 +1228,7 @@ class Origins:
         self.keeps_view = outer_keeps
         if function and self.token_pairs.active: self.token_pairs.call(self, node, function, arguments, actual_origins)
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
-        if function and function.attrs.get("using"):
-            self.check_write({CONTEXT}, held, writes, node)
+        if using: self.check_write({CONTEXT}, held, writes, node)
         # A generated shared adapter restores its receiver from the first
         # parameter. Its paired caller invokes the slot on that same address.
         # Neither can select a by-value sibling as the source of a loan.
