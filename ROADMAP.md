@@ -135,6 +135,24 @@ interface with borrowed slices and bounded buffers.
    fresh processes reading validated summaries opened unchanged projects
    in 106–175 ms at the median across x64 and ARM64. Ordinary `crank lsp`
    does not use this path.
+
+   Two #592 experiments measured different ways to reuse prior work.
+
+   - In the [partial restart trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866451),
+     all 18 sessions matched fresh answers after a private change and
+     a one-line move. Only the provider and entry needed rechecking.
+     The slowest open was 449 ms. Build tool medians through navigation
+     were 533 ms on x64 and 540 ms on ARM64. Measure validation by module
+     before narrowing checks. Test multiple changes and shared providers.
+   - In the [second-project trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866497),
+     aligning module slots with a project already open in the same process
+     cut median paired time through navigation by 10–16% across six
+     project and host combinations. All 54 sessions matched fresh answers.
+     Only KV on ARM64 opened within 500 ms with alignment. Reverse the
+     project order and measure longer sessions before adopting it.
+
+   Both improvements require reusable state. Cold opening remains a separate target.
+
 2. Reduce KV store edit latency, especially the first edit. Keep the
    [#565 replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs)
    as historical context. Following [C declaration reuse in #583](docs/design/private-edit-design.md#kv-edit-latency-after-583)
@@ -169,8 +187,9 @@ interface with borrowed slices and bounded buffers.
    removed 36.4% of fresh instruction decodes in the plain trial.
    Include the cost of unused records when measuring wall time.
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
-   on fresh inputs and independent hosts. Compare whole-process costs
-   for single batches and sustained workloads. Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
+   on fresh inputs and independent hosts. Include clusters split across
+   claims and compare single-batch process costs with sustained workloads.
+   Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
    on another host. At 1,024 readers a single driver sent every request.
    Two drivers missed final sends despite more CPU headroom. Keep one
    driver as the baseline and measure scheduling delay before attributing
@@ -178,10 +197,13 @@ interface with borrowed slices and bounded buffers.
    Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
 5. Separate linked save costs from client startup. In the
    [#590 linked replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53246022207),
-   incremental shared-library body edits reached publication, launch
-   and client completion at median times of 109.4, 109.7 and 132.0 ms
-   on x64 and 116.4, 116.8 and 143.2 ms on ARM64. Repeat with a larger
-   client and alternate revisions with an independent control. In [#527](docs/reports/build-watch.md#observed-linker-overlap-in-527)
+   [shared Python clients](docs/reports/linked-saves.md) spent 73–74% less
+   time from launch through verified exit by paired median. All 96 client
+   intervals improved, as did 95 of 96 save-to-exit times. Publication
+   still took most of the time. Incremental shared-library body edits
+   reached publication, launch and client completion at median times of 109.4, 109.7 and 132.0 ms
+   on x64 and 116.4, 116.8 and 143.2 ms on ARM64. Repeat ARM64 comment
+   edits where incremental publication slowed in 11 of 12 pairs. In [#527](docs/reports/build-watch.md#observed-linker-overlap-in-527)
    all 18 linker queries overlapped the driver completely. The linked
    profiles omitted total save latency. The [Zstandard watch case](tests/test_watch_linked_io.py)
    stays incremental through supported cancellation polling (#509). Extend
@@ -192,18 +214,20 @@ interface with borrowed slices and bounded buffers.
    with consent. The [dispatch exercise](tests/fixtures/dispatch_exercise/README.md)
    separates correct behavior from an explanation of ownership. Record
    first attempts, hints and time to repair before judging readability.
-7. Repeat the [Windows server trial](docs/reference/server.md#windows-trial)
-   with the [hosted churn workflow](.github/workflows/server-windows-churn.yml). The #538 loopback
-   run completed 16 full 512-slot rounds, with 16,384 replies and a
-   5.59 MiB peak child working set. Across four 24-round runs in #540,
-   the server returned all 98,304 replies. Parallel arrivals shortened
-   the runs from minutes to seconds. In #544 four six-minute trials
-   showed private commit growth of 388–464 KiB with serial arrivals and
-   66–68 KiB with 32 simultaneous arrivals. In the 48-round [#548 trials](docs/reference/server.md#windows-trial)
-   handle counts returned to baseline after each drain. Private commit
-   continued to rise in the serial run. Repeat with matched connection
-   lifetimes before considering a larger table.
-
+7. Measure how much live Crank storage could explain the rise in Windows
+   private commit. In the [#548 trials](docs/reference/server.md#windows-trial)
+   client lifetimes differed. The [serial](https://github.com/CristianNichifor/crank-lang/actions/runs/53247757345)
+   and [32-client](https://github.com/CristianNichifor/crank-lang/actions/runs/53250267527)
+   follow-ups at `d86b4af7` matched 13-second lifetimes. Each verified
+   49,152 replies over 48 rounds of 512 clients. Handles returned to 68
+   after every drain. Private commit rose from 940 to 2,108 KiB and from
+   960 to 2,132 KiB respectively, including one idle minute. One run per
+   mode on separate hosts cannot establish a plateau. Keep the 512-slot
+   opt-in limit. Use the #593 [allocation counters](docs/reference/server.md#windows-trial)
+   in the [hosted churn workflow](.github/workflows/server-windows-churn.yml).
+   Compare peak live bytes with private commit growth in each run.
+   The counters exclude Winsock and heap retention. Measure latency
+   separately without instrumentation.
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
@@ -257,6 +281,15 @@ comparisons at 16,384 and 65,536 rows. Uniform and spread inputs showed
 little difference at those sizes. At 1,024 rows the capped policy lost
 to serial on single-batch process wall time across all three layouts on
 both hosts. Keep adaptive as the default.
+
+In the [#593 placement trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53256668909),
+cap 128 beat adaptive in all 288 warm pairs for a heavy block placed
+at the start, midpoint or end of the input. This covers two sizes,
+two hosts and 24 pairs per case using checked index search. Splitting
+the block across two adaptive claims changed the result. At 16,384 rows
+cap 128 won only 3 of 24 pairs on x64 and all 24 on ARM64. The cap
+limits how many rows a worker takes at once. Work per thread still depends on row costs and
+how many claims each thread takes.
 
 All 16 runs of the [#506 HTTP quota trial](https://github.com/CristianNichifor/crank-lang/actions/runs/52892575955)
 passed. At 8,192 connections the address index took longer to fill and
