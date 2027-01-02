@@ -1,0 +1,5 @@
+fn lookup() -> i32 {
+    mut values = [1]i32 { 0 }
+    values[~(1 / 0)] = 1
+    return values[0]
+}

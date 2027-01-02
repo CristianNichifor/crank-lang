@@ -521,8 +521,8 @@ matched **174 complete syntax inputs and 111 parser diagnostics**.
 The semantic comparison matched 33 programs and 53 first diagnostics.
 Fourteen valid programs correctly reported unsupported constructs.
 
-The 141 fixtures require **53 complete matches, 70 first diagnostics and
-18 explicit unsupported results**. The checker resolves each unlabelled
+The 147 fixtures require **53 complete matches, 74 first diagnostics and
+20 explicit unsupported results**. The checker resolves each unlabelled
 `break` and `continue` to the nearest enclosing loop. It tracks which
 breaks can exit a `while true` loop and reports E106 for jumps outside
 loops. It also checks boolean negation, integer negation and bitwise

@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 53, "E101": 12, "E103": 32, "E104": 4, "E105": 6, "E106": 2,
-                          "E108": 3, "E110": 3, "E130": 2, "E140": 2, "E382": 4, "unsupported": 18})
+                         {"match": 53, "E101": 12, "E103": 33, "E104": 4, "E105": 6, "E106": 2,
+                          "E108": 3, "E110": 3, "E130": 2, "E140": 2, "E382": 7, "unsupported": 20})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -30,6 +30,9 @@ class SemanticCaseTests(unittest.TestCase):
 
     def test_context_controls_report_the_first_erroneous_operand(self):
         for name, token in (
+            ("array-index-negated-division", b"/"),
+            ("array-index-complement-division", b"/"),
+            ("array-index-negated-addition", b"2147483648"),
             ("contextual-initializer", b"2147483648"),
             ("contextual-left", b"2147483648"),
             ("contextual-comparison", b"2147483648"),

@@ -1,0 +1,4 @@
+fn lookup() -> i32 {
+    let values = [1]i32 { 0 }
+    return values[2147483648]
+}

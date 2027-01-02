@@ -171,7 +171,7 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 141 fixtures against Python and saves
+The hosted workflow checks 147 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -216,10 +216,13 @@ and `i32` or `bool` elements, subject to the parser's existing limits.
 Both `let a = [2]i32 { 3, 5 }` and an explicitly annotated binding
 accept an enumerated initializer. Elements are checked against the
 declared element type. Indexing uses a named local array and an `i32`
-expression. Wider standalone index literals return `UNSUPPORTED`. An
+expression. Wider standalone index literals return `UNSUPPORTED`.
+A negation or complement around a failing expression preserves the
+inner diagnostic. For example, `a[-(1 / 0)]` reports E382 at `/`. An
 indexed write requires a mutable array and a matching element type.
-The comparison checks the declared length even when the index is dynamic. Bounds are enforced at runtime. A well-typed read at `-1` or
-write at the array length can still trap with R004.
+The comparison checks the declared length even when the index is dynamic.
+Bounds are enforced at runtime. A well-typed read at `-1` or write at the
+array length can still trap with R004.
 
 Every path must return a value of the declared type or diverge. An `if`
 checks both arms even for a literal `true` condition. A `while` needs a
@@ -314,7 +317,7 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 | --- | ---: | --- |
 | Match | 53 | Types, bindings, literals, operands, conditions, returns, signatures, calls, assignments, jump targets and indexed accesses |
 | E101 | 12 | First unresolved name or call target and exact byte span |
-| E103 | 32 | First type mismatch, missing return value or out-of-range literal and exact span |
+| E103 | 33 | First type mismatch, missing return value or out-of-range literal and exact span |
 | E104 | 4 | Duplicate parameter or local binding at the second name |
 | E105 | 6 | Missing return path at the function keyword |
 | E106 | 2 | Jump outside a loop at the keyword |
@@ -322,8 +325,8 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 | E110 | 3 | Immutable assignment target at the name or opening bracket |
 | E130 | 2 | Use of the built-in type `IO` as a value |
 | E140 | 2 | Use of `context` without a bound capability |
-| E382 | 4 | Overflow or division by zero at the same operator |
-| Unsupported | 18 | Python accepts the program and Crank identifies a source token outside its supported subset |
+| E382 | 7 | Overflow or division by zero at the same operator |
+| Unsupported | 20 | Python accepts the program and Crank identifies a source token outside its supported subset |
 
 The unsupported controls cover binary bitwise operations, indirect and intrinsic
 calls, unsigned functions, array copies, nested arrays, array parameters,

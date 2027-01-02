@@ -364,8 +364,9 @@ fn check_index(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     if result.error_code == 9 { return dynamic_value(0) }
     let index = nodes[edges[node.first_child + 1]]
     let operand = try expression(source, tokens, nodes, edges, index, functions, scopes, mut result, depth + 1, false)
-    // An untyped index can be wider than this checker's i32 facts.
-    if (index.kind == 6 or index.kind == 10) and operand.typed_code != 0 {
+    // A standalone magnitude may exceed i32. A prefix can also carry a
+    // deferred fault, but must preserve a diagnostic from its operand.
+    if operand.typed_code != 0 and (index.kind == 6 or (index.kind == 10 and result.error_code == 0)) {
         unsupported(mut result, index.token_index)
         return dynamic_value(0)
     }
