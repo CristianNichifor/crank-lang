@@ -22,8 +22,10 @@ type Slot { page: u32, used: u64, head: layout.Head }
 // The optional scan window borrows the last set of frames. Only pages
 // requested by the cursor acquire a checked slot and count as used.
 pub type ScanReads { fills: u64, fetched: u64, used: u64, retries: u64 }
-type Window { width: usize, first: u32, count: usize, reads: ScanReads }
-const CLOSED: Window = Window { width: 0, first: 0, count: 0, reads: ScanReads { fills: 0, fetched: 0, used: 0, retries: 0 } }
+pub enum ScanMode { Cache, One, Four, Adjacent }
+impl Equal for ScanMode from fields
+type Window { adjacent: bool, width: usize, first: u32, count: usize, reads: ScanReads }
+const CLOSED: Window = Window { adjacent: false, width: 0, first: 0, count: 0, reads: ScanReads { fills: 0, fetched: 0, used: 0, retries: 0 } }
 
 pub type Pager {
     private file: host.FileAccess,
@@ -105,11 +107,29 @@ pub fn load(p: mut Pager, page: u32) -> failure.Error!usize {
 
 // Called once after recovery and the table lookup, for a read-only scan.
 // Keep the same number of page frames for both the control and the trial.
-pub fn start_scan(p: mut Pager, grouped: bool) {
-    if p.sets < 2 or p.window.width != 0 { return }
+pub fn start_scan(p: mut Pager, mode: ScanMode) {
+    if mode == ScanMode.Cache or p.sets < 2 or p.window.width != 0 { return }
     p.sets -= 1
     p.window.width = 1
-    if grouped { p.window.width = WAYS }
+    if mode == ScanMode.Four { p.window.width = WAYS }
+    p.window.adjacent = mode == ScanMode.Adjacent
+}
+
+// Only the already checked parent supplies hints. Stop at a gap or the
+// end of this parent. A leaf root has no parent and keeps width one.
+pub fn scan_child(p: mut Pager, frame: usize, index: usize) -> u32 {
+    let page = layout.child(data(p, frame), index)
+    if !p.window.adjacent or head(p, frame).level != 1 { return page }
+    if page >= p.window.first and (page - p.window.first) as usize < p.window.count { return page }
+    let count = head(p, frame).count
+    mut width: usize = 1
+    while width < WAYS and index + width < count {
+        let next = layout.child(data(p, frame), index + width)
+        if next <= page or (next - page) as usize != width { break }
+        width += 1
+    }
+    p.window.width = width
+    return page
 }
 
 pub fn scan_reads(p: ref Pager) -> ScanReads { return p.window.reads }

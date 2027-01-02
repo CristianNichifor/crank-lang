@@ -92,8 +92,8 @@ def run_scan(command, folder, expected, fixture, fixture_hash, counter=None, *, 
     if check_cache and process.stderr:
         raise RuntimeError(f"unexpected cache diagnostics: {process.stderr!r}")
     if capture and not counter:
-        width = int(command[command.index("--scan-window") + 1])
-        stats = parse_window(process.stderr, width)
+        mode = command[command.index("--scan-window") + 1]
+        stats = parse_window(process.stderr, 4 if mode == "auto" else int(mode))
         if window is not None:
             window.update(stats)
     if not counter:

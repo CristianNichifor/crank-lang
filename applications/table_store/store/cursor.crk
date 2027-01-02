@@ -44,7 +44,7 @@ fn descend(c: mut Cursor, p: mut pagers.Pager, page: u32, level: u32, key: []u8)
         let count = pagers.head(p, frame).count
         let index = layout.find_child(pagers.data(p, frame), count, key)
         try buffer.push(mut c.steps, Step { page: below, level: left, index, count })
-        below = layout.child(pagers.data(p, frame), index)
+        below = pagers.scan_child(mut p, frame, index)
         left -= 1
     }
     let frame = try pagers.load_tree(mut p, below, 0)
@@ -74,7 +74,7 @@ pub fn next_leaf(c: mut Cursor, p: mut pagers.Pager) -> failure.Error!void {
         if step.index + 1 < step.count {
             c.steps[c.steps.len - 1].index += 1
             let frame = try pagers.load_tree(mut p, step.page, step.level)
-            let below = layout.child(pagers.data(p, frame), step.index + 1)
+            let below = pagers.scan_child(mut p, frame, step.index + 1)
             try descend(mut c, mut p, below, step.level - 1, "")
             if layout.compare(layout.leaf_key(c.leaf, 0), c.last) <= 0 { fail layout.damaged(c.page, layout.Why.Order) }
             return

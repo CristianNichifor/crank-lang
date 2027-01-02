@@ -35,7 +35,7 @@ error Failure {
     include options.Error,
     include output.Error,
     include path.Error,
-    WindowUsage = "usage: table_store --scan-window 1|4 [--memory MIB] FILE scan TABLE [--from KEY] [--to KEY] [--limit N]",
+    WindowUsage = "usage: table_store --scan-window 1|4|auto [--memory MIB] FILE scan TABLE [--from KEY] [--to KEY] [--limit N]",
     Locked = "another table_store is writing to this file, or one was stopped; delete the .lock file if none is running",
     NoSuchKey = "no such key",
     NoSuchTable = "no such table",
@@ -76,7 +76,7 @@ fn beside(space: mut Allocator, name: []u8, ending: []u8) -> Failure!path.Path {
 
 // A command that only reads needs no lock: pages are never changed, and compact puts a new
 // file in the place of this one, which stays as long as it is open.
-fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options, window: usize) -> Failure!i32 {
+fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options, window: pagers.ScanMode) -> Failure!i32 {
     mut heap = system_allocator()
     mut memory = FEW_PAGES
     match borrow asked.command {
@@ -106,7 +106,7 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options,
         _ {}
     }
     try output.write_out(host.stdout, mut out)
-    if window > 0 { try report_window(host, pagers.scan_reads(p), mut out.held) }
+    if window != pagers.ScanMode.Cache { try report_window(host, pagers.scan_reads(p), mut out.held) }
     return status
 }
 
@@ -126,10 +126,10 @@ fn report_window(host: ref core_host.Host, reads: pagers.ScanReads, text: mut Bu
     try io.write_stream(host.stderr, text)
 }
 
-fn scan(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, window: usize, out: mut output.Output) -> Failure!void {
+fn scan(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, window: pagers.ScanMode, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     let root = try fold.table_root(mut space, mut p, state.tables, table)
-    if window > 0 { pagers.start_scan(mut p, window == 4) }
+    pagers.start_scan(mut p, window)
     let group = changes.group_of(c, table)
     mut left = range.limit
     // A table with no pending changes can stream one checked leaf at a time.
@@ -399,20 +399,21 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
     mut heap = system_allocator()
     let arguments = try os.args(host, mut heap)
     // Keep this experiment outside the options shared with sqlite_store.
-    mut window: usize = 0
+    mut window = pagers.ScanMode.Cache
     mut start: usize = 0
     let flag = view("--scan-window\x00")
     if bytes.starts_with(arguments, flag) {
         let width = bytes.until(arguments, 0, flag.len)
         match width {
-            "1" { window = 1 }
-            "4" { window = 4 }
+            "1" { window = pagers.ScanMode.One }
+            "4" { window = pagers.ScanMode.Four }
+            "auto" { window = pagers.ScanMode.Adjacent }
             _ { fail Failure.WindowUsage }
         }
         start = flag.len + width.len + 1
     }
     let asked = try options.parse(arguments[start..])
-    if window > 0 {
+    if window != pagers.ScanMode.Cache {
         match borrow asked.command {
             options.Command.Scan { table: _, range: _ } {}
             _ { fail Failure.WindowUsage }

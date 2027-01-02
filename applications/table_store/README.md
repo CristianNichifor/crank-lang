@@ -179,15 +179,19 @@ A file is untrusted. The pager verifies every requested page before use and repo
 ## Experimental leaf read window
 
 An ordinary scan still reads one missing page at a time through the cache.
-To try adjacent reads, place `--scan-window 4` before any other arguments.
+Place `--scan-window auto` before any other arguments to group up to four
+consecutive leaves named by the same checked parent. A gap, the end of
+the parent or a tree with a single leaf stops the group. A short range
+can still leave fetched pages unused. Use `--scan-window 4` to try
+four-page reads regardless of sibling order.
 Use `--scan-window 1` for the one-page control. Only `scan` accepts this option.
 
 ```sh
-outputs/table_store/program --scan-window 4 shop.db scan fruit --limit 20
+outputs/table_store/program --scan-window auto shop.db scan fruit --limit 20
 python3 applications/table_store/bench/measure_scan.py outputs/scan-window 100000 --runs 6 --scan-window
 ```
 
-Both modes reserve the last four existing page frames for leaf reads.
+All three modes reserve the last four existing page frames for leaf reads.
 The remaining 16 sets serve inner pages and long values. On a window miss
 the pager reads the requested page and up to three following whole pages,
 stopping at the file boundary. The control fetches the requested page alone.
@@ -235,16 +239,19 @@ visited every leaf. This layout deliberately removes reuse of prefetched
 leaves while retaining the same rows.
 
 Each layout runs through the ordinary cache (no flag), the one-page
-window and the four-page window. Before timing, each mode must skip a
+window, the four-page window and the automatic window. Before timing,
+each mode must skip a
 damaged neighbor with `--limit 1` and report its checksum error on a full
 scan. Every warm-up and timed scan must preserve the fixture and emit
 exactly the expected rows. The ordinary cache must keep standard error
-empty. Only the two window modes report page counts. The trial checks
+empty. Only the three window modes report page counts. The trial checks
 these against the layout. Each grouped sequential fill serves four
 leaves. A grouped sparse fill serves one leaf and wastes three pages
-(12,288 bytes). Waste excludes other cache traffic and disk-level effects.
+(12,288 bytes). Automatic reads must match the four-page fill count
+on sequential leaves and the one-page count on sparse leaves, with zero
+waste on both full scans. Waste excludes other cache traffic and disk-level effects.
 
-The `crank.table-store.window.v2` report groups results by input location
+The `crank.table-store.window.v3` report groups results by input location
 under `inputs.workspace` and, with `--also-tmpfs`, `inputs.tmpfs`. The latter
 repeats the scans on a separate Linux tmpfs at `/dev/shm`. The same binary
 writes output to the workspace in both trials. The driver requires matching
@@ -252,9 +259,9 @@ fixture and expected output hashes for each layout across filesystems.
 
 Under `cases.sequential` and `cases.sparse`, one warm-up round precedes
 the timed rounds. Each pair of rounds reverses reader order. Twelve
-rounds cover all six orders twice. For example,
-`comparisons.cache_over_window_4` divides ordinary cache time by
-four-page time within each round. A ratio above one favors the window.
+rounds place each reader in each position three times. For example,
+`comparisons.cache_over_window_auto` divides ordinary cache time by
+automatic window time within each round. A ratio above one favors the window.
 The report gives all ratios, their median and the number of strict wins.
 Times include process startup, row output and any window statistics.
 Compare readers within a filesystem and architecture. The workspace
@@ -263,7 +270,20 @@ a cold-storage advantage.
 
 ### What the hosted trial found
 
-Keep one-page reads as the default. In the [#530 hosted trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53019926969)
+Keep the ordinary cache as the default. The [#601 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53296082347)
+at `a855bd10e` compared both fixed widths with the cache. Four-page reads
+beat the cache in 45 of 48 sequential pairs and lost all 48 sparse pairs.
+These are median paired speedups over the cache for 12 rounds on each
+host and filesystem. The automatic reader was added after this trial.
+
+| Linux host | Input | Sequential, one page | Sequential, four | Sparse, one page | Sparse, four |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x64 Xeon 6975P-C | workspace | 1.011× | 1.041× | 1.018× | 0.880× |
+| x64 Xeon 6975P-C | tmpfs | 1.006× | 1.017× | 1.019× | 0.840× |
+| ARM64 part 0xd49 | workspace | 1.018× | 1.107× | 1.017× | 0.919× |
+| ARM64 part 0xd49 | tmpfs | 1.024× | 1.081× | 1.019× | 0.892× |
+
+In the [#530 hosted trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53019926969)
 at `73a600f63`, the four-page window won all ten sequential pairs and
 lost all ten sparse pairs on each host. The table gives median wall times
 and the median paired speedup of four pages over the one-page control.

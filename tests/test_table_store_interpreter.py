@@ -31,6 +31,37 @@ class TableStoreInterpreterTests(Store, unittest.TestCase):
             result = app.run(("--scan-window", "4", "t.db", "scan", "t", "--limit", "1"), b"", self.root)
         self.assertEqual(result, (0, b"a\tv\n", b"table_store: leaf window fills=1 fetched=1 used=1 wasted=0 retries=1\n"))
 
+    def test_auto_window_groups_only_consecutive_siblings_and_can_retry(self):
+        from crank_lang.interpreter import os_dirs
+
+        app = Interpreted()
+        original = b"".join(self.window_fixture())
+        self.file.write_bytes(original)
+        page = oracle.PAGE
+        read_at = os_dirs.read_at
+        requests = []
+
+        def observe(handle, capacity, position):
+            if page <= position <= 5 * page and capacity >= page:
+                requests.append((position // page, capacity // page))
+                if interrupt and capacity > page:
+                    raise OSError("group interrupted")
+            return read_at(handle, capacity, position)
+
+        rows = oracle.scan(oracle.Reading(original).tables[b"t"])
+        for interrupt in (False, True):
+            with self.subTest(interrupt=interrupt), patch.object(os_dirs, "read_at", observe):
+                requests.clear()
+                result = app.run(("--scan-window", "auto", "t.db", "scan", "t"), b"", self.root)
+                expected = [(1, 1), (3, 1), (2, 1), (4, 2)]
+                if interrupt:
+                    expected.extend([(4, 1), (5, 1)])
+                self.assertEqual(requests, expected)
+                stats = (f"table_store: leaf window fills={4 + interrupt} fetched=5 "
+                         f"used=5 wasted=0 retries={int(interrupt)}\n").encode()
+                self.assertEqual(result, (0, rows, stats))
+                self.assertEqual(self.file.read_bytes(), original)
+
     def test_failed_open_leaves_the_previous_compaction_stage_untouched(self):
         app = Interpreted()
         stage = self.root / "t.db.new"
