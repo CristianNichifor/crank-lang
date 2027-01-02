@@ -127,6 +127,12 @@ class ModuleQualificationTests(unittest.TestCase):
             ("entry.crk", "rise", "adjust", "E204", "entry.crk", "import"),
             ("common.crk", "pub ", "", "E204", "east.crk", "import"),
             ("east.crk", "offset(value))", "combine(value))", "E101", "east.crk", "combine"),
+            # For an unknown call the entry checker diagnoses the opening
+            # parenthesis, while a dependency diagnoses the callee itself.
+            # In both cases an invalid nested call comes later.
+            ("entry.crk", "rise(value)", "wrong(value)", "E101", "entry.crk", "("),
+            ("entry.crk", "rise(value)", "wrong(inner(value))", "E101", "entry.crk", "("),
+            ("east.crk", "adjust(offset(value))", "wrong(missing(value))", "E101", "east.crk", "wrong"),
             ("entry.crk", "rise(value)", "rise(true)", "E103", "entry.crk", "true"),
         ):
             with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as directory:
@@ -140,7 +146,9 @@ class ModuleQualificationTests(unittest.TestCase):
                     diagnostics = fault.diagnostics
                 first = diagnostics[0]
                 self.assertEqual((first.code, Path(first.token.file).name), (code, location))
-                start = sources[location].encode().index(token.encode())
+                data = sources[location].encode()
+                anchor = data.index(new.encode()) if token == "(" else 0
+                start = data.index(token.encode(), anchor)
                 self.assertEqual(ByteSpans(sources[location])(first.token)[:2], [start, start + len(token)])
                 index = list(sources).index(location)
                 expected = f"ERR {first.code} {index} {start} {start + len(token)}\n".encode()
