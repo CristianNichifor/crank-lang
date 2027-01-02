@@ -268,7 +268,14 @@ cc main.c -Iout out/module.so -Wl,-rpath,"$PWD/out" -o main
 `out/module.hpp` wraps it for C++23 with `std::span` and `std::expected`.
 `out/module_ctypes.py` wraps it for Python through `ctypes`: a slice takes `bytes` or a
 `bytearray`, and a failed call raises the class of its error enum (see the guide
-[Calling Crank](../guides/calling-crank.md)). With
+[Calling Crank](../guides/calling-crank.md)). For a read-only byte slice,
+`bytes`, `bytearray` and contiguous memory views copy directly into a
+temporary array. Strided views
+are gathered first. Mutable byte slices require a writable contiguous
+buffer and update it in place. Bindings without slice parameters omit
+the conversion helpers.
+
+With
 `--target wasm --component` the same exports become a WebAssembly component:
 `module.wit` states the world and `module.component.wasm` holds it (SPEC.md,
 "Component exports"; **E217** for what WIT cannot state).

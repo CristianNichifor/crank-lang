@@ -33,6 +33,55 @@ class SharedInstallTests(unittest.TestCase):
     def snapshot(self):
         return {p.name: (p.stat().st_ino, p.read_bytes()) for p in self.output.iterdir()}
 
+    def test_unchanged_owned_bindings_do_not_trigger_journal_or_replacement(self):
+        names = ("module.h", "module.hpp", "module.imports.h", "module_ctypes.py")
+        staging = self.staged[0].parent
+        for name in names:
+            path = self.output / name
+            path.write_bytes(b"same")
+            self.previous[path] = stamp(path)
+            (staging / name).write_bytes(b"same")
+        before = dict(self.previous)
+        staged = [staging / name for name in (*names, "module.so", "build.json")]
+        with mock.patch("os.link", wraps=os.link) as links:
+            installed = install(staged, self.output, self.previous)
+        self.assertEqual(installed, [self.output / path.name for path in staged])
+        self.assertEqual({call.args[0].name for call in links.call_args_list},
+                         {"module.so", "build.json", PROFILE_ARTIFACT})
+        for name in names:
+            path = self.output / name
+            self.assertEqual(stamp(path), before[path])
+        for name in ("module.so", "build.json"):
+            self.assertEqual((self.output / name).read_bytes(), b"new")
+        # A later removal of an export still retires a retained binding.
+        install([], self.output, {p: stamp(p) for p in installed})
+        self.assertFalse(any(path.exists() for path in installed))
+
+    def test_equal_contents_do_not_keep_an_unowned_or_different_mode_binding(self):
+        header = self.output / "module.h"
+        for reason in ("unowned", "permissions", "symlink", "large"):
+            with self.subTest(reason=reason):
+                header.unlink()
+                source = self.staged[2]
+                source.write_bytes(b"x" * 65537 if reason == "large" else b"old")
+                if reason == "symlink":
+                    header.symlink_to(source)
+                else:
+                    header.write_bytes(source.read_bytes())
+                previous = {} if reason == "unowned" else {header: stamp(header)}
+                if reason == "permissions": source.chmod(0o600 if header.stat().st_mode & 0o044 else 0o644)
+                staged_inode = source.stat().st_ino
+                install([source], self.output, previous)
+                self.assertFalse(header.is_symlink())
+                self.assertEqual(header.stat().st_ino, staged_inode)
+
+    def test_read_failure_falls_back_to_replacement(self):
+        header = self.output / "module.h"
+        with mock.patch.object(Path, "read_bytes", side_effect=OSError("cannot read")) as read:
+            install(self.staged, self.output, self.previous)
+        read.assert_called_once()
+        self.assertEqual(header.read_bytes(), b"new")
+
     def test_receipt_failure_restores_image_headers_and_retired_sidecars(self):
         before = self.snapshot()
         self.staged[0].unlink()

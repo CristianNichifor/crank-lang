@@ -222,6 +222,12 @@ Readers can see different generations of individual files during installation,
 and a crash can interrupt it. Existing clients can keep the previously loaded
 image until they reopen it.
 
+On later saves the watcher can keep the timestamps of unchanged generated
+headers and `module_ctypes.py` so clients can reuse compiled files. It
+compares bytes and file modes for regular files up to 64 KiB that still
+belong to this watcher. It always publishes the new shared library and
+any requested receipt.
+
 Eligible projects can reuse checked Crank modules with explicit foreign
 objects, bitcode, headers, link libraries or pinned `c-inputs.toml` files.
 The watcher rechecks the lock on each save and can follow private C
