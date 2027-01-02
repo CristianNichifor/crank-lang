@@ -80,8 +80,39 @@ def _detach_headers(forms):
     return forms
 
 
+def _unchanged_member(node, early, keys):
+    """Compare the projected attributes without allocating another node."""
+    if node.token is not early.token or node.kind != early.kind or node.value is not early.value:
+        return False
+    remaining = len(early.attrs)
+    if keys is _HEADER:
+        if ("params" in node.attrs) != ("params" in early.attrs): return False
+        if "params" in early.attrs: remaining -= 1
+    for key, value in node.attrs.items():
+        if key in keys:
+            # Identity also handles links to cyclic compiler metadata.
+            if key not in early.attrs or value is not early.attrs[key]: return False
+            remaining -= 1
+    return remaining == 0
+
+
+def _unchanged_header(node, early):
+    if not _unchanged_member(node, early, _HEADER): return False
+    if "params" in node.attrs:
+        params, old = node.attrs["params"], early.attrs["params"]
+        if len(params) != len(old): return False
+        for param, prior in zip(params, old):
+            if not _unchanged_member(param, prior, _PARAMETER): return False
+    if node.kind in {"type", "enum"}:
+        if len(node.children) != len(early.children): return False
+        for member, prior in zip(node.children, early.children):
+            if not _unchanged_member(member, prior, _MEMBER): return False
+    return True
+
+
 def _checked_header(node, early):
     """Reuse a projection only within the same check of the same declaration."""
+    if _unchanged_header(node, early): return early
     current = _outside(node)
     # A constraint or type parameter can refer to an arbitrary compiler
     # graph. Compare the projected headers only when those lists are the
