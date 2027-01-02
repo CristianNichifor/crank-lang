@@ -5,7 +5,7 @@ soundness. Those remain the responsibility of ownership/origins/provenance.
 """
 from crank_lang.frontend.c_interop import pointer_converts
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ENV_POINTER, validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
-from crank_lang.frontend.frontend import (BOOL, VOID, CONSTANT_OPERATORS, LANGUAGE_INTEGERS,
+from crank_lang.frontend.frontend import (BOOL, VOID, CONSTANT_OPERATORS, LANGUAGE_INTEGERS, TYPE_OPERAND_POSITIONS,
                                           NUMBERS, time_assignment, time_arithmetic)
 from crank_lang.semantics.ownership import owns
 
@@ -39,12 +39,21 @@ def addressable(node):
             return False
 
 
-def operands(node):
-    """expression_children as a sequence, without a generator for plain nodes."""
+def operands(node, parts=None):
+    """Reuse the verifier's split when all call arguments are runtime operands."""
     if node.kind == 'call':
-        return expression_children(node)
+        if parts is None:
+            return expression_children(node)
+        # Match expression_children on the original spelling, even when
+        # call_parts has qualified a call through a local function value.
+        callee = node.children[0].value
+        if callee == 'native_allocator' or callee in TYPE_OPERAND_POSITIONS:
+            return expression_children(node)
+        children = parts[1]
+    else:
+        children = node.children
     fields = node.attrs.get('fields')
-    return [*node.children, *fields.values()] if fields else node.children
+    return [*children, *fields.values()] if fields else children
 
 
 # Ty is frozen, so the types every node is compared with are built once.
@@ -372,7 +381,7 @@ class _State:
             mutable, readonly = attrs.get('mutable'), attrs.get('readonly')
             if attrs.get('comptime'):
                 _fail('compile-time parameter survived lowering', p)
-            if attrs['type'].name == 'slice' and self.owns(attrs['type'].elem) and mutable: _fail('mutable view of owning elements', p)
+            if mutable and attrs['type'].name == 'slice' and self.owns(attrs['type'].elem): _fail('mutable view of owning elements', p)
             if mutable and borrowed_type(attrs['type']): _fail('mutable borrowed descriptor', p)
             if mutable and readonly:
                 _fail('parameter has conflicting borrow modes', p)
@@ -392,7 +401,7 @@ class _State:
                     for binding in attrs['bindings']: self.declare(binding, binding.attrs.get('resolved'), declared)
                 elif kind == 'for':
                     source = node.children[0].attrs['resolved']
-                    if source.name == 'slice' and self.owns(source.elem) and attrs.get('mutable'): _fail('mutable iteration over owning slice', node)
+                    if source.name == 'slice' and attrs.get('mutable') and self.owns(source.elem): _fail('mutable iteration over owning slice', node)
                     self.declare(node, source.elem, declared)
                     if attrs.get('borrow_alias') or attrs.get('mutable'):
                         borrowed.add(attrs['binding'])
@@ -604,10 +613,13 @@ class _State:
                 elif 'body' in attrs:
                     stack.extend(reversed(attrs['body']))
                 deferred = inner
-            below = children_of(node)
+            below = children_of(node, parts)
             if type(below) is list:
                 if below:
                     if len(below) == 1:
+                        stack.append(below[0])
+                    elif len(below) == 2:
+                        stack.append(below[1])
                         stack.append(below[0])
                     else:
                         stack.extend(reversed(below))
