@@ -339,6 +339,30 @@ fn main() { print(1) }
         self.write("main.crk", MAIN)
         self.assertIsNone(self.wrong(self.request(verified=True)))
 
+    def test_signature_declarations_survive_a_private_edit_fault_and_undo(self):
+        source = """type Box { item: i32 }
+fn read(box: Box) -> i32 { return box.item + 1 }
+fn main() { print(read(Box { item: 3 })) }
+"""
+        self.write("main.crk", source)
+        first = self.request(verified=True)
+        snapshot = self.store.keep_lowered.c.signature_types
+        self.assertTrue(snapshot.declarations)
+        self.write("main.crk", source.replace("+ 1", "+ 2"))
+        self.assertIsNotNone(module_c.difference(first, self.request(verified=True)))
+        self.assertIs(self.store.keep_lowered.c.signature_types, snapshot)
+        self.write("main.crk", source.replace("+ 1", "+ true"))
+        self.assertIsNone(self.request())
+        self.assertIs(self.store.keep_lowered.c.signature_types, snapshot)
+        self.write("main.crk", source)
+        self.assertIsNone(module_c.difference(first, self.request(verified=True)))
+        self.assertIs(self.store.keep_lowered.c.signature_types, snapshot)
+        self.write("main.crk", source.replace("i32", "i64"))
+        self.request(verified=True)
+        self.assertIsNot(self.store.keep_lowered.c.signature_types, snapshot)
+        self.write("main.crk", source)
+        self.assertIsNone(module_c.difference(first, self.request(verified=True)))
+
     def test_a_fault_leaves_what_was_kept(self):
         self.request()
         held = self.store.keep_lowered.c

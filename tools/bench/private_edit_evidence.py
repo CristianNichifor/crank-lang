@@ -454,11 +454,13 @@ def describe_profiles(report):
              "Hits | Emitted | Published |", "| --- | ---: | --- | --- |" + " ---: |" * 10]
     regions = ["", "### Inside C generation", "",
                "Inclusive generation split into disjoint milliseconds. Validation includes replaying type declarations. "
+               "Signatures include the shared check of records and names when declaration replay is active. "
+               "Reused declarations count the saved C typedefs restored before body emission. "
                "Inflate includes UTF-8 decoding. Runtime covers header selection and assembly. "
                "Per-fragment clocks add overhead in this replay. Compare elapsed times separately.", "",
                "| Project | Round | Edit | Direction | Signatures | Validation | Inflate | Other body work | "
-               "Runtime | Other generation | Total | Compressed hits | Zstd hits | Packed hit bytes |",
-               "| --- | ---: | --- | --- |" + " ---: |" * 10]
+               "Runtime | Other generation | Total | Compressed hits | Zstd hits | Packed hit bytes | Reused declarations |",
+               "| --- | ---: | --- | --- |" + " ---: |" * 11]
     linkage = ["", "### Native unit assembly", "",
                "Milliseconds inside Other generation. Graph reuse is 1 when the ordered call sites matched. "
                "Budget bytes cover the retained call index and cycle set. Over budget is 1 when the graph "
@@ -484,13 +486,18 @@ def describe_profiles(report):
                         parts, packed = generation_row(profile)
                         zstd, size = packing_row(profile, packed)
                         stages, reused, cost, over = linkage_row(profile, parts[-2])
+                        declarations = "n/a"
+                        if "signature declarations reused" in profile["counters"]:
+                            declarations = profile["counters"]["signature declarations reused"]
+                            if type(declarations) is not int or declarations < 0:
+                                raise ValueError("Invalid signature declaration count")
                     except ValueError as error:
                         raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
                     cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
                              *map(str, counts)]
                     lines.append("| " + " | ".join(cells) + " |")
                     values = [*cells[:4], *(f"{value / 1e6:.3f}" for value in parts),
-                              str(packed), str(zstd), str(size)]
+                              str(packed), str(zstd), str(size), str(declarations)]
                     regions.append("| " + " | ".join(values) + " |")
                     cells = [*cells[:4], *(f"{value / 1e6:.3f}" for value in stages),
                              str(reused), str(cost), str(over)]
