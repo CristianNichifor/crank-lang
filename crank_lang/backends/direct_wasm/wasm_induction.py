@@ -171,3 +171,65 @@ def reduce_products(code):
         result.extend(replacement)
     result.extend(code[pos:])
     return result
+
+
+def latch_rotation_loop(code, stack_deltas):
+    """Keep the entry test and feed a counted loop's next test from its increment.
+
+    Only a straight body may move behind the test. In particular a branch to
+    the old header must never bypass the new backedge test. The loop has no
+    arguments or results, so both tests see the same two local values on
+    every path. Replace private constant rotate counts with their literals
+    to cover the cost of the second comparison in the static code.
+    """
+    uses = None
+    for start, (_, _, raw) in enumerate(code):
+        if (raw != b'\x03\x40' or start < 5 or start + 11 >= len(code)
+                or code[start - 1][2] != b'\x02\x40'):
+            continue
+        counter, limit, compare, exit_ = code[start + 1:start + 5]
+        if (counter[0] != LOCAL_GET or limit[0] != LOCAL_GET or compare[0] not in (0x59, 0x5a)
+                or exit_[:2] != [BR_IF, 1]):
+            continue
+        stop = start + 5
+        while stop < min(len(code), start + 128) and code[stop][0] not in (
+                BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN, UNREACHABLE):
+            stop += 1
+        if (stop < start + 9 or stop + 2 >= len(code) or code[stop][:2] != [BR, 0]
+                or code[stop + 1][0] != END or code[stop + 2][0] != END
+                or code[stop - 4] != counter or code[stop - 3][2] != b'\x42\x01'
+                or code[stop - 2][0] != 0x7c or code[stop - 1][:2] != [LOCAL_SET, counter[1]]):
+            continue
+        slots = _header(code, start)
+        if len(slots) < 2:
+            continue
+        if uses is None:
+            uses = Counter(slot for op, slot, _ in code if LOCAL_GET <= op <= LOCAL_TEE)
+        # br 0 discards surplus operands, whereas a false br_if falls
+        # through to the void loop's end. The straight body must leave
+        # exactly the entry height before the balanced increment sequence.
+        counts = {}
+        height = 0
+        for at in range(start + 5, stop - 4):
+            op, slot, _ = code[at]
+            delta = stack_deltas.get(op)
+            if delta is None or height + delta < 0:
+                height = None
+                break
+            height += delta
+            if (op == LOCAL_GET and slot in slots and uses[slot] == 2
+                    and code[at + 1][0] in (0x77, 0x78, 0x89, 0x8a)):
+                counts[at] = slots[slot]
+        if height != 0 or len(counts) < 2:
+            continue
+        remove = {pos for init in counts.values() for pos in (init, init + 1)}
+        prefix = min(remove)
+        replacement = [code[pos] for pos in range(prefix, start) if pos not in remove]
+        replacement.extend((counter, limit, compare, [BR_IF, 0, b'\x0d\x00'], code[start]))
+        replacement.extend(code[counts.get(pos, pos)] for pos in range(start + 5, stop - 1))
+        lt = 0x53 if compare[0] == 0x59 else 0x54
+        replacement.extend(([LOCAL_TEE, counter[1], local_tee(counter[1])], limit,
+                            [lt, None, bytes((lt,))], [BR_IF, 0, b'\x0d\x00']))
+        if sum(len(item[2]) for item in replacement) <= sum(len(item[2]) for item in code[prefix:stop + 1]):
+            return code[:prefix] + replacement + code[stop + 1:]
+    return code

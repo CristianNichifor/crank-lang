@@ -424,3 +424,50 @@ four. Folding the scale into the mask, shift and row constant removes
 two instructions per lookup in the focused example. The address still
 wraps in i32 before the memory instruction applies its own offset.
 Confirm whole-workload counts and time in the next hosted profile.
+
+## KV scaled fields on #589
+
+The [#589 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313)
+compared `76cfff651` with `f8ed811c1`. All seven inputs and Direct base
+modules matched the [#584 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53229056091).
+Only Direct KV changed. The module shrank from 60,065 to 60,053 bytes,
+and executed instructions fell from 1,906,567,850 to 1,884,017,354.
+Removing 11,275,248 constants and as many arithmetic operations saved
+22,550,496 instructions. The median paired Direct / Clang guest-time
+ratio was 1.111 on an EPYC 9V45 versus 1.119 on a 9V74 in #584.
+The host change precludes a timing conclusion.
+
+Log-summary executed 1,213,215,621 instructions against Clang's
+910,904,466. Its parser `parse_line_from` executed 577,632,842
+instructions over 800,000 calls. The emitted level-prefix load checked
+four available bytes immediately after rejecting fewer than four.
+The remaining-length test already proves the last byte exists. Keep
+the subtraction trap for an invalid start and retain the load check
+if the index changes or the available span is too short.
+
+## Hash-mix variation between #584 and #589
+
+The [#584](https://github.com/CristianNichifor/crank-lang/actions/runs/53229056091)
+and [#589](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313)
+profiles used Node 24.11.1 and the same two-million-round input. Each
+engine produced byte-identical modules across both bases and candidates.
+Direct's SHA-256 begins `8313996946ce`, Clang's `f765a059ae6a`.
+The guest instruction counts were unchanged at 96,000,809 and 94,000,650.
+
+| Run | Host | Direct median ms | Clang median ms | Median paired Direct / Clang | Four-pair range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| #584 | EPYC 9V74 | 20.06 | 18.68 | 1.073 | 1.036–1.084 |
+| #589 | EPYC 9V45 | 14.55 | 9.79 | 1.449 | 1.277–1.551 |
+
+Both engines ran faster in #589. Clang's larger change raised the ratio.
+The host and run changed together, so these results cannot attribute the
+difference to a compiler change or isolate the effect of the CPU.
+
+Direct executed 4,000,068 control instructions versus Clang's 2,000,108.
+The emitted counted loop tested for exit at the top and branched back
+after each increment. A focused version retaining both rotation widths
+shrank from 215 to 210 function-body bytes by using the increment result
+for the next test and replacing two private rotation counts with literals.
+The initial test still skips empty ranges. Each round saves one branch
+and one counter read. Confirm counts on the full workload and compare
+both revisions on the same host before drawing a timing conclusion.
