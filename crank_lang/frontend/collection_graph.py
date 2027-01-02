@@ -47,6 +47,7 @@ A fault in the entry's own crank.toml raises as named_collections does
 from collections import deque
 from collections.abc import Mapping
 import os
+import stat
 from pathlib import Path
 from typing import NamedTuple
 
@@ -156,20 +157,27 @@ def _table(config, document=None, *, previous=None, siblings=None):
         return True
 
     resolve = None
-    if siblings is not None and len(directories) == 1:
-        # Only dependencies are read through an already resolved, existing
-        # directory. On POSIX one leading ".." there reaches its real parent.
-        # Never cancel ".." after a possibly linked path component.
-        directory = directories[0][1]
-        if len(directory.parts) == 2 and directory.parts[0] == ".." and directory.name != "..":
-            key = parent.parent, directory.name
+    if siblings is not None and directories:
+        # Only dependencies are read through a resolved, existing POSIX
+        # directory. One leading ".." there reaches its real parent.
+        prefix = (*parent.parts, "..")
+        base = parent.parent
 
-            def resolve(path):
-                if key not in siblings:
-                    root = path.resolve()
-                    siblings.clear()
-                    siblings[key] = root
-                return siblings[key]
+        def resolve(path):
+            if path.parts[:-1] != prefix or path.name == "..":
+                return path.resolve()
+            key = base, path.name
+            if key not in siblings:
+                # A manifest can list many distinct siblings. For an ordinary
+                # directory the last component is all we need to inspect.
+                # Follow links and handle errors through the usual resolver.
+                candidate = base / path.name
+                try: plain = stat.S_ISDIR(candidate.lstat().st_mode)
+                except OSError: plain = False
+                root = candidate if plain else path.resolve()
+                siblings.clear()
+                siblings[key] = root
+            return siblings[key]
 
     roots = modules._checked_collection_table(table, pending_cache=record_missing, resolve=resolve)
     return roots, gone
