@@ -1,0 +1,4 @@
+fn skip(gate: bool) -> i32 {
+    while gate { continue }
+    return 0
+}

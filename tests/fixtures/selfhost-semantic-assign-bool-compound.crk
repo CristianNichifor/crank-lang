@@ -1,0 +1,5 @@
+fn invalid() -> bool {
+    mut ready = false
+    ready += true
+    return ready
+}

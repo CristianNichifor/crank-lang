@@ -1,0 +1,4 @@
+fn invalid() -> i32 {
+    missing = 1
+    return 0
+}

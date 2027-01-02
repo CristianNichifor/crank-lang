@@ -1,0 +1,9 @@
+fn count(n: i32) -> i32 {
+    mut total: i32 = 0
+    mut index = 0
+    while index < n {
+        if index > 1 { total += index }
+        index += 1
+    }
+    return total
+}

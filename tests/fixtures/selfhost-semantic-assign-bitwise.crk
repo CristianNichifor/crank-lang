@@ -1,0 +1,5 @@
+fn low(n: i32) -> i32 {
+    mut value = n
+    value &= 1
+    return value
+}

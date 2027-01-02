@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 25, "E101": 10, "E103": 17, "E104": 3, "E105": 3,
-                          "E108": 3, "E130": 2, "E140": 2, "E382": 3, "unsupported": 12})
+                         {"match": 33, "E101": 12, "E103": 21, "E104": 4, "E105": 4,
+                          "E108": 3, "E110": 2, "E130": 2, "E140": 2, "E382": 3, "unsupported": 14})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -100,3 +100,24 @@ class SemanticCaseTests(unittest.TestCase):
         self.assertEqual(inner["declaration"], outer["declaration"])
         self.assertGreater(inner["callee"][0], outer["callee"][0])
         self.assertEqual(outer["arguments"], [{"span": inner["call"], "type": "i32"}])
+
+    def test_assignment_operators_are_distinct_and_in_source_order(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-assign-compound.crk").read_bytes()
+        assignments = reference(data.decode("utf-8"))["assignments"]
+        self.assertEqual([data[slice(*site["operator"])] for site in assignments],
+                         [b"=", b"+=", b"-=", b"*=", b"/=", b"%="])
+
+    def test_assignments_restore_the_outer_mutable_after_a_shadow(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-assign-shadow.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        outer, inner, first, second, _ = [list(m.span()) for m in re.finditer(rb"value", data)]
+        self.assertEqual([(m["declaration"], m["type"]) for m in facts["mutables"]],
+                         [(outer, "i32"), (inner, "bool")])
+        self.assertEqual([(a["target"], a["declaration"], a["type"]) for a in facts["assignments"]],
+                         [(first, inner, "bool"), (second, outer, "i32")])
+
+    def test_while_condition_and_nested_sites_remain_in_source_order(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-while-nested.crk").read_bytes()
+        flow = reference(data.decode("utf-8"))["flow"]
+        self.assertEqual([(site["kind"], data[slice(*site["expression"])], site["type"]) for site in flow],
+                         [("while", b"<", "bool"), ("if", b">", "bool"), ("return", b"total", "i32")])

@@ -1,0 +1,10 @@
+fn adjust(n: i32) -> i32 {
+    mut value: i32 = n
+    value = n + 1
+    value += n
+    value -= 3
+    value *= 2
+    value /= 5
+    value %= 7
+    return value
+}
