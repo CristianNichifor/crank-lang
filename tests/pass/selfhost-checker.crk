@@ -309,10 +309,71 @@ test "a literal true loop diverges but an ordinary condition may skip the body" 
     assert_equal(bad.error_token, 10)
 }
 
-test "unsupported jumps, targets and assignment operators stay separate" {
-    try outside("fn f()->i32{while true {break}return 0}")
-    try outside("fn f()->i32{while true {continue}}")
+test "unsupported targets and assignment operators stay separate" {
     try outside("fn f(x:i32)->i32{x.field=1 return 0}")
     try outside("fn f(x:i32)->i32{x[0]=1 return 0}")
     try outside("fn f()->i32{mut x=0 x|=1 return x}")
+}
+
+test "nested jumps retain the nearest loop and conditional jumps stay scoped" {
+    let result = try inspect("fn f(b:bool)->i32{while true {while b {break}if b {continue}break}return 0}")
+    assert_equal(result.error_code, 0)
+    let jumps = owned_list.as_slice(result.jumps)
+    assert_equal(jumps.len, 3)
+    assert_equal(jumps[0].kind, 44)
+    assert_equal(jumps[0].loop_token, 16)
+    assert_equal(jumps[1].kind, 45)
+    assert_equal(jumps[1].token_index, 28)
+    assert_equal(jumps[1].loop_token, 11)
+    assert_equal(jumps[2].loop_token, 11)
+}
+
+test "only reachable breaks in the current loop permit fallthrough" {
+    let unreachable = try inspect("fn f()->i32{while true {continue break}}")
+    assert_equal(unreachable.error_code, 0)
+    assert_equal(owned_list.len(unreachable.jumps), 2)
+    let nested = try inspect("fn f()->i32{while true {while true {break}}}")
+    assert_equal(nested.error_code, 0)
+    let partial = try inspect("fn f(b:bool)->i32{while true {if b {return 1} else {break}}}")
+    assert_equal(partial.error_code, 105)
+}
+
+test "jumps after a loop and outside loops are diagnosed at the keyword" {
+    let bare = try inspect("fn f()->i32{continue}")
+    assert_equal(bare.error_code, 106)
+    assert_equal(bare.error_token, 8)
+    let later = try inspect("fn f()->i32{while true {break}break}")
+    assert_equal(later.error_code, 106)
+}
+
+test "unary facts preserve immediate operands before complement lowering" {
+    let result = try inspect("fn f(x:i32)->i32{return ~-x}")
+    assert_equal(result.error_code, 0)
+    let facts = owned_list.as_slice(result.expressions)
+    assert_equal(facts.len, 2)
+    assert_equal(facts[0].token_index, 14)
+    assert_equal(facts[0].left_token, 15)
+    assert_equal(facts[0].right_token, 14)
+    assert_equal(facts[1].token_index, 13)
+    assert_equal(facts[1].left_token, 14)
+    let negated = try inspect("fn f(b:bool)->bool{return !b}")
+    assert_equal(negated.error_code, 0)
+    assert_equal(owned_list.as_slice(negated.expressions)[0].type_code, 9)
+}
+
+test "minimum integer keeps its literal while overflow points at the minus" {
+    let lowest = try inspect("fn f()->i32{return -2147483648}")
+    assert_equal(lowest.error_code, 0)
+    let facts = owned_list.as_slice(lowest.expressions)
+    assert_equal(facts[0].token_index, 11)
+    assert_equal(facts[1].token_index, 10)
+    let below = try inspect("fn f()->i32{return -2147483649}")
+    assert_equal(below.error_code, 103)
+    assert_equal(below.error_token, 10)
+    let overflow = try inspect("fn f()->i32{return --2147483648}")
+    assert_equal(overflow.error_code, 182)
+    assert_equal(overflow.error_token, 10)
+    let mismatch = try inspect("fn f()->i32{return ~true}")
+    assert_equal(mismatch.error_code, 103)
+    assert_equal(mismatch.error_token, 10)
 }

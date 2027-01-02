@@ -1,6 +1,6 @@
 module selfhost.checker_driver
 
-import checker.{Use, Expression, Flow, Call, Argument, Mutable, Assignment, check, CheckError}
+import checker.{Use, Expression, Flow, Call, Argument, Mutable, Assignment, Jump, check, CheckError}
 import parser.{Node, ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
@@ -84,6 +84,7 @@ fn drive() -> Error!void using IO {
             103 { print("ERR", "E103", at.start, at.end) }
             104 { print("ERR", "E104", at.start, at.end) }
             105 { print("ERR", "E105", at.start, at.end) }
+            106 { print("ERR", "E106", at.start, at.end) }
             108 { print("ERR", "E108", at.start, at.end) }
             110 { print("ERR", "E110", at.start, at.end) }
             130 { print("ERR", "E130", at.start, at.end) }
@@ -99,7 +100,8 @@ fn drive() -> Error!void using IO {
     let roots = edges[program.first_child..program.first_child + program.child_count]
     print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions),
         owned_list.len(Flow, result.flow), roots.len, owned_list.len(Call, result.calls),
-        owned_list.len(Mutable, result.mutables), owned_list.len(Assignment, result.assignments))
+        owned_list.len(Mutable, result.mutables), owned_list.len(Assignment, result.assignments),
+        owned_list.len(Jump, result.jumps))
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
@@ -112,6 +114,9 @@ fn drive() -> Error!void using IO {
         if item.left_token == item.token_index {
             assert_equal(item.right_token, item.token_index)
             print(at.start, at.end, scalar(item.type_code))
+        } else if item.right_token == item.token_index {
+            let operand = stream[item.left_token]
+            print(at.start, at.end, operand.start, operand.end, scalar(item.type_code))
         } else {
             let left = stream[item.left_token]
             let right = stream[item.right_token]
@@ -131,6 +136,14 @@ fn drive() -> Error!void using IO {
     signatures(stream, nodes, edges, roots)
     calls(stream, owned_list.as_slice(Call, result.calls), owned_list.as_slice(Argument, result.arguments))
     writes(stream, owned_list.as_slice(Mutable, result.mutables), owned_list.as_slice(Assignment, result.assignments))
+    for jump in owned_list.as_slice(Jump, result.jumps) {
+        let keyword = stream[jump.token_index]
+        let target = stream[jump.loop_token]
+        mut kind: str = "break"
+        if jump.kind == 45 { kind = "continue" }
+        else { assert_equal(jump.kind, 44) }
+        print(kind, keyword.start, keyword.end, target.start, target.end)
+    }
     return
 }
 
