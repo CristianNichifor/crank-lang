@@ -92,6 +92,7 @@ class GenericData(ViewTypes):
         # What each application resolved to without a mapping, by the application and the
         # comptime names in scope. This generic data's own; a fork takes a copy.
         self.resolved = {}
+        self.symbolic_fields = {}
         self.checked_arguments = []
         self.invalid_cells = {}
         self.bounded = False
@@ -541,7 +542,18 @@ class GenericData(ViewTypes):
 
     def symbolic_declaration(self, ty, node, symbolic):
         declaration = self.application(ty, node)
-        fields = self.fields(declaration, ty.args, symbolic)
+        # Member accesses in a generic body repeatedly ask for the same
+        # applied record, including nested field types such as Buffer(Entry(V)).
+        # Keep only successful substitutions within this compilation and scope.
+        # Each use still owns its field nodes and their mutable annotations.
+        key = (ty, frozenset(symbolic) if symbolic else _NO_NAMES)
+        types = self.symbolic_fields.get(key)
+        if types is None:
+            fields = self.fields(declaration, ty.args, symbolic)
+            self.symbolic_fields[key] = tuple(field.attrs["type"] for field in fields)
+        else:
+            fields = [Node(field.kind, field.token, field.value, attrs={**field.attrs, "type": held})
+                      for field, held in zip(declaration.children, types, strict=True)]
         return Node(declaration.kind, declaration.token, declaration.value, fields,
                     {"module_id": declaration.attrs.get("module_id", 0), **_dyn_marks(declaration),
                      **_atomic_mark(declaration), **_variant_mark(declaration)})
@@ -805,6 +817,7 @@ class GenericData(ViewTypes):
         result.concrete = clone_ast(self.concrete)
         result.sites = self.sites.copy()
         result.resolved = self.resolved.copy()
+        result.symbolic_fields = self.symbolic_fields.copy()
         result.checked_arguments = self.checked_arguments.copy()
         result.invalid_cells = self.invalid_cells.copy()
         return result

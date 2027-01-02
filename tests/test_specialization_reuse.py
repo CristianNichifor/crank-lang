@@ -63,6 +63,14 @@ def _every_instance(self, ty=None):
     self.records.update(self.data.concrete)
 
 
+_symbolic = GenericData.symbolic_declaration
+
+
+def _fresh_fields(self, ty, node, symbolic):
+    self.symbolic_fields.clear()
+    return _symbolic(self, ty, node, symbolic)
+
+
 _resolve = GenericData.resolve
 
 
@@ -116,10 +124,37 @@ class SameCompilation(_Folder):
     def both(self, source):
         fast = _compile(self.folder, source)
         with mock.patch.object(Checker, "sync_records", _every_instance), \
+                mock.patch.object(GenericData, "symbolic_declaration", _fresh_fields), \
                 mock.patch.object(GenericData, "resolve", _at_each_site):
             slow = _compile(self.folder, source)
         self.assertEqual(fast, slow)
         return fast
+
+    def test_map_nested_fields_are_substituted_once_per_symbolic_application(self):
+        source = """import "core:map"
+error Error { include map.Error }
+fn work(key: []u8) -> Error!i32 {
+    mut heap = system_allocator()
+    mut table = try map.new(i32, mut heap, 1)
+    try map.add(i32, mut table, key, 1)
+    return 0
+}
+fn main() {}
+"""
+        def checked(symbolic):
+            with mock.patch.object(GenericData, "symbolic_declaration", symbolic), \
+                    mock.patch.object(GenericData, "fields", autospec=True, side_effect=GenericData.fields) as resolve:
+                checker, diagnostics = _load(self.folder, source)
+            self.assertEqual(diagnostics, [])
+            calls = [call.args[1].value for call in resolve.call_args_list if call.args[-1]]
+            return checker.program.dump(), calls
+
+        fast, reduced = checked(_symbolic)
+        slow, repeated = checked(_fresh_fields)
+        self.assertEqual(fast, slow)
+        for suffix in ("_Map", "_Entry"):
+            self.assertGreater(sum(name.endswith(suffix) for name in repeated), 1)
+            self.assertEqual(sum(name.endswith(suffix) for name in reduced), 1)
 
     def test_a_valid_program_compiles_to_the_same_records_ir_and_c(self):
         diagnostics, records, ir, emitted = self.both(GOOD)
@@ -153,6 +188,30 @@ class ResolvedApplications(_Folder):
         self.data = self.checker.data
         self.pair, self.box = self.template(self.checker, "Pair"), self.template(self.checker, "Box")
         self.site = Node("type_use", self.checker.program.token)
+
+    def test_symbolic_field_types_are_resolved_once_but_each_use_owns_its_nodes(self):
+        data = self.data
+        ty = Ty(self.pair, args=(Ty(self.box, args=(Ty("U"),)),))
+        with mock.patch.object(data, "fields", wraps=data.fields) as resolve:
+            first = data.symbolic_declaration(ty, self.site, {"U"})
+            first.children[0].attrs["type"] = Ty("bool")
+            first.children.pop()
+            second = data.symbolic_declaration(ty, self.site, {"U"})
+            self.assertEqual(resolve.call_count, 1)
+            self.assertEqual([field.attrs["type"] for field in second.children], [ty.args[0]] * 2)
+            data.symbolic_declaration(ty, self.site, {"U", "V"})
+            self.assertEqual(resolve.call_count, 2)
+            other = Ty(self.pair, args=(Ty("U"),))
+            data.symbolic_declaration(other, self.site, {"U"})
+            self.assertEqual(resolve.call_count, 3)
+
+    def test_fork_cannot_publish_new_symbolic_answers_to_parent(self):
+        ty = Ty(self.pair, args=(Ty("V"),))
+        fork = self.data.fork()
+        fork.symbolic_declaration(ty, self.site, {"V"})
+        key = (ty, frozenset({"V"}))
+        self.assertIn(key, fork.symbolic_fields)
+        self.assertNotIn(key, self.data.symbolic_fields)
 
     def test_a_closed_application_is_admitted_and_interned_once(self):
         data, ty = self.data, Ty(self.pair, args=(Ty(self.box, args=(Ty("u8"),)),))
