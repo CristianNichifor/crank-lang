@@ -1,6 +1,8 @@
 """Offline checks for the manual Winsock echo trial."""
 import ctypes
 import json
+import os
+from pathlib import Path
 import socket
 from threading import Barrier
 import unittest
@@ -368,6 +370,54 @@ class WindowsChurn(unittest.TestCase):
         self.assertFalse(partial["passed"])
         self.assertEqual(len(partial["windows"]), 1)
 
+    def test_profiled_server_restores_build_flag_and_profile_path(self):
+        from crank_lang.backends.c import backend
+
+        def build(typed, folder):
+            self.assertTrue(backend.NATIVE_ALLOC_PROFILE)
+            return "echo.exe"
+
+        def start(*args):
+            self.assertFalse(backend.NATIVE_ALLOC_PROFILE)
+            path = Path(os.environ["UNI_ALLOC_PROFILE_OUT"])
+            self.assertEqual(path.parent, Path(args[2]))
+            path.write_text("uni-alloc-profile 1 4 200 4 0 0 0 180 0", encoding="ascii")
+            return self.child
+
+        self.replace(backend, "NATIVE_ALLOC_PROFILE", False)
+        self.replace(churn.sys, "platform", "win32")
+        self.replace(churn.platform, "platform", Mock(return_value="Windows"))
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        listener.getsockname.return_value = ("127.0.0.1", 1234)
+        self.replace(churn._listen, "bound_listener", Mock(return_value=listener))
+        self.replace(churn._listen, "lowered", Mock(return_value=(None, None)))
+        self.replace(churn._listen, "built", build)
+        self.replace(churn._listen, "start", start)
+        output = Mock()
+        with patch.dict(os.environ, {"UNI_ALLOC_PROFILE_OUT": "previous"}):
+            churn.run(output, rounds=2, profile_allocations=True)
+            self.assertEqual(os.environ["UNI_ALLOC_PROFILE_OUT"], "previous")
+        report = json.loads(output.write_text.call_args.args[0])
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["crank_allocations"]["peak_live_bytes"], 180)
+
+    def test_live_allocations_at_exit_fail_the_instrumented_trial(self):
+        profile = Mock()
+        profile.read_text.return_value = "uni-alloc-profile 1 4 200 3 0 0 0 180 32"
+        with self.assertRaisesRegex(RuntimeError, "remain live"):
+            churn.exercise(self.child, 1234, self.report, profile)
+        self.assertFalse(self.report["passed"])
+        self.assertEqual(self.report["crank_allocations"]["live_bytes_at_exit"], 32)
+        self.close.assert_called_once_with(self.child)
+
+    def test_empty_profile_cannot_pass(self):
+        profile = Mock()
+        profile.read_text.return_value = "uni-alloc-profile 1 0 0 0 0 0 0 0 0"
+        with self.assertRaisesRegex(RuntimeError, "empty"):
+            churn.exercise(self.child, 1234, self.report, profile)
+        self.assertFalse(self.report["passed"])
+
     def test_manual_windows_only(self):
         workflow = (churn.ROOT / ".github/workflows/server-windows-churn.yml").read_text(encoding="utf-8")
         triggers = workflow.split("\non:\n")[1].split("permissions:")[0].splitlines()
@@ -377,6 +427,8 @@ class WindowsChurn(unittest.TestCase):
         self.assertIn("--rounds $env:ROUNDS --arrivals $env:ARRIVALS", workflow)
         self.assertIn("--round-seconds $env:ROUND_SECONDS", workflow)
         self.assertIn("options: ['0', '15', '28']", workflow)
+        self.assertIn("PROFILE_ALLOCATIONS: ${{ inputs.profile_allocations }}", workflow)
+        self.assertIn('--profile-allocations', workflow)
         self.assertIn("options: ['16', '24', '48']", workflow)
         self.assertIn("inputs.round_seconds == '28' && 35", workflow)
         self.assertIn("inputs.rounds == '48' && 20", workflow)
