@@ -1,12 +1,13 @@
 """Python binding of the library lib: generated from its exports, do not edit."""
 import ctypes
-from pathlib import Path
 
 
 def _find():
-    here = Path(__file__).resolve().parent
+    from os import path
+    here = path.dirname(path.realpath(__file__))
     for name in ("module.so", "module.dylib", "module.dll"):
-        if (here / name).is_file(): return str(here / name)
+        candidate = path.join(here, name)
+        if path.isfile(candidate): return candidate
     raise ImportError(f"no module.so beside {__file__}")
 
 

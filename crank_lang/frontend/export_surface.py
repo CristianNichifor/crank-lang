@@ -244,13 +244,14 @@ _PY_SCALARS = {**{name: "c_size_t" if name not in FIXED_WIDTH_INTEGERS else f"c_
                   for name, row in INTEGER_TYPES.items()}, "f32": "c_float", "f64": "c_double", "bool": "c_bool"}
 _PY_PRELUDE = '''"""Python binding of the library {library}: generated from its exports, do not edit."""
 import ctypes
-from pathlib import Path
 
 
 def _find():
-    here = Path(__file__).resolve().parent
+    from os import path
+    here = path.dirname(path.realpath(__file__))
     for name in ("module.so", "module.dylib", "module.dll"):
-        if (here / name).is_file(): return str(here / name)
+        candidate = path.join(here, name)
+        if path.isfile(candidate): return candidate
     raise ImportError(f"no module.so beside {{__file__}}")
 
 
@@ -357,6 +358,7 @@ def python_binding(surface):
     returns its value or raises the exception class of its error enum.
     """
     from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
+    # Keep Path reserved so an existing export named Path still binds as Path_.
     own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "_buffer_matches", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
     def needs_slice_check(function):
         slices = [p for p in function.params if p.type.name == "slice"]
