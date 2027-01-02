@@ -204,7 +204,7 @@ def stability_summary(rows):
     return blocks
 
 
-def exercise(child, port, report):
+def exercise(child, port, report, profile=None):
     try:
         rounds = report["requested_windows"]
         period = report["round_seconds"]
@@ -262,6 +262,14 @@ def exercise(child, port, report):
                 abs(row["idle_ms"] - DRAIN_SECONDS * 1000) > MAX_LAG_MS for row in rows)
                 or any(abs(sample["lag_ms"]) > MAX_LAG_MS for sample in report.get("idle_tail", []))):
             raise RuntimeError("churn trial missed its matched idle schedule")
+    if profile is not None:
+        from tools.bench.benchmark_streaming import allocation_totals
+        totals = allocation_totals(profile.read_text(encoding="ascii").split())
+        report["crank_allocations"] = totals
+        if not 0 < totals["peak_live_bytes"] <= totals["bytes_allocated"] or not totals["allocations"]:
+            raise RuntimeError("empty or inconsistent echo allocation profile")
+        if totals["live_bytes_at_exit"] or totals["allocations"] != totals["frees"]:
+            raise RuntimeError("echo allocations remain live after shutdown")
     final = report["idle_tail"][-1] if long_run else rows[-1].get("boundary", rows[-1]["drained"])
     report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
                   drained_private_quarter_medians_bytes=quarter_medians(rows, "drained", "private_committed_bytes"),
@@ -270,7 +278,20 @@ def exercise(child, port, report):
                   passed=True)
 
 
-def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0):
+def build_echo(typed, folder, profile_allocations):
+    if not profile_allocations:
+        return _listen.built(typed, folder)
+    # Use the same native flags as the uninstrumented server.
+    from crank_lang.backends.c import backend
+    previous = backend.NATIVE_ALLOC_PROFILE
+    try:
+        backend.NATIVE_ALLOC_PROFILE = True
+        return _listen.built(typed, folder)
+    finally:
+        backend.NATIVE_ALLOC_PROFILE = previous
+
+
+def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0, profile_allocations=False):
     if sys.platform != "win32":
         raise RuntimeError("requires native Windows")
     if rounds not in ROUNDS or arrivals not in ARRIVALS or SLOTS % arrivals:
@@ -282,19 +303,27 @@ def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0):
     _listen.allow_descriptors(SLOTS, experimental_windows_server=True)
     report = {"revision": os.getenv("GITHUB_SHA"), "host": platform.platform(), "slots": SLOTS,
               "requested_windows": rounds, "arrivals": arrivals, "round_seconds": round_seconds,
-              "windows": [], "passed": False}
+              "profile_allocations": profile_allocations, "windows": [], "passed": False}
     try:
         with tempfile.TemporaryDirectory() as folder:
             typed, _ = _listen.lowered(ROOT / "tests/fixtures/server/echo.crk")
-            program = _listen.built(typed, Path(folder) / "echo")
+            program = build_echo(typed, Path(folder) / "echo", profile_allocations)
+            profile = Path(folder) / "allocations" if profile_allocations else None
             family, address, _ = _listen.local_endpoint(f"{LOCAL}:0")
             ranges = _listen.peer_ranges([f"{LOCAL}/32"], address)
-            with _listen.bound_listener(family, address, 0, SLOTS) as listener:
+            with _listen.bound_listener(family, address, 0, SLOTS) as listener, ExitStack() as env:
+                if profile is not None:
+                    key = "UNI_ALLOC_PROFILE_OUT"
+                    if key in os.environ:
+                        env.callback(os.environ.__setitem__, key, os.environ[key])
+                    else:
+                        env.callback(os.environ.pop, key, None)
+                    os.environ[key] = str(profile)
                 port = listener.getsockname()[1]
                 grant = _listen.grant_text(listener.fileno(), SLOTS, address, port, ranges, SLOTS)
                 child = _listen.start(program, [], folder, listener, grant, _listen.SERVER_VARIABLE)
             with child:
-                exercise(child, port, report)
+                exercise(child, port, report, profile)
     finally:
         output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
@@ -305,5 +334,6 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, choices=ROUNDS, default=WINDOWS)
     parser.add_argument("--arrivals", type=int, choices=ARRIVALS, default=1)
     parser.add_argument("--round-seconds", type=int, choices=ROUND_SECONDS, default=0)
+    parser.add_argument("--profile-allocations", action="store_true")
     args = parser.parse_args()
-    run(args.output, args.rounds, args.arrivals, args.round_seconds)
+    run(args.output, args.rounds, args.arrivals, args.round_seconds, args.profile_allocations)

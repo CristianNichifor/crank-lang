@@ -201,7 +201,35 @@ Serial private commit continued rising through the final block. In both
 trials it stayed at the last boundary reading throughout the idle minute.
 Each mode ran once on a separate runner. Median time holding the full
 table after both echoes differed (6.81 versus 11.64 seconds). The results
-leave the cause of the growth open. Keep the 512-place opt-in limit.
+leave the cause of the growth open.
+
+At `d86b4af7` the [serial trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53247757345)
+and [32-client trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53250267527)
+matched client lifetimes. Both passed 48 rounds of 512 clients, verified
+49,152 replies each and shut down cleanly. The largest deviation from
+13 seconds was 8.37 ms or less. Median full-table overlap was 991 ms
+and 987 ms respectively. Handle counts returned from 580 to 68 after
+every drain.
+
+| Arrivals | Private commit before traffic (KiB) | Six-round boundary medians (KiB) | After idle minute (KiB) |
+| ---: | ---: | --- | ---: |
+| 1 | 940 | 1,596 → 1,974 → 2,046 → 2,096 → 2,078 → 2,152 → 2,144 → 2,206 | 2,108 |
+| 32 | 960 | 1,344 → 1,364 → 1,446 → 2,084 → 2,148 → 2,086 → 2,144 → 2,120 | 2,132 |
+
+The largest increase came later with 32 arrivals. Final readings were
+24 KiB apart and stayed unchanged throughout the idle minute. One run
+per mode on separate runners cannot establish a plateau or isolate the
+effect of connection lifetime. Keep the 512-place opt-in limit.
+
+To check how much of this growth live Crank allocations could explain,
+repeat the same 48 rounds with `round_seconds` 28 and enable
+`profile_allocations`. Compare `crank_allocations.peak_live_bytes` with
+the change in private commit in that same run. The profile also reports
+total bytes allocated, allocations, frees and live bytes at exit. Missing
+or empty profiles, unequal allocation and free counts, and nonzero live
+bytes after shutdown fail the profiled run. The hook changes allocation
+overhead and excludes Winsock and heap retention. Use uninstrumented
+runs for latency comparisons.
 
 ## An echo server
 

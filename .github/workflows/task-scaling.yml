@@ -10,6 +10,10 @@ on:
         description: Compare adaptive and caps 64, 128 and 256 across three layouts (leave placement unchecked)
         type: boolean
         default: false
+      jsonl_clusters:
+        description: Compare cap 128 and adaptive on shifted JSONL clusters (run alone)
+        type: boolean
+        default: false
       jsonl_sustained:
         description: Compare repeated JSONL batches across input sizes (run alone)
         type: boolean
@@ -54,9 +58,18 @@ jobs:
           CRANK_TASK_RUNNER: ${{ runner.environment }}
           PLACEMENT: ${{ inputs.placement }}
           CAP_SWEEP: ${{ inputs.cap_sweep }}
+          JSONL_CLUSTERS: ${{ inputs.jsonl_clusters }}
           JSONL_SUSTAINED: ${{ inputs.jsonl_sustained }}
           JSONL: ${{ inputs.jsonl }}
         run: |
+          if [[ "$JSONL_CLUSTERS" == true ]]; then
+            if [[ "$JSONL_SUSTAINED" == true || "$JSONL" == true || "$PLACEMENT" == true || "$CAP_SWEEP" == true ]]; then
+              echo "Choose the JSONL cluster trial on its own" >&2
+              exit 1
+            fi
+            python3 -m tools.bench.task_jsonl --clusters --output task-scaling.json --summary "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [[ "$JSONL_SUSTAINED" == true ]]; then
             if [[ "$JSONL" == true || "$PLACEMENT" == true || "$CAP_SWEEP" == true ]]; then
               echo "Choose the sustained JSONL trial on its own" >&2
