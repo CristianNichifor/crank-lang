@@ -13,6 +13,7 @@ from stat import S_ISREG
 import tempfile
 from time import perf_counter_ns
 from unittest.mock import patch
+from weakref import ref
 
 from crank_lang.frontend import lockfile
 from crank_lang.frontend.frontend import Diagnostic, Node, Token
@@ -20,7 +21,7 @@ from crank_lang.frontend.modules import CONFIG_FILE
 from crank_lang.incremental import module_cache as cache
 from crank_lang.incremental.module_unit import CheckedModule, WholeProgram
 from crank_lang.ir.stable_names import StableNames
-from crank_lang.tooling.lsp_index import OpeningStore, _Sink
+from crank_lang.tooling.lsp_index import IndexStore, OpeningStore, _Sink
 from crank_lang.tooling.lsp_store import Superseded
 
 FORMAT = "crank.editor-restart.v2"
@@ -44,6 +45,23 @@ class _Writer(cache._Writer):
     def __init__(self, slots):
         super().__init__()
         self.slots = slots
+
+    def _refer(self, kind, table, value, make):
+        if (kind != cache._TYPE or type(value.size) not in (str, int, type(None))
+                or (value.elem is not None and type(value.elem) is not cache.Ty)
+                or (value.args and any(type(arg) is not cache.Ty for arg in value.args))):
+            return super()._refer(kind, table, value, make)
+        # Intern a type by its already-interned children, avoiding both
+        # per-type JSON strings and recursive hashing of a shared type DAG.
+        place = self.seen.get(id(value))
+        if place is None:
+            made = make(value)
+            name, elem, size, args = made
+            key = (name, tuple(elem) if elem is not None else None, size, tuple(map(tuple, args)))
+            place = self.known.setdefault(key, len(table))
+            if place == len(table): table.append(made)
+            self.seen[id(value)] = place
+        return [kind, place]
 
     def _token(self, token):
         file = self.slots[token.file] if token.file else token.file
@@ -370,14 +388,36 @@ def restore(entry, buffers, folder):
     except _ERRORS: return None
 
 
+class _RestartIndex(IndexStore):
+    """Use the existing checked relocation proof after a private dependency edit."""
+
+    def entry_definition(self, store, file, offset, stop, sources):
+        if store.prior_entry is not None:
+            # The direct lookup would discard the saved entry by rechecking
+            # its body. The normal join can relocate that entry, and falls
+            # back to a check if any affected declaration no longer matches.
+            return None
+        return super().entry_definition(store, file, offset, stop, sources)
+
+
 @contextmanager
 def installed(server, folder, stats, *, publish=True):
     """Offer restart on one eligible open in an isolated profiling process."""
     stores, original = server.stores, server.stores.check
+    restored = None
 
     def check(entry, buffers, make, ownership=True, *, stop=None, first_factory=None):
+        nonlocal restored
+
         def normal():
-            return original(entry, buffers, make, ownership, stop=stop, first_factory=first_factory)
+            result = original(entry, buffers, make, ownership, stop=stop, first_factory=first_factory)
+            if result is not None and restored is not None and result[1] is restored():
+                store = result[1]
+                # Installing an index at restore time would suppress the
+                # capture of the first edit. Wait for the proof inputs.
+                if store.index is None and store.prior_entry is not None:
+                    store.index = _RestartIndex()
+            return result
 
         if (not make or ownership or stores.held or not stores.limit or stores.refresh != 1
                 or first_factory is not OpeningStore):
@@ -388,6 +428,7 @@ def installed(server, folder, stats, *, publish=True):
         except _ERRORS as error:
             stats["miss"] = type(error).__name__
         else:
+            restored = ref(store)
             store.parse_cache = stores.parse_cache
             stores.facts.update(store.facts)
             store.facts = stores.facts
