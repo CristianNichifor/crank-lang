@@ -89,6 +89,34 @@ class StretchBoundaryTests(unittest.TestCase):
             self.assertEqual(view[1][0], frontend.FIXED_SYMBOL_COUNT + int(extra is not None))
             self.assertEqual(list(view[1][-6:]), [NO_SYMBOL] * 6)
 
+    def test_lossless_editor_inputs_reuse_symbols_and_keep_fresh_tokens(self):
+        root = Path(__file__).resolve().parents[1]
+        for module in ("applications/formatter/syntax/parser.crk", "applications/build_tool/main.crk"):
+            with self.subTest(module=module):
+                source = (root / module).read_text(encoding="utf-8")
+                symbols, view = new_symbol_table(), ([], array("I"))
+                symbols.find = mock.Mock(wraps=symbols.find)
+                tokens, diagnostics = lex(source, symbols=symbols, file="m.crk", _view=view)
+                self.assertEqual((tokens, [d.issue() for d in diagnostics], view[0], list(view[1]), list(symbols.texts)),
+                                 run(reference_lex, source, True))
+                self.assertEqual(len(set(map(id, tokens))), len(tokens))
+                named = [t for t in tokens if t.kind in {"id", "op"}]
+                self.assertLess(symbols.find.call_count, len(named) // 2)
+
+    def test_standalone_lexer_does_not_build_a_discarded_parser_view(self):
+        source = 'name // comment\nname + 42 @'
+        expected = run(reference_lex, source, True)
+        with mock.patch.object(frontend, "array", side_effect=AssertionError("unused symbol array")):
+            tokens, diagnostics = lex(source, file="m.crk")
+            self.assertEqual((tokens, [d.issue() for d in diagnostics]), expected[:2])
+            symbols = new_symbol_table()
+            with mock.patch.object(frontend, "Token", wraps=Token) as token:
+                tokens, diagnostics = lex(source, file="m.crk", symbols=symbols, _lossless=False)
+            self.assertEqual([call.args[0] for call in token.call_args_list], ["bad"])
+            self.assertIsNone(tokens)
+            self.assertEqual([d.issue() for d in diagnostics], expected[1])
+            self.assertEqual(list(symbols.texts), expected[4])
+
     def test_classification_carry_limit_and_symbol_order(self):
         for count in (frontend._CLASSIFIED_CARRY, frontend._CLASSIFIED_CARRY + 1):
             source = " ".join(f"v{i}" for i in range(count)) + "\nv0 v0 @\nv0\n"
