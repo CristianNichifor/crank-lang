@@ -444,3 +444,30 @@ four available bytes immediately after rejecting fewer than four.
 The remaining-length test already proves the last byte exists. Keep
 the subtraction trap for an invalid start and retain the load check
 if the index changes or the available span is too short.
+
+## Hash-mix variation between #584 and #589
+
+The [#584](https://github.com/CristianNichifor/crank-lang/actions/runs/53229056091)
+and [#589](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313)
+profiles used Node 24.11.1 and the same two-million-round input. Each
+engine produced byte-identical modules across both bases and candidates.
+Direct's SHA-256 begins `8313996946ce`, Clang's `f765a059ae6a`.
+The guest instruction counts were unchanged at 96,000,809 and 94,000,650.
+
+| Run | Host | Direct median ms | Clang median ms | Median paired Direct / Clang | Four-pair range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| #584 | EPYC 9V74 | 20.06 | 18.68 | 1.073 | 1.036–1.084 |
+| #589 | EPYC 9V45 | 14.55 | 9.79 | 1.449 | 1.277–1.551 |
+
+Both engines ran faster in #589. Clang's larger change raised the ratio.
+The host and run changed together, so these results cannot attribute the
+difference to a compiler change or isolate the effect of the CPU.
+
+Direct executed 4,000,068 control instructions versus Clang's 2,000,108.
+The emitted counted loop tested for exit at the top and branched back
+after each increment. A focused version retaining both rotation widths
+shrank from 215 to 210 function-body bytes by using the increment result
+for the next test and replacing two private rotation counts with literals.
+The initial test still skips empty ranges. Each round saves one branch
+and one counter read. Confirm counts on the full workload and compare
+both revisions on the same host before drawing a timing conclusion.
