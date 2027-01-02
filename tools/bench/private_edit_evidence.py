@@ -384,6 +384,21 @@ def _phase_costs(profile):
     return costs
 
 
+def _setup_walks(profile, setup):
+    counters = profile["counters"]
+    keys = ("prior declarations", "prior declaration ns", "current declarations", "current declaration ns")
+    if all(key not in counters for key in keys):
+        return "n/a | n/a"
+    values = [counters.get(key) for key in keys]
+    if any(type(n) is not int or n < 0 for n in values):
+        raise ValueError("Invalid declaration counters")
+    prior, old_ns, current, new_ns = values
+    if (prior > current or old_ns + new_ns > setup
+            or (not prior and old_ns) or (not current and new_ns)):
+        raise ValueError("Unreconciled declaration counters")
+    return f"{prior} / {old_ns / 1e6:.3f} | {current} / {new_ns / 1e6:.3f}"
+
+
 def _first_edit_rows(workers, turn):
     runs = [workers[arm][turn] for arm in ("base", "candidate")]
     if all("first_store_pass" not in run for run in runs):
@@ -393,12 +408,17 @@ def _first_edit_rows(workers, turn):
              "replay. A phase absent on one path contributes zero.", "",
              "| Phase | Base first | Base repeat | Difference | Candidate first | Candidate repeat | Difference |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
-    pairs = []
-    for run in runs:
+    pairs, walks = [], []
+    for arm, run in zip(("base", "candidate"), runs, strict=True):
         first = run.get("first_store_pass")
         if not first or first.get("direction") != "new":
             raise ValueError("Expected first store edit on both trees")
-        pairs.append((_phase_costs(first), _phase_costs(run["passes"]["store.crk"][0])))
+        repeat = run["passes"]["store.crk"][0]
+        pair = _phase_costs(first), _phase_costs(repeat)
+        pairs.append(pair)
+        for label, profile, costs in (("first", first, pair[0]), ("repeat", repeat, pair[1])):
+            cells = _setup_walks(profile, costs["emitter setup"])
+            walks.append(f"| {arm} | {label} | {cells} |")
     names = {name for pair in pairs for costs in pair for name in costs}
     for name in [*sorted(names), None]:
         cells = [name or "Total"]
@@ -406,7 +426,9 @@ def _first_edit_rows(workers, turn):
             first, repeat = (sum(costs.values()) if name is None else costs.get(name, 0) for costs in pair)
             cells.extend((f"{first / 1e6:.3f}", f"{repeat / 1e6:.3f}", f"{(first - repeat) / 1e6:+.3f}"))
         lines.append("| " + " | ".join(cells) + " |")
-    return [*lines, ""]
+    return [*lines, "", "Declaration walks included in emitter setup. Older profiles show n/a.", "",
+            "| Tree | Edit | Prior count / ms | Current count / ms |",
+            "| --- | --- | ---: | ---: |", *walks, ""]
 
 
 def describe_paired_profiles(report):

@@ -182,15 +182,20 @@ def _record_entries(records, previous):
     return entries
 
 
+def _kept_content(function):
+    return _content(_declaration_content(function), inline_declaration=True)
+
+
 class _Contents(_FunctionContents):
     """_FunctionContents in which a function of a kept module is known by itself, and any other by its content."""
-    __slots__ = ("joined", "prior", "named", "records", "prior_calls", "calls", "_record_table", "_declarations", "_cleanup_key")
+    __slots__ = ("joined", "prior", "named", "records", "prior_calls", "calls", "_record_table", "_declarations", "_cleanup_key", "setup_profile")
 
     def __init__(self, previous, held, functions):
         super().__init__(previous)
         self.digests = dict(held.digests)
         # program_join already indexes the original functions by name.
         # An emitter copy can have the same name but never the same identity.
+        self.setup_profile = None
         self.joined = functions
         self.prior_calls, self.calls = held.calls, None
         self.prior = held.digests
@@ -269,8 +274,21 @@ class _Contents(_FunctionContents):
         before = self.named.get(function.value)
         if before is None: return function, (next(_SERIAL), False), _UNKNOWN
         # The previous generation may still be published if this request fails.
-        previous = _content(_declaration_content(before[0])) if before[2] is _UNKNOWN else before[2]
-        walk = _content(_declaration_content(function))
+        previous = before[2]
+        profile = self.setup_profile
+        if profile is not None:
+            from time import perf_counter_ns
+            start = perf_counter_ns()
+        if previous is _UNKNOWN:
+            previous = _kept_content(before[0])
+            if profile is not None:
+                profile.add_counter("prior declaration ns", perf_counter_ns() - start)
+                profile.add_counter("prior declarations")
+                start = perf_counter_ns()
+        walk = _kept_content(function)
+        if profile is not None:
+            profile.add_counter("current declaration ns", perf_counter_ns() - start)
+            profile.add_counter("current declarations")
         same = walk is not None and walk == previous or "content" in FORGET
         return function, before[1] if same else (next(_SERIAL), False), walk
 
@@ -829,10 +847,17 @@ class Emission:
         self.store.keep_lowered.c = kept
 
 
-def _prepare(store, ir, profile):
+def _prepare(store, ir, profile, profiler=None):
     emission = Emission(store, ir)
     backend = object.__new__(CBackend)
+    contents = emission.transaction.contents
+    if profiler is not None:
+        contents.setup_profile = profiler
+        for direction in ("prior", "current"):
+            profiler.add_counter(direction + " declarations", 0)
+            profiler.add_counter(direction + " declaration ns", 0)
     backend._initialize(ir, profile=profile, _function_emission_reuse=emission.transaction)
+    contents.setup_profile = None
     return emission, backend
 
 
@@ -852,7 +877,7 @@ def emit(store, profile="hosted", verified=False):
             ir = program_join.lowered_program(store)
         if ir is None: return None
         with profiler.scope("emitter setup"):
-            emission, backend = _prepare(store, ir, profile)
+            emission, backend = _prepare(store, ir, profile, profiler)
     return emission.generate(backend, verified=verified, profiler=profiler)
 
 
@@ -903,7 +928,7 @@ def verify(store, result, profile="hosted", ir=None, digests=None):
     for name, function in ir.functions.items():
         known = digests.get(id(function))
         if known is None or known[0] is not function or len(known) != 3: continue
-        walk = _content(_declaration_content(function))
+        walk = _kept_content(function)
         if known[2] is _UNKNOWN: verified[id(function)] = function, known[1], walk
         elif known[2] != walk:
             raise RuntimeError(f"compiler error: the kept content of {name} in {function.token.file} is not its content: a kept function was written into")

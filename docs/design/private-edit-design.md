@@ -679,6 +679,34 @@ the first store edit alongside the existing repeat profile in
 compilation. Compare them within each tree before attributing the
 difference to a compiler pass.
 
+### First store edit after #590
+
+[Run 53243729011](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729011)
+compared `6d3ef4c2bd70` with `1ec8e9657dc8`. The first store edit was
+slowest in 15 of 17 candidate rounds. Candidate requests within 200 ms
+numbered 11/12 in the two paired rounds, 35/36 on the x64 control runner,
+36/36 on ARM64 and 18/18 sustained. None met 150 ms. The two paired
+store medians rose 2.7% overall. The x64 and ARM64 control jobs recorded
+−0.61% and −1.14% within same-revision variation. Sustained latency was
+183.6 ms at the median (169.0–194.5). All 240 requests per isolated arm
+passed and peak retained Python allocations reached 18.91 MB.
+
+In the separate EPYC 9V74 replay, emitter setup took 23.26 ms on the
+first candidate edit and 16.88 ms on repeat. The base showed the same
+pattern (24.57 and 16.71 ms), as did the independent candidate profile
+(27.90 and 17.29 ms). Interface comparison added 0.91 ms on the first
+candidate edit. Checking took 43.64 and 43.80 ms.
+
+A replaced function may need two declaration walks on first edit.
+The next trial folds each same-file token into its node during these
+walks. The declaration token carries the file, and the node retains the
+token kind and text. Other files and loose tokens keep their own
+encoding. Cold requests still leave content unknown. The
+[round-trip tests](../../tests/test_fragment_digests.py) recover the
+lowered declaration with positions removed. `paired-phases.md` separates
+prior and current walk counts and times inside emitter setup. Compare
+them with the uninstrumented latencies before claiming a speedup.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
