@@ -69,6 +69,7 @@ on:
       - tests/test_server_http_occupancy.py
       - tests/test_server_http_costs.py
       - tests/test_server_http_quota.py
+      - tests/test_server_http_attribution.py
       - tests/test_server_http_drivers.py
       - tests/test_server_http_readers.py
       - tests/test_server_http_shards.py
@@ -80,6 +81,7 @@ on:
       - tools/bench/server_http_occupancy.py
       - tools/bench/server_http_costs.py
       - tools/bench/server_http_quota.py
+      - tools/bench/server_http_attribution.py
       - tools/bench/server_http_drivers.py
       - tools/bench/server_http_readers.py
       - tools/bench/server_http_shards.py
@@ -195,7 +197,7 @@ jobs:
           LONG_TURNOVER: ${{ inputs.long_turnover }}
           CRANK_SERVICE_RUNNER: ${{ runner.environment }}
         run: |
-          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_drivers tests.test_server_http_shards tests.test_server_http_pairs tests.test_server_http_costs tests.test_server_http_quota
+          python -m unittest tests.test_server_service tests.test_server_http_occupancy tests.test_server_http_readers tests.test_server_http_drivers tests.test_server_http_attribution tests.test_server_http_shards tests.test_server_http_pairs tests.test_server_http_costs tests.test_server_http_quota
           flags=()
           if [[ "$SUSTAINED" == true ]]; then flags+=(--sustained); fi
           if [[ "$LONG_TURNOVER" == true ]]; then flags+=(--long-turnover); fi
@@ -258,6 +260,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/http-readers"
           bash scripts/ci_server_scale.sh readers
+          if [[ "$CRANK_READER_WINDOWS" == drivers ]]; then
+            python -m tools.bench.server_http_attribution "$RUNNER_TEMP/http-readers/report.json" > "$RUNNER_TEMP/http-readers/attribution.json"
+          fi
       - name: Keep HTTP reader latency and progress
         if: always() && steps.http_readers.outcome != 'skipped' && steps.http_readers.outcome != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

@@ -100,17 +100,17 @@ def wait_until(target):
     return (time.monotonic() - target) * 1000
 
 
-def matched_close(peers, opened):
+def matched_close(peers, opened, lifetime=LIFETIME_SECONDS):
     # Barrier peers can connect in any order. Keep the later closes on
     # their own deadlines even when an earlier batch is slow.
     elapsed = []
     for index in sorted(range(len(peers)), key=opened.__getitem__):
-        wait_until(opened[index] + LIFETIME_SECONDS)
+        wait_until(opened[index] + lifetime)
         peers[index].shutdown(socket.SHUT_WR)
         elapsed.append(time.monotonic() - opened[index])
     return {"lifetime_us": latency([seconds * 1e9 for seconds in elapsed]),
             "full_overlap_ms": (elapsed[0] - (max(opened) - min(opened))) * 1000,
-            "max_lifetime_error_ms": max(abs(seconds - LIFETIME_SECONDS) for seconds in elapsed) * 1000}
+            "max_lifetime_error_ms": max(abs(seconds - lifetime) for seconds in elapsed) * 1000}
 
 
 def window(child, port, number, arrivals=1, drain_at=None, matched_start=None):
@@ -170,6 +170,39 @@ def window(child, port, number, arrivals=1, drain_at=None, matched_start=None):
             "full": full, "drained": memory(child), "elapsed_ms": (time.perf_counter_ns() - start) / 1e6}
 
 
+def resident_lifetime():
+    return (LONG_RUN - 1) * MATCHED_SECONDS + LIFETIME_SECONDS
+
+
+def resident_window(child, port, number, start, owner, peers, opened):
+    """Repeat the serial payload schedule without reopening the table."""
+    lag = 0
+    for index in range(SLOTS):
+        scheduled = start + RAMP_SECONDS * index / (SLOTS - 1)
+        wait_until(scheduled)
+        if number == 1:
+            peer, _, _, connected = arrive(owner, port, number, index, None, scheduled)
+            peers.append(peer)
+            opened.append(connected)
+            sent = connected
+        else:
+            sent = time.monotonic()
+            echo(peers[index], f"{number:02}/{index:03}/first".encode("ascii"))
+        lag = max(lag, abs(sent - scheduled) * 1000)
+    for index, peer in enumerate(peers):
+        echo(peer, f"{number:02}/{index:03}/again".encode("ascii"))
+    row = {"window": number, "connections": SLOTS if number == 1 else 0,
+           "replies": SLOTS + len(peers), "max_start_lag_ms": lag, "full": memory(child)}
+    if number == LONG_RUN:
+        row.update(matched_close(peers, opened, resident_lifetime()))
+        for peer in peers:
+            if peer.recv(1):
+                raise RuntimeError("unexpected data before EOF")
+        owner.close()
+        row["drained"] = memory(child)
+    return row
+
+
 def quarter_medians(rows, phase, metric):
     samples = [row[phase][metric] for row in rows]
     span = max(1, len(samples) // 4)
@@ -214,8 +247,13 @@ def verify_windows(report):
     rounds = report["requested_windows"]
     period = report["round_seconds"]
     matched = period == MATCHED_SECONDS
+    resident = report.get("resident", False)
+    if resident and (not matched or rounds != LONG_RUN or report["arrivals"] != 1
+                     or report["target_lifetime_seconds"] != resident_lifetime()):
+        raise RuntimeError("invalid resident control schedule")
     if len(rows) != rounds or any(
-        row["window"] != i or row["connections"] != SLOTS or row["replies"] != SLOTS * 2
+        row["window"] != i or row["connections"] != (0 if resident and i > 1 else SLOTS)
+        or row["replies"] != SLOTS * 2
         for i, row in enumerate(rows, 1)
     ):
         raise RuntimeError("incomplete churn trial")
@@ -223,15 +261,25 @@ def verify_windows(report):
                       or not within_lag(row["boundary_elapsed_ms"], row["window"] * period * 1000)
                       for row in rows):
         raise RuntimeError("churn trial missed its requested schedule")
-    if matched and any(not 0 <= row[key] <= MAX_LAG_MS for row in rows
+    if resident:
+        if (any(not 0 <= row["max_start_lag_ms"] <= MAX_LAG_MS for row in rows)
+                or not 0 <= rows[-1]["max_lifetime_error_ms"] <= MAX_LAG_MS):
+            raise RuntimeError("resident control missed its connection schedule")
+        baseline = report["before_traffic"]["handles"]
+        if (any(row["full"]["handles"] != baseline + SLOTS for row in rows)
+                or any(row["boundary"]["handles"] != baseline + SLOTS or "drained" in row for row in rows[:-1])
+                or rows[-1]["drained"]["handles"] != baseline or rows[-1]["boundary"]["handles"] != baseline
+                or any(sample["handles"] != baseline for sample in report["idle_tail"])):
+            raise RuntimeError("resident control lost a connection or failed to drain")
+    elif matched and any(not 0 <= row[key] <= MAX_LAG_MS for row in rows
                        for key in ("max_connect_lag_ms", "max_lifetime_error_ms")):
         raise RuntimeError("churn trial missed its matched connection schedule")
     if rounds == LONG_RUN or matched:
         if (any(not within_lag(row.get("drain_lag_ms", 0)) or
-                not within_lag(row["idle_ms"], DRAIN_SECONDS * 1000) for row in rows)
+                not within_lag(row["idle_ms"], DRAIN_SECONDS * 1000) for row in (rows[-1:] if resident else rows))
                 or any(not within_lag(sample["lag_ms"]) for sample in report.get("idle_tail", []))):
             raise RuntimeError("churn trial missed its matched idle schedule")
-    return rounds * SLOTS, rounds * SLOTS * 2
+    return (SLOTS if resident else rounds * SLOTS), rounds * SLOTS * 2
 
 
 def verify_allocations(totals):
@@ -250,20 +298,27 @@ def exercise(child, port, report, profile=None):
         period = report["round_seconds"]
         long_run = rounds == LONG_RUN
         matched = period == MATCHED_SECONDS
+        resident = report.get("resident", False)
         if matched:
-            report.update(target_lifetime_seconds=LIFETIME_SECONDS, ramp_seconds=RAMP_SECONDS)
+            report.update(target_lifetime_seconds=resident_lifetime() if resident else LIFETIME_SECONDS,
+                          ramp_seconds=RAMP_SECONDS)
         if long_run:
             time.sleep(15)
             report["before_traffic"] = memory(child)
         start = time.monotonic()
-        for number in range(1, rounds + 1):
-            drain_at = start + number * period - DRAIN_SECONDS if long_run and not matched else None
-            matched_start = start + (number - 1) * period if matched else None
-            row = window(child, port, number, report["arrivals"], drain_at, matched_start)
-            if period:
-                sample_boundary(child, row, start, period)
-            report["windows"].append(row)
-            print(json.dumps(row), flush=True)
+        peers, opened = [], []
+        with ExitStack() as owner:
+            for number in range(1, rounds + 1):
+                drain_at = start + number * period - DRAIN_SECONDS if long_run and not matched else None
+                matched_start = start + (number - 1) * period if matched else None
+                if resident:
+                    row = resident_window(child, port, number, matched_start, owner, peers, opened)
+                else:
+                    row = window(child, port, number, report["arrivals"], drain_at, matched_start)
+                if period:
+                    sample_boundary(child, row, start, period)
+                report["windows"].append(row)
+                print(json.dumps(row), flush=True)
         report["trial_elapsed_ms"] = (time.monotonic() - start) * 1000
         if long_run:
             report["boundary_six_round_medians"] = stability_summary(report["windows"])
@@ -296,9 +351,10 @@ def exercise(child, port, report, profile=None):
         report["crank_allocations"] = totals
         verify_allocations(totals)
     final = report["idle_tail"][-1] if long_run else rows[-1].get("boundary", rows[-1]["drained"])
-    report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
-                  drained_private_quarter_medians_bytes=quarter_medians(rows, "drained", "private_committed_bytes"),
-                  connections=connections, replies=replies, reused_slots=connections - SLOTS,
+    if not resident:
+        report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
+                      drained_private_quarter_medians_bytes=quarter_medians(rows, "drained", "private_committed_bytes"))
+    report.update(connections=connections, replies=replies, reused_slots=connections - SLOTS,
                   peak_working_set_bytes=final["peak_working_set_bytes"],
                   passed=True)
 
@@ -316,7 +372,7 @@ def build_echo(typed, folder, profile_allocations):
         backend.NATIVE_ALLOC_PROFILE = previous
 
 
-def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0, profile_allocations=False):
+def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0, profile_allocations=False, resident=False):
     if sys.platform != "win32":
         raise RuntimeError("requires native Windows")
     if rounds not in ROUNDS or arrivals not in ARRIVALS or SLOTS % arrivals:
@@ -325,10 +381,14 @@ def run(output, rounds=WINDOWS, arrivals=1, round_seconds=0, profile_allocations
         raise ValueError("48 rounds require pacing")
     if round_seconds not in ROUND_SECONDS:
         raise ValueError("unsupported round duration")
+    if resident and (rounds != LONG_RUN or arrivals != 1 or round_seconds != MATCHED_SECONDS or not profile_allocations):
+        raise ValueError("resident control requires 48 serial 28-second rounds with allocation profiling")
     _listen.allow_descriptors(SLOTS, experimental_windows_server=True)
     report = {"revision": os.getenv("GITHUB_SHA"), "host": platform.platform(), "slots": SLOTS,
               "requested_windows": rounds, "arrivals": arrivals, "round_seconds": round_seconds,
               "profile_allocations": profile_allocations, "windows": [], "passed": False}
+    if resident:
+        report["resident"] = True
     try:
         with tempfile.TemporaryDirectory() as folder:
             typed, _ = _listen.lowered(ROOT / "tests/fixtures/server/echo.crk")
@@ -360,5 +420,6 @@ if __name__ == "__main__":
     parser.add_argument("--arrivals", type=int, choices=ARRIVALS, default=1)
     parser.add_argument("--round-seconds", type=int, choices=ROUND_SECONDS, default=0)
     parser.add_argument("--profile-allocations", action="store_true")
+    parser.add_argument("--resident", action="store_true", help="reuse the same 512 connections across 48 serial rounds")
     args = parser.parse_args()
-    run(args.output, args.rounds, args.arrivals, args.round_seconds, args.profile_allocations)
+    run(args.output, args.rounds, args.arrivals, args.round_seconds, args.profile_allocations, args.resident)

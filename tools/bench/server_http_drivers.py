@@ -116,6 +116,10 @@ def schedule(group, rows, origin):
         attempts = row.pop(readers.RAW_ATTEMPTS)
         first = due = origin + phase
         late = exchange = unsent = sent = 0
+        # At every earlier tick the same phase has the same time left
+        # before the next 50 ms boundary as it has before the cutoff.
+        budget = tick - phase
+        crossings = 0
         for expected, entry, resumed, start in attempts:
             if expected != due or due >= end or not entry <= resumed <= start:
                 raise AssertionError("incorrect HTTP driver attempt")
@@ -133,6 +137,8 @@ def schedule(group, rows, origin):
                 continue
             if sent >= len(times) or start - origin != row[readers.RAW_START][sent]:
                 raise AssertionError("incorrect HTTP driver send")
+            if due + tick < end and start - due >= budget:
+                crossings += 1
             finished = start + times[sent]
             sent += 1
             crossed = max(0, (start - due) // tick)
@@ -144,6 +150,11 @@ def schedule(group, rows, origin):
         if (sent != len(times) or sent + late + exchange + unsent != opportunities
                 or late != row["late_send_ticks"] or unsent != row["unsent_final_ticks"]):
             raise AssertionError("incorrect HTTP driver tick accounting")
+        # Save only the last attempt and a count. No extra clock reads
+        # on the timed path. The last attempt can precede the final tick.
+        last, entry, resumed, start = attempts[-1]
+        row["edge"] = dict(earlier_crossings=crossings, ticks_before_final=(end - 1 - last) // tick,
+                           entry_ns=entry - last, resumed_ns=resumed - last, decision_ns=start - last)
         totals["late_send_ticks"] += late
         totals["exchange_ticks"] += exchange
         totals["unsent_final_ticks"] += unsent
@@ -199,6 +210,64 @@ def measure_window(child, peers, window, save):
         raise AssertionError("incomplete HTTP occupancy verification")
 
 
+def edge_state(row, budget):
+    """Classify the last scheduled opportunity, including one never attempted."""
+    edge = row["edge"]
+    before, entry, resumed, start, crossings = (
+        edge[key] for key in ("ticks_before_final", "entry_ns", "resumed_ns", "decision_ns", "earlier_crossings"))
+    ticks = http.WINDOW_SECONDS * http.SECOND // readers.TICK_NS
+    suffix = row["unsent_final_ticks"]
+    sent = row["verified_replies"]
+    if (any(type(x) is not int for x in (before, entry, resumed, start, crossings, suffix, sent))
+            or not 0 <= before < ticks or not entry <= resumed <= start or (entry >= 0 and entry != resumed)
+            or not 0 <= crossings <= sent - int(not before and not suffix)
+            or sent > ticks - before - int(bool(suffix))):
+        raise AssertionError("incorrect HTTP edge timing")
+    final_due = before * readers.TICK_NS
+    if start >= final_due + budget:
+        if suffix != before + 1 or row["unsent_final_late_us"] != round(start / 1000, 3):
+            raise AssertionError("incorrect HTTP edge cutoff")
+        return "unsent_final_ticks"
+    if suffix or row["unsent_final_late_us"] is not None:
+        raise AssertionError("unexpected HTTP edge cutoff")
+    if not before:
+        return "sent"
+    # The last attempt was sent before the cutoff. The final opportunity
+    # passed either before that send or before its reply was verified.
+    delayed = row["late_send_ticks"]
+    crossed = max(0, start // readers.TICK_NS)
+    if (not crossings and start >= budget) or crossed > delayed or before - crossed > ticks - sent - delayed:
+        raise AssertionError("incorrect HTTP edge loss attribution")
+    return "late_send_ticks" if start >= final_due else "exchange_ticks"
+
+
+def boundaries(window):
+    """Group by time remaining, pooling the two drivers in global phase order."""
+    rows = window["clients"]
+    n = window["readers"]
+    if [row["peer"] for row in rows] != readers.slots(n) or not all("edge" in row for row in rows):
+        raise AssertionError("incomplete HTTP edge timings")
+    groups = {}
+    for i, row in enumerate(rows):
+        budget = readers.TICK_NS - i * readers.TICK_NS // n
+        limit = next(x for x in (250_000, 500_000, 1_000_000, 2_000_000, readers.TICK_NS) if budget <= x)
+        group = groups.setdefault(limit, dict(through_ns=limit, earlier_sent=0, earlier_crossings=0,
+                                             sent=0, **dict.fromkeys(MISS_COUNTS, 0), decisions=[]))
+        outcome = edge_state(row, budget)
+        group[outcome] += 1
+        group["earlier_sent"] += row["verified_replies"] - int(outcome == "sent")
+        group["earlier_crossings"] += row["edge"]["earlier_crossings"]
+        if not row["edge"]["ticks_before_final"]:
+            group["decisions"].append(max(0, row["edge"]["decision_ns"]))
+    result = []
+    for _, group in sorted(groups.items()):
+        samples = group.pop("decisions")
+        group["final_attempts"] = len(samples)
+        group["final_decision_late_us"] = http.percentiles(samples) if samples else None
+        result.append(group)
+    return result
+
+
 def observe(window):
     """Signed unused CPU budget of the busiest generator, excluding the coordinator."""
     drivers = window["generators"]
@@ -243,6 +312,17 @@ def observe(window):
         if count != window["send_schedule"][field]:
             raise AssertionError("incorrect HTTP driver miss totals")
         metrics[field] = count
+    if any("edge" in row for row in window.get("clients", ())):
+        groups = boundaries(window)
+        for key in ("earlier_sent", "earlier_crossings", "final_attempts"):
+            metrics[key] = sum(group[key] for group in groups)
+        metrics["final_skipped"] = window["readers"] - sum(group["sent"] for group in groups)
+        if any(sum(group[key] for group in groups) > metrics[key] for key in MISS_COUNTS):
+            raise AssertionError("incorrect HTTP edge loss totals")
+        if (metrics["earlier_sent"] + window["readers"] - metrics["final_skipped"] != window["verified_replies"]
+                or sum(group["unsent_final_ticks"] for group in groups)
+                != window["send_schedule"]["readers_with_unsent_final_tick"]):
+            raise AssertionError("incorrect HTTP edge send totals")
     for kind in CUTOFFS:
         metrics[f"unsent_{kind}"] = sum(d["schedule"]["final_by_cutoff"][kind] for d in drivers)
     for field in ("timer_late", "pre_send"):

@@ -20,21 +20,32 @@ CLUSTERS = ("prefix", "midpoint", "straddle", "suffix", "spread")
 REPEATS = 42  # Each of seven policies follows each other policy seven times.
 ROWS = 16_384
 STRIDE = 64
+WIDTHS = (128, 256, 512, 1024)
+WIDTH_LAYOUTS = ("midpoint", "straddle", "spread")
 SIZES = (1024, ROWS, 65_536)
 CONTROLS = ("serial", "adaptive", "cap-128")
 MODES = ("single_scan", "single_search", "repeat_scan", "repeat_search")
 
 
-def records(layout, rows=ROWS):
+def records(layout, rows=ROWS, *, width=None):
     """Match the byte budget of the uniform control to every permutation of the skewed input."""
     if layout not in LAYOUTS and layout not in CLUSTERS:
         raise ValueError(layout)
     if rows < STRIDE or rows % STRIDE:
         raise ValueError("the record count must be a positive multiple of 64")
     heavy = rows // STRIDE
+    if width is not None:
+        if rows != ROWS or width not in WIDTHS or layout not in WIDTH_LAYOUTS:
+            raise ValueError("unsupported fixed-budget cluster case")
+        heavy = width
+    # Distribute exactly the same excess message bytes across the long records.
+    extra, remainder = divmod((rows // STRIDE) * (4096 - 16), heavy)
+    if remainder or rows % heavy:
+        raise ValueError("inexact JSONL record or byte budget")
     order = range(rows)
     if layout == "spread":
-        order = (i // STRIDE if i % STRIDE == 0 else heavy + i - i // STRIDE - 1 for i in order)
+        spacing = rows // heavy
+        order = (i // spacing if i % spacing == 0 else heavy + i - i // spacing - 1 for i in order)
     elif layout in ("midpoint", "straddle", "suffix"):
         # Row count is a multiple of 64. Keep IDs and messages together and
         # move the entire long block without permuting either block internally.
@@ -45,7 +56,7 @@ def records(layout, rows=ROWS):
         if layout == "uniform":
             # 4096 + 63 * 16 == 16 * (79 + 80 + 80 + 80).
             return 79 if i % 4 == 0 else 80
-        return 4096 if i < heavy else 16
+        return 16 + extra if i < heavy else 16
 
     return [json.dumps({"message": "x" * length(i), "id": 10000 + i},
                        separators=(",", ":")).encode() + b"\n" for i in order]
@@ -279,10 +290,10 @@ def sustained_trial(binary, lines, source, deadline, *, smoke=False):
     return data
 
 
-def collect(*, smoke=False, sustained=False, clusters=False):
-    if clusters and (smoke or sustained):
-        raise ValueError("the JSONL cluster trial must run alone")
-    sustained = sustained or clusters
+def collect(*, smoke=False, sustained=False, clusters=False, widths=False):
+    if sum((smoke, sustained, clusters, widths)) > 1:
+        raise ValueError("choose a single JSONL trial")
+    sustained = sustained or clusters or widths
     deadline = time.monotonic() + 480
     report = {"runner": tasks.runner(), "participants": 4, "warmups": 0 if smoke else 1,
               "repeats": 0 if smoke else REPEATS, "layouts": {}, "smoke": smoke}
@@ -306,9 +317,18 @@ def collect(*, smoke=False, sustained=False, clusters=False):
         if clusters:
             report["trial"] = "cluster-position"
             sizes = tuple(size for size in sizes if size >= ROWS)
+        if widths:
+            report["trial"] = "cluster-width"
+            sizes = (ROWS,)
+            byte_budget = sum(map(len, records("uniform")))
         for rows in sizes:
-            for layout in CLUSTERS if clusters else LAYOUTS:
-                lines = records(layout, rows)
+            layouts = CLUSTERS if clusters else LAYOUTS
+            cases = ([(layout, width) for width in WIDTHS for layout in WIDTH_LAYOUTS]
+                     if widths else [(layout, None) for layout in layouts])
+            for layout, width in cases:
+                lines = records(layout, rows, width=width)
+                if widths and (len(lines) != rows or sum(map(len, lines)) != byte_budget):
+                    raise ValueError("cluster trial changed the row or byte budget")
                 path = folder / "input.jsonl"
                 path.write_bytes(b"".join(lines))
                 with path.open("rb") as source:
@@ -316,10 +336,14 @@ def collect(*, smoke=False, sustained=False, clusters=False):
                     if rows == ROWS and not sustained:
                         report["layouts"][layout] = trial(binary, lines, source, deadline, smoke=smoke)
                     if sustained or smoke:
-                        cases = report["sizes"].setdefault(str(rows), {})
-                        cases[layout] = sustained_trial(binary, lines, source, deadline, smoke=smoke)
-                        if clusters:
-                            cases[layout]["claim_bytes"] = {p: partition_sizes(lines, p) for p in CONTROLS}
+                        result = sustained_trial(binary, lines, source, deadline, smoke=smoke)
+                        if clusters or widths:
+                            result["claim_bytes"] = {p: partition_sizes(lines, p) for p in CONTROLS}
+                        if widths:
+                            result["long_rows"] = width
+                            result["layout"] = layout
+                        key = f"{layout}-{width}" if widths else layout
+                        report["sizes"].setdefault(str(rows), {})[key] = result
     return report
 
 
@@ -349,17 +373,22 @@ def sustained_summary(report):
 
 def cluster_summary(report):
     host = report["runner"]
-    lines = ["## JSONL cluster position with checked LF search", "",
+    widths = report["trial"] == "cluster-width"
+    subject = "width and position" if widths else "position"
+    lines = [f"## JSONL cluster {subject} with checked LF search", "",
              f"{host['architecture']} · {host['available_cpus']} available CPUs · {report['repeats']} paired rounds",
-             "Values compare cap 128 against adaptive. Above 1 favors cap 128. "
+             "Values compare cap 128 against adaptive unless marked vs serial. Above 1 favors cap 128. "
              "Warm totals include preparation. Wall/batch includes the first batch. "
              "Serial compares identical work across index modes as a noise control.", "",
              "| Rows | Layout | Max claim bytes adaptive/cap | Single | Warm | Warm wins | Warm p95 ms adaptive/cap | "
-             "Single wall | Wall/batch | Serial warm control |",
-             "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+             "Single wall | Wall/batch | Single wall vs serial | Wall/batch vs serial | Serial warm control |",
+             "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    if widths:
+        lines[2:2] = ["Layout suffix counts long records. All cases have the same total byte budget.", ""]
     for rows, cases in report["sizes"].items():
         for layout, data in cases.items():
-            single = data["modes"]["single_search"]["cap-128"]["vs_adaptive"]
+            fresh = data["modes"]["single_search"]["cap-128"]
+            single = fresh["vs_adaptive"]
             repeated = data["modes"]["repeat_search"]
             warm = repeated["cap-128"]["vs_adaptive"]
             order = ("adaptive", "cap-128")
@@ -368,6 +397,8 @@ def cluster_summary(report):
             lines.append(f"| {rows} | {layout} | {claims} | {single['total_ns']:.3f}× | "
                          f"{warm['total_ns']:.3f}× | {warm['total_wins']} | {tail} | "
                          f"{single['wall_per_batch_ns']:.3f}× | {warm['wall_per_batch_ns']:.3f}× | "
+                         f"{fresh['vs_serial']['wall_per_batch_ns']:.3f}× | "
+                         f"{repeated['cap-128']['vs_serial']['wall_per_batch_ns']:.3f}× | "
                          f"{repeated['serial']['vs_scan']['total_ns']:.3f}× |")
     return "\n".join(lines) + "\n"
 
@@ -379,7 +410,7 @@ def summary(report):
                 f"Verified every line offset, both indexing paths, all seven policies and six cancellation "
                 f"probes per path on each of three {ROWS:,}-record layouts. Also checked repeated batches "
                 "and recovery after cancellation at all three sizes. No timing samples retained.\n")
-    if report.get("trial") == "cluster-position":
+    if report.get("trial") in ("cluster-position", "cluster-width"):
         return cluster_summary(report)
     if "sizes" in report:
         return sustained_summary(report)
@@ -423,13 +454,14 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--sustained", action="store_true", help="compare fresh and repeated batches at three sizes")
     modes.add_argument("--clusters", action="store_true", help="move a heavy cluster across adaptive claim boundaries")
+    modes.add_argument("--widths", action="store_true", help="vary long record count and placement at a fixed byte budget")
     modes.add_argument("--smoke", action="store_true", help="verify full-size inputs once without timing comparisons")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args(argv)
     if not tasks.hosted():
         parser.error("requires a GitHub-hosted Linux runner")
-    report = collect(smoke=args.smoke, sustained=args.sustained, clusters=args.clusters)
+    report = collect(smoke=args.smoke, sustained=args.sustained, clusters=args.clusters, widths=args.widths)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:
         file.write(summary(report))

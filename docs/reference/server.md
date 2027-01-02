@@ -78,8 +78,8 @@ serial in all modes. Each repeat gets a fresh runner in sequence.
 A 24-round repeat uses 12,288 connections.
 
 Each repeat saves `windows-churn.json` with completed rounds, including
-partial results on failure. Check `passed` first. Per-round p50, p95, p99
-and maximum times are in microseconds. The driver measures client socket
+partial results on failure. Check `passed` first. Refill trials report
+per-round p50, p95, p99 and maximum times in microseconds. The driver measures client socket
 setup, first echo after connect, the combined interval for each client,
 and echo at full occupancy. These include client scheduling and exclude
 the barrier wait. The first round can include server startup delay.
@@ -264,6 +264,32 @@ frees and zero live bytes at exit. Even the peak tracked payload was
 less than one ninth of the private commit increase in each run. These
 counters cannot explain the growth on their own. Measure Windows heap
 retention and socket costs separately before changing the slot limit.
+
+### Turnover control
+
+Run [Windows server churn](../../.github/workflows/server-windows-churn.yml)
+twice on the same revision with `arrivals=1`, `rounds=48`, `round_seconds=28`,
+`repeats=1` and `profile_allocations=true`. Leave `resident` off for the first
+run and set `resident=true` for the second. The second run connects only
+512 times. Each peer stays open for 1,329 seconds and handles 96 replies.
+This keeps the 12-second first-echo ramp, second pass over the full table,
+49,152 verified replies, final drain and idle minute of the serial run.
+The original serial run makes 24,576 connections.
+
+The resident control checks first-echo start times, connection lifetimes
+and sample boundaries within 250 ms. Its first 47 boundaries must still
+have 512 extra handles. Only the last round drains and returns to the
+initial handle count. A disconnect or unexpected echo fails the run.
+
+Compare the two artifacts offline with
+`python -m tools.bench.server_windows_profiles --resident serial/windows-churn.json resident/windows-churn.json`.
+Use `full_private_medians_bytes` for the eight six-round blocks at equal
+occupancy. Boundary readings have different occupancy until the final
+drain. A negative `resident_minus_serial.private_growth_bytes` means less
+growth after one idle minute with persistent peers. The two processes
+spend different amounts of time at capacity. Repeat the pair before
+attributing any difference to turnover. Neither trial separates heap
+retention from Winsock allocations.
 
 ## An echo server
 

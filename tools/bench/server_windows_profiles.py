@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import statistics
 
 from tools.bench import server_windows_churn as churn
 
@@ -16,12 +17,14 @@ def private_bytes(sample, handles):
     return value
 
 
-def summarize(report, arrivals):
+def summarize(report, arrivals, *, resident=False):
+    if report.get("resident", False) is not resident:
+        raise ValueError("unexpected resident control")
     if report["passed"] is not True or report["profile_allocations"] is not True or report["exit_code"] != 0:
         raise ValueError("need a successful profiled trial with a clean exit")
     expected = dict(arrivals=arrivals, slots=churn.SLOTS, requested_windows=churn.LONG_RUN,
                     round_seconds=churn.MATCHED_SECONDS, ramp_seconds=churn.RAMP_SECONDS,
-                    target_lifetime_seconds=churn.LIFETIME_SECONDS)
+                    target_lifetime_seconds=churn.resident_lifetime() if resident else churn.LIFETIME_SECONDS)
     for field, value in expected.items():
         if type(report[field]) is not int or report[field] != value:
             raise ValueError(f"expected {field}={value}")
@@ -38,8 +41,11 @@ def summarize(report, arrivals):
     before = private_bytes(report["before_traffic"], handles)
     for row in report["windows"]:
         private_bytes(row["full"], handles + churn.SLOTS)
-        private_bytes(row["drained"], handles)
-        private_bytes(row["boundary"], handles)
+        if resident and row["window"] < churn.LONG_RUN:
+            private_bytes(row["boundary"], handles + churn.SLOTS)
+        else:
+            private_bytes(row["drained"], handles)
+            private_bytes(row["boundary"], handles)
     tail = report["idle_tail"]
     if [sample["seconds"] for sample in tail] != [15, 30, 45, 60]:
         raise ValueError("incomplete idle minute")
@@ -57,17 +63,26 @@ def summarize(report, arrivals):
     }
 
 
-def compare(serial, burst):
+def compare(serial, other, *, resident=False):
     revision = serial["revision"]
-    if not re.fullmatch("[0-9a-f]{40}", revision) or revision != burst["revision"]:
+    if not re.fullmatch("[0-9a-f]{40}", revision) or revision != other["revision"]:
         raise ValueError("expected the same full revision")
-    if not serial["host"].startswith("Windows-") or serial["host"] != burst["host"]:
+    if not serial["host"].startswith("Windows-") or serial["host"] != other["host"]:
         raise ValueError("expected matching Windows platform strings")
     first = summarize(serial, 1)
-    second = summarize(burst, 32)
+    second = summarize(other, 1 if resident else 32, resident=resident)
+    label = "resident" if resident else "burst"
+    if resident:
+        # Only the full samples have the same occupancy throughout both runs.
+        for report, summary in ((serial, first), (other, second)):
+            windows = report["windows"]
+            summary["full_private_medians_bytes"] = [
+                statistics.median(row["full"]["private_committed_bytes"] for row in windows[i:i + 6])
+                for i in range(0, len(windows), 6)
+            ]
     return {
-        "revision": revision, "platform": serial["host"], "serial": first, "burst": second,
-        "burst_minus_serial": {
+        "revision": revision, "platform": serial["host"], "serial": first, label: second,
+        f"{label}_minus_serial": {
             "private_growth_bytes": second["private_growth_bytes"] - first["private_growth_bytes"],
             "peak_live_bytes": second["crank_allocations"]["peak_live_bytes"]
                                - first["crank_allocations"]["peak_live_bytes"],
@@ -78,10 +93,12 @@ def compare(serial, burst):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial", type=Path, help="windows-churn.json with one arrival")
-    parser.add_argument("burst", type=Path, help="windows-churn.json with 32 arrivals")
+    parser.add_argument("other", type=Path, help="windows-churn.json with 32 arrivals or resident control")
+    parser.add_argument("--resident", action="store_true", help="compare serial refills with persistent peers")
     args = parser.parse_args()
     try:
-        result = compare(*(json.loads(path.read_text(encoding="utf-8")) for path in (args.serial, args.burst)))
+        reports = [json.loads(path.read_text(encoding="utf-8")) for path in (args.serial, args.other)]
+        result = compare(*reports, resident=args.resident)
         print(json.dumps(result, indent=2, allow_nan=False))
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, AttributeError) as error:
         parser.error(f"cannot compare churn reports: {error}")

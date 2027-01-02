@@ -185,6 +185,36 @@ work, and check several alignments, batch sizes and host types before
 choosing it for an application. These synthetic layouts use resident
 input and a fixed long-record fraction.
 
+### Varying cluster width at a fixed byte budget
+
+Run `gh workflow run task-scaling.yml --ref dev -f jsonl_widths=true` on
+its own. This follows up the 16,384-row straddle reversal above. All cases
+have 16,384 rows, the same IDs and the same byte count as the uniform
+control. Each short message has 16 bytes. The trial distributes 1,044,480
+additional bytes across the long messages.
+
+| Long records | Bytes per long message | Even spacing in rows |
+| ---: | ---: | ---: |
+| 128 | 8,176 | 128 |
+| 256 | 4,096 | 64 |
+| 512 | 2,056 | 32 |
+| 1,024 | 1,036 | 16 |
+
+Each width repeats midpoint, straddle and spread with identical records.
+Midpoint fits all long messages inside one 1,024-row adaptive claim.
+Straddle splits them evenly across two claims. At width 128 this also
+splits them across two capped claims. Width 256 repeats the earlier trial.
+Compare placement *within* a width before comparing widths, since changing
+the length distribution can change parsing and line search costs.
+
+Each host runs 12 cases and 3,660 invocations. The trial verifies row and
+byte budgets before timing, then uses the same offset, sum, ordered sum,
+claim count and cancellation recovery checks and 24 balanced rounds as
+the placement trial. The summary shows cap 128 against adaptive and serial
+for both single-process wall time and wall time per batch over eight
+batches. Use the serial control to assess noise. The scheduler default
+remains adaptive.
+
 ## Inputs and policies
 
 In the original trial each layout has 16,384 LF-terminated JSON objects.

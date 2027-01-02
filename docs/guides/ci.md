@@ -887,12 +887,40 @@ raised CPU headroom on the busiest generator from 7.4–7.5% to
 Delivery differed, so leave service policy unchanged and repeat on
 another host before comparing response latency or inferring saturation.
 
+The hosted driver comparison also writes `attribution.json`. Inspect
+`windows[].boundaries` in its first report. Each row groups readers by
+time remaining at their last scheduled opportunity, in increasing bands
+ending at 250 µs, 500 µs, 1 ms, 2 ms and 50 ms. The upper endpoint
+`through_ns` is inclusive. Empty bands are omitted. Global phases stay
+the same across driver counts.
+
+For example, the last of 1,024 readers has 48,829 ns left. A send
+decision 50 µs late would miss its final tick. The same delay earlier
+in the run would cross the corresponding 50 ms boundary but still send.
+Compare `earlier_crossings` with `earlier_sent` within each band. A
+crossing counts once per earlier send decision at or past the boundary.
+These are observed sends. No additional opportunities are credited or
+discarded. The strict denominator remains four seconds.
+
+- `final_attempts` counts readers reaching the last scheduled opportunity
+  directly. `final_decision_late_us` includes those attempts even if
+  the send decision reached cutoff. Early decisions contribute zero.
+- `sent` counts final sends. Add the three missed-tick fields to recover
+  the reader count in the band. If an earlier send or exchange prevented
+  a final attempt, it contributes a miss without a final timing sample.
+- Each client's `edge` in `report.json` retains signed nanoseconds from
+  its last attempted due time to entry, resumption and send decision.
+  `ticks_before_final` measures the distance from that due time to the
+  last scheduled tick. All accounting uses existing timestamps after
+  the drivers stop. These delays include host and event loop effects.
+
 ##### HTTP timer results at 100,000 connections
 
 To replay the comparison locally, download the two driver reports and
 pass their paths to the [offline reader](../../tools/bench/server_http_attribution.py).
 It checks the original timing windows and stored comparisons before
-counting missed ticks. It leaves ambiguous tick positions unresolved.
+counting missed ticks. Reports without `edge` records leave ambiguous
+tick positions unresolved.
 
 ```sh
 python3 -m tools.bench.server_http_attribution xeon/report.json epyc/report.json
