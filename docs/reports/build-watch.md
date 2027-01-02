@@ -876,3 +876,54 @@ rows. Any future prepared library trial must still validate fresh inputs,
 fall back on any mismatch, and compare diagnostics and navigation against
 fresh compilation. Keep the [same-project restart trial](../internals/editor-restart.md)
 separate from a first-ever project open.
+
+### Bundled overlap on #590
+
+[Hosted x64 run 53243729033](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729033)
+compared `6d3ef4c2b` with `1ec8e9657` over six rounds per mode. Ordinary
+opening times are medians in milliseconds. Each candidate/base ratio is
+the median of paired ratios. The control repeats the candidate independently.
+
+| Project | Open base → candidate | Control | Candidate/base | Control/candidate range | Candidate navigation | Reopen | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1310.68 → 1300.14 | 1301.31 | 0.990 | 0.995–1.019 | 44.64 | 15.25 | 18.30 |
+| Build tool | 1087.05 → 1089.40 | 1084.96 | 0.998 | 0.988–1.007 | 64.64 | 31.27 | 50.69 |
+| KV | 650.05 → 647.19 | 644.24 | 0.998 | 0.977–1.010 | 42.95 | 16.75 | 26.88 |
+
+Formatter was just outside the control range. All 18 ordinary candidate
+opens exceeded the 500 ms target. The following separate profiles sum
+exclusive work once per module in the shared closure.
+
+| Common to all three projects | Modules | Formatter base → candidate (ms) | Build tool (ms) | KV (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Matching inputs and dependency closure | 16 | 176.4 → 174.8 | 166.0 → 166.4 | 168.1 → 167.0 |
+| Also matching module numbers | 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+
+Seventeen bundled paths had matching input metadata. The closure excludes
+`core:binary` because `base:equal` lacked a matching capture in that table.
+The 16 remaining paths include `core:bytes`, `core:map` and `core:mem`.
+Pairwise overlap can differ from this three-way intersection. The profile
+measures work available to investigate. It cannot predict elapsed savings.
+
+### Isolated live editor slot trial
+
+The [adapter](../../tools/bench/editor_slots.py) runs only under the
+[paired trial](../../tools/bench/profile_lsp_slots.py). An ordinary server
+never loads it. A first project supplies checked bundled modules. After a
+second project's initial discovery validates inputs and pins, the adapter
+tries to put eligible bundled files in the same numbered positions before
+checking begins. The file table stays dense, entry zero stays fixed and
+each path must retain its logical name. Out-of-range positions and missing
+dependencies miss. A name conflict abandons the entire proposed permutation.
+No checked declaration, donor ID or existing receiving store is renumbered.
+The ordinary borrowing checks still decide which declarations can be used.
+
+Run `python3 tools/bench/profile_lsp_slots.py --samples 3 --output slots.json`
+on a benchmark host. The ordinary arm observes normal borrowing. Candidate
+and control each enable alignment in independent processes. Count aligned
+files separately from actual reuse, which includes already matching slots.
+Require fresh diagnostic and navigation parity across edits, moved declarations,
+errors, repair and donor queries. Compare opening through first navigation,
+later requests and peak memory for displaced work. These are second-project
+measurements in a live process. First-ever startup, process restart and
+production numbering stay separate.

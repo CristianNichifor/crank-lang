@@ -3,8 +3,10 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from crank_lang.frontend.modules import BUNDLED_CORE, in_bundled_folder
+from crank_lang.ir.stable_names import module_names
 from crank_lang.tooling.lsp_index import OpeningStore
 from crank_lang.tooling.lsp_server import Server
 from tools.bench import editor_slots
@@ -116,3 +118,53 @@ class EditorSlots(unittest.TestCase):
             self.assertFalse(any(self.server.published[str(self.first)].values()))
             diagnostics = self.server.published[str(self.second)][str(self.second)]
             self.assertEqual([d["code"] for d in diagnostics], ["E410"])
+
+    def receive(self, donor, *, align=True):
+        with editor_slots.installed(align=align) as events:
+            current = OpeningStore(self.second, {}, bundled_donor=donor)
+            current.ownership = False
+            self.assertFalse(current.check_resident().diagnostics)
+        event, = events
+        self.assertEqual(current.files[0], self.second)
+        self.assertEqual(current.numbers, {path: slot for slot, path in enumerate(current.files)})
+        self.assertEqual(current.names(), module_names(tuple(current.files), current.entry, current.imports))
+        return current, event
+
+    def test_control_and_changed_name_fallback_leave_the_file_table_alone(self):
+        original = OpeningStore._borrow_bundled
+        self.send(self.first)
+        donor = self.server.stores.held[str(self.first)][0]
+        before = donor.files.copy(), donor.numbers.copy(), donor.names()
+        control, base = self.receive(donor, align=False)
+        self.assertEqual(base["aligned"], 0)
+        self.assertNotIn(str(BYTES), base["reused"])
+        candidate, event = self.receive(donor)
+        self.assertGreater(event["aligned"], 0)
+        self.assertEqual(set(candidate.files), set(control.files))
+        self.assertEqual(candidate.numbers[BYTES], donor.numbers[BYTES])
+        names = editor_slots.module_names
+
+        def collision(files, entry, imports):
+            result = names(files, entry, imports)
+            return (*result[:-1], result[-1] + "~2")
+
+        with patch.object(editor_slots, "module_names", collision):
+            fallback, rejected = self.receive(donor)
+        self.assertEqual(fallback.files, control.files)
+        self.assertEqual(rejected, base)
+        self.assertEqual((donor.files, donor.numbers, donor.names()), before)
+        self.assertIs(OpeningStore._borrow_bundled, original)
+
+    def test_receiver_never_pads_with_donor_only_modules(self):
+        # Discovery follows these extra direct imports before reaching bytes.
+        extra = []
+        for i in range(7):
+            self.first.with_name(f"extra{i}.crk").write_text(WORKER)
+            extra.append(f'import "project:extra{i}"')
+        self.first.write_text("\n".join([*IMPORTS, *extra, BODY, ""]))
+        self.send(self.first)
+        donor = self.server.stores.held[str(self.first)][0]
+        current, event = self.receive(donor)
+        self.assertGreaterEqual(donor.numbers[BYTES], len(current.files))
+        self.assertNotIn(str(BYTES), event["reused"])
+        self.assertFalse(any(path.name.startswith("extra") for path in current.files))
