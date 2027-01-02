@@ -889,6 +889,15 @@ another host before comparing response latency or inferring saturation.
 
 ##### HTTP timer results at 100,000 connections
 
+To replay the comparison locally, download the two driver reports and
+pass their paths to the [offline reader](../../tools/bench/server_http_attribution.py).
+It checks the original timing windows and stored comparisons before
+counting missed ticks. It leaves ambiguous tick positions unresolved.
+
+```sh
+python3 -m tools.bench.server_http_attribution xeon/report.json epyc/report.json
+```
+
 The [Xeon 6975P-C run](https://github.com/CristianNichifor/crank-lang/actions/runs/53267089771)
 and [EPYC 9V45 repeat](https://github.com/CristianNichifor/crank-lang/actions/runs/53267417006)
 used #596 (`b0c288a1a`) on Linux with four available CPUs each.
