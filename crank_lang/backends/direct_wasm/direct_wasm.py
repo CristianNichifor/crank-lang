@@ -682,6 +682,21 @@ class DirectWasmBackend:
         checker.generate()
         self.checked = checker.ir.functions.keys()
 
+    def _rewrite_targets(self, emitted, unreferenced):
+        """Keep definition order and indices until the final removal pass."""
+        if self.audit_ir or self.line_table or self.dwarf_slots is not None:
+            # Audits inspect intermediate rewrites. Source marks also carry
+            # location events consumed while each body is finalized.
+            yield from emitted.items()
+            return
+        for index, function in emitted.items():
+            if index in unreferenced:
+                # The inliner proved this body unreachable. Define it as-is
+                # so removal still checks every surviving reference.
+                self.module.define_function(index, function.locals, function.code)
+            else:
+                yield index, function
+
     def generate(self):
         if self.checked_ir is not self.program: self.check_left_out()
         try: self.validate()
@@ -842,7 +857,7 @@ class DirectWasmBackend:
                                           len(function.params) + len(function.locals), self.module, dead=unreferenced)
         repeated = repeated_functions({index: function for index, function in emitted.items()
                                        if index not in unreferenced}, self.module.table_functions()) if plain else ()
-        for index, function in emitted.items():
+        for index, function in self._rewrite_targets(emitted, unreferenced):
             retained = self.debug_frame_slots(function.code, names[index], debug_frames) if debug_frames else ()
             local_count = len(function.params) + len(function.locals)
             verify = None

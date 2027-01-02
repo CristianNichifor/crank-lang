@@ -142,9 +142,10 @@ class WholeProgram(unittest.TestCase):
             return result
 
         source = ROOT / "applications" / "config_check" / "main.crk"
+        # Audit all emitted bodies, including those inlined away before serialization.
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(direct_wasm, "_rewritten", both), \
                 mock.patch.object(sys, "argv", ["crank", "build", str(source), "--target", "wasm", "--wasm-backend",
-                                                "direct", "-o", folder]), \
+                                                "direct", "--verify-ir", "-o", folder]), \
                 contextlib.redirect_stdout(io.StringIO()):
             import crank
             self.assertEqual(crank.main(), 0)
