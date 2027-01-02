@@ -139,3 +139,18 @@ test "wire pair keeps eight-byte usize next to a signed field" {
     assert_equal(pair.first, -1)
     assert_equal(pair.second, int.max_value(usize))
 }
+
+test "wire pair offsets are relative to the borrowed subrange" {
+    mut buf = [17]u8 { repeat 42 }
+    let order = binary.Endian.Big
+    let at = try binary.write_pair(mut buf[2..15], 1, 0x1234 as u16, 0x56789abc as u32, order)
+    assert_equal(at, 7)
+    let saved = buf
+    short_pair(mut buf[2..14], at, order)
+    assert(view(buf) == view(saved))
+    let pair: binary.Pair(u16, u32) = try binary.read_pair(buf[2..9], 1, order)
+    let end = try binary.write_pair(mut buf[2..15], at, pair.second, pair.first, order)
+    assert_equal(end, 13)
+    let wire = [17]u8 { 42, 42, 42, 18, 52, 86, 120, 154, 188, 86, 120, 154, 188, 18, 52, 42, 42 }
+    assert(view(buf) == view(wire))
+}

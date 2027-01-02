@@ -7148,8 +7148,9 @@ class Checker(ViewTypes):
             target = args[1].value if args[1].kind == "name" else None
             if target in self.generics: self.number_operand(Ty(target), args[1], name)
             if target not in self.generics and (target not in LANGUAGE_INTEGERS or INTEGER_TYPES[target].bits == 8):
-                self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1],
-                          "A single byte is an element: data[at].")
+                hint = ("A single byte is an element: data[at]." if target in LANGUAGE_INTEGERS else
+                        "Choose an integer field such as u16 or i32 and encode the value explicitly.")
+                self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1], hint)
             lent = None
             if name == "store_little_endian":
                 self.read_into_view(name, args[0])
