@@ -244,6 +244,66 @@ class SustainedJsonlTests(unittest.TestCase):
                 trial.main(["--output", "ignored", "--summary", "ignored", "--clusters", other])
             collect.assert_not_called()
 
+    def test_widths_preserve_byte_budget_and_repartition_the_same_objects(self):
+        baseline = trial.records("midpoint")
+        for width, length in ((128, 8176), (256, 4096), (512, 2056), (1024, 1036)):
+            with self.subTest(width=width):
+                block = trial.records("midpoint", width=width)
+                if width == 256:
+                    self.assertEqual(block, baseline)
+                self.assertEqual(sum(map(len, block)), sum(map(len, baseline)))
+                heavy = block[8192:8192 + width]
+                self.assertEqual(len(json.loads(heavy[0])["message"]), length)
+                split = trial.records("straddle", width=width)
+                spread = trial.records("spread", width=width)
+                self.assertCountEqual(split, block)
+                self.assertCountEqual(spread, block)
+                self.assertEqual(split[8192 - width // 2:8192 + width // 2], heavy)
+                self.assertEqual(spread[::16384 // width], heavy)
+                self.assertEqual(len([s for s in block if len(s) > 1024]), width)
+                maxima = [max(trial.partition_sizes(lines, "adaptive")) for lines in (block, split, spread)]
+                self.assertGreater(maxima[0], maxima[1])
+                self.assertGreater(maxima[1], maxima[2])
+        for layout, rows, width in (("uniform", 16384, 256), ("spread", 1024, 128), ("midpoint", 16384, 0)):
+            with self.assertRaises(ValueError):
+                trial.records(layout, rows, width=width)
+
+    def test_width_driver_reuses_the_balanced_and_counted_trial(self):
+        effects = json.dumps({"tasks": [{"function": "run", "runs": "pool"}] * 4})
+        with (patch.object(trial.tasks, "runner", return_value={}),
+              patch.object(trial.tasks, "invoke", return_value=effects),
+              patch.object(trial, "records", return_value=[b"mock\n"] * trial.ROWS) as records,
+              patch.object(trial, "sustained_trial", side_effect=lambda *a, **k: {}) as repeated):
+            report = trial.collect(widths=True)
+        self.assertEqual(report["trial"], "cluster-width")
+        self.assertEqual(report["repeats"], 24)
+        self.assertEqual(repeated.call_count, 12)
+        self.assertEqual(list(report["sizes"]), ["16384"])
+        self.assertEqual(records.call_args_list[0].args, ("uniform",))
+        for request in records.call_args_list[1:]:
+            layout, rows = request.args
+            width = request.kwargs["width"]
+            case = report["sizes"][str(rows)][f"{layout}-{width}"]
+            self.assertEqual((case["long_rows"], case["layout"]), (width, layout))
+            self.assertEqual(case["claim_bytes"]["cap-128"], [640] * 128)
+        self.assertEqual(len(report["sizes"]["16384"]), 12)
+        for flag in ("--clusters", "--smoke", "--sustained"):
+            with patch.object(trial.tasks, "hosted", return_value=True), redirect_stderr(io.StringIO()), \
+                    patch.object(trial, "collect") as collect, self.assertRaises(SystemExit):
+                trial.main(["--output", "ignored", "--summary", "ignored", "--widths", flag])
+            collect.assert_not_called()
+
+    def test_cluster_width_budget_drift_stops_before_timing(self):
+        effects = json.dumps({"tasks": [{"function": "run", "runs": "pool"}] * 4})
+        for altered in ([b"xx"] * trial.ROWS, [b"xx"] * (trial.ROWS // 2)):
+            with (patch.object(trial.tasks, "runner", return_value={}),
+                  patch.object(trial.tasks, "invoke", return_value=effects),
+                  patch.object(trial, "records", side_effect=[[b"x"] * trial.ROWS, altered]),
+                  patch.object(trial, "sustained_trial") as repeated,
+                  self.assertRaisesRegex(ValueError, "row or byte budget")):
+                trial.collect(widths=True)
+            repeated.assert_not_called()
+
     def test_rounds_balance_every_mode_and_policy(self):
         orders = list(trial.sustained_orders())
         self.assertEqual(len(orders), 24)
@@ -298,6 +358,11 @@ class SustainedJsonlTests(unittest.TestCase):
         report["trial"] = "cluster-position"
         data["claim_bytes"] = {"adaptive": [42, 18], "cap-128": [20, 20, 20]}
         self.assertIn("| 16 | uniform | 42/20 | 1.000× | 1.000× | 0 |", trial.summary(report))
+        report["trial"] = "cluster-width"
+        text = trial.summary(report)
+        self.assertIn("Single wall vs serial | Wall/batch vs serial", text)
+        self.assertIn("Layout suffix counts long records", text)
+        self.assertIn(f"| {600/585:.3f}× | {162.5/147.5:.3f}× | 1.000× |", text)
 
     def test_rejects_missing_extra_reordered_and_impossibly_timed_batches(self):
         valid = b"42 72 2 1 4 8\n"
