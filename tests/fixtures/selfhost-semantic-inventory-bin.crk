@@ -1,0 +1,27 @@
+// Pick in shelf order. The second bin is unavailable until inspection.
+fn remaining(request: i32, inspected: bool, bin: i32) -> i32 {
+    if request < 0 or bin < 0 or bin >= 4 { return -1 }
+    mut stock = [4]i32 { 8, 3, 6, 9 }
+    let ready = [4]bool { true, inspected, true, true }
+    mut needed = request
+    mut shelf = 0
+    while shelf < 4 and needed > 0 {
+        if ready[shelf] {
+            mut take = stock[shelf]
+            if take > needed { take = needed }
+            stock[shelf] = stock[shelf] - take
+            needed -= take
+        }
+        shelf += 1
+    }
+    if needed > 0 { return -1 }
+    return stock[bin]
+}
+
+fn main() -> i32 {
+    if remaining(10, false, 2) != 4 { return 1 }
+    if remaining(10, true, 1) != 1 { return 2 }
+    if remaining(24, false, 3) != -1 { return 3 }
+    if remaining(26, true, 3) != 0 { return 4 }
+    return 0
+}
