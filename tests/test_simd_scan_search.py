@@ -20,10 +20,23 @@ class SearchTrialTests(unittest.TestCase):
         collector.assert_not_called()
 
     def test_rejects_mislabeled_gaps(self):
-        for name, length in (("short", 64), ("mixed", 0), ("sparse", 1), ("streaming", 0)):
+        for name, length in (("short", 64), ("dense", 31), ("mixed", 0), ("sparse", 1), ("streaming", 0)):
             data = b"x" * length + (b"\n" if length else b"") + b"needle"
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "coverage"):
                 trial.describe(name, data, *trial.inputs.oracle(data))
+
+    def test_production_identity_is_checked_against_the_real_application(self):
+        project = {file: trial.digest((trial.sources.APP / file).read_bytes())
+                   for file in ("crank.toml", "main.crk", "options.crk", "matching/find.crk", "matching/wildcard.crk")}
+        builds = {"simd256": {"sources": project}, "scalar": {"sources": {"matching/find.crk": "original"}}}
+        trial.verify_production(builds)
+        with patch.dict(project, {"matching/find.crk": "unmeasured"}), self.assertRaisesRegex(ValueError, "differs"):
+            trial.verify_production(builds)
+        with patch.dict(project, {"matching/scanner.crk": "trial"}), self.assertRaisesRegex(ValueError, "trial-only"):
+            trial.verify_production(builds)
+        builds["scalar"] = builds["simd256"]
+        with self.assertRaisesRegex(ValueError, "frozen scalar"):
+            trial.verify_production(builds)
 
     def test_no_match_is_status_one_with_empty_output(self):
         for status, stdout, stderr in ((1, b"", b""), (0, b"", b""), (1, b"wrong", b""), (1, b"", b"error")):
@@ -72,6 +85,9 @@ class SearchTrialTests(unittest.TestCase):
             self.assertEqual((cwd / "corpus.txt").stat().st_size, len(corpus[name][0]))
             runs.append((name, arm))
             wall = {"scalar": 16, "grouped256": 2, "logical64": 4}.get(arm, 8)
+            # A faster median can still hide a worse tail.
+            if name == "dense" and arm == "simd256" and runs.count((name, arm)) % 10 == 0:
+                wall = 32
             return {"wall_ns": wall, "cpu_ns": 1}
 
         host = {"architecture": "mock", "cpu_model": "mock", "revision": "head"}
@@ -87,13 +103,24 @@ class SearchTrialTests(unittest.TestCase):
             trial.main(["--output", str(folder), "--summary", str(folder / "summary")])
             report = json.loads((folder / "search.json").read_text())
             self.assertIn("Arm/grouped", (folder / "summary").read_text())
+            self.assertIn("Dense latency · 120 additional passes", (folder / "summary").read_text())
+        self.assertEqual(report["format"], "crank.simd-scan.search.v2")
+        self.assertEqual((report["production"], report["baseline"]), ("simd256", "scalar"))
+        tail = report["dense_tail"]
+        self.assertEqual(len(tail["orders"]), 120)
+        self.assertEqual(tail["vs_scalar"]["simd256"]["paired_speedup"], 2)
+        self.assertEqual(tail["p95_over_scalar"]["simd256"], 2)
+        self.assertEqual(tail["p95_over_scalar"]["control_a"], 1)
+        self.assertEqual(tail["metrics"]["simd256"]["wall_ns"]["p95"], 32)
         self.assertIn("matching/find.crk", report["builds"]["scalar"]["sources"])
         self.assertIn("matching/scanner.crk", report["builds"]["logical64"]["sources"])
         self.assertEqual(len(report["orders"]), 24)
         self.assertEqual(rss.call_count, 3 * 12 * len(trial.inputs.TIMED))
         self.assertEqual(runs, [(name, arm) for name in corpus for arm in trial.sources.ARMS] +
                          [(name, "scalar" if arm.startswith("control") else arm)
-                          for name in trial.inputs.TIMED for order in report["orders"] for arm in order])
+                          for name in trial.inputs.TIMED for order in report["orders"] for arm in order] +
+                         [("dense", "scalar" if arm == "control_a" else arm)
+                          for order in tail["orders"] for arm in order])
         for name in trial.inputs.TIMED:
             case = report["cases"][name]
             self.assertEqual(case["control"]["paired_speedup"], 1)

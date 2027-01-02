@@ -115,5 +115,30 @@ The table gives median wall times over 24 passes and median paired ratios.
 
 The word implementation won every streaming pair on both hosts. On padded
 boundaries, where the full block was always available, grouped256 / logical64
-measured 1.002× on x64 and 0.999× on ARM64. Keep the existing word scanner
-while evaluating mixed and extended messages.
+measured 1.002× on x64 and 0.999× on ARM64.
+
+## Repeated comparison on matched messages
+
+The [#577 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53209180395)
+at `2051734b4` and [#579 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53214073540)
+at `4bc9a4698` used matching input, expected output and executable digests
+within each architecture. Both used Clang 22.1.8, x64 EPYC 9V74 and ARM64
+part 0xd49. Each cell gives the median paired ratio from #577 followed by
+#579, with 24 passes per run. Above one favors the denominator.
+
+| Host | Input | Eligible / calls | Word / 128 | Word / logical64 | Word control |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x64 | Streaming | 0 / 799,185 | 1.015 / 1.016 | 0.896 / 0.899 | 1.000 / 1.001 |
+| x64 | Mixed | 43,628 / 65,467 | 1.016 / 1.013 | 0.930 / 0.936 | 1.000 / 1.002 |
+| x64 | Extended | 65,392 / 65,467 | 1.015 / 1.018 | 0.937 / 0.944 | 0.999 / 1.004 |
+| ARM64 | Streaming | 0 / 799,185 | 0.942 / 0.942 | 0.921 / 0.920 | 1.000 / 1.001 |
+| ARM64 | Mixed | 43,628 / 65,467 | 0.954 / 0.957 | 0.911 / 0.908 | 1.003 / 1.003 |
+| ARM64 | Extended | 65,392 / 65,467 | 0.953 / 0.961 | 0.902 / 0.907 | 0.997 / 1.004 |
+
+**Keep the word scanner.** Even on extended messages, 64-byte scans
+lost 46 of 48 pairs against words on x64 and all 48 on ARM64. The first
+separator still falls within 16 bytes for ordinary service names. The
+128-bit variant won all 48 streaming pairs on x64 but lost all 48 on
+ARM64. It added 4,016 executable bytes on x64. Evaluate any 128-bit
+follow-up specifically on x64 and check other CPU models before
+considering dispatch.

@@ -1,6 +1,9 @@
 module matching.find
 
+import "base:simd"
 import "core:option"
+import "core:simd_mask"
+import "core:simd_slice"
 
 const LOW_BITS: u64 = 72340172838076673 // 01 in every byte
 const SEVEN_BITS: u64 = 9187201950435737471 // 7f in every byte
@@ -41,7 +44,14 @@ pub fn find(text: []u8, wanted: []u8, from: usize) -> option.Option(usize) {
 
 pub fn count_newlines(text: []u8) -> u64 {
     mut lines: u64 = 0
-    for byte in text { if byte == '\n' { lines += 1 } }
+    mut at: usize = 0
+    while text.len - at >= 32 {
+        // Advance only after a full load. A short slice stays entirely scalar.
+        let block = simd_slice.load(u8, 32, text, at) catch break
+        lines += simd_mask.count(simd_mask.equal(block, simd.splat(u8, 32, '\n'))) as u64
+        at += 32
+    }
+    for byte in text[at..] { if byte == '\n' { lines += 1 } }
     return lines
 }
 

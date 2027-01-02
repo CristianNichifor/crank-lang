@@ -31,6 +31,33 @@ test "lines and characters are counted" {
     assert_equal(find.count_characters("über"), 4 as u64)
 }
 
+test "newline counts at every lane ignore adjacent bytes outside an unaligned slice" {
+    mut data = [66]u8 { repeat 255 }
+    for offset in 1..33 {
+        data[offset - 1] = '\n'
+        data[offset + 32] = '\n'
+        assert_equal(find.count_newlines(data[offset..offset + 32]), 0)
+        let at = offset + (offset - 1)
+        data[at] = '\n'
+        assert_equal(find.count_newlines(data[offset..offset + 32]), 1)
+        data[at] = 255
+        data[offset - 1] = 255
+        data[offset + 32] = 255
+    }
+}
+
+test "newline counts include whole blocks and the exact scalar tail" {
+    mut data = [97]u8 { repeat '\r' }
+    for i in [9]usize { 0, 15, 16, 31, 32, 63, 64, 95, 96 } { data[i] = '\n' }
+    mut expected: u64 = 0
+    for end in 0..98 {
+        assert_equal(find.count_newlines(data[0..end]), expected)
+        if end < data.len and data[end] == '\n' { expected += 1 }
+    }
+    let dense = [65]u8 { repeat '\n' }
+    assert_equal(find.count_newlines(dense), 65)
+}
+
 test "bytes above 127 are only themselves" {
     assert_equal(place("........ Ã¼ ü", "ü", 0), 14)
     assert_equal(place("........ Ã¼ ü", "Ã", 0), 9)

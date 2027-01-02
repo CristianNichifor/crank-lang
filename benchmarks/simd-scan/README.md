@@ -469,9 +469,9 @@ copy pins its own matching collection. Only the implementation of
 
 | Arm | [LF counter](search.crk) |
 | --- | --- |
-| `scalar` | Unchanged application loop, compiled with normal release optimization |
+| `scalar` | Frozen scalar loop from #579, compiled with normal release optimization |
 | `word` | Compare eight bytes in a word and count matching high bits |
-| `simd128`, `simd256` | Direct equality counts on one 16-byte or 32-byte block |
+| `simd128`, `simd256` | Direct equality counts on 16 bytes or the [actual search implementation](../../applications/search/matching/find.crk) on 32 bytes |
 | `grouped256`, `logical64` | Two 32-byte loads, independent or in a private record |
 | `mask128`, `mask256`, `mask_grouped256`, `mask_logical64` | Same widths with explicit mask extraction before counting |
 
@@ -483,26 +483,131 @@ sides of each vector boundary. An unsuccessful search with empty output
 must return 1. The input digest must stay unchanged.
 
 For each corpus, `coverage` reports the number of LF counter calls, how many
-have at least 64 bytes, and the total bytes in those gaps. Matching lines and
+have at least 32 or 64 bytes, and the total bytes in those gaps. Matching lines and
 the unmatched suffix after the last result never enter the counter.
-Short and dense cases have no complete 64-byte block. Mixed gaps exercise
-both paths. In sparse and streaming cases, at least half the input bytes
+Short and dense cases have no complete 32-byte block. Mixed gaps include
+sizes below 32, from 32 to 63 and above 63. In sparse and streaming cases, at least half the input bytes
 must reach the counter. This distinguishes a fast kernel from its effect on
 the total application time.
 
 Read `search/search.json` in the same artifact as the other trials.
 Each case has 24 balanced passes over the ten executables and two repeats
-of the production loop. Wall and child CPU samples are separate from three
+of the frozen scalar loop. Wall and child CPU samples are separate from three
 peak RSS probes per label. Each `paired_speedup` divides baseline time by
 candidate time within a pass before taking the median.
 
-- `vs_scalar` uses the production executable as baseline.
+- `vs_scalar` uses the frozen scalar executable as baseline.
 - `grouped_vs` and `logical64_vs` use the named arm as baseline and the
   grouped or private representation as candidate.
 - `direct_vs_mask` divides explicit mask time by direct count time.
-- `control` compares the two repeats of the same production executable.
+- `control` compares the two repeats of the same scalar executable.
+
+The `crank.simd-scan.search.v2` report identifies `simd256` as production.
+The driver checks the production source digests against the working tree
+and rejects a trial-only scanner in this executable. In the earlier v1
+report, `scalar` was production and `simd256` used an experimental helper.
+Keep those two implementations distinct when comparing runs.
+
+The v2 `dense_tail` section holds 120 additional balanced passes of the
+dense case with scalar, production, grouped loads and a repeat of scalar.
+Each of the 8,192 gaps contains zero or two bytes. Every invocation still
+checks the complete output. Read `p95_over_scalar` as the arm's wall p95
+divided by scalar wall p95. A ratio above one means a slower tail. This
+uses the 114th sorted sample per arm. The paired median speedup is reported
+separately. Compare the repeat's p95 with scalar to gauge tail variation.
+Smoke mode uses only four extra passes and cannot qualify latency.
 
 Inspect `search/<arm>.asm` for the actual linked loop and compare executable
 sizes in `builds`. A full application gain over the existing loop warrants
 repeating the comparison on that architecture. A gain shared by grouped
 loads and the private record does not establish a need for a new vector type.
+
+### Search results on #579
+
+The [first full run](https://github.com/CristianNichifor/crank-lang/actions/runs/53214073540)
+at `4bc9a4698` used Clang 22.1.8 on an x64 EPYC 9V74 and an ARM64 part
+0xd49. All ten executables passed all nine input checks on each host.
+The columns give median paired scalar time divided by candidate time
+over 24 passes. Above one favors the candidate. The last column compares
+two runs of the scalar executable.
+
+| Host | Input | Gaps ≥64 bytes / calls | Word | Direct 128 | Direct 256 | Grouped 256 | Logical 64 bytes | Control |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Short | 0 / 2 | 0.984 | 0.992 | 0.999 | 0.993 | 0.978 | 1.018 |
+| x64 | Dense | 0 / 8,192 | 0.998 | 0.997 | 1.004 | 0.999 | 1.004 | 0.998 |
+| x64 | Mixed | 1,536 / 2,048 | 1.013 | 1.070 | 1.086 | 1.083 | 1.087 | 0.991 |
+| x64 | Sparse | 512 / 512 | 1.062 | 1.224 | 1.310 | 1.319 | 1.311 | 0.996 |
+| x64 | Streaming | 128 / 128 | 1.073 | 1.282 | 1.417 | 1.438 | 1.436 | 0.998 |
+| ARM64 | Short | 0 / 2 | 1.005 | 1.014 | 1.009 | 1.002 | 1.005 | 1.008 |
+| ARM64 | Dense | 0 / 8,192 | 0.989 | 0.997 | 0.999 | 0.979 | 0.985 | 0.994 |
+| ARM64 | Mixed | 1,536 / 2,048 | 1.077 | 1.105 | 1.098 | 1.097 | 1.098 | 0.995 |
+| ARM64 | Sparse | 512 / 512 | 1.248 | 1.313 | 1.392 | 1.388 | 1.384 | 0.997 |
+| ARM64 | Streaming | 128 / 128 | 1.335 | 1.433 | 1.522 | 1.550 | 1.542 | 0.997 |
+
+The streaming counter processed 9,162,235 of 9,164,301 input bytes.
+Direct 256 won every streaming pair against scalar on both hosts.
+Explicit mask extraction took 1.036× the direct 256 time on x64 and
+1.069× on ARM64. The table shows streaming medians except for wall p95.
+
+| Host | Counter | Wall ms | Wall p95 ms | CPU ms | Peak KiB | Executable bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| x64 | Scalar | 9.655 | 10.338 | 9.543 | 10,212 | 156,352 |
+| x64 | Direct 256 | 6.798 | 7.256 | 6.704 | 10,212 | 161,112 |
+| x64 | Grouped 256 | 6.712 | 7.143 | 6.619 | 10,212 | 161,784 |
+| ARM64 | Scalar | 10.751 | 11.089 | 10.598 | 9,840 | 168,504 |
+| ARM64 | Direct 256 | 7.041 | 7.308 | 6.895 | 9,824 | 172,344 |
+| ARM64 | Grouped 256 | 6.989 | 7.301 | 6.846 | 9,840 | 174,656 |
+
+**Follow-up.** The v2 comparison measures a single direct 32-byte counter
+with a scalar path for short gaps against the original scalar loop and grouped loads.
+Direct 256 divided by grouped time was just 1.013× on x64 and 1.006× on
+ARM64 over streaming pairs. Grouped time divided by the private record
+time was 1.002× and 0.994×. The smaller single-block implementation
+captures most of the benefit. Dense x64 wall p95 rose from 1.244 to
+1.490 ms in this trial even though no gap filled a block. That observation
+prompted a longer dense comparison.
+
+### Integrated search results on #582
+
+**Keep the single 32-byte counter and its scalar tail.** In the
+[hosted run](https://github.com/CristianNichifor/crank-lang/actions/runs/53222701458)
+at `0df0ed4ae`, it beat the frozen scalar loop in all 24 pairs on mixed,
+sparse and streaming inputs on both hosts. All nine input and expected
+output digests matched #579, as did the scalar executable digest on each
+architecture. Clang remained at 22.1.8. The x64 host changed from an EPYC
+9V74 to an EPYC 7763. The ARM64 host again reported part 0xd49. Compare
+times within each host.
+
+Each cell gives a median paired ratio from `search/search.json`. Above one
+in the scalar / production column favors the integrated counter. Above one
+in the production / grouped column favors two 32-byte loads per iteration.
+The control repeats the scalar executable.
+
+| Input | Gaps ≥32 bytes / calls | x64 scalar / production | ARM64 scalar / production | x64 production / grouped | ARM64 production / grouped | x64 control | ARM64 control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | 0 / 2 | 1.001 | 0.993 | 0.993 | 1.003 | 1.000 | 1.015 |
+| Dense | 0 / 8,192 | 0.997 | 0.985 | 1.003 | 0.997 | 1.000 | 1.003 |
+| Mixed | 1,757 / 2,048 | 1.091 | 1.107 | 0.995 | 0.988 | 0.995 | 1.007 |
+| Sparse | 512 / 512 | 1.291 | 1.378 | 1.016 | 1.006 | 0.999 | 1.006 |
+| Streaming | 128 / 128 | 1.395 | 1.540 | 1.017 | 1.021 | 1.008 | 0.994 |
+
+On streaming input, median wall time fell from 11.458 to 8.199 ms on x64
+and from 10.653 to 6.919 ms on ARM64. Median child CPU time fell from
+11.333 to 8.095 ms and from 10.507 to 6.788 ms respectively. Median peak
+RSS was unchanged at 10,084 KiB on x64 and moved from 9,840 to 9,836 KiB
+on ARM64. The integrated executable added 2,552 bytes on x64 and 1,088 on
+ARM64 over scalar. Grouped loads added a further 2,880 and 5,064 bytes
+for a small streaming advantage that disappeared on mixed input.
+
+The separate `dense_tail` comparison used 120 passes per executable.
+All gaps were shorter than 32 bytes. Values below are wall times in ms.
+
+| Host | Scalar median | Production median | Scalar p95 | Repeated scalar p95 | Production p95 | Grouped p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 1.2411 | 1.2445 | 1.3137 | 1.3151 | 1.2989 | 1.3006 |
+| ARM64 | 1.1841 | 1.1969 | 1.2495 | 1.2482 | 1.2657 | 1.2621 |
+
+The earlier x64 p95 increase did not recur in this longer comparison.
+ARM64 dense p95 increased by 1.3% (16 µs), with a paired scalar / production
+median of 0.983. Track this small cost separately. Test an early return for
+short gaps if it recurs, keeping the long-gap measurements as controls.

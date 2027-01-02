@@ -11,19 +11,32 @@ from tools.bench.benchmark_programs import digest
 
 
 ARGS = ("needle", "corpus.txt")
+DENSE_ARMS = ("scalar", "simd256", "grouped256", "control_a")
 MASKS = {"simd128": "mask128", "simd256": "mask256",
          "grouped256": "mask_grouped256", "logical64": "mask_logical64"}
 
 
+def verify_production(builds):
+    """Prevent accidentally timing a generated scanner in place of the real application."""
+    project = builds["simd256"]["sources"]
+    for name in ("crank.toml", "main.crk", "options.crk", "matching/find.crk", "matching/wildcard.crk"):
+        if project.get(name) != digest((sources.APP / name).read_bytes()):
+            raise ValueError(f"simd256 differs from the production application at {name}")
+    if "matching/scanner.crk" in project:
+        raise ValueError("production application contains a trial-only scanner")
+    if builds["scalar"]["sources"]["matching/find.crk"] == project["matching/find.crk"]:
+        raise ValueError("expected the frozen scalar baseline and production source to differ")
+
+
 def describe(name, data, expected, coverage):
     calls = coverage["calls"]
-    eligible = coverage["eligible_64"]
+    direct, eligible = coverage["eligible_32"], coverage["eligible_64"]
     counted = coverage["bytes_counted"]
-    if (calls != expected.count(b"\n") or not 0 <= eligible <= calls
-            or not 64 * eligible <= counted <= len(data)
-            or (name in ("short", "dense") and eligible)
+    if (calls != expected.count(b"\n") or not 0 <= eligible <= direct <= calls
+            or not 32 * (direct + eligible) <= counted <= len(data)
+            or (name in ("short", "dense") and direct)
             or (name in ("sparse", "streaming") and (not eligible or 2 * counted < len(data)))
-            or (name == "mixed" and not 0 < eligible < calls)):
+            or (name == "mixed" and not 0 < eligible < direct < calls)):
         raise ValueError(f"{name}: inconsistent newline-count coverage {coverage}")
     return {"bytes": len(data), "input_sha256": digest(data), "stdout_sha256": digest(expected),
             "stdout_bytes": len(expected), "status": 0 if expected else 1, "coverage": coverage}
@@ -70,15 +83,29 @@ def measure(paths, root, smoke):
         for path in paths.values():
             run(name, path)
         check_file(name)
-    for name in inputs.TIMED:
-        samples = {arm: [] for arm in executables}
-        for order in orders:
+
+    def timed(name, passes):
+        samples = {arm: [] for arm in passes[0]}
+        for order in passes:
             for arm in order:
                 samples[arm].append(run(name, executables[arm]))
         check_file(name)
-        metrics = {arm: {key: timing.stats(row[key] for row in rows) for key in ("wall_ns", "cpu_ns")}
-                   for arm, rows in samples.items()}
+        return {arm: {key: timing.stats(row[key] for row in rows) for key in ("wall_ns", "cpu_ns")}
+                for arm, rows in samples.items()}
+
+    for name in inputs.TIMED:
+        metrics = timed(name, orders)
         results[name] = {"metrics": metrics, **comparisons(metrics)}
+
+    # Keep a larger tail sample separate from the original 24-pass comparison.
+    dense_orders = timing.orders(DENSE_ARMS, cycles=1 if smoke else 30)
+    dense = timed("dense", dense_orders)
+    baseline = dense["scalar"]["wall_ns"]
+    dense_tail = {"orders": dense_orders, "metrics": dense,
+                  "vs_scalar": {arm: timing.paired(baseline["samples"], row["wall_ns"]["samples"])
+                                for arm, row in dense.items()},
+                  "p95_over_scalar": {arm: row["wall_ns"]["p95"] / baseline["p95"]
+                                      for arm, row in dense.items()}}
 
     # Fork the memory samples from the native supervisor after all time samples.
     for name in inputs.TIMED:
@@ -89,7 +116,8 @@ def measure(paths, root, smoke):
         check_file(name)
         for arm, values in peaks.items():
             results[name]["metrics"][arm]["peak_rss_kib"] = timing.stats(values)
-    return {"inputs": descriptions, "orders": orders, "rss_orders": rss_orders, "cases": results, "smoke": smoke}
+    return {"inputs": descriptions, "orders": orders, "rss_orders": rss_orders, "cases": results,
+            "dense_tail": dense_tail, "smoke": smoke}
 
 
 def summary(report):
@@ -97,15 +125,25 @@ def summary(report):
     lines = ["## Native search with bulk newline counts", "",
              f"{host['architecture']} · {host['cpu_model']} · {host['revision']} · {len(report['orders'])} passes",
              "Wall time includes launch, file I/O, search and full output. Ratios divide same-pass times "
-             "before taking the median. Both controls repeat the unchanged scalar executable."]
+             "before taking the median. simd256 is the production source. Both controls repeat the frozen scalar loop."]
     if report["smoke"]:
         lines += ["", "Smoke only. Repeat with full inputs before comparing results."]
+    tail = report["dense_tail"]
+    lines += ["", f"### Dense latency · {len(tail['orders'])} additional passes",
+              "The p95 ratio divides the two p95 values. Above one means slower tail latency. "
+              "control_a repeats scalar.", "",
+              "| Arm | Median ms | P95 ms | P95 / scalar p95 | Paired scalar / arm |",
+              "| --- | ---: | ---: | ---: | ---: |"]
+    for arm in DENSE_ARMS:
+        wall = tail["metrics"][arm]["wall_ns"]
+        lines.append(f"| {arm} | {wall['median']/1e6:.3f} | {wall['p95']/1e6:.3f} | "
+                     f"{tail['p95_over_scalar'][arm]:.3f}× | {tail['vs_scalar'][arm]['paired_speedup']:.3f}× |")
     for name, case in report["cases"].items():
         source = report["inputs"][name]
         coverage = source["coverage"]
         lines += ["", f"### {name} · {source['bytes']:,} input bytes",
                   f"{coverage['bytes_counted']:,} bytes counted across {coverage['calls']:,} gaps. "
-                  f"{coverage['eligible_64']:,} fit a 64-byte block. "
+                  f"{coverage['eligible_32']:,} fit a 32-byte block and {coverage['eligible_64']:,} fit 64 bytes. "
                   f"Same-binary ratio {case['control']['paired_speedup']:.3f}×.", "",
                   "| Arm | Binary bytes | Wall ms | P95 ms | CPU ms | Peak KiB | Scalar/arm | Arm/grouped | Arm/wide |",
                   "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
@@ -133,9 +171,11 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="search-count-") as work:
         root = Path(work).resolve()
         paths, builds = app.build(root, sources.prepare)
+        verify_production(builds)
         report = measure(paths, root, args.smoke)
         app.capture(paths, builds, args.output)
-    report.update(format="crank.simd-scan.search.v1", builds=builds, flags=app.log.FLAGS,
+    report.update(format="crank.simd-scan.search.v2", builds=builds, flags=app.log.FLAGS,
+                  production="simd256", baseline="scalar",
                   runner=timing.runner(), rss_collector=collector, arguments=ARGS)
     (args.output / "search.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with args.summary.open("a", encoding="utf-8") as file:

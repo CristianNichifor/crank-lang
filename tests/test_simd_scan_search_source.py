@@ -1,4 +1,5 @@
 """Fresh frontend checks for isolated search copies. No native build or timings."""
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ class SearchApplicationSources(unittest.TestCase):
             self.assertEqual(tuple(projects), ("scalar", "word", "simd128", "simd256", "grouped256", "logical64",
                                                "mask128", "mask256", "mask_grouped256", "mask_logical64"))
             counters = set()
+            scalar = (projects["scalar"].parent / "matching/find.crk").read_bytes().replace(b"\r\n", b"\n")
             for arm, source in projects.items():
                 with self.subTest(arm=arm):
                     self.assertEqual(source, Path(work).resolve() / arm / "applications/search/main.crk")
@@ -27,12 +29,19 @@ class SearchApplicationSources(unittest.TestCase):
                     scanner = folder / "matching/scanner.crk"
                     text = (folder / "matching/find.crk").read_bytes()
                     counters.add(text)
-                    if arm == "scalar":
+                    if arm == "simd256":
                         self.assertFalse(scanner.exists())
                         self.assertEqual(text, original)
+                        self.assertEqual((folder / "crank.lock").read_text(), (trial.APP / "crank.lock").read_text())
+                    elif arm == "scalar":
+                        self.assertFalse(scanner.exists())
+                        self.assertIn(trial.SCALAR.encode(), scalar)
+                        # matching/find.crk pin from the #579 search lock.
+                        self.assertEqual(hashlib.sha256(scalar).hexdigest(),
+                                         "95e684a46931958b609a8077769c0f0a58663ce1d46f8cf0c5642e3024c7d8b7")
                     else:
                         self.assertTrue(scanner.read_bytes().endswith(trial.SOURCE.read_bytes()))
-                        before, after = original.replace(b"\r\n", b"\n").split(trial.SCALAR.encode())
+                        before, after = scalar.split(trial.SCALAR.encode())
                         changed = text.replace(b"\r\n", b"\n").replace(b'import "matching:scanner"\n', b"")
                         self.assertTrue(changed.startswith(before))
                         self.assertTrue(changed.endswith(after))
@@ -63,5 +72,8 @@ class SearchApplicationSources(unittest.TestCase):
                 mask = arm.replace("simd", "mask") if arm.startswith("simd") else "mask_" + arm
                 for candidate, flag in ((arm, 0), (mask, 1)):
                     changed = trial.variant(source, candidate)
-                    self.assertIn(f"scanner.{name}{flag}, text)".encode(), changed)
+                    if candidate == "simd256":
+                        self.assertEqual(changed, source)
+                    else:
+                        self.assertIn(f"scanner.{name}{flag}, text)".encode(), changed)
                     self.assertNotIn(b"\n", changed.replace(newline, b""))
