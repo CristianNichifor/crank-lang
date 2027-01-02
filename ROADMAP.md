@@ -643,8 +643,11 @@ pins 178 outcomes, covering 71 valid programs, 89 first diagnostics and
 18 explicit refusals. The [stock audit](tests/fixtures/selfhost-semantic-stock-audit.crk)
 checks that changes to a copy leave the original intact across 960 transfers.
 
-Next, verify resolution across files before adding imported names. Keep
-borrowed array parameters, nested arrays, labelled jumps and `for` loops
+The [four-file import test](tests/test_selfhost_modules.py) checks six
+call targets and five diagnostic cases against Python. The Crank parser
+accepts all four files. The checker still declines each module boundary.
+Next, compare the defining file and declaration of each imported call
+against Python before counting cross-file matches. Keep borrowed array parameters, nested arrays, labelled jumps and `for` loops
 separate from matches until their checks cover the full comparison.
 
 Python still builds all three drivers and remains authoritative for
