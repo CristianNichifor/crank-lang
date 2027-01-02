@@ -44,7 +44,7 @@ class Attribution(unittest.TestCase):
                      windows_per_cohort=4, windows=windows, comparisons=comparisons)
         report = dict(schema="crank.http-reader-drivers.v1", status="passed", target=100000,
                       pipeline=1, tick_ns=50_000_000, window_seconds=4, reader_counts=list(readers.READERS),
-                      stages=[stage], host={})
+                      stages=[stage], host={}, idle_closed=99999, reopened_items=13)
         original = deepcopy(report)
         result = offline.analyze(report)
         self.assertEqual(original, report)
@@ -54,6 +54,11 @@ class Attribution(unittest.TestCase):
         self.assertEqual((counts["verified_replies"], counts["in_window_replies"]), (430077, 430074))
         self.assertEqual((counts["final_skipped_min"], counts["final_late_replies"]), (3, 3))
         self.assertEqual(result["max_unsent_final_budget_ns"], 781250)
+        for field in ("idle_closed", "reopened_items"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "drain or recovery"):
+                offline.analyze({**report, field: report[field] - 1})
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                offline.analyze({k: v for k, v in report.items() if k != field})
         stage["windows"][0]["verified_before"] -= 1
         with self.assertRaisesRegex(AssertionError, "receipts"):
             offline.analyze(report)

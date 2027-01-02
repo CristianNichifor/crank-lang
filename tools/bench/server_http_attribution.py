@@ -94,6 +94,9 @@ def analyze(report):
             or report["tick_ns"] != readers.TICK_NS or report["window_seconds"] != http.WINDOW_SECONDS
             or tuple(report["reader_counts"]) != readers.READERS):
         raise ValueError("unsupported HTTP driver report")
+    if (count(report.get("idle_closed")) != readers.SIZE - 1
+            or count(report.get("reopened_items")) != http.CLIENTS + 1):
+        raise ValueError("incomplete HTTP drain or recovery")
     stage, = report["stages"]
     windows = stage["windows"]
     width = len(drivers.ORDER)
