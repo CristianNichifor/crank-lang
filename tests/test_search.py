@@ -123,7 +123,7 @@ class SearchTests(unittest.TestCase):
             with self.subTest(name, words=words):
                 self.assertEqual(self.run_in(root, command), expected)
 
-    def test_display_after_short_gaps_whole_vectors_and_tails(self):
+    def check_display_after_short_gaps_whole_vectors_and_tails(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             # The 32- and 64-byte gaps end with LF in the highest lane.
@@ -248,6 +248,7 @@ class SearchTests(unittest.TestCase):
         self.check_list_handles_split_match_and_later_binary_chunk()
         self.check_count_across_blocks()
         self.check_display_across_blocks()
+        self.check_display_after_short_gaps_whole_vectors_and_tails()
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX permission checks")
     def test_a_tree_with_unreadable_and_odd_files(self):
