@@ -563,6 +563,51 @@ with a scalar path for short gaps against the original scalar loop and grouped l
 Direct 256 divided by grouped time was just 1.013× on x64 and 1.006× on
 ARM64 over streaming pairs. Grouped time divided by the private record
 time was 1.002× and 0.994×. The smaller single-block implementation
-captures most of the benefit. Check for repeatable gains on independent
-runners. Recheck dense x64 wall p95, which rose from 1.244 to 1.490 ms
-with direct 256 even though no gap filled a block.
+captures most of the benefit. Dense x64 wall p95 rose from 1.244 to
+1.490 ms in this trial even though no gap filled a block. That observation
+prompted a longer dense comparison.
+
+### Integrated search results on #582
+
+**Keep the single 32-byte counter and its scalar tail.** In the
+[hosted run](https://github.com/CristianNichifor/crank-lang/actions/runs/53222701458)
+at `0df0ed4ae`, it beat the frozen scalar loop in all 24 pairs on mixed,
+sparse and streaming inputs on both hosts. All nine input and expected
+output digests matched #579, as did the scalar executable digest on each
+architecture. Clang remained at 22.1.8. The x64 host changed from an EPYC
+9V74 to an EPYC 7763. The ARM64 host again reported part 0xd49. Compare
+times within each host.
+
+Each cell gives a median paired ratio from `search/search.json`. Above one
+in the scalar / production column favors the integrated counter. Above one
+in the production / grouped column favors two 32-byte loads per iteration.
+The control repeats the scalar executable.
+
+| Input | Gaps ≥32 bytes / calls | x64 scalar / production | ARM64 scalar / production | x64 production / grouped | ARM64 production / grouped | x64 control | ARM64 control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Short | 0 / 2 | 1.001 | 0.993 | 0.993 | 1.003 | 1.000 | 1.015 |
+| Dense | 0 / 8,192 | 0.997 | 0.985 | 1.003 | 0.997 | 1.000 | 1.003 |
+| Mixed | 1,757 / 2,048 | 1.091 | 1.107 | 0.995 | 0.988 | 0.995 | 1.007 |
+| Sparse | 512 / 512 | 1.291 | 1.378 | 1.016 | 1.006 | 0.999 | 1.006 |
+| Streaming | 128 / 128 | 1.395 | 1.540 | 1.017 | 1.021 | 1.008 | 0.994 |
+
+On streaming input, median wall time fell from 11.458 to 8.199 ms on x64
+and from 10.653 to 6.919 ms on ARM64. Median child CPU time fell from
+11.333 to 8.095 ms and from 10.507 to 6.788 ms respectively. Median peak
+RSS was unchanged at 10,084 KiB on x64 and moved from 9,840 to 9,836 KiB
+on ARM64. The integrated executable added 2,552 bytes on x64 and 1,088 on
+ARM64 over scalar. Grouped loads added a further 2,880 and 5,064 bytes
+for a small streaming advantage that disappeared on mixed input.
+
+The separate `dense_tail` comparison used 120 passes per executable.
+All gaps were shorter than 32 bytes. Values below are wall times in ms.
+
+| Host | Scalar median | Production median | Scalar p95 | Repeated scalar p95 | Production p95 | Grouped p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 1.2411 | 1.2445 | 1.3137 | 1.3151 | 1.2989 | 1.3006 |
+| ARM64 | 1.1841 | 1.1969 | 1.2495 | 1.2482 | 1.2657 | 1.2621 |
+
+The earlier x64 p95 increase did not recur in this longer comparison.
+ARM64 dense p95 increased by 1.3% (16 µs), with a paired scalar / production
+median of 0.983. Track this small cost separately. Test an early return for
+short gaps if it recurs, keeping the long-gap measurements as controls.
