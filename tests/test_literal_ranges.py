@@ -39,6 +39,17 @@ class LiteralRangeTests(unittest.TestCase):
         self.assertEqual(bounds.reads, len(body))
         self.assertEqual(fn.dump(), before)
 
+    def test_plain_unary_and_binary_visit_left_first_without_reverse_iterators(self):
+        left = self.negative(129, "i8")
+        right = self.negative(130, "i8")
+        unary = Node("prefix", left.token, "~", [left])
+        root = Node("binary", left.token, "+", [unary, right])
+        with patch.object(ir, "reversed", wraps=reversed, create=True) as reverse:
+            with self.assertRaises(Fault) as caught:
+                ir._validate_literals(root)
+        reverse.assert_not_called()
+        self.assertIs(caught.exception.diagnostic.token, left.children[0].token)
+
     def test_out_of_range_uses_prefix_type_and_operand_site(self):
         for value, ty, message in ((129, "i8", "Literal is outside i8 range"),
                                    (float("inf"), "f64", "Non-finite numeric literals are not supported")):

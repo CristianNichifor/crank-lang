@@ -1,5 +1,6 @@
 """Lowerer.node substitutes ordinary nodes inline: fresh attributes, fewer calls, the same IR."""
 import unittest
+from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Fault, Node, Token, Ty, compile_source
 from crank_lang.ir import ir as ir_module
@@ -101,6 +102,37 @@ class InlineAttributeTest(unittest.TestCase):
         made.node(node, {"Other": Ty("u8")})
         self.assertEqual(seen, [])
         self.assertIs(node.attrs["resolved"], ty)
+
+    def test_single_result_expression_visits_operands_without_nested_lookups(self):
+        class Queries:
+            count = 0
+
+            def isdisjoint(self, attrs):
+                self.count += 1
+                return keys.isdisjoint(attrs)
+
+        keys = ir_module._LOWERED_NESTED_KEYS
+        queries = Queries()
+        number = Node("name", TOKEN, "N", attrs={"resolved": Ty("usize")})
+        inner = Node("prefix", TOKEN, "~", [number], {"resolved": Ty("usize")})
+        other = Node("name", TOKEN, "x", attrs={"resolved": Ty("usize")})
+        attrs = {"resolved": Ty("usize")}
+        outer = Node("binary", TOKEN, "+", [inner, other], attrs)
+        with patch.object(ir_module, "_LOWERED_NESTED_KEYS", queries):
+            lowerer().node(outer, {"N": 7})
+        self.assertEqual(queries.count, 0)
+        self.assertIsNot(outer.attrs, attrs)
+        self.assertEqual((number.kind, number.children[0].value), ("cast", 7))
+        self.assertEqual(other.value, "x")
+
+    def test_concrete_deref_still_records_missing_operand_types_for_replay(self):
+        from types import SimpleNamespace
+        worker = lowerer()
+        worker._function_reuse = SimpleNamespace(needs_operand_types=set())
+        worker._active_source_function = Node("fn", TOKEN, "read")
+        child = Node("name", TOKEN, "place")
+        worker.node(Node("deref", TOKEN, children=[child], attrs={"resolved": Ty("u8")}), {})
+        self.assertEqual(worker._function_reuse.needs_operand_types, {"read"})
 
     def test_types_that_can_change_still_reach_subst(self):
         made = lowerer()

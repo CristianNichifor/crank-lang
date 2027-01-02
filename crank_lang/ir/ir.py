@@ -152,7 +152,15 @@ def _validate_literals(function):
             if "else" in attrs: extend(reversed(attrs["else"]))
             if "body" in attrs: extend(reversed(attrs["body"]))
         children = node.children
-        if children: extend(reversed(children))
+        # Unary expressions and binary operators need no reverse iterator.
+        if children:
+            if len(children) == 1:
+                pending.append(children[0])
+            elif len(children) == 2:
+                pending.append(children[1])
+                pending.append(children[0])
+            else:
+                extend(reversed(children))
 
 
 @dataclass(frozen=True)
@@ -588,13 +596,18 @@ class Lowerer:
     def node(self, n, mapping):
         self.token = n.token
         kind, attrs = n.kind, n.attrs
-        if (kind == "literal" or kind == "name") and not n.children and type(attrs) is dict and len(attrs) == 1:
-            # Almost half of all nodes: a leaf with one concrete atomic type.
+        # Plain expressions often have exactly one annotation. A concrete
+        # result does not imply concrete operands, but rules out nested
+        # attribute lists. Dereferences still need the reuse check below.
+        if (type(attrs) is dict and len(attrs) == 1 and kind != "deref"
+                and kind not in _LOWERED_REWRITTEN_KINDS):
             ty = attrs.get("resolved")
             if (type(ty) is Ty and ty.elem is None and ty.size is None and not ty.args
                     and ty.name not in RAW_POINTER_TYPES
-                    and (not mapping or ty.name not in mapping and (kind == "literal" or n.value not in mapping))):
+                    and (not mapping or ty.name not in mapping and (kind != "name" or n.value not in mapping))):
                 if not self._active_attrs_private: n.attrs = attrs.copy()
+                if n.children:
+                    for child in n.children: self.node(child, mapping)
                 return
         # A borrowed projection can consume a newly lowered call. Its
         # operand needs the concrete checker to restore the result type.
