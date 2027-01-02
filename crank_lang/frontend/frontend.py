@@ -3280,6 +3280,7 @@ class Checker(ViewTypes):
         self._named_types = {}  # this checker's bare named types (_named_type)
         # (generic data, {substituted application -> its resolved type}) of this checker (substitute).
         self._substituted = (None, {})
+        self._inference_mentions = {}  # immutable parameter type and declared comptime names -> names used
         self._type_answers = (0, {})  # (number of records, {question about a type -> its answer}) (ask_type)
         self._records_synced = (None, None, 0)
         self._enum_tags = None
@@ -4650,13 +4651,21 @@ class Checker(ViewTypes):
                     try: self.error_enum(self.ret, n)
                     except Fault as e: self.diagnostics.append(e.diagnostic); continue
                 params = n.attrs.get("params", [])
-                self.generics = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _TYPE_TYPE}
+                self.generics, integer_params = set(), set()
+                non_type_comptime = False
+                for p in params:
+                    if not p.attrs["comptime"]: continue
+                    if p.attrs["type"] == _TYPE_TYPE:
+                        self.generics.add(p.value)
+                    else:
+                        non_type_comptime = True
+                        if p.attrs["type"] == _USIZE: integer_params.add(p.value)
                 if n.attrs.get("bounds") and self.trait_dispatch:
                     # T.Item of a bounded parameter is opaque here and fixed per instance.
                     from crank_lang.frontend.traits import associated_types
                     self.generics |= set(associated_types(self, n))
                     if n.attrs.get("trait_default"): self.generics.update(n.attrs.get("trait_types", ()))
-                self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
+                self.integer_params = integer_params
                 self.assumptions = []
                 try:
                     if n.attrs.get("foreign"):
@@ -4685,11 +4694,10 @@ class Checker(ViewTypes):
                             if p.attrs["mutable"]: self.fail("E180", "Compile-time parameters are immutable", p)
                         else: seen_runtime = True
                         if p.value in self.scopes[0]: self.fail("E104", f"Duplicate parameter {p.value}", p)
-                        if p.attrs.get("readonly") and is_function_type(p.attrs["type"]) and any(
-                                q.attrs["comptime"] and q.attrs["type"] != _TYPE_TYPE for q in params):
-                            self.fail("E233", "Functions with comptime usize parameters cannot take ref fn parameters yet", p,
-                                      "Take the length as a runtime parameter.")
                         if p.attrs.get("readonly") and is_function_type(p.attrs["type"]):
+                            if non_type_comptime:
+                                self.fail("E233", "Functions with comptime usize parameters cannot take ref fn parameters yet", p,
+                                          "Take the length as a runtime parameter.")
                             # A ref fn is specialised to direct calls, so the signature
                             # restrictions of thin function values (E711) do not apply.
                             for part in (*p.attrs["type"].args, p.attrs["type"].elem):
@@ -4702,7 +4710,7 @@ class Checker(ViewTypes):
                         if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
                             self.fail("E172", "Arena parameters must be mutable borrows", p)
                         if p.attrs["type"].name=="void" or (p.attrs["type"].name=="Type" and not p.attrs["comptime"]): self.fail("E103", "Parameters must have runtime value types or be comptime Type", p)
-                        if p.attrs["comptime"] and p.attrs["type"] not in {Ty("Type"),Ty("usize")}:
+                        if p.attrs["comptime"] and p.attrs["type"] not in (_TYPE_TYPE, _USIZE):
                             self.fail("E130", "Compile-time parameters must be Type or usize", p)
                         if p.attrs.get("readonly") and (p.attrs["comptime"] or p.attrs["mutable"] or (self.buffer_element_kind(p.attrs["type"], site=p) is None
                                 and not self.readonly_view_record(p.attrs["type"]) and not self.view_enum(p.attrs["type"]))):
@@ -7250,10 +7258,10 @@ class Checker(ViewTypes):
         if len(params) != len(args):
             expected = self.fallible_expected(expected, success, fn.attrs["return"])
             # G1.1: a call passes every comptime argument or none of them.
-            pairs = self.inference_pairs(fn, params, args)
-            if pairs is None: self.argument_count_error(fn, args, n)
-            unbound, sources = {p.value for p in params if p.attrs["comptime"]}, {}
-            comptime_names = frozenset(unbound)
+            schedule = self._inference_schedule(fn, params, args)
+            if schedule is None: self.argument_count_error(fn, args, n)
+            pairs, early, comptime_names = schedule
+            unbound, sources = set(comptime_names), {}
         else: pairs = zip(params, args)
         if fn.attrs.get("base_atomic") and not self.same_module(fn):
             if unbound is None: self.check_atomic_orders(fn, params, args)
@@ -7264,7 +7272,10 @@ class Checker(ViewTypes):
         mapping = {}
         # Only a pair with a mutable argument can overlap. Nested calls still
         # check their own arguments, and every call records places for origins.
-        remaining_mut = sum(1 for p in params if p.attrs.get("mutable")) if len(args) > 1 else 0
+        remaining_mut = 0
+        if len(args) > 1:
+            for p in params:
+                if p.attrs.get("mutable"): remaining_mut += 1
         check_overlap = remaining_mut != 0
         if check_overlap:
             accesses, lenders, lent = {}, [], set()
@@ -7306,13 +7317,15 @@ class Checker(ViewTypes):
             mentioned = None
             pending = untyped = False
             if unbound is not None:
-                untyped = _untyped_argument(p, actual)
+                # The schedule already classified every source argument.
+                # A mut prefix, however, schedules the outer argument while
+                # inference asks about the place beneath it.
+                untyped = _untyped_argument(p, actual) if explicit else early <= 0
+                early -= 1
                 if unbound and expected is not None and untyped:
                     self.infer_result(fn, expected, mapping, unbound, sources, n)
                     expected = None
-                # Only the unbound set shrinks during inference. Walk the declared
-                # type once, even when this argument supplies the last missing name.
-                mentioned = self.unbound_in(declared, comptime_names)
+                mentioned = self._declared_mentions(declared, comptime_names)
                 pending = not mentioned.isdisjoint(unbound)
             # A bare name with no bindings cannot change. Applied types
             # still need substitution to resolve and sync their records.
@@ -7605,17 +7618,36 @@ class Checker(ViewTypes):
     def type_display(self, ty):
         return self.data.display_type(ty, self.current)
     def inference_pairs(self, fn, params, args):
-        """Runtime (parameter, argument) pairs for a call that omits its whole comptime block.
+        schedule = self._inference_schedule(fn, params, args)
+        return None if schedule is None else schedule[0]
+    def _inference_schedule(self, fn, params, args):
+        """Order runtime arguments and remember the boundary between typed and contextual arguments.
 
         Numeric literals bind nothing (G1.4), so they are checked after the arguments that can.
         Nor does Option.Some(x) without its type arguments, which takes them from the parameter.
         Neither does a string literal for a []T parameter: its []u8 comes from the parameter.
         """
-        runtime = [p for p in params if not p.attrs["comptime"]]
-        if len(runtime) == len(params) or len(runtime) != len(args) or fn.attrs.get("foreign"): return None
-        pairs = list(zip(runtime, args))
-        untyped = [_untyped_argument(p, arg) for p, arg in pairs]
-        return [x for x, late in zip(pairs, untyped) if not late] + [x for x, late in zip(pairs, untyped) if late]
+        runtime, names = [], []
+        for p in params:
+            if p.attrs["comptime"]: names.append(p.value)
+            else: runtime.append(p)
+        if not names or len(runtime) != len(args) or fn.attrs.get("foreign"): return None
+        pairs, late = [], []
+        for pair in zip(runtime, args):
+            (late if _untyped_argument(*pair) else pairs).append(pair)
+        early = len(pairs)
+        pairs.extend(late)
+        return pairs, early, frozenset(names)
+    def _declared_mentions(self, ty, names):
+        # Only the declaration is shared. Each call still binds its own types
+        # and detects conflicting evidence even after every name is bound.
+        # Affine equality ignores cancelled symbols, so key by identity and
+        # retain the type to prevent id reuse during this check.
+        key = id(ty), names
+        found = self._inference_mentions.get(key)
+        if found is None:
+            found = self._inference_mentions[key] = ty, frozenset(self.unbound_in(ty, names))
+        return found[1]
     def unbound_in(self, ty, unbound):
         found, pending = set(), [ty]
         while pending:

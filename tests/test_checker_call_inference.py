@@ -26,10 +26,45 @@ class CallInferenceTests(unittest.TestCase):
                 _, literals, walks = self.checked(declaration, call)
                 self.assertEqual((literals, walks), (0, 0))
 
-    def test_one_walk_per_argument_including_already_bound_parameters(self):
-        checker, _, walks = self.checked("fn take(comptime T: Type, a:T, b:T) {}", "take(n, n)")
-        self.assertEqual(walks, 48)
-        self.assertEqual(len(checker.inferred_calls), 24)
+    def test_classify_once_per_argument_and_walk_once_per_shared_type(self):
+        for call in ("take(n, n)", "take(n, 2)", "take(2, n)"):
+            with self.subTest(call=call):
+                checker, literals, walks = self.checked("fn take(comptime T: Type, a:T, b:T) {}", call)
+                self.assertEqual((literals, walks), (48, 1))
+                self.assertEqual(len(checker.inferred_calls), 24)
+
+    def test_mentions_distinguish_cancelled_symbols_and_declaration_scopes(self):
+        checker = frontend.Checker(frontend.Node("program", None))
+        names = frozenset({"N"})
+        plain = frontend.Ty("array", frontend.Ty("u8"), frontend.affine.Affine(1))
+        cancelled = frontend.Ty("array", frontend.Ty("u8"), frontend.affine.Affine(1, (), names))
+        self.assertEqual(plain, cancelled)
+        self.assertEqual(checker._declared_mentions(plain, names), set())
+        self.assertEqual(checker._declared_mentions(cancelled, names), names)
+        self.assertEqual(checker._declared_mentions(cancelled, frozenset({"M"})), set())
+
+    def test_reuse_preserves_per_call_bindings_and_conflict_locations(self):
+        source = ("fn take(comptime T: Type, a:T, b:T) {} "
+                  "fn put(comptime T: Type, a:mut T, b:T) {} "
+                  "fn main() { mut i:i32=1 let j:u8=2 take(i,2) take(1,j) put(mut i,2) take(i,j) }")
+
+        def check():
+            program, _, checker, errors = frontend.compile_source(source)
+            return program.dump(), checker.inferred_calls, [(d.code, d.token, d.message, d.hint, d.notes) for d in errors]
+
+        with patch.object(frontend.Checker, "_declared_mentions", frontend.Checker.unbound_in):
+            reference = check()
+        actual = check()
+        self.assertEqual(actual, reference)
+        self.assertEqual([text for _, text in actual[1]], ["take(i32, ...)", "take(u8, ...)", "put(i32, ...)"])
+        self.assertEqual([d[0] for d in actual[2]], ["E361"])
+
+    def test_callback_rules_preserve_declaration_error_order(self):
+        for ty, codes in (("Type", []), ("usize", ["E233"]), ("u8", ["E130"])):
+            with self.subTest(ty=ty):
+                source = f"fn apply(comptime T:{ty}, f:ref fn(i32)->i32) {{}}"
+                _, _, _, errors = frontend.compile_source(source)
+                self.assertEqual([d.code for d in errors], codes)
 
     def test_inferred_length_still_checks_the_constraint_at_the_call(self):
         source = ("fn take(comptime T: Type, comptime N: usize, a:[N]T) where N >= 2 {}\n"
