@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Checker, compile_source
 from crank_lang.tooling.lsp_server import Server
+from tools.bench.profile_lsp_modules import trace_modules
 
 
 class Counted(list):
@@ -81,8 +82,11 @@ class UnitVariants(unittest.TestCase):
                 if declaration.token.file == str(worker): seen.append(tags)
                 return tags
 
-            with patch.object(Checker, "_unit_variants", staticmethod(record)):
+            with patch.object(Checker, "_unit_variants", staticmethod(record)), trace_modules(root) as modules:
                 server = opened(2)
+            for name in ("worker.crk", "main.crk"):
+                self.assertGreater(modules[name]["Checker._unit_variants"]["calls"], 0)
+            self.assertTrue(modules["main.crk"]["Lowerer.specialize"]["functions"])
             self.assertGreaterEqual(seen.count({"First": 1, "Last": 2}), 2)
             for changed in (False, True):
                 if changed: worker.write_text('pub error Error {\nLast, First }\n')

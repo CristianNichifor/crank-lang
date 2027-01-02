@@ -812,3 +812,13 @@ function copying, origins and arena provenance also break down calls and
 exclusive time by source location. Multiple instances can share a location.
 Compare counts and time across revisions within this separate replay.
 High-frequency timers add overhead and never run in latency samples.
+
+Two deterministic checks accompany the next replay. Each module imports
+the error enums that builtins may need. For three distinct variants with
+no payload, sharing the declaration scan with the cycle, view and
+constructor checks reduces variant visits from 15 to 3 for an error enum
+and from 12 to 3 for an ordinary enum. Mixed and duplicate declarations
+retain their original diagnostic path. The call-origin fixture with 32
+single-slice calls avoids 64 temporary sets and 32 projection lookups.
+These counts describe the fixtures. The effect on project latency remains
+to be measured.
