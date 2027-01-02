@@ -1,0 +1,38 @@
+// Three routes depart every 5, 10 and 15 minutes. The 15-minute
+// departure of the fastest route is cancelled today. The second
+// route stops accepting passengers after minute 40.
+fn runs(route: i32, departure: i32) -> bool {
+    return route != 3 or departure != 15
+}
+
+// Return the earliest arrival for departures in this hour, or -1.
+fn earliest(after: i32) -> i32 {
+    if after < 0 or after >= 60 { return -1 }
+    mut best = -1
+    mut route = 0
+    while route < 3 {
+        route += 1
+        let travel = 20 - 4 * route
+        if route == 2 and after > 40 { continue }
+        mut departure = 0
+        while true {
+            if departure >= 60 { break }
+            if departure < after or !runs(route, departure) {
+                departure += 5 * route
+                continue
+            }
+            let arrival = departure + travel
+            if best < 0 or arrival < best { best = arrival }
+            break
+        }
+    }
+    return best
+}
+
+fn main() -> i32 {
+    if earliest(0) != 8 { return 1 }
+    if earliest(11) != 31 { return 2 }
+    if earliest(22) != 38 { return 3 }
+    if earliest(56) != -1 { return 4 }
+    return 0
+}
