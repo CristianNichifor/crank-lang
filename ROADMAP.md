@@ -153,24 +153,39 @@ interface with borrowed slices and bounded buffers.
 
    Both improvements require reusable state. Cold opening remains a separate target.
 
-2. Reduce KV store edit latency, especially the first edit. Keep the
-   [#565 replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs)
-   as historical context. Following [C declaration reuse in #583](docs/design/private-edit-design.md#kv-edit-latency-after-583)
-   and [#588 checking changes](docs/design/private-edit-design.md#kv-timing-and-first-edits-after-588),
-   the [#590 control jobs](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729011)
-   recorded candidate medians of 189.5 ms on x64 and 164.9 ms on ARM64.
-   Of 36 edits and undos per host, 35 and 36 met 200 ms respectively.
-   None met 150 ms. The separate sustained x64 job measured 183.6 ms
-   across 18 store requests. Compare first edits and later requests
-   against fresh IR and C. Check the 1% cold overhead limit separately.
-3. Repeat Direct Wasm guest timings against Clang Wasm on matched hosts.
-   In the [#589 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313)
-   median Direct/Clang time over four pairs was 1.449× on hash-mix,
-   1.128× on group-by, 1.111× on KV, 1.079× on split-once, 1.056× on
-   config-check, 1.020× on log-summary and 0.935× on sort. Start with
-   hash-mix and group-by.
-   Hash-mix measured 1.073× in [#584](docs/reports/wasm-hosts.md#kv-fixed-steps-and-table-indices-on-584).
-   Separate runs cannot attribute this difference to a compiler change.
+2. Resolve the KV edit timing differences between hosts. In the
+   [#595 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53258810233),
+   the candidate and base each met 200 ms on only 1 of 12 store edits
+   and undos on EPYC 7763. The candidate met 150 ms on all 36 requests
+   on EPYC 9V45. On Neoverse N2 all 36 met 200 ms and none met 150 ms.
+   A separate Xeon 6973P-C sustained job recorded a 134.5 ms median over
+   18 requests. Different CPUs prevent a speedup claim against the
+   [#590 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729011).
+
+   Repeat on the same hosts with independent controls. Keep the 1% cold
+   overhead target open on both architectures. The first store edit
+   walked 60 prior declarations. Repeated edits skipped that walk but
+   still visited all 60 current declarations, as did undo. Measure that
+   remaining work without moving it into cold requests. Compare IR and C
+   against fresh builds. Earlier measurements cover the [#565 replay](docs/design/private-edit-design.md#hosted-565-replay-and-module-request-costs),
+   [C declaration reuse in #583](docs/design/private-edit-design.md#kv-edit-latency-after-583)
+   and [#588 checking changes](docs/design/private-edit-design.md#kv-timing-and-first-edits-after-588).
+3. Prioritize KV and log-summary in Direct Wasm. In the
+   [#594 guest comparison](docs/reports/wasm-hosts.md#word-reads-and-counted-loops-on-594),
+   Clang Wasm won all four pairs on each workload. Median Direct/Clang
+   guest time was 1.204× on KV and 1.106× on log-summary. Trace the
+   remaining bounds checks in KV’s `m29__add` and log-summary’s
+   `parse_line_from`. Separate KV CPU work from file and sync costs
+   and verify identical final files.
+
+   Log-summary executed 17,968,200 fewer instructions than the matched
+   Direct base. The [#594 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53256873512)
+   measured 1.001× on hash-mix, compared with 1.449× in the
+   [#589 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53241723313)
+   and 1.073× in [#584](docs/reports/wasm-hosts.md#kv-fixed-steps-and-table-indices-on-584).
+   Different hosts confound timing comparisons. Even unchanged sort
+   moved from 0.935× to 1.104× between #589 and #594. Alternate both
+   revisions on the same hosts with sort and split-once as controls.
    [Immediate byte search matches](docs/reports/wasm-hosts.md#immediate-byte-search-matches-on-561)
    removed 800,731 calls on log-summary. Compare guest times on matched
    hosts before inferring a speedup from instruction counts.
@@ -187,8 +202,10 @@ interface with borrowed slices and bounded buffers.
    removed 36.4% of fresh instruction decodes in the plain trial.
    Include the cost of unused records when measuring wall time.
 4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
-   on fresh inputs and independent hosts. Include clusters split across
-   claims and compare single-batch process costs with sustained workloads.
+   on fresh inputs and independent hosts. In the [#593 placement trial](benchmarks/task-jsonl/README.md#cluster-placement-results)
+   splitting a cluster across two claims at 16,384 rows reversed the
+   result on x64. Vary cluster sizes and positions. Compare single-batch
+   process costs with sustained workloads before choosing a cap.
    Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
    on another host. At 1,024 readers a single driver sent every request.
    Two drivers missed final sends despite more CPU headroom. Keep one
