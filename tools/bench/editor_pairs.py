@@ -241,6 +241,35 @@ def compare(base, candidate, samples, *, profile_open=False):
             "targets_ms": TARGETS, "projects": projects}
 
 
+def bundled_overlap(projects, arm):
+    """Measure the common dependency closure with and without matching module slots."""
+    rows = {project: data["cold_modules"][arm] for project, data in projects.items()}
+    common = set.intersection(*(set(row) for row in rows.values())) if rows else set()
+    matching, stable = set(), set()
+    for path in common:
+        facts = [row[path].get("bundle") for row in rows.values()]
+        if not all(facts): continue
+        without_slot = [{k: v for k, v in fact.items() if k != "slot"} for fact in facts]
+        if any(value != without_slot[0] for value in without_slot): continue
+        matching.add(path)
+        if all(value == facts[0] for value in facts): stable.add(path)
+    for paths in (matching, stable):
+        # Fail closed if a dependency was absent, changed or recorded too late
+        # for the opening store's initial module table.
+        first = next(iter(rows.values()), {})
+        while True:
+            missing = {p for p in paths if not paths.issuperset(first[p]["bundle"]["dependencies"])}
+            if not missing: break
+            paths -= missing
+
+    def cost(row, paths):
+        return sum(row[p]["other_ms"] + sum(value["ms"] for key, value in row[p].items()
+                                            if key not in {"other_ms", "bundle"}) for p in sorted(paths))
+
+    return {key: dict(paths=sorted(paths), ms={name: cost(row, paths) for name, row in rows.items()})
+            for key, paths in (("matching", matching), ("stable_slots", stable))}
+
+
 def report(result):
     print("### Interleaved editor sessions")
     print(f"Each arm uses {result['samples']} fresh servers per project per mode. The control repeats the candidate.")
@@ -320,7 +349,7 @@ def report(result):
         for project, data in result["projects"].items():
             modules = data["cold_modules"]
             methods = {key for arm in modules.values() for module in arm.values() for key in module
-                       if key != "other_ms"}
+                       if key not in {"other_ms", "bundle"}}
             for method in sorted(methods):
                 totals = []
                 for metric in ("calls", "ms"):
@@ -328,6 +357,17 @@ def report(result):
                         values = [module[method][metric] for module in modules[arm].values() if method in module]
                         totals.append(format(sum(values), ".2f" if metric == "ms" else "d") if values else "—")
                 print(f"| {project} | {method} | " + " | ".join(totals) + " |")
+
+        print()
+        print("### Common bundled work in separate cold profiles")
+        print("Exclusive ms in each matching closure. These are costs before any reuse.")
+        print()
+        print("| Arm | Closure | Modules | " + " | ".join(result["projects"]) + " |")
+        print("| --- | --- | ---: | " + " | ".join("---:" for _ in result["projects"]) + " |")
+        for arm in ("base", "candidate"):
+            for key, row in bundled_overlap(result["projects"], arm).items():
+                times = " | ".join(f"{value:.2f}" for value in row["ms"].values())
+                print(f"| {arm} | {key} | {len(row['paths'])} | {times} |")
 
 
 def main():

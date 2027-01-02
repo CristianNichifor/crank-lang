@@ -241,6 +241,19 @@ class ProfileWindows(unittest.TestCase):
 
 
 class ModuleCosts(unittest.TestCase):
+    def test_bundled_costs_require_a_complete_common_dependency_closure(self):
+        def row(slot, source, dependencies=()):
+            return dict(bundle=dict(slot=slot, source=source, dependencies=dependencies),
+                        other_ms=2, traced=dict(ms=1, inclusive_ms=30))
+        first = {"a": row(1, "same"), "b": row(2, "same", ["a"]), "c": row(3, "other"),
+                 "d": row(4, "same", ["c"]), "e": row(5, "same", ["absent"]), "main.crk": {}}
+        second = dict(first, a=row(7, "same"), c=row(3, "changed"))
+        projects = {name: {"cold_modules": {"candidate": modules}}
+                    for name, modules in (("x", first), ("y", second))}
+        result = pairs.bundled_overlap(projects, "candidate")
+        self.assertEqual(result["matching"], dict(paths=["a", "b"], ms=dict(x=6, y=6)))
+        self.assertEqual(result["stable_slots"], dict(paths=[], ms=dict(x=0, y=0)))
+
     def test_exclusive_header_queries_and_function_attribution_by_consumer(self):
         root = Path.cwd() / "project"
         token = SimpleNamespace(file=str(root / "lib.crk"), line=7, col=2)
@@ -314,7 +327,14 @@ class OpeningStages(unittest.TestCase):
                 self.assertEqual(event["files"]["main.crk"]["program"]["calls"], 1)
                 self.assertNotIn("read_bytes", event["files"]["worker.crk"])
                 self.assertIn("worker.crk", event["stores"][0]["rechecked"])
-                self.assertIn("worker.crk", opens[0]["checks"]["notification"]["modules"])
+                modules = opens[0]["checks"]["notification"]["modules"]
+                self.assertIn("worker.crk", modules)
+                costs.bundled_inputs(server, root, modules)
+                self.assertNotIn("bundle", modules["worker.crk"])
+                self.assertNotIn("bundle", modules["main.crk"])
+                facts = modules["<compiler>/core/bytes.crk"]["bundle"]
+                self.assertIn("<compiler>/core/option.crk", facts["dependencies"])
+                self.assertGreater(facts["slot"], 0)
 
     def test_idle_collection_after_navigation_is_separate_from_reopen(self):
         message = {"method": "textDocument/definition"}
