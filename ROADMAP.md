@@ -516,14 +516,20 @@ forward references and mutual recursion. The comparison checks operand
 sources, types and binding identities, including which declaration an
 assignment updates when a loop body shadows an outer name.
 
-The 100 fixtures require **33 complete matches, 53 first diagnostics and
-14 explicit unsupported results**. The checker distinguishes a potentially
-empty loop from a literal `while true` without exits. It reports E110 for
-writes to immutable bindings. The unsupported controls include indexed
-writes, bitwise assignment, `break` and `continue`. Next, compare loop
-exits and back edges before extending coverage to array elements.
-Keep unhandled forms separate from matches and verify resolution across
-files before adding imported names.
+The 120 fixtures require **45 complete matches, 61 first diagnostics and
+14 explicit unsupported results**. The checker resolves each unlabelled
+`break` and `continue` to the nearest enclosing loop. It tracks which
+breaks can exit a `while true` loop and reports E106 for jumps outside
+loops. It also checks boolean negation, integer negation and bitwise
+complement against the original operands before lowering.
+
+The [route planner](tests/fixtures/selfhost-semantic-route-plan.crk)
+combines three functions, two nested loops and four jumps. A separate
+interpreter test compares its earliest arrival with an independently
+enumerated timetable for all 60 minutes and both out-of-range boundaries.
+Next, compare array element access and indexed assignments. Keep labels,
+`for` loops and other unhandled forms separate from matches and verify
+resolution across files before adding imported names.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.

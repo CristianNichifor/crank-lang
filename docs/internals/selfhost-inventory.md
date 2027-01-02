@@ -171,7 +171,7 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 100 fixtures against Python and saves
+The hosted workflow checks 120 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -214,12 +214,17 @@ assignment.
 Every path must return a value of the declared type or diverge. An `if`
 checks both arms even for a literal `true` condition. A `while` needs a
 boolean condition and introduces a new scope for its body. The loop can
-run zero times unless the condition is literal `true`. In this subset
-`while true` cannot fall through. A later return can cover other paths.
-Statements after a return or endless loop still undergo checking.
+run zero times unless the condition is literal `true`. Only a reachable
+`break` targeting that loop allows a `while true` to fall through.
+A `continue` transfers control to the nearest loop condition. An inner
+loop consumes its own jumps. Statements after a return, jump or endless
+loop still undergo checking.
 
-Expressions can use names, nonnegative decimal literals, booleans,
-parentheses, scalar calls and these binary operators.
+Expressions can use names, decimal literals, booleans, parentheses and
+scalar calls. Unary `!` requires a boolean. Negation `-` and complement
+`~` require an integer. The comparison preserves the original operand of
+`~` even when Python rewrites it to an exclusive-or expression. Binary
+operators follow these rules.
 
 | Operands | Operators | Result |
 | --- | --- | --- |
@@ -238,14 +243,15 @@ runtime behavior.
 
 The checker driver reads one source file on stdin. All spans are zero-based,
 half-open UTF-8 byte ranges. Successful output starts with
-`OK use_count expression_count flow_count signature_count call_count mutable_count assignment_count`,
+`OK use_count expression_count flow_count signature_count call_count mutable_count assignment_count jump_count`,
 followed by the rows below. The JSON report uses format
-`crank.selfhost.semantics.v5`.
+`crank.selfhost.semantics.v6`.
 
 | Row | Fields |
 | --- | --- |
 | Name use | `use_start use_end declaration_start declaration_end type` |
 | Literal | `start end type` |
+| Unary expression | `operator_start operator_end operand_start operand_end type` |
 | Binary expression | `operator_start operator_end left_start left_end right_start right_end type` |
 | Condition or return | `kind keyword_start keyword_end expression_start expression_end type` |
 | Signature | `name_start name_end result_type parameter_count` |
@@ -254,9 +260,10 @@ followed by the rows below. The JSON report uses format
 | Argument | `root_start root_end type` |
 | Mutable declaration | `mut name_start name_end initializer_start initializer_end type` |
 | Assignment | `assignment operator_start operator_end target_start target_end declaration_start declaration_end rhs_start rhs_end type` |
+| Jump | `kind keyword_start keyword_end while_start while_end` |
 
 Name uses come first. Literal and operator rows follow in postorder.
-The two operand spans identify the immediate child tokens. In `x + y * z`
+The operand spans identify the immediate child tokens. In `x + y * z`
 the right operand of `+` points to `*`, so a different grouping fails
 even when every type matches. Flow rows follow in source order. Each
 records `if`, `while` or `return`, the keyword span, the root token of the condition
@@ -272,8 +279,9 @@ Mutable declarations and assignments follow as two separate groups,
 each in source order. The initializer and right-hand side spans point
 to their expression root tokens. Each assignment identifies both the
 target name and the declaration it updates. The target also appears
-once in the name uses before any uses on the right-hand side. The
-comparison requires all counts and all facts in order.
+once in the name uses before any uses on the right-hand side. Jump rows
+come last in source order. Each records `break` or `continue` and the
+span of its target `while` keyword. The comparison requires all counts and all facts in order.
 
 A failure returns a single `ERR code start end` or
 `UNSUPPORTED start end` line. The driver never reports partial facts.
@@ -282,20 +290,21 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 
 | Expected outcome | Files | Required evidence |
 | --- | ---: | --- |
-| Match | 33 | Types, bindings, literals, operands, conditions, returns, signatures, calls and assignments |
+| Match | 45 | Types, bindings, literals, operands, conditions, returns, signatures, calls, assignments and jump targets |
 | E101 | 12 | First unresolved name or call target and exact byte span |
-| E103 | 21 | First type mismatch, missing return value or out-of-range literal and exact span |
+| E103 | 24 | First type mismatch, missing return value or out-of-range literal and exact span |
 | E104 | 4 | Duplicate parameter or local binding at the second name |
-| E105 | 4 | Missing return path at the function keyword |
+| E105 | 6 | Missing return path at the function keyword |
+| E106 | 2 | Jump outside a loop at the keyword |
 | E108 | 3 | Too few or too many arguments at the opening parenthesis |
 | E110 | 2 | Immutable assignment target at the name being written |
 | E130 | 2 | Use of the built-in type `IO` as a value |
 | E140 | 2 | Use of `context` without a bound capability |
-| E382 | 3 | Overflow or division by zero at the same operator |
+| E382 | 4 | Overflow or division by zero at the same operator |
 | Unsupported | 14 | Python accepts the program and Crank identifies a source token outside its supported subset |
 
-The unsupported controls cover bitwise operations, indirect and intrinsic
-calls, unsigned functions, indexed assignments, `break`, `continue` and
+The unsupported controls cover binary bitwise operations, indirect and intrinsic
+calls, unsigned functions, indexed assignments, labels, `for` loops and
 programs outside the scalar declaration subset. If the Python program cannot be represented
 by the protocol, the report marks it with `outside_protocol`. An empty
 success response cannot stand in for a valid record, enum, test, extern
@@ -303,6 +312,17 @@ function or trait. Only explicitly pinned unsupported cases pass this
 last check. They count separately from semantic matches. Keep the fixture set in
 `tools/checks/selfhost_semantic_cases.py` synchronized with
 `tests/fixtures/selfhost-semantic-*.crk`.
+
+The [standalone route planner](../../tests/fixtures/selfhost-semantic-route-plan.crk)
+uses nested loops to find the earliest arrival across three routes.
+The comparison checks all five calls and four jump targets. A separate
+runtime test executes only this fixture and checks every departure cutoff
+from -1 to 60 against an independently enumerated timetable.
+
+```sh
+./crank run tests/fixtures/selfhost-semantic-route-plan.crk --backend interpreter
+python3 -m unittest tests.test_selfhost_route_plan
+```
 
 ## Exploratory runs
 
