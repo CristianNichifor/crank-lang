@@ -927,3 +927,41 @@ errors, repair and donor queries. Compare opening through first navigation,
 later requests and peak memory for displaced work. These are second-project
 measurements in a live process. First-ever startup, process restart and
 production numbering stay separate.
+
+### Live second-project results on #592
+
+[Hosted run 53252866497](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866497)
+tested `770f654a5` on Linux with Python 3.14.0. All 54 sessions matched
+fresh diagnostics, definitions and references, including after edits,
+moves, invalidation and repair. Each pair ran three rounds on each host,
+with ordinary borrowing, alignment and an independent aligned control.
+Times are medians in milliseconds. Ratios are medians of paired samples.
+Through navigation includes opening the receiving entry and import
+followed by definition and references.
+
+| Host | Donor → recipient | Ordinary → aligned open | Control open | Open ratio | Ordinary → aligned through navigation | Ratio | Control/aligned range through navigation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | KV → Formatter | 1885.50 → 1673.13 | 1672.75 | 0.885 | 2093.65 → 1861.83 | 0.888 | 1.000–1.033 |
+| x64 | Formatter → Build tool | 1344.62 → 1162.37 | 1156.62 | 0.866 | 1619.11 → 1416.74 | 0.878 | 0.986–1.008 |
+| x64 | Build tool → KV | 694.56 → 572.76 | 568.65 | 0.822 | 872.66 → 736.56 | 0.844 | 0.988–1.000 |
+| ARM64 | KV → Formatter | 1518.57 → 1352.44 | 1356.61 | 0.901 | 1678.37 → 1496.40 | 0.899 | 0.958–1.011 |
+| ARM64 | Formatter → Build tool | 1098.18 → 951.04 | 955.84 | 0.858 | 1297.13 → 1137.04 | 0.874 | 0.993–1.032 |
+| ARM64 | Build tool → KV | 575.86 → 469.16 | 467.46 | 0.815 | 706.33 → 589.72 | 0.837 | 1.007–1.063 |
+
+Both hosts reused 0 → 16 modules in each of the first two pairs and
+5 → 13 in the last. Moving seven slots in the last pair also made a
+dependent module eligible at its existing position. Median session peak
+RSS fell by 2.5–5.6 MiB. All six opening and through-navigation ratios
+were below their observed control ranges. Only KV on ARM64 met the
+500 ms opening goal, in all three aligned rounds.
+
+Build tool on x64 still took 262 ms for the first lookup pair. Its private
+edit median rose from 68.7 to 70.0 ms. The raw samples show 93.8 → 92.9 ms
+for moving a declaration and 38.9 → 39.0 ms for the subsequent lookup pair.
+Future summaries include the move and each follow-up lookup pair so later
+costs remain visible.
+
+Keep alignment experimental. Repeat with the reverse project orders and
+a longer sequence of opening, editing and closing projects before deciding
+on adoption. These samples cover reuse inside one process. A first project
+has no donor, so its cold-start cost remains open.

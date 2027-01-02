@@ -17,7 +17,9 @@ from tools.bench.profile_lsp_opener import peak_rss_kib
 
 PAIRS = (("kv", "formatter"), ("formatter", "build_tool"), ("build_tool", "kv"))
 STAGES = ("donor_ms", "open_entry_ms", "open_import_ms", "open_ms", "navigation_ms",
-          "through_navigation_ms", "edit_ms", "undo_ms", "invalidate_ms", "repair_ms", "peak_rss_kib")
+          "through_navigation_ms", "edit_ms", "edit_navigation_ms", "undo_ms", "undo_navigation_ms",
+          "move_ms", "move_navigation_ms", "invalidate_ms", "invalidate_navigation_ms",
+          "repair_ms", "repair_navigation_ms", "peak_rss_kib")
 
 
 def serve(arm, output):
@@ -170,6 +172,8 @@ def report(data):
     print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
     for pair, project in data["projects"].items():
         for key in STAGES:
+            # Earlier v1 reports retained the move and later lookups only in raw rounds.
+            if key not in project["summary"]: continue
             row = project["summary"][key]
             values = " | ".join(f"{row['medians'][a]:.2f}" for a in editor_pairs.ARMS)
             lo, hi = row["control_range"]
