@@ -37,17 +37,19 @@ class WindowTrialTests(unittest.TestCase):
 
     def test_corruption_control_requires_both_the_skip_and_the_diagnostic(self):
         def read(command, cwd, **kwargs):
-            width = int(command[2])
             if "--limit" in command:
-                stats = (f"table_store: leaf window fills=1 fetched={width} used=1 "
-                         f"wasted={width - 1} retries=0\n").encode()
+                stats = b""
+                if "--scan-window" in command:
+                    width = int(command[2])
+                    stats = (f"table_store: leaf window fills=1 fetched={width} used=1 "
+                             f"wasted={width - 1} retries=0\n").encode()
                 return subprocess.CompletedProcess(command, 0, b"k000000000\tvalue-000000000\n", stats)
             return subprocess.CompletedProcess(command, 2, b"", diagnostic)
 
         diagnostic = b"table_store: page 2 is damaged: its checksum is wrong\n"
         with tempfile.TemporaryDirectory() as work, patch.object(trial.subprocess, "run", side_effect=read) as mock:
             trial.check_corrupt_neighbor("program", Path(work))
-            self.assertEqual(mock.call_count, 4)
+            self.assertEqual(mock.call_count, 6)
             damaged = (Path(work) / "damaged.db").read_bytes()
             with self.assertRaises(oracle.Damaged):
                 oracle.Reading(damaged)
@@ -56,28 +58,85 @@ class WindowTrialTests(unittest.TestCase):
                 trial.check_corrupt_neighbor("program", Path(work))
 
     def test_timing_pairs_exclude_warmup_and_account_for_sparse_waste(self):
-        elapsed = iter((500, 300, 30, 10, 20, 40))
+        elapsed = iter((600, 500, 300, 60, 30, 10, 20, 40, 20))
 
-        def scan(command, folder, expected, fixture, digest, *, window):
+        def scan(command, folder, expected, fixture, digest, *, window, output_dir):
+            if "--scan-window" not in command:
+                self.assertEqual(command, ["program", "sparse.db", "scan", "items"])
+                return next(elapsed)
             width = int(command[2])
             window.update(fills=8, fetched=8 * width, used=8, wasted=8 * (width - 1), retries=0)
             return next(elapsed)
 
         with tempfile.TemporaryDirectory() as work, patch.object(trial.measure_scan, "run_scan", side_effect=scan):
             report = trial.measure_layout("program", Path(work), 8, "sparse", 2)
-        self.assertEqual([[row["width"] for row in pair] for pair in report["passes"]], [[1, 4], [4, 1]])
+        self.assertEqual([[row["width"] for row in pair] for pair in report["passes"]], [
+            [None, 1, 4], [4, 1, None]])
+        self.assertEqual(report["summary"]["cache"]["median_ns"], 40)
+        self.assertEqual(report["passes"][0][0], {"reader": "cache", "width": None, "wall_ns": 60})
         self.assertEqual(report["summary"]["window_1"]["median_ns"], 35)
         self.assertEqual(report["summary"]["window_4"]["median_ns"], 15)
-        self.assertEqual(report["paired_speedups"], [3, 2])
-        self.assertEqual(report["median_paired_speedup"], 2.5)
+        pairs = report["comparisons"]
+        self.assertEqual(pairs["window_1_over_window_4"]["paired_speedups"], [3, 2])
+        self.assertEqual(pairs["window_1_over_window_4"]["median_paired_speedup"], 2.5)
+        self.assertEqual(pairs["cache_over_window_1"]["paired_speedups"], [2, 0.5])
+        self.assertEqual(pairs["cache_over_window_4"]["paired_speedups"], [6, 1])
+        self.assertEqual(pairs["cache_over_window_4"]["candidate_wins"], 1)
         self.assertEqual(report["passes"][1][0]["wasted_bytes"], 24 * oracle.PAGE)
         self.assertEqual(report["passes"][1][1]["wasted_bytes"], 0)
 
+    def test_reader_precedence_balances_each_pair_and_rotates_positions(self):
+        orders = [trial.timed_order(i) for i in range(6)]
+        self.assertEqual(len(set(map(tuple, orders))), 6)
+        for forward, reverse in zip(orders[::2], orders[1::2]):
+            self.assertCountEqual(forward, [None, 1, 4])
+            self.assertEqual(reverse, forward[::-1])
+
+    def test_ordinary_cache_requires_exact_bytes_silence_and_unchanged_fixture(self):
+        def read(command, cwd, stdout, stderr, **kwargs):
+            self.assertEqual(command, ["program", "sequential.db", "scan", "items"])
+            self.assertEqual(stderr, subprocess.PIPE)
+            stdout.write((cwd / "sequential.out").read_bytes() + extra)
+            if mutate:
+                (cwd / "sequential.db").write_bytes(b"changed")
+            return subprocess.CompletedProcess(command, 0, None, message)
+
+        for extra, message, mutate, reason in ((b"x", b"", False, "stdout"),
+                                                (b"", b"warning", False, "unexpected cache"),
+                                                (b"", b"", True, "fixture contents changed")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as work, patch.object(
+                    trial.subprocess, "run", side_effect=read):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    trial.measure_layout("program", Path(work), 8, "sequential", 2)
+
+    def test_second_input_directory_keeps_output_in_workspace_and_requires_same_data(self):
+        def scan(command, folder, expected, fixture, digest, *, window, output_dir):
+            self.assertEqual(folder, fixture.parent)
+            self.assertEqual(output_dir, expected.parent)
+            self.assertEqual(output_dir, Path(work))
+            if "--scan-window" in command:
+                width = int(command[2])
+                fills = 8 if fixture.stem == "sparse" else 8 // width
+                window.update(fills=fills, fetched=fills * width, used=8, wasted=fills * width - 8, retries=0)
+            return 100
+
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as tmp, patch.object(
+                trial.measure_scan, "run_scan", side_effect=scan), patch.object(trial, "filesystem", return_value="fs"):
+            first, second = [trial.measure_filesystem("program", Path(work), 8, 2, Path(path)) for path in (work, tmp)]
+            self.assertTrue((Path(tmp) / "sparse.db").is_file())
+            trial.check_matched_inputs(first, second)
+            for field in ("fixture_sha256", "stdout_sha256"):
+                with patch.dict(second["cases"]["sparse"], {field: "changed"}):
+                    with self.assertRaisesRegex(RuntimeError, field):
+                        trial.check_matched_inputs(first, second)
+
     def test_count_check_applies_to_timed_samples(self):
-        def scan(command, folder, expected, fixture, digest, *, window):
+        def scan(command, folder, expected, fixture, digest, *, window, output_dir):
+            if "--scan-window" not in command:
+                return 100
             width = int(command[2])
             window.update(fills=8 // width, fetched=8, used=8, wasted=0, retries=0)
-            if simulate.call_count == 4:
+            if simulate.call_count == 6:
                 window.update(fills=3, fetched=12, wasted=4)
             return 100
 
@@ -85,4 +144,4 @@ class WindowTrialTests(unittest.TestCase):
                 trial.measure_scan, "run_scan", side_effect=scan) as simulate:
             with self.assertRaisesRegex(RuntimeError, "sequential window 4"):
                 trial.measure_layout("program", Path(work), 8, "sequential", 2)
-            self.assertEqual(simulate.call_count, 4)
+            self.assertEqual(simulate.call_count, 6)

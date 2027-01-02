@@ -69,16 +69,17 @@ def parse_window(data, width):
     return dict(fills=fills, fetched=fetched, used=used, wasted=wasted, retries=retries)
 
 
-def run_scan(command, folder, expected, fixture, fixture_hash, counter=None, *, window=None):
+def run_scan(command, folder, expected, fixture, fixture_hash, counter=None, *, window=None, output_dir=None):
     """Time direct child execution, or collect events in a separate invocation."""
-    output = folder / ("counted.out" if counter else "scan.out")
+    output = (output_dir or folder) / ("counted.out" if counter else "scan.out")
     figures = folder / "scan.events"
     invocation = [counter, figures, *command] if counter else command
     capture = "--scan-window" in command
+    check_cache = window is not None and not capture
     with output.open("wb") as sink:
         start = time.perf_counter_ns()
         process = subprocess.run(invocation, cwd=folder, stdin=subprocess.DEVNULL, stdout=sink,
-                                 stderr=subprocess.PIPE if capture else None)
+                                 stderr=subprocess.PIPE if capture or check_cache else None)
         elapsed = time.perf_counter_ns() - start
     if sha256(fixture) != fixture_hash:
         raise RuntimeError(f"{command[0]}: fixture contents changed")
@@ -88,6 +89,8 @@ def run_scan(command, folder, expected, fixture, fixture_hash, counter=None, *, 
             return {"unavailable": reason.removeprefix("error ")}
     process.check_returncode()
     verify_output(output, expected, command[0])
+    if check_cache and process.stderr:
+        raise RuntimeError(f"unexpected cache diagnostics: {process.stderr!r}")
     if capture and not counter:
         width = int(command[command.index("--scan-window") + 1])
         stats = parse_window(process.stderr, width)
