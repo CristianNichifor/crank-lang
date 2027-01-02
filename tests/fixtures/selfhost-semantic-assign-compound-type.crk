@@ -1,0 +1,5 @@
+fn invalid(n: i32) -> i32 {
+    mut count = n
+    count += false
+    return count
+}

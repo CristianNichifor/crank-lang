@@ -1,0 +1,5 @@
+fn change(n: i32) -> i32 {
+    mut values = [1]i32 { 0 }
+    values[0] = n
+    return values[0]
+}

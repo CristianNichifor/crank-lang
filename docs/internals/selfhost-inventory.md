@@ -171,7 +171,7 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 80 fixtures against Python and saves
+The hosted workflow checks 100 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -183,9 +183,10 @@ python3 -m tools.checks.selfhost_semantics --checker out/selfhost-checker/progra
 
 The [Crank checker](../../selfhost/checker.crk) collects function signatures
 from the flat tree before checking any function body.
-It resolves a `let` initializer before introducing the name. The subset
-covers plain functions with `i32` or `bool` parameters and results,
-immutable local bindings, conditionals, direct calls and returns.
+It resolves a `let` or `mut` initializer before introducing the name.
+The subset covers plain functions with `i32` or `bool` parameters and
+results, local bindings, assignments, conditionals, `while` loops,
+direct calls and returns.
 
 Calls resolve against scalar functions declared in the same source file.
 Forward calls, recursion and mutual recursion all use the same signature
@@ -203,11 +204,19 @@ in the same scope gives E104. A branch-local binding disappears on exit
 and is invisible to its sibling. Each `if` condition must be boolean.
 An `else if` chain reuses the enclosing scope for each condition.
 
-Every path must return a value of the declared type. Both arms of an
-`if` must return for the whole statement to guarantee a return. A later
-return can cover paths that fall through. A literal `true` condition
-does not remove the need to cover the other path. Statements after a
-return still undergo checking.
+An assignment resolves its target in the innermost matching scope.
+A write to a parameter or a `let` binding gives E110 at that name before
+the right-hand side is checked. A mutable local accepts `=` with a value
+of the same type. Integer locals also accept `+=`, `-=`, `*=`, `/=` and `%=`.
+The checker reports E103 for an incompatible value or a boolean compound
+assignment.
+
+Every path must return a value of the declared type or diverge. An `if`
+checks both arms even for a literal `true` condition. A `while` needs a
+boolean condition and introduces a new scope for its body. The loop can
+run zero times unless the condition is literal `true`. In this subset
+`while true` cannot fall through. A later return can cover other paths.
+Statements after a return or endless loop still undergo checking.
 
 Expressions can use names, nonnegative decimal literals, booleans,
 parentheses, scalar calls and these binary operators.
@@ -229,9 +238,9 @@ runtime behavior.
 
 The checker driver reads one source file on stdin. All spans are zero-based,
 half-open UTF-8 byte ranges. Successful output starts with
-`OK use_count expression_count flow_count signature_count call_count`,
+`OK use_count expression_count flow_count signature_count call_count mutable_count assignment_count`,
 followed by the rows below. The JSON report uses format
-`crank.selfhost.semantics.v4`.
+`crank.selfhost.semantics.v5`.
 
 | Row | Fields |
 | --- | --- |
@@ -243,20 +252,28 @@ followed by the rows below. The JSON report uses format
 | Parameter | `name_start name_end type` |
 | Call | `open_start open_end callee_start callee_end declaration_start declaration_end result_type argument_count` |
 | Argument | `root_start root_end type` |
+| Mutable declaration | `mut name_start name_end initializer_start initializer_end type` |
+| Assignment | `assignment operator_start operator_end target_start target_end declaration_start declaration_end rhs_start rhs_end type` |
 
 Name uses come first. Literal and operator rows follow in postorder.
 The two operand spans identify the immediate child tokens. In `x + y * z`
 the right operand of `+` points to `*`, so a different grouping fails
 even when every type matches. Flow rows follow in source order. Each
-records `if` or `return`, the keyword span, the root token of the condition
+records `if`, `while` or `return`, the keyword span, the root token of the condition
 or returned expression, and its type.
 
 Signatures appear in declaration order. Calls appear in postorder.
 Each signature is immediately followed by its parameter rows and each
 call by its argument rows. For example, `pick(f(x), g(y))` reports
 `f`, then `g`, then `pick`. The two argument rows for `pick` point to
-the opening parentheses of `f(x)` and `g(y)`. The comparison requires
-all counts and all facts in order.
+the opening parentheses of `f(x)` and `g(y)`.
+
+Mutable declarations and assignments follow as two separate groups,
+each in source order. The initializer and right-hand side spans point
+to their expression root tokens. Each assignment identifies both the
+target name and the declaration it updates. The target also appears
+once in the name uses before any uses on the right-hand side. The
+comparison requires all counts and all facts in order.
 
 A failure returns a single `ERR code start end` or
 `UNSUPPORTED start end` line. The driver never reports partial facts.
@@ -265,20 +282,21 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 
 | Expected outcome | Files | Required evidence |
 | --- | ---: | --- |
-| Match | 25 | Types, bindings, literals, operands, conditions, returns, signatures and calls |
-| E101 | 10 | First unresolved name or call target and exact byte span |
-| E103 | 17 | First type mismatch, missing return value or out-of-range literal and exact span |
-| E104 | 3 | Duplicate parameter or local binding at the second name |
-| E105 | 3 | Missing return path at the function keyword |
+| Match | 33 | Types, bindings, literals, operands, conditions, returns, signatures, calls and assignments |
+| E101 | 12 | First unresolved name or call target and exact byte span |
+| E103 | 21 | First type mismatch, missing return value or out-of-range literal and exact span |
+| E104 | 4 | Duplicate parameter or local binding at the second name |
+| E105 | 4 | Missing return path at the function keyword |
 | E108 | 3 | Too few or too many arguments at the opening parenthesis |
+| E110 | 2 | Immutable assignment target at the name being written |
 | E130 | 2 | Use of the built-in type `IO` as a value |
 | E140 | 2 | Use of `context` without a bound capability |
 | E382 | 3 | Overflow or division by zero at the same operator |
-| Unsupported | 12 | Python accepts the program and Crank identifies a source token outside its supported subset |
+| Unsupported | 14 | Python accepts the program and Crank identifies a source token outside its supported subset |
 
 The unsupported controls cover bitwise operations, indirect and intrinsic
-calls, unsigned functions, mutable bindings, loops and programs outside
-the scalar declaration subset. If the Python program cannot be represented
+calls, unsigned functions, indexed assignments, `break`, `continue` and
+programs outside the scalar declaration subset. If the Python program cannot be represented
 by the protocol, the report marks it with `outside_protocol`. An empty
 success response cannot stand in for a valid record, enum, test, extern
 function or trait. Only explicitly pinned unsupported cases pass this

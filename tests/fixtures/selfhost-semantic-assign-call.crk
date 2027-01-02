@@ -1,0 +1,7 @@
+fn next(n: i32) -> i32 { return n + 1 }
+
+fn reach(n: i32) -> i32 {
+    mut value = 0
+    while next(value) < n { value = next(value) }
+    return value
+}

@@ -1,0 +1,10 @@
+// Δ
+fn choose(gate: bool) -> i32 {
+    mut value = 0
+    if gate {
+        mut value: bool = gate
+        value = false
+    }
+    value += 1
+    return value
+}

@@ -1,0 +1,4 @@
+fn stop(gate: bool) -> i32 {
+    while gate { break }
+    return 0
+}

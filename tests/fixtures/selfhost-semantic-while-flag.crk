@@ -1,0 +1,9 @@
+fn drain(n: i32) -> i32 {
+    mut active = true
+    mut result = n
+    while active {
+        result = result + 1
+        active = false
+    }
+    return result
+}

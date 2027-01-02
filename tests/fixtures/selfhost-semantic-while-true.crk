@@ -1,0 +1,3 @@
+fn spin() -> i32 {
+    while true {}
+}

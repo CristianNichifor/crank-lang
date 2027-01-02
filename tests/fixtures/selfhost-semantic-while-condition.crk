@@ -1,0 +1,4 @@
+fn invalid(n: i32) -> i32 {
+    while n { return 1 }
+    return 0
+}

@@ -1,0 +1,5 @@
+fn invalid() -> i32 {
+    let count = 0
+    mut count = 1
+    return count
+}

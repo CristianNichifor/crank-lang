@@ -1,0 +1,5 @@
+fn invalid(gate: bool) -> i32 {
+    while gate { mut local = 1 }
+    local += 2
+    return 0
+}

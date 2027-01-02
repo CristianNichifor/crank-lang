@@ -1,0 +1,5 @@
+fn invalid(gate: bool) -> i32 {
+    let count = 0
+    if gate { count += 1 }
+    return count
+}

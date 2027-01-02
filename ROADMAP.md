@@ -503,24 +503,27 @@ The first semantic comparison matched four programs with nine `i32`
 name uses and three E101 errors. Addition and boolean signatures were
 explicitly unsupported in that run.
 
+The [#581 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53220510147)
+matched **174 complete syntax inputs and 111 parser diagnostics**.
+The semantic comparison matched 25 programs and 43 first diagnostics.
+Twelve valid programs correctly reported unsupported constructs.
+
 The [bounded semantic comparison](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
-now covers integer arithmetic, ordering, scalar equality, boolean logic
-and conditionals. Direct calls resolve against scalar function signatures
-in the same file, including forward references and mutual recursion.
-The comparison checks which binding a name refers to and verifies the
-ordered parameter and argument types, operand sources and result types.
+now covers integer arithmetic, ordering, scalar equality, boolean logic,
+conditionals, mutable locals, assignments and `while` loops. Direct calls
+resolve against scalar function signatures in the same file, including
+forward references and mutual recursion. The comparison checks operand
+sources, types and binding identities, including which declaration an
+assignment updates when a loop body shadows an outer name.
 
-The 80 fixtures require **25 complete matches, 43 first diagnostics and
-12 explicit unsupported results**. Diagnostics include duplicate names,
-missing returns, unknown call targets, incorrect argument counts and
-context-dependent literal errors. Unsupported controls include indirect
-calls, intrinsics, unsigned functions and declarations with no scalar
-comparison data. A successful syntax comparison alone gives no credit for
-semantic coverage.
-
-Next, compare mutable bindings and loops. Keep unhandled forms separate
-from matches and verify resolution across files before adding imported
-names to the supported subset.
+The 100 fixtures require **33 complete matches, 53 first diagnostics and
+14 explicit unsupported results**. The checker distinguishes a potentially
+empty loop from a literal `while true` without exits. It reports E110 for
+writes to immutable bindings. The unsupported controls include indexed
+writes, bitwise assignment, `break` and `continue`. Next, compare loop
+exits and back edges before extending coverage to array elements.
+Keep unhandled forms separate from matches and verify resolution across
+files before adding imported names.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.
