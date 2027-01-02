@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 53, "E101": 12, "E103": 33, "E104": 4, "E105": 6, "E106": 2,
-                          "E108": 3, "E110": 3, "E130": 2, "E140": 2, "E382": 7, "unsupported": 20})
+                         {"match": 64, "E101": 12, "E103": 39, "E104": 4, "E105": 6, "E106": 2,
+                          "E108": 3, "E110": 4, "E130": 2, "E140": 2, "E181": 1, "E382": 7, "unsupported": 20})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -167,3 +167,36 @@ class SemanticCaseTests(unittest.TestCase):
         self.assertEqual(write["declaration"], facts["arrays"][0]["declaration"])
         self.assertEqual([data[slice(*write[key])] for key in ("target", "expression", "assignment", "value")],
                          [b"stock", b"shelf", b"=", b"-"])
+
+    def test_repeat_projects_only_the_checked_source_operand(self):
+        root = Path(__file__).with_name("fixtures")
+        for suffix, length, names, expressions in (("empty", 0, 0, 1), ("expression", 5, 1, 3), ("limit", 8192, 0, 2)):
+            with self.subTest(suffix=suffix):
+                source = (root / f"selfhost-semantic-repeat-{suffix}.crk").read_text(encoding="utf-8")
+                facts = reference(source)
+                array, = facts["arrays"]
+                self.assertEqual((array["initializer"], array["length"]), ("repeat", length))
+                self.assertEqual(len(facts["uses"]), names)
+                self.assertEqual(len(facts["expressions"]), expressions)
+
+    def test_copy_chain_links_to_the_immediate_source_declaration(self):
+        source = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-copy-chain.crk").read_text()
+        original, snapshot, final = reference(source)["arrays"]
+        self.assertEqual(snapshot["source"], original["declaration"])
+        self.assertEqual(final["source"], snapshot["declaration"])
+
+    def test_indexed_compounds_preserve_the_operator_spelling(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-indexed-compounds.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        self.assertEqual([data[slice(*i["assignment"])] for i in facts["indices"] if i["kind"] == "write"],
+                         [b"+=", b"-=", b"*=", b"/=", b"%="])
+
+    def test_stock_audit_updates_only_the_copied_array(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-stock-audit.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        opening, closing = facts["arrays"]
+        self.assertEqual((opening["initializer"], closing["initializer"]), ("repeat", "copy"))
+        self.assertEqual(closing["source"], opening["declaration"])
+        writes = [i for i in facts["indices"] if i["kind"] == "write"]
+        self.assertEqual([(i["declaration"], data[slice(*i["assignment"])]) for i in writes],
+                         [(closing["declaration"], b"-="), (closing["declaration"], b"+=")])

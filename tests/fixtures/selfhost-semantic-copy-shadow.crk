@@ -1,0 +1,10 @@
+// π
+fn choose(gate: bool) -> bool {
+    let flags = [2]bool { true, false }
+    if gate {
+        mut flags = flags
+        flags[0] = false
+        return flags[0]
+    }
+    return flags[0]
+}

@@ -1,0 +1,4 @@
+fn empty() -> i32 {
+    let unused = [0]i32 { repeat missing }
+    return 0
+}

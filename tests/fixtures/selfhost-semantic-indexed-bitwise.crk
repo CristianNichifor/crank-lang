@@ -1,0 +1,5 @@
+fn low(n: i32) -> i32 {
+    mut values = [1]i32 { n }
+    values[0] &= 1
+    return values[0]
+}

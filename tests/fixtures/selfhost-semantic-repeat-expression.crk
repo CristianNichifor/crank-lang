@@ -1,0 +1,4 @@
+fn offset(seed: i32) -> i32 {
+    let values = [5]i32 { repeat seed + 1 }
+    return values[2]
+}

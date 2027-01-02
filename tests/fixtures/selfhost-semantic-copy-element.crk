@@ -1,0 +1,5 @@
+fn invalid() -> i32 {
+    let values = [3]i32 { repeat 0 }
+    let snapshot: [3]bool = values
+    return 0
+}
