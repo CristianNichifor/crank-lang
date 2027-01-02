@@ -21,6 +21,10 @@ on:
         description: Record Crank allocation totals and check release on exit
         type: boolean
         default: false
+      resident:
+        description: Keep 512 peers across all rounds (requires 48 rounds, 1 arrival, 28 seconds, allocation profile)
+        type: boolean
+        default: false
       repeats:
         description: Independent hosted runners in sequence
         type: choice
@@ -53,16 +57,18 @@ jobs:
         run: echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
       - name: Check trial gates
         run: python -m unittest -v tests.test_server_windows_churn
-      - name: Refill the same 512 slots
+      - name: Exercise the same 512 slots
         env:
           ROUNDS: ${{ inputs.rounds }}
           ARRIVALS: ${{ inputs.arrivals }}
           ROUND_SECONDS: ${{ inputs.round_seconds }}
+          RESIDENT: ${{ inputs.resident }}
           PROFILE_ALLOCATIONS: ${{ inputs.profile_allocations }}
         shell: pwsh
         run: |
           $extra = @()
           if ($env:PROFILE_ALLOCATIONS -eq "true") { $extra += "--profile-allocations" }
+          if ($env:RESIDENT -eq "true") { $extra += "--resident" }
           python -m tools.bench.server_windows_churn --output windows-churn.json --rounds $env:ROUNDS --arrivals $env:ARRIVALS --round-seconds $env:ROUND_SECONDS @extra
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()

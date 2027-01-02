@@ -203,6 +203,63 @@ class WindowsChurn(unittest.TestCase):
         self.assertEqual(ends, [value + 13 for value in starts])
         self.assertEqual(self.report["replies"], 16)
 
+    def test_resident_control_reuses_each_peer_until_one_final_drain(self):
+        self.report.update(resident=True, requested_windows=48, round_seconds=28,
+                           arrivals=1, profile_allocations=True, slots=2)
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def sample(child):
+            active = sum(c.sendall.called and not c.shutdown.called for c in self.clients)
+            return {"private_committed_bytes": 64, "working_set_bytes": 32,
+                    "peak_working_set_bytes": 64, "handles": 8 + active}
+
+        self.memory.side_effect = sample
+        profile = Mock()
+        profile.read_text.return_value = "uni-alloc-profile 1 4 200 4 0 0 0 180 0"
+        with patch.object(churn.time, "monotonic", side_effect=lambda: now), patch.object(churn.time, "sleep", sleep):
+            churn.exercise(self.child, 1234, self.report, profile)
+        self.assertEqual(now, 15 + 48 * 28 + 60)
+        self.assertEqual(self.connect.call_count, 2)
+        for index, peer in enumerate(self.clients[:2]):
+            self.assertEqual([call.args[0] for call in peer.sendall.call_args_list],
+                             [f"{number:02}/{index:03}/{part}".encode() for number in range(1, 49)
+                              for part in ("first", "again")])
+            peer.shutdown.assert_called_once_with(socket.SHUT_WR)
+            peer.__exit__.assert_called_once()
+        self.assertEqual(self.report["target_lifetime_seconds"], 1329)
+        self.assertEqual(self.report["connections"], 2)
+        self.assertEqual(self.report["replies"], 192)
+        self.assertEqual(self.report["reused_slots"], 0)
+        self.assertEqual(self.report["windows"][-1]["idle_ms"], 3000)
+        self.assertNotIn("drained_quarter_medians_bytes", self.report)
+        self.assertTrue(self.report["passed"])
+        self.assertEqual(profiles.summarize(self.report, 1, resident=True)["private_growth_bytes"], 0)
+
+    def test_resident_failure_closes_held_peers(self):
+        self.report.update(resident=True, requested_windows=48, round_seconds=28, arrivals=1)
+        self.memory.side_effect = [{"handles": 4}, {"handles": 6}, {"handles": 6}]
+        with (patch.object(churn.time, "sleep"), patch.object(churn, "wait_until"),
+              patch.object(churn, "echo", side_effect=[None] * 4 + [RuntimeError("lost peer")]),
+              self.assertRaisesRegex(RuntimeError, "lost peer")):
+            churn.exercise(self.child, 1234, self.report)
+        for peer in self.clients[:2]:
+            peer.__exit__.assert_called_once()
+        self.child.kill.assert_called_once()
+        self.assertFalse(self.report["passed"])
+
+    def test_resident_control_only_accepts_profiled_serial_long_run(self):
+        self.replace(churn, "ROUNDS", (16, 48))
+        self.replace(churn, "ARRIVALS", (1, 2))
+        for rounds, arrivals, period, profile in ((16, 1, 28, True), (48, 2, 28, True),
+                                                  (48, 1, 15, True), (48, 1, 28, False)):
+            with patch.object(churn.sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "resident"):
+                churn.run(None, rounds, arrivals, period, profile, resident=True)
+        self.connect.assert_not_called()
+
     def test_out_of_order_connections_close_in_completion_order(self):
         a, b = self.clients[:2]
         order = []
@@ -430,6 +487,8 @@ class WindowsChurn(unittest.TestCase):
         self.assertIn("options: ['0', '15', '28']", workflow)
         self.assertIn("PROFILE_ALLOCATIONS: ${{ inputs.profile_allocations }}", workflow)
         self.assertIn('--profile-allocations', workflow)
+        self.assertIn("RESIDENT: ${{ inputs.resident }}", workflow)
+        self.assertIn('--resident', workflow)
         self.assertIn("options: ['16', '24', '48']", workflow)
         self.assertIn("inputs.round_seconds == '28' && 35", workflow)
         self.assertIn("inputs.rounds == '48' && 20", workflow)
@@ -461,6 +520,46 @@ class MatchedProfiles(unittest.TestCase):
                     windows=windows, boundary_six_round_medians=churn.stability_summary(windows),
                     crank_allocations=dict(allocations=512, frees=512, bytes_allocated=4096,
                                            peak_live_bytes=800 + arrivals * 10, live_bytes_at_exit=0))
+
+    def resident_report(self):
+        other = self.report(1)
+        other.update(resident=True, connections=512, reused_slots=0, target_lifetime_seconds=1329)
+        for row in other["windows"]:
+            row["max_start_lag_ms"] = row.pop("max_connect_lag_ms")
+            if row["window"] > 1:
+                row["connections"] = 0
+            if row["window"] < 48:
+                row["boundary"]["handles"] = 580
+                for key in ("drained", "idle_ms", "max_lifetime_error_ms"):
+                    del row[key]
+        other["boundary_six_round_medians"] = churn.stability_summary(other["windows"])
+        return other
+
+    def test_compare_resident_and_serial_at_equal_occupancy(self):
+        resident = self.resident_report()
+        pair = profiles.compare(self.report(1), resident, resident=True)
+        self.assertEqual(pair["resident"]["connections"], 512)
+        self.assertEqual(pair["resident"]["replies"], pair["serial"]["replies"])
+        self.assertEqual(pair["resident"]["full_private_medians_bytes"], [4096] * 8)
+        self.assertEqual(pair["resident_minus_serial"]["private_growth_bytes"], 0)
+        with self.assertRaisesRegex(ValueError, "resident"):
+            profiles.compare(self.report(1), resident)
+        with self.assertRaisesRegex(ValueError, "resident"):
+            profiles.compare(self.report(1), self.report(1), resident=True)
+
+    def test_resident_control_requires_hold_schedule_and_final_drain(self):
+        for index, key, value in ((1, "connections", 512), (1, "max_start_lag_ms", 251),
+                                  (2, "drained", {}), (-1, "max_lifetime_error_ms", 251),
+                                  (-1, "idle_ms", 2749), (0, "replies", 1023)):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                resident = self.resident_report()
+                resident["windows"][index][key] = value
+                profiles.compare(self.report(1), resident, resident=True)
+        for index, phase in ((1, "boundary"), (1, "full"), (-1, "boundary"), (-1, "drained")):
+            with self.subTest(phase=phase), self.assertRaisesRegex(RuntimeError, "connection"):
+                resident = self.resident_report()
+                resident["windows"][index][phase]["handles"] -= 1
+                profiles.compare(self.report(1), resident, resident=True)
 
     def test_compare_within_trial_growth_and_peak(self):
         pair = profiles.compare(self.report(1), self.report(32))

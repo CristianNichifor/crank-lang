@@ -236,20 +236,15 @@ interface with borrowed slices and bounded buffers.
    with consent. The [dispatch exercise](tests/fixtures/dispatch_exercise/README.md)
    separates correct behavior from an explanation of ownership. Record
    first attempts, hints and time to repair before judging readability.
-7. Measure how much live Crank storage could explain the rise in Windows
-   private commit. In the [#548 trials](docs/reference/server.md#windows-trial)
-   client lifetimes differed. The [serial](https://github.com/CristianNichifor/crank-lang/actions/runs/53247757345)
-   and [32-client](https://github.com/CristianNichifor/crank-lang/actions/runs/53250267527)
-   follow-ups at `d86b4af7` matched 13-second lifetimes. Each verified
-   49,152 replies over 48 rounds of 512 clients. Handles returned to 68
-   after every drain. Private commit rose from 940 to 2,108 KiB and from
-   960 to 2,132 KiB respectively, including one idle minute. One run per
-   mode on separate hosts cannot establish a plateau. Keep the 512-slot
-   opt-in limit. Use the #593 [allocation counters](docs/reference/server.md#windows-trial)
-   in the [hosted churn workflow](.github/workflows/server-windows-churn.yml).
-   Compare peak live bytes with private commit growth in each run.
-   The counters exclude Winsock and heap retention. Measure latency
-   separately without instrumentation.
+7. Compare Windows private commit with and without connection turnover.
+   The [profiled churn runs](docs/reference/server.md#windows-trial)
+   each reached 116,800 live Crank bytes at peak and zero at shutdown.
+   Private commit grew by 1,064 KiB with serial arrivals and 1,240 KiB
+   with 32 arrivals. The counters exclude Winsock and heap retention.
+   Run the [turnover control](docs/reference/server.md#turnover-control)
+   to compare 49,152 verified echoes on 512 persistent connections with
+   the same work on 24,576 connections. Keep the 512-slot opt-in limit
+   and measure latency separately without instrumentation.
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).
