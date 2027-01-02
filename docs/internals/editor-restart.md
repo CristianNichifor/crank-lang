@@ -2,82 +2,81 @@
 
 **Trial only.** The [offline adapter](../../tools/bench/editor_restart.py)
 saves checked interfaces, declaration headers and resolved occurrences
-for an unchanged project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
+for a checked project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
 installs the adapter. Ordinary `crank lsp` sessions do not read or write it.
 
-## Corrected hosted restart results
+## Latest hosted restart results
 
-[PR #580, run 53218714490](https://github.com/CristianNichifor/crank-lang/actions/runs/53218714490)
-tested `8be668814` with Python 3.14.0 on AMD EPYC 9V74 and ARM Neoverse-N2.
-It supersedes [run 53216404420](https://github.com/CristianNichifor/crank-lang/actions/runs/53216404420),
-where an arm overwrote the seed with its statistics and caused 12 control
-misses. Each process now writes separate statistics and the replay verifies
-that the seed bytes remain unchanged.
+[PR #586, run 53233254330](https://github.com/CristianNichifor/crank-lang/actions/runs/53233254330)
+tested `2047b8a8b` with Python 3.14.0 on AMD EPYC 9V45 and ARM Neoverse-V3.
+All 72 timed readers hit, matched fresh answers and rechecked zero modules
+on opening. Times below are medians in milliseconds over six sessions per
+arm, three in each navigation order. Opening includes full diagnostics for
+both files. Write is the cost of synchronous publication within the empty
+opening. Through navigation includes opening, the first edit and both
+lookups on the same server.
 
-All 36 readers hit, matched fresh answers and rechecked zero modules on
-opening. Each cell below is the median of three sessions in milliseconds.
-Opening starts after initialization and includes full diagnostics for both
-files. Empty includes synchronous publication. Read is part of restart open.
-Through navigation includes opening, the first edit and both lookups.
+| Host | Project | Ordinary open | Empty open | Write | Restart open | Control open | Restart navigation | Through navigation | Restart undo |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Formatter | 1615.5 | 1705.2 | 101.6 | 169.7 | 171.8 | 48.9 | 242.8 | 20.5 |
+| x64 | Build tool | 1141.5 | 1280.8 | 86.2 | 175.0 | 180.0 | 71.1 | 310.4 | 52.7 |
+| x64 | KV | 706.9 | 789.4 | 67.1 | 142.9 | 141.2 | 50.9 | 234.6 | 30.3 |
+| ARM64 | Formatter | 1005.3 | 1075.7 | 70.9 | 135.9 | 136.4 | 35.5 | 188.7 | 14.8 |
+| ARM64 | Build tool | 778.9 | 860.5 | 61.5 | 137.1 | 137.1 | 49.7 | 228.1 | 37.0 |
+| ARM64 | KV | 462.0 | 519.2 | 46.0 | 105.6 | 105.9 | 34.3 | 167.1 | 19.9 |
 
-| Host | Project | Ordinary open | Empty open | Restart open | Control open | Read | Restart through navigation | Restart undo |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| x64 | Formatter | 1633.2 | 1730.6 | 198.0 | 199.6 | 138.8 | 331.4 | 21.8 |
-| x64 | Build tool | 1220.1 | 1361.4 | 203.3 | 205.6 | 117.7 | 437.0 | 58.4 |
-| x64 | KV | 736.2 | 817.5 | 157.2 | 157.6 | 91.3 | 317.0 | 30.4 |
-| ARM64 | Formatter | 1882.5 | 1976.8 | 219.0 | 218.2 | 154.4 | 373.0 | 26.3 |
-| ARM64 | Build tool | 1415.4 | 1565.1 | 229.9 | 231.5 | 131.5 | 513.2 | 71.2 |
-| ARM64 | KV | 838.2 | 929.5 | 175.2 | 173.9 | 101.1 | 363.8 | 36.8 |
+The slowest timed reader opened in 195.3 ms. Maxima across the same
+readers were 75.4 ms for navigation and 57.9 ms for undo. Uncached
+openings and the added cost of writing a record remain separate concerns.
 
-The slowest reader opened in 231.8 ms and the slowest undo took 71.9 ms.
-Formatter, Build tool and KV records measured 2.98, 1.86 and 1.30 MiB.
-Reading and decoding took 31–50 ms, the largest measured read component.
-Formatter median peak RSS increased by about 4 MiB on each host after
-restart. Build tool and KV both had lower medians than ordinary sessions.
+### First navigation after an edit
 
-### Why request order matters
-
-Four reader sessions missed 200 ms for the navigation pair. All four
-opened Build tool on ARM64 and requested definition first. The table gives
-ordinary / restart / control pair times in milliseconds. Definition first
-has two observations per arm, references first only one. Compare like
-orders and repeat before drawing conclusions about small differences.
+[PR #580, corrected run 53218714490](https://github.com/CristianNichifor/crank-lang/actions/runs/53218714490)
+had four reader sessions above 200 ms, all definition-first on the ARM64
+Build tool. The hosts changed between runs. Compare arms within #586
+to isolate the effect of request order. Cells below give ordinary /
+restart / control medians in milliseconds.
 
 | Host | Project | Definition first | References first |
-| --- | --- | ---: | ---: |
-| x64 | Formatter | 81.9 / 108.4 / 110.0 | 53.4 / 52.1 / 52.1 |
-| x64 | Build tool | 141.1 / 172.6 / 172.9 | 70.7 / 75.1 / 76.5 |
-| x64 | KV | 93.1 / 120.4 / 117.6 | 50.9 / 52.4 / 52.6 |
-| ARM64 | Formatter | 103.7 / 126.3 / 126.3 | 63.1 / 62.1 / 60.9 |
-| ARM64 | Build tool | 169.1 / 206.3 / 205.0 | 81.8 / 88.1 / 90.0 |
-| ARM64 | KV | 109.2 / 140.3 / 138.3 | 58.2 / 60.7 / 62.3 |
+| --- | --- | --- | --- |
+| x64 | Formatter | 84.2 / 48.3 / 51.0 | 47.6 / 49.6 / 48.6 |
+| x64 | Build tool | 134.5 / 69.2 / 71.9 | 67.4 / 71.2 / 71.9 |
+| x64 | KV | 86.7 / 50.8 / 50.1 | 46.5 / 51.1 / 51.1 |
+| ARM64 | Formatter | 56.2 / 35.3 / 35.5 | 35.5 / 35.5 / 35.4 |
+| ARM64 | Build tool | 92.2 / 49.6 / 49.5 | 46.8 / 49.8 / 49.9 |
+| ARM64 | KV | 59.0 / 34.4 / 34.5 | 31.8 / 34.3 / 34.6 |
 
-The next hosted replay uses six rounds and reports `by_first_request`.
-With `--profile-navigation`, four additional fresh processes per project
-trace the ordinary and restart paths in both orders after the timed rounds.
-The readers use the final round's immutable seed. In `profiles`, each
-`trial.lookups` row records handler duration, store parse-cache hits and
-misses, and the module and time of every `IndexStore._recheck` invocation.
-Those times are included in handler time. A successful opening can still
-require an index recheck after an edit. Instrumented sessions run the same
-parity checks and contribute no samples to the timed comparisons.
+Separate fresh-process traces showed one entry recheck during each
+ordinary definition-first lookup and zero during the restored definition.
+The adapter uses the existing index join when the editor has retained
+the inputs to relocate a private edit. The references query still caused
+nine index rechecks for Build tool and two for KV in both arms. Formatter
+had none. The traces are excluded from the timed samples.
 
-### What the next replay tests
+## Trial for one file changed while the editor was closed
 
-After a private edit, the direct definition path can recheck the entry
-body even when the editor has retained all the inputs needed to relocate
-its declarations. The trial routes that case through the normal index
-join. The join can reuse the previous answer only after checking every
-affected declaration. The ordinary fallback remains available. Check
-both the time to the first definition and the combined navigation time,
-since the first lookup now constructs an index.
+The preceding results cover unchanged projects at opening. The next
+hosted replay tests a single edited `project:` dependency beside the
+entry, used directly and exclusively by that importer. The separate
+`partial` arm runs live discovery, drops both stored interfaces, checks
+the provider and entry from source and uses their new navigation
+captures. All retained spans must belong to unchanged sources. The
+provider must still offer the same declarations, and the graph, file
+slots, remaining digests, permissions and pins must still match. Any
+ambiguity, another change or a failed check discards the candidate.
+The ordinary and exact-cache arms keep their existing behavior.
 
-In the corrected run, median publication times ranged from 73 to 126 ms
-across applications and hosts. Preparing the record took 52–83 ms and
-JSON serialization took 20–40 ms. The trial now compares type references
-using their child slots during preparation, avoiding a separate JSON
-encoding of each type. It keeps the same on-disk representation. Measure
-publication and preparation separately before crediting a speedup.
+After the unchanged-project timings and profiles, `--profile-navigation`
+changes one private literal on disk and adds a leading newline to move
+the definition. A fresh whole-program oracle must agree with and without
+the dependency open, and must see the moved target. The `private_edit`
+artifact records three rotations of ordinary opening, exact-cache
+fallback and partial reuse. Each fresh process opens both files then
+requests definition and references before any in-session edit. An exact
+hit on stale data fails the replay. A partial result must report exactly
+the provider and `main.crk` rechecked, and reuse at least one other module.
+Every fallback remains in the timings. The replay verifies seed bytes
+after each process and restores the copied dependency afterward.
 
 ## Why keep the navigation data?
 
@@ -151,7 +150,7 @@ server defers indexing until navigation. They cannot predict restart time.
    [ModuleStore](../../crank_lang/incremental/module_store.py) discovery,
    import and target selection, implicit reads, pin checks and whole-program
    rules with [BufferStore](../../crank_lang/tooling/lsp_store.py) reads.
-   Require exact graph and text matches and zero rechecks. Interface
+   Exact hits require matching graphs and texts and zero rechecks. Interface
    equivalence alone cannot establish that source spans stayed put. Install
    captures against the freshly validated graph versions only after the
    entire request succeeds. On any miss discard the candidate, then run
@@ -178,7 +177,7 @@ total through first navigation. Report per-stage medians, maxima and
 target counts, retaining raw rounds with RSS, record bytes, adapter time,
 module and recheck counts and miss status. A failed restore still counts
 toward latency. Check the hit and write counts before interpreting the
-results. A successful restart requires zero diagnostic module rechecks.
+results. An exact restart requires zero diagnostic module rechecks.
 The [#574 opener run](https://github.com/CristianNichifor/crank-lang/actions/runs/53202888414)
 opened 46 modules for formatter, 46 for build tool and 31 for KV.
 These fit the 256-module cap. The artifact includes the attempted encoded size even

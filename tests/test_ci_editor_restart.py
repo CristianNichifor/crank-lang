@@ -64,6 +64,17 @@ class RestartWorkflowTests(unittest.TestCase):
                          store_hits=0, store_misses=1) for m in order]
         projects = {name: dict(rounds=rounds, summary=trial.summarize(rounds), profiles=profiles,
                                by_first_request=trial.split_navigation(rounds)) for name in trial.bench.PROJECTS}
+        for name, project in projects.items():
+            private = []
+            for n in range(3):
+                group = {}
+                for arm in trial.PRIVATE_ARMS[n:] + trial.PRIVATE_ARMS[:n]:
+                    group[arm] = row("miss" if arm == "restart" else arm, methods)
+                    if arm == "partial":
+                        group[arm]["trial"].update(rechecked=2, modules=5,
+                                                   checked_files=[trial.bench.PROJECTS[name][0], "main.crk"])
+                private.append(group)
+            project["private_edit"] = dict(rounds=private, summary=trial.private_summary(name, private))
         return dict(format="crank.editor-restart-trial.v1", samples=6, projects=projects)
 
     def render(self, report):
@@ -93,6 +104,16 @@ class RestartWorkflowTests(unittest.TestCase):
             alter(report)
             with self.assertRaises(ValueError):
                 self.render(report)
+
+    def test_private_replay_rejects_stale_hits_and_wrong_rechecks(self):
+        report = self.report()
+        self.assertIn("| kv | partial | 3 | 0 |", self.render(report))
+        rounds = report["projects"]["kv"]["private_edit"]["rounds"]
+        rounds[0]["restart"]["trial"]["status"] = "hit"
+        with self.assertRaises(ValueError): trial.private_summary("kv", rounds)
+        rounds[0]["restart"]["trial"]["status"] = "miss"
+        rounds[2]["partial"]["trial"]["checked_files"][0] = "other.crk"
+        with self.assertRaises(ValueError): trial.private_summary("kv", rounds)
 
     def test_trace_counts_only_first_pair_and_restores_hooks(self):
         from crank_lang.tooling.lsp_index import IndexStore

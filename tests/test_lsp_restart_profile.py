@@ -27,10 +27,10 @@ class RestartProfileTests(unittest.TestCase):
         self.entry.write_text('import "core:bytes"\nimport "project:worker"\nfn main() { print(worker.value()) }\n', newline="")
         self.worker.write_text("pub fn value() -> i32 { return 7 }\n", newline="")
 
-    def opening(self, publish=False):
+    def opening(self, publish=False, *, partial=False):
         server = profile.lsp_server.Server(io.BytesIO())
         stats = {}
-        with restart.installed(server, self.folder, stats, publish=publish):
+        with restart.installed(server, self.folder, stats, publish=publish, partial=partial):
             server.handle({"method": "textDocument/didOpen", "params": {
                 "textDocument": {"uri": self.entry.as_uri(), "text": self.entry.read_text()}}})
         if stats["status"] == "hit":
@@ -75,6 +75,51 @@ class RestartProfileTests(unittest.TestCase):
         self.assertEqual(changed["rechecked"], seed["rechecked"])
         self.worker.write_bytes(original)
         self.assertEqual(self.opening()["status"], "hit")
+
+    def test_partial_refuses_changed_permissions_graph_and_shared_provider(self):
+        manifest = self.entry.with_name("crank.toml")
+        manifest.write_text('[permissions]\nproject = ["output"]\n')
+        original = self.worker.read_text()
+        changed = original.replace("7", "8")
+        self.assertEqual(self.opening(publish=True)["status"], "saved")
+        self.worker.write_text(changed, newline="")
+        result = self.opening(partial=True)
+        self.assertEqual(result["checked_files"], ["worker.crk", "main.crk"])
+        manifest.write_text('[permissions]\nproject = ["output", "args"]\n')
+        self.assertEqual(self.opening(partial=True)["status"], "miss")
+        manifest.write_text('[permissions]\nproject = ["output"]\n')
+        self.worker.write_text('import "core:bytes"\n' + changed, newline="")
+        self.assertEqual(self.opening(partial=True)["status"], "miss")
+
+        self.worker.write_text(original, newline="")
+        self.entry.write_text('import "project:other"\n' + self.entry.read_text(), newline="")
+        other = self.entry.with_name("other.crk")
+        other.write_text('import "project:worker"\npub fn get() -> i32 { return worker.value() }\n', newline="")
+        self.assertEqual(self.opening(publish=True)["status"], "saved")
+        self.worker.write_text(changed, newline="")
+        self.assertEqual(self.opening(partial=True)["status"], "miss")
+        other.write_text("// second edit\n" + other.read_text(), newline="")
+        self.assertEqual(self.opening(partial=True)["status"], "miss")
+
+    def test_private_replay_checks_moved_oracle_and_restores_disk(self):
+        bench = profile.bench
+        root = self.entry.parent
+        original = self.worker.read_bytes()
+        initialize, entry, imported, query = bench.project_inputs(root, "worker.crk", "worker.value(")
+        previous = bench.fresh_answers(initialize, (entry, imported), query)
+        inputs = initialize, entry, imported, original.decode().replace("7", "8"), query, previous
+
+        def check(folder, arm, initialize, entry, changed, query, expected):
+            self.assertEqual(expected[1][bench.NAVIGATION[0]][0]["range"]["start"]["line"], 1)
+            self.assertEqual(changed["textDocument"]["text"], self.worker.read_text())
+            return dict(open_ms=5, navigation_ms=2, parity="passed",
+                        trial=dict(status="ordinary" if arm == "ordinary" else "miss"))
+
+        with (patch.dict(bench.PROJECTS, {root.name: ("worker.crk", "worker.value(")}),
+              patch.object(profile, "_private_session", side_effect=check)):
+            result = profile.private_replay(root, self.folder, inputs, None)
+        self.assertEqual(result["summary"]["partial"]["misses"], 3)
+        self.assertEqual(self.worker.read_bytes(), original)
 
     def test_definition_first_reuses_private_edit_after_restore(self):
         bench = profile.bench

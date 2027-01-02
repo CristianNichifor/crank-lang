@@ -106,6 +106,17 @@ jobs:
                               cells.append("/".join(f"{r[key]:.2f}" if key.endswith("ms") else str(r[key]) for r in costs))
                       print(f"| {name} | {first.split('/')[-1]} | {arm} | {row['hits']} | "
                             f"{values['median']:.2f} | {values['maximum']:.2f} | " + " | ".join(cells) + " |")
+          print("\n### Private dependency changed before opening")
+          print("Three rotations. An exact-cache attempt must miss. Times are milliseconds.\n")
+          print("| Project | Arm | Partial | Fallback | Open | Navigation | Through navigation | Slowest total |")
+          print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+          for name, project in report["projects"].items():
+              private = project["private_edit"]
+              if private["summary"] != trial.private_summary(name, private["rounds"]):
+                  raise ValueError(f"{name} has inconsistent private restart results")
+              for arm, row in private["summary"].items():
+                  print(f"| {name} | {arm} | {row['partial']} | {row['misses']} | {row['open_ms']:.2f} | "
+                        f"{row['navigation_ms']:.2f} | {row['through_navigation_ms']:.2f} | {row['maximum_ms']:.2f} |")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
