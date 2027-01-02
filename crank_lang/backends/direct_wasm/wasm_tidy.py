@@ -12,6 +12,7 @@ can run is removed or moved:
   (unsigned, equal or signed), a mask that keeps every bit of an unsigned subword load, a
   local read back directly behind its write and values pushed only to be
   dropped;
+- power-of-two scales on shifted, masked table indices;
 - widening a masked table index for an addition immediately truncated to i32;
 - subtraction guards for zero-based fixed steps that stay within the remaining length;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
@@ -357,6 +358,46 @@ def _narrow_index_sum(out):
     return True
 
 
+def _scale_extracted_field(out):
+    """Fold a power-of-two stride into a bit field and optional row offset.
+
+    ((x >> n) & mask) << k == (x >> (n - k)) & (mask << k)
+    when k <= n. The shifted mask clears all newly exposed low bits.
+    Distribute the scale over an adjacent constant add in i32 arithmetic,
+    retaining the wrapping sum before any memory instruction.
+    """
+    row = out[-2][0] == _I32_ADD
+    start = len(out) - (8 if row else 6)
+    if start < 0 or (row and out[start][0] != _I32_CONST):
+        return False
+    field = start + int(row)
+    if (out[field][0] != LOCAL_GET or out[field + 1][0] != _I32_CONST
+            or out[field + 2][0] != _I32_SHR_U or out[field + 3][0] != _I32_CONST
+            or out[field + 4][0] != _I32_AND):
+        return False
+    stride = _signed_leb(out[-1][2])
+    if stride <= 1 or stride & (stride - 1):
+        return False
+    shift = (_signed_leb(out[field + 1][2]) & 31) - (stride.bit_length() - 1)
+    if shift < 0:
+        return False
+
+    def scaled(item):
+        return [_I32_CONST, None, const((_signed_leb(item[2]) * stride) & 0xffffffff, "i32")]
+
+    replacement = [scaled(out[start])] if row else []
+    replacement.append(out[field])
+    if shift:
+        replacement.extend(([_I32_CONST, None, const(shift, "i32")], _op(_I32_SHR_U)))
+    replacement.extend((scaled(out[field + 3]), _op(_I32_AND)))
+    if row:
+        replacement.append(_op(_I32_ADD))
+    if sum(len(item[2]) for item in replacement) > 1 + sum(len(item[2]) for item in out[start:]):
+        return False
+    out[start:] = replacement
+    return True
+
+
 def _fold(instructions):
     """instructions with adjacent sequences replaced by shorter ones.
     A label is an instruction of its own, so none can stand between them."""
@@ -478,6 +519,9 @@ def _fold(instructions):
         elif op == _I32_MUL or op == _I64_MUL:
             if raw in _ONE:
                 out.pop()
+                continue
+            if (op == _I32_MUL and before == _I32_CONST and len(out) >= 6
+                    and out[-2][0] in (_I32_ADD, _I32_AND) and _scale_extracted_field(out)):
                 continue
             if op == _I32_MUL and before == _I32_CONST and len(out) > 1 and out[-2][0] == _I32_CONST:
                 # A proven literal index scaled by its stride, as in sorted[0].
