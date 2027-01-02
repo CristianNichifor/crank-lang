@@ -3718,6 +3718,22 @@ class Checker(ViewTypes):
         for field in children:
             if field.value == name: return field
         return None
+    @staticmethod
+    def _unit_variants(declaration):
+        """One pass over an enum made solely of distinct unit variants.
+
+        Imports bring error enums along even when only a builtin needs them.
+        Leave mixed and duplicate declarations to the ordinary diagnostic path,
+        including its ordering of payload errors before duplicate names.
+        """
+        tags = {}
+        for tag, variant in enumerate(declaration.children, 1):
+            if (variant.attrs["type"] != VOID or variant.attrs.get("dyn_trait")
+                    or variant.value in tags):
+                return None
+            tags[variant.value] = tag
+        return tags
+
     def constructor_variant(self, declaration, name):
         """A constructor selects the first matching variant, even after E104."""
         children = declaration.children
@@ -4493,9 +4509,9 @@ class Checker(ViewTypes):
         self.diagnostics.extend(self.data.invalid_cells.values())
         reported_cells = len(self.data.invalid_cells)
         policies = []
+        unit_enums = {}
         for n in self.records.values():
             if "key_policy_type" in n.attrs: policies.append(n)
-            positions = {}
             if n.attrs.get("c_layout"):
                 try:
                     for f in n.children:
@@ -4506,9 +4522,18 @@ class Checker(ViewTypes):
                 continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
+            elif n.kind == "enum" and VOID.name not in self.records:
+                tags = self._unit_variants(n)
+                if tags is not None:
+                    # No value edges or views. Seed both graph walks and the
+                    # body lookup table while the expanded variants are live.
+                    unit_enums[n.value] = n.children, tags
+                    self.__dict__.setdefault("_views_held", {})[Ty(n.value)] = False
+                    continue
             if n.attrs.get("error_enum") and any(f.attrs["type"] != VOID for f in n.children):
                 from crank_lang.frontend.error_data import check_declaration
                 check_declaration(self, n)
+            positions = {}
             for f in n.children:
                 try:
                     if f.value in positions: self.fail("E104", f"Duplicate field {f.value}", f)
@@ -4548,7 +4573,7 @@ class Checker(ViewTypes):
                     self.diagnostics.append(found)
             if n.kind != "enum" and positions and len(positions) == len(n.children):
                 self._field_positions[n.value] = n.children, positions
-        visited, visiting = set(), set()
+        visited, visiting = set(unit_enums), set()
         def record_children(name):
             for f in self.records[name].children:
                 t = f.attrs["type"]
@@ -4594,7 +4619,7 @@ class Checker(ViewTypes):
         closures.collect_templates(self)
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         if self.index_sink is not None: self.index_sink.bodies()
-        self._enum_tags = {}
+        self._enum_tags = unit_enums
         for n in self.bodies():
             if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
