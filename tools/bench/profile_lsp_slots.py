@@ -1,5 +1,7 @@
 """Hosted paired trial of bundled module IDs across projects in one live editor."""
 import argparse
+from contextlib import ExitStack
+from unittest.mock import patch
 import json
 from math import isclose, isfinite
 from pathlib import Path
@@ -12,24 +14,39 @@ from time import perf_counter
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.frontend.modules import BUNDLED_CORE, in_bundled_folder
 from crank_lang.tooling import lsp_server
-from tools.bench import benchmark_lsp as bench, editor_pairs
+from tools.bench import benchmark_lsp as bench, editor_pairs, editor_rotation
 from tools.bench.profile_lsp_opener import peak_rss_kib
 
 PAIRS = (("kv", "formatter"), ("formatter", "build_tool"), ("build_tool", "kv"))
+PAIRS += tuple((b, a) for a, b in PAIRS)
 STAGES = ("donor_ms", "open_entry_ms", "open_import_ms", "open_ms", "navigation_ms",
           "through_navigation_ms", "edit_ms", "edit_navigation_ms", "undo_ms", "undo_navigation_ms",
           "move_ms", "move_navigation_ms", "invalidate_ms", "invalidate_navigation_ms",
           "repair_ms", "repair_navigation_ms", "peak_rss_kib")
 
 
-def serve(arm, output):
+def serve(arm, output, rotate=False):
     # Only the benchmark process ever loads the adapter.
     from tools.bench import editor_slots
 
-    with editor_slots.installed(align=arm != "base") as events:
+    extra = {}
+    with editor_slots.installed(align=arm != "base") as events, ExitStack() as stack:
+        if rotate:
+            extra["snapshots"] = []
+            factory = editor_rotation.observed_server(extra["snapshots"], events)
+            stack.enter_context(patch.object(lsp_server, "Server", factory))
         status = lsp_server.serve()
-    output.write_text(json.dumps(dict(events=events, peak_rss_kib=peak_rss_kib())))
+    output.write_text(json.dumps(dict(events=events, **extra, peak_rss_kib=peak_rss_kib())))
     return status
+
+
+def verify(expected, request, target):
+    diagnostics, answers = expected
+    definitions, references = (answers[m] for m in bench.NAVIGATION)
+    if (diagnostics or not definitions or definitions[0]["uri"] != target
+            or not references or definitions[0] not in references
+            or not any(site["uri"] == request["textDocument"]["uri"] for site in references)):
+        raise AssertionError(f"lost clean cross-project navigation for {target}")
 
 
 def inputs(donor, recipient):
@@ -44,14 +61,6 @@ def inputs(donor, recipient):
     def fresh(text, request=query):
         documents = (first, second, bench.open_document(uri, text))
         return bench.fresh_answers(initial, documents, request)
-
-    def verify(expected, request, target):
-        diagnostics, answers = expected
-        definitions, references = (answers[m] for m in bench.NAVIGATION)
-        if (diagnostics or not definitions or definitions[0]["uri"] != target
-                or not references or definitions[0] not in references
-                or not any(site["uri"] == request["textDocument"]["uri"] for site in references)):
-            raise AssertionError(f"lost clean cross-project navigation for {target}")
 
     clean, shifted, broken = fresh(original), fresh(moved), fresh(invalid)
     donor_expected = fresh(original, first_query)
@@ -107,16 +116,23 @@ def replay(client, workload):
     return row
 
 
-def session(arm, workload, output):
-    command = [sys.executable, str(Path(__file__).resolve()), "--serve", arm, str(output)]
+def session(arm, workload, output, *, rotate=False):
+    command = [sys.executable, str(Path(__file__).resolve()), "--rotate" if rotate else "--serve", arm, str(output)]
     client = bench.Client(command=command, timeout=60)
     try:
-        row = replay(client, workload)
+        row = editor_rotation.replay(client, workload, check_bundled) if rotate else replay(client, workload)
         if client.close():
             raise AssertionError("editor trial server failed")
     finally:
         client.stop()
     return dict(row, parity="passed", **json.loads(output.read_text()))
+
+
+def check_event(event, entry, arm):
+    if (event["entry"] != str(entry) or type(event["aligned"]) is not int or event["aligned"] < 0
+            or (arm == "base" and event["aligned"]) or len(set(event["reused"])) != len(event["reused"])
+            or any(not in_bundled_folder(Path(file)) for file in event["reused"])):
+        raise ValueError("unexpected bundled reuse event")
 
 
 def summarize(rounds, entry):
@@ -130,10 +146,7 @@ def summarize(rounds, entry):
                     or not isclose(row["through_navigation_ms"], row["open_ms"] + row["navigation_ms"])):
                 raise ValueError("invalid editor sample")
             for event in row["events"]:
-                if (event["entry"] != str(entry) or type(event["aligned"]) is not int or event["aligned"] < 0
-                        or (arm == "base" and event["aligned"]) or len(set(event["reused"])) != len(event["reused"])
-                        or any(not in_bundled_folder(Path(file)) for file in event["reused"])):
-                    raise ValueError("unexpected bundled reuse event")
+                check_event(event, entry, arm)
     result = {}
     for key in STAGES:
         columns = {arm: [r[arm][key] for r in rounds] for arm in editor_pairs.ARMS}
@@ -149,7 +162,7 @@ def summarize(rounds, entry):
     return result
 
 
-def compare(samples):
+def compare(samples, *, sustained=False):
     orders = editor_pairs.orders(samples)
     pairs = {}
     with tempfile.TemporaryDirectory() as directory:
@@ -158,10 +171,16 @@ def compare(samples):
             shutil.copytree(bench.ROOT / "applications" / name, root / name)
         for donor, recipient in PAIRS:
             workload = inputs(root / donor, root / recipient)
-            rounds = [{arm: session(arm, workload, root / f"{recipient}-{index}-{arm}.json")
+            rounds = [{arm: session(arm, workload, root / f"{donor}-{recipient}-{index}-{arm}.json")
                        for arm in order} for index, order in enumerate(orders)]
             pairs[f"{donor} → {recipient}"] = dict(rounds=rounds, summary=summarize(rounds, root / recipient / "main.crk"))
-    return dict(format="crank.editor-slots.v1", samples=samples, projects=pairs)
+        data = dict(format="crank.editor-slots.v1", samples=samples, projects=pairs)
+        if sustained:
+            workload = editor_rotation.inputs(root, verify)
+            rounds = [{arm: session(arm, workload, root / f"rotation-{index}-{arm}.json", rotate=True)
+                       for arm in order} for index, order in enumerate(orders)]
+            data["rotation"] = dict(rounds=rounds, summary=editor_rotation.summarize(rounds, root, check_event))
+        return data
 
 
 def report(data):
@@ -185,15 +204,18 @@ def report(data):
         for arm in editor_pairs.ARMS:
             row = project["summary"][arm]
             print(f"| {pair} | {arm} | {row['events']} | {row['aligned']} | {row['reused']} |")
+    if "rotation" in data:
+        editor_rotation.report(data["rotation"]["summary"])
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--serve":
-        raise SystemExit(serve(sys.argv[2], Path(sys.argv[3])))
+    if len(sys.argv) == 4 and sys.argv[1] in ("--serve", "--rotate"):
+        raise SystemExit(serve(sys.argv[2], Path(sys.argv[3]), sys.argv[1] == "--rotate"))
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sustained", action="store_true")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    data = compare(args.samples)
+    data = compare(args.samples, sustained=args.sustained)
     args.output.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     report(data)

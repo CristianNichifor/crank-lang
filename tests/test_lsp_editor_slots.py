@@ -1,6 +1,7 @@
 """Fresh editor controls for the offline bundled slot alignment experiment."""
 from io import BytesIO
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -9,7 +10,7 @@ from crank_lang.frontend.modules import BUNDLED_CORE, in_bundled_folder
 from crank_lang.ir.stable_names import module_names
 from crank_lang.tooling.lsp_index import OpeningStore
 from crank_lang.tooling.lsp_server import Server
-from tools.bench import editor_slots
+from tools.bench import editor_slots, editor_rotation, profile_lsp_slots
 
 
 IMPORTS = ['import "project:worker"', 'import "core:bytes"']
@@ -62,6 +63,40 @@ class EditorSlots(unittest.TestCase):
                     if symbol == "value": self.assertEqual(expected[0]["range"]["start"]["line"], line)
                 self.assertEqual(self.server.handle(request), expected)
         self.assertEqual(self.server.published, fresh.published)
+
+    def test_slot_pressure_close_and_reopen(self):
+        root = self.first.parent.parent
+        for name, template in zip(editor_rotation.PROJECTS, (self.first, self.second, self.first)):
+            copytree(template.parent, root / name)
+        snapshots = []
+        with (editor_slots.installed() as events,
+              patch.object(editor_rotation, "peak_rss_kib", return_value=100)):
+            self.server = editor_rotation.observed_server(snapshots, events)(BytesIO())
+            opens = []
+            for action, name, live in editor_rotation.schedule():
+                path = root / name / "main.crk"
+                if action == "didOpen":
+                    self.send(path)
+                    opens.append(dict(project=name, open_ms=1, through_navigation_ms=2))
+                else:
+                    self.server.handle({"method": "textDocument/didClose", "params": {
+                        "textDocument": {"uri": path.as_uri()}}})
+                if len(live) == 3:
+                    self.compare(path, path.with_name("worker.crk"), 0)
+        self.assertEqual(len(events), 8)
+        self.assertEqual(len(opens), 10)
+        self.assertFalse(self.server.stores.held)
+        row = dict(opens=opens, events=events, snapshots=snapshots, parity="passed", peak_rss_kib=100)
+
+        def validate():
+            editor_rotation.validate(row, root, "candidate", profile_lsp_slots.check_event)
+
+        validate()
+        for key, bad in (("held", ["stale"]), ("events", 9), ("peak_rss_kib", 99)):
+            with patch.dict(snapshots[-1], {key: bad}), self.assertRaises(ValueError):
+                validate()
+        with patch.dict(row, {"events": events[:-1]}), self.assertRaises(ValueError):
+            validate()
 
     def test_alignment_preserves_positions_and_invalidates_changed_imports(self):
         with editor_slots.installed() as events:
