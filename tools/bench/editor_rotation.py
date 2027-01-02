@@ -89,12 +89,24 @@ def replay(client, workload, check_bundled):
     return dict(opens=opens)
 
 
+def session_peak(snapshots, final):
+    # Linux VmHWM samples can fluctuate. Keep each raw observation and
+    # report the largest seen, including the final measurement at shutdown.
+    peak = 0
+    for step, snap in enumerate([*snapshots, {"peak_rss_kib": final}], 1):
+        value = snap["peak_rss_kib"]
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"RSS sample {step}: expected positive integer KiB, observed {value!r}")
+        peak = max(peak, value)
+    return peak
+
+
 def validate(row, root, arm, check_event):
     paths = {name: str(root / name / "main.crk") for name in PROJECTS}
     held = []
-    peak = offers = 0
+    offers = 0
     opened = []
-    for (action, name, live), snap in zip(schedule(), row["snapshots"], strict=True):
+    for step, ((action, name, live), snap) in enumerate(zip(schedule(), row["snapshots"], strict=True), 1):
         entry = paths[name]
         if action == "didClose":
             if entry in held:
@@ -109,15 +121,18 @@ def validate(row, root, arm, check_event):
             opened.append(name)
         else:
             opened.append(name)
-        if (snap["action"] != action or snap["uri"] != Path(entry).as_uri()
-                or snap["documents"] != [paths[p] for p in live] or snap["held"] != held
-                or snap["events"] != offers or type(snap["peak_rss_kib"]) is not int
-                or snap["peak_rss_kib"] < max(peak, 1)):
-            raise ValueError("invalid project rotation")
-        peak = snap["peak_rss_kib"]
-    if (row["parity"] != "passed" or len(row["events"]) != offers
-            or type(row["peak_rss_kib"]) is not int or row["peak_rss_kib"] < peak):
-        raise ValueError("invalid session evidence")
+        expected = dict(action=action, uri=Path(entry).as_uri(), documents=[paths[p] for p in live],
+                        held=held, events=offers)
+        for key, value in expected.items():
+            if type(snap[key]) is not type(value) or snap[key] != value:
+                raise ValueError(f"{arm} step {step} {action} {name} {key}: "
+                                 f"expected {value!r}, observed {snap[key]!r}")
+    peak = session_peak(row["snapshots"], row["shutdown_rss_kib"])
+    if type(row["peak_rss_kib"]) is not int or row["peak_rss_kib"] != peak:
+        raise ValueError(f"{arm} peak RSS: expected {peak}, observed {row['peak_rss_kib']!r}")
+    if row["parity"] != "passed" or len(row["events"]) != offers:
+        raise ValueError(f"{arm}: expected passed parity and {offers} offers, "
+                         f"observed {row['parity']!r} and {len(row['events'])}")
     for name, result in zip(opened, row["opens"], strict=True):
         times = result["open_ms"], result["through_navigation_ms"]
         if (result["project"] != name or any(type(t) not in (int, float) or not isfinite(t) for t in times)

@@ -86,14 +86,19 @@ class EditorSlots(unittest.TestCase):
         self.assertEqual(len(events), 8)
         self.assertEqual(len(opens), 10)
         self.assertFalse(self.server.stores.held)
-        row = dict(opens=opens, events=events, snapshots=snapshots, parity="passed", peak_rss_kib=100)
+        row = dict(opens=opens, events=events, snapshots=snapshots, parity="passed",
+                   peak_rss_kib=100, shutdown_rss_kib=98)
 
         def validate():
             editor_rotation.validate(row, root, "candidate", profile_lsp_slots.check_event)
 
         validate()
-        for key, bad in (("held", ["stale"]), ("events", 9), ("peak_rss_kib", 99)):
-            with patch.dict(snapshots[-1], {key: bad}), self.assertRaises(ValueError):
+        with patch.dict(snapshots[-1], peak_rss_kib=99):
+            validate()
+        with patch.dict(row, peak_rss_kib=98), self.assertRaisesRegex(ValueError, "expected 100, observed 98"):
+            validate()
+        for key, bad in (("held", ["stale"]), ("events", 9), ("peak_rss_kib", 0), ("peak_rss_kib", True)):
+            with patch.dict(snapshots[-1], {key: bad}), self.assertRaisesRegex(ValueError, "expected .*observed"):
                 validate()
         with patch.dict(row, {"events": events[:-1]}), self.assertRaises(ValueError):
             validate()

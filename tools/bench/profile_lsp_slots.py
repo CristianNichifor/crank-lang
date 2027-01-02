@@ -36,7 +36,11 @@ def serve(arm, output, rotate=False):
             factory = editor_rotation.observed_server(extra["snapshots"], events)
             stack.enter_context(patch.object(lsp_server, "Server", factory))
         status = lsp_server.serve()
-    output.write_text(json.dumps(dict(events=events, **extra, peak_rss_kib=peak_rss_kib())))
+    peak = peak_rss_kib()
+    if rotate:
+        extra["shutdown_rss_kib"] = peak
+        peak = editor_rotation.session_peak(extra["snapshots"], peak)
+    output.write_text(json.dumps(dict(events=events, **extra, peak_rss_kib=peak)))
     return status
 
 
