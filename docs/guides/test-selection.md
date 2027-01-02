@@ -44,7 +44,9 @@ When analysis is unavailable the context and row digests are null.
 
 For comparable runs the analysis follows calls, function references and
 implicit cleanup through the lowered program. It fingerprints each test and
-every function it reaches. A changed body or dependency gives `changed`.
+every function it reaches. Tests with shared dependencies can reuse the
+encoded fingerprints within one invocation. A new run recomputes them
+from the current program. A changed body or dependency gives `changed`.
 Source locations count, so moving a declaration can also select a test.
 A test with host effects, unknown operations, indirect calls or an unreadable
 constant table in either snapshot gets `external` and stays selected. Only
@@ -158,5 +160,7 @@ different names count as separate runs.
 Use an existing directory with hard-link support and one writer per report.
 The command refuses symbolic links, unrelated files, damaged reports and
 reports for another entry. It stages the new JSON before replacing a valid
-report. Keep copies outside the active path to compare a series of edits.
+report. Before replacement it checks the original bytes again, so even a
+formatting-only edit during comparison can stop publication. Keep copies
+outside the active path to compare a series of edits.
 The report includes local paths, test names and failure messages.

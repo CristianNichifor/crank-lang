@@ -16,8 +16,12 @@ from crank_lang.tooling.run_tests import failure_line
 FORMAT = "crank.test-selection-shadow.v1"
 
 
+def _encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
 def _digest(value):
-    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    return sha256(_encode(value)).hexdigest()
 
 
 def _closure_functions(ir):
@@ -185,26 +189,50 @@ def _dependencies(graph, roots):
         yield from rows
 
 
+def _dependency_parts(name, function, tables, reuse):
+    digest, reasons, shape = _body(function, tables)
+    if reuse:
+        return _encode((name, digest)), reasons, _encode((name, shape))
+    return (name, digest), reasons, (name, shape)
+
+
+def _dependency_digest(parts):
+    # Joining pre-encoded elements with the compact JSON separators produces
+    # exactly the prior v1 digest, including escaped and non-ASCII names.
+    result = sha256(b"[")
+    result.update(b",".join(parts))
+    result.update(b"]")
+    return result.hexdigest()
+
+
 def _cases(ir, selected):
     graph, bodies, tables, rows = HostUses(ir), {}, {}, []
     closures = _closure_functions(ir)
     roots = [ir.tests[case.index].value for case in selected]
     if any(root not in ir.functions for root in roots): raise ValueError("unresolved test function")
-    for case, names in zip(selected, _dependencies(graph, roots), strict=True):
-        reasons = set()
+    # Every name is a function. More memberships than functions guarantees
+    # sharing. Encode each element once across all groups then. Keep ordinary
+    # whole-row encoding for isolated tests and small dependency sets.
+    dependencies = list(_dependencies(graph, roots))
+    reuse = sum(map(len, dependencies)) > len(ir.functions)
+    row_digest = _dependency_digest if reuse else _digest
+    for case, names in zip(selected, dependencies, strict=True):
+        reasons, digests, shapes = set(), [], []
         for name in names:
             if name not in bodies:
-                bodies[name] = _body(ir.functions[name], tables)
+                bodies[name] = _dependency_parts(name, ir.functions[name], tables, reuse)
                 # Record external effects once per function, including
                 # workers and closures reached via cleanup or references.
                 always = bodies[name][1]
                 always.update(graph.direct(name)[0])
                 if name in ir.task_functions: always.add("task")
                 if name in closures: always.add("closure")
-            reasons.update(bodies[name][1])
+            digest, always, shape = bodies[name]
+            reasons.update(always)
+            digests.append(digest)
+            shapes.append(shape)
         rows.append({"index": case.index, "name": case.name, "dependencies": names,
-                     "digest": _digest([(name, bodies[name][0]) for name in names]),
-                     "shape": _digest([(name, bodies[name][2]) for name in names]),
+                     "digest": row_digest(digests), "shape": row_digest(shapes),
                      "always": sorted(reasons)})
     return rows
 
@@ -222,12 +250,17 @@ def _snapshot(ir, selected, steps, memory_limit):
         return None, [], "unsupported"
 
 
-def _previous(path, entry):
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+def _read_report(path):
+    exists = path.exists()
+    if path.is_symlink() or (exists and not path.is_file()):
         raise ValueError(f"Expected a regular selection report file: {path}")
-    if not path.exists(): return None
+    return path.read_bytes() if exists else None
+
+
+def _previous(path, entry, raw):
+    if raw is None: return None
     try:
-        prior = json.loads(path.read_text(encoding="utf-8"))
+        prior = json.loads(raw.decode("utf-8"))
         if (isinstance(prior, dict) and prior.get("format") == FORMAT and prior.get("entry") == entry
                 and prior.get("backend") == "interpreter" and "context" in prior
                 and isinstance(prior.get("failed"), list) and isinstance(prior.get("executed"), list)
@@ -242,7 +275,7 @@ def _previous(path, entry):
     raise ValueError(f"Refusing to overwrite an unrelated or invalid selection report: {path}")
 
 
-def _publish(path, report, previous):
+def _publish(path, report, original):
     report["report_digest"] = _digest(report)
     out = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temporary = Path(out.name)
@@ -250,11 +283,13 @@ def _publish(path, report, previous):
         with out:
             json.dump(report, out, sort_keys=True, indent=2)
             out.write("\n")
-        if previous is None:
+        if original is None:
             # Never replace a file created since the first observation.
             os.link(temporary, path)
         else:
-            if _previous(path, report["entry"]) != previous:
+            # Compare the exact bytes we validated, including edits that
+            # preserve the decoded JSON. Do not parse and hash it twice.
+            if _read_report(path) != original:
                 raise ValueError(f"Selection report changed during this comparison: {path}")
             os.replace(temporary, path)
     finally:
@@ -268,9 +303,9 @@ def record(path, typed, name, selected, failed, *, memory_limit=None, steps=None
         target = str(path.resolve())
         if target == entry or target in getattr(typed, "source_inputs", {}):
             raise ValueError(f"A selection report cannot replace source input: {path}")
-        previous = _previous(path, entry)
-        report = _compare(entry, typed, selected, failed, steps, memory_limit, previous)
-        _publish(path, report, previous)
+        original = _read_report(path)
+        report = _compare(entry, typed, selected, failed, steps, memory_limit, _previous(path, entry, original))
+        _publish(path, report, original)
         return report
     except OSError as error:
         raise ValueError(f"Could not record selection shadow at {path}: {error}") from error

@@ -46,6 +46,39 @@ class SharedDependencies(unittest.TestCase):
         for test, row in zip(tests, rows, strict=True):
             self.assertEqual(row, sorted([test.value] + [helper.value for helper in helpers]))
 
+    def test_shared_rows_encode_each_dependency_once_with_exact_v1_hashes(self):
+        leaf = function('leaf "quoted" Ω')
+        chain = [function(f"helper_{i}", f"helper_{i+1}") for i in range(9)]
+        chain.append(function("helper_9", leaf.value))
+        tests = [function(f"test_{i}", "helper_0") for i in range(129)]
+        ir = program(tests, [*chain, leaf])
+        selected = cases(tests, "main.crk")
+        with patch.object(shadow, "_encode", wraps=shadow._encode) as encode:
+            rows = shadow._cases(ir, selected)
+            encoded = [call.args[0][0] for call in encode.call_args_list if isinstance(call.args[0], tuple)]
+            self.assertCountEqual(encoded, list(ir.functions) * 2)
+
+        # The old encoding hashed complete sorted rows independently.
+        bodies = {key: shadow._body(fn, {}) for key, fn in ir.functions.items()}
+        for row in rows:
+            names = row["dependencies"]
+            self.assertEqual(row["digest"], shadow._digest([(name, bodies[name][0]) for name in names]))
+            self.assertEqual(row["shape"], shadow._digest([(name, bodies[name][2]) for name in names]))
+        leaf.children.append(Node("literal", TOKEN, 10))
+        changed = shadow._cases(ir, selected)
+        self.assertTrue(all(new["digest"] != old["digest"] for new, old in zip(changed, rows, strict=True)))
+        leaf.children.clear()
+        self.assertEqual(shadow._cases(ir, selected), rows)
+
+    def test_single_caller_uses_whole_row_encoding(self):
+        helpers = [function(f"f{i}", f"f{i+1}") for i in range(20)] + [function("f20")]
+        ir = program([function("only", "f0")], helpers)
+        with patch.object(shadow, "_dependency_digest", side_effect=AssertionError("no sharing")):
+            row, = shadow._cases(ir, cases(ir.tests, "main.crk"))
+        self.assertEqual(row["dependencies"], sorted(ir.functions))
+        self.assertEqual(row["digest"], shadow._digest([
+            (name, shadow._body(ir.functions[name], {})[0]) for name in row["dependencies"]]))
+
     def test_effects_and_reversal_stay_local_to_callers(self):
         tests = [function("first", "shared"), function("stable"), function("last", "shared")]
         leaf = function("leaf")
