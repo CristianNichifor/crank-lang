@@ -2,6 +2,7 @@
 from pathlib import Path
 import unittest
 
+from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Cell, Interpreter
 from tools.checks.conformance import checked
 
@@ -27,3 +28,15 @@ class InventoryBinTests(unittest.TestCase):
                             "request": Cell(request), "inspected": Cell(inspected), "bin": Cell(slot),
                         })
                         self.assertEqual(result, expected)
+
+    def test_well_typed_array_access_can_still_fail_at_runtime(self):
+        fixtures = Path(__file__).with_name("fixtures")
+        for fixture, function, args in (
+            ("runtime-bound", "outside", {}),
+            ("flags", "flag", {"i": Cell(2), "ready": Cell(True)}),
+        ):
+            with self.subTest(fixture=fixture):
+                program = checked(fixtures / f"selfhost-semantic-array-{fixture}.crk")
+                with self.assertRaises(Fault) as trapped:
+                    Interpreter(program, limit=1_000).invoke(program.functions[function], args)
+                self.assertEqual(trapped.exception.diagnostic.code, "R004")
