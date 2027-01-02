@@ -149,3 +149,79 @@ test "small tails straddle word and vector boundaries" {
     try check_counts(data[1..33], 32)
     try check_counts(data[1..34], 33)
 }
+
+// A miss hands the unsearched suffix back to the application's word loop.
+pub type Prefix { at: usize, found: bool }
+
+pub fn first_blocks(comptime N: usize, text: []u8, wanted: []u8, from: usize) -> simd_slice.Error!Prefix {
+    mut at = from
+    if wanted.len == 0 or from > text.len or wanted.len > text.len - from {
+        return Prefix { at, found: false }
+    }
+    let reach = wanted.len - 1
+    let first = simd.splat(u8, N, wanted[0])
+    let last = simd.splat(u8, N, wanted[reach])
+    while text.len - at >= reach + N {
+        let start_bytes = try simd_slice.load(u8, N, text, at)
+        mut hits = simd_mask.bitmask(simd_mask.equal(start_bytes, first))
+        if hits != 0 {
+            let end_bytes = try simd_slice.load(u8, N, text, at + reach)
+            hits = hits & simd_mask.bitmask(simd_mask.equal(end_bytes, last))
+            while hits != 0 {
+                let start = at + int.trailing_zeros(hits) as usize
+                if text[start..start + wanted.len] == wanted {
+                    return Prefix { at: start, found: true }
+                }
+                hits = hits & (hits - 1)
+            }
+        }
+        at += N
+    }
+    return Prefix { at, found: false }
+}
+
+fn check_prefix(comptime N: usize, text: []u8, wanted: []u8, from: usize) -> simd_slice.Error!void {
+    let result = try first_blocks(N, text, wanted, from)
+    mut at = from
+    if wanted.len > 0 and from <= text.len and wanted.len <= text.len - from {
+        let positions = text.len - from - wanted.len + 1
+        let end = from + positions - positions % N
+        while at < end {
+            if text[at..at + wanted.len] == wanted {
+                assert(result.found)
+                assert_equal(result.at, at)
+                return
+            }
+            at += 1
+        }
+    }
+    assert(!result.found)
+    assert_equal(result.at, at)
+}
+
+test "first match or exact suffix with repeated endpoint collisions" {
+    mut data = [103]u8 { repeat 'a' }
+    let offsets = [11]usize { 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65 }
+    for i in offsets {
+        data[i + 1] = 'b'
+        try check_prefix(16, data, "aba", 1)
+        try check_prefix(32, data, "aba", 1)
+        data[i + 1] = 'a'
+    }
+    try check_prefix(32, data, "a", 3)
+    try check_prefix(32, data, "x", 5)
+    try check_prefix(16, data, "", 3)
+    try check_prefix(16, data, "ab", 104)
+    try check_prefix(32, data, "ab", 102)
+}
+
+test "short suffix starts at the first unexamined position" {
+    mut data = [67]u8 { repeat 255 }
+    data[64] = 'a'
+    data[65] = 'a'
+    data[66] = 'a'
+    for end in 1..68 {
+        try check_prefix(16, data[0..end], "aa", 1)
+        try check_prefix(32, data[0..end], "aa", 1)
+    }
+}

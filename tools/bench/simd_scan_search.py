@@ -1,4 +1,4 @@
-"""Compare newline counters in the complete native search application on hosted Linux."""
+"""Compare newline counters and substring filters in the complete native search application on hosted Linux."""
 import argparse
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ from tools.bench.benchmark_programs import digest
 
 ARGS = ("needle", "corpus.txt")
 DENSE_ARMS = ("scalar", "simd256", "grouped256", "control_a")
+FILTER_ARMS = ("simd256", *sources.FILTERS, "repeat256")
 BLOCK_ARMS = ("simd256", "grouped256", "logical64", "repeat256")
 MASKS = {"simd128": "mask128", "simd256": "mask256",
          "grouped256": "mask_grouped256", "logical64": "mask_logical64"}
@@ -81,7 +82,8 @@ def block_tail(orders, metrics):
 
 def measure(paths, root, smoke):
     executables = dict(paths, control_a=paths["scalar"], control_b=paths["scalar"])
-    orders = timing.orders(tuple(executables), cycles=1 if smoke else 2)
+    counters = tuple(arm for arm in executables if arm not in sources.FILTERS)
+    orders = timing.orders(counters, cycles=1 if smoke else 2)
     executables["repeat256"] = paths["simd256"]
     rss_orders = orders[:1 if smoke else 3]
     corpus = inputs.cases(smoke=smoke)
@@ -134,6 +136,14 @@ def measure(paths, root, smoke):
     block_orders = timing.orders(BLOCK_ARMS, cycles=1 if smoke else 30)
     blocks = block_tail(block_orders, timed("dense_blocks", block_orders))
 
+    # Change only the literal matcher. The original counter comparisons
+    # keep their balanced 24 passes and their own scalar repeat controls.
+    filters = {}
+    for name in inputs.FILTER_TIMED:
+        cycles = 30 if name in ("dense", "dense_blocks") else 6
+        passes = timing.orders(FILTER_ARMS, cycles=1 if smoke else cycles)
+        filters[name] = block_tail(passes, timed(name, passes))
+
     # Fork the memory samples from the native supervisor after all time samples.
     for name in inputs.TIMED:
         peaks = {arm: [] for arm in rss_orders[0]}
@@ -144,7 +154,7 @@ def measure(paths, root, smoke):
         for arm, values in peaks.items():
             results[name]["metrics"][arm]["peak_rss_kib"] = timing.stats(values)
     return {"inputs": descriptions, "orders": orders, "rss_orders": rss_orders, "cases": results,
-            "dense_tail": dense_tail, "block_tail": blocks, "smoke": smoke}
+            "dense_tail": dense_tail, "block_tail": blocks, "filters": filters, "smoke": smoke}
 
 
 def summary(report):
@@ -179,6 +189,19 @@ def summary(report):
         lines.append(f"| {arm} | {wall['median']/1e6:.3f} | {wall['p95']/1e6:.3f} | "
                      f"{pair['p95_over_production']:.3f}× | {pair['paired_ratio_p95']:.3f}× | "
                      f"{pair['paired_speedup']:.3f}× | {pair['wins']} |")
+    lines += ["", "### Literal search with the production newline counter",
+              "The baseline tests eight positions per word. repeat256 repeats production. "
+              "Both tail ratios above one mean slower than production.", "",
+              "| Input | Arm | Passes | Median ms | P95 ms | P95 / production p95 | Paired p95 arm / production | "
+              "Paired median production / arm | Wins |",
+              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for name, case in report["filters"].items():
+        for arm in FILTER_ARMS:
+            wall = case["metrics"][arm]["wall_ns"]
+            pair = case["vs_production"][arm]
+            lines.append(f"| {name} | {arm} | {len(case['orders'])} | {wall['median']/1e6:.3f} | "
+                         f"{wall['p95']/1e6:.3f} | {pair['p95_over_production']:.3f}× | "
+                         f"{pair['paired_ratio_p95']:.3f}× | {pair['paired_speedup']:.3f}× | {pair['wins']} |")
     for name, case in report["cases"].items():
         source = report["inputs"][name]
         coverage = source["coverage"]

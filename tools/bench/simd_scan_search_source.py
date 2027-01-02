@@ -1,4 +1,4 @@
-"""Prepare isolated copies of the real search CLI, changing its LF counter only."""
+"""Prepare isolated copies of the real search CLI, changing its LF counter or substring filter."""
 from pathlib import Path
 import shutil
 
@@ -18,6 +18,7 @@ CALLS = {
     "mask_grouped256": "grouped(1, text)",
     "mask_logical64": "logical(1, text)",
 }
+FILTERS = {"find16": 16, "find32": 32}
 ARMS = ("scalar", "word", "simd128", "simd256", "grouped256", "logical64",
         "mask128", "mask256", "mask_grouped256", "mask_logical64")
 IMPORTS = b"""import "base:simd"
@@ -46,6 +47,19 @@ def variant(source, arm):
     if (b"simd_slice.load(u8, 32, text, at)" not in old or b"simd_mask.count(simd_mask.equal(" not in old
             or not old.endswith(newline + b"    return lines" + newline + b"}")):
         raise ValueError("unexpected production SIMD counter")
+    if arm in FILTERS:
+        # Keep the application LF counter and its word + scalar search tail.
+        cursor = b"    mut at = from" + newline
+        if source.count(cursor) != 1 or source.index(cursor) >= start:
+            raise ValueError("unexpected search cursor")
+        width = FILTERS[arm]
+        prefix = newline.join([
+            f"    let prefix = scanner.first_blocks({width}, text, wanted, from)".encode()
+            + b" catch scanner.Prefix { at: from, found: false }",
+            b"    if prefix.found { return option.Option.Some(prefix.at) }",
+            b"    mut at = prefix.at", b"",
+        ])
+        return source.replace(imports, imports + b'import "matching:scanner"' + newline).replace(cursor, prefix)
     if arm == "simd256":
         return source
     anchor = b'import "core:option"' + newline
@@ -67,7 +81,7 @@ def prepare(root: Path) -> dict[str, Path]:
     original = (APP / "matching/find.crk").read_bytes()
     scanner = b"module matching.scanner\n\n" + SOURCE.read_bytes()
     projects = {}
-    for arm in ARMS:
+    for arm in (*ARMS, *FILTERS):
         folder = root / arm / "applications/search"
         folder.mkdir(parents=True)
         for name in ("crank.toml", "main.crk", "options.crk"):
@@ -76,7 +90,7 @@ def prepare(root: Path) -> dict[str, Path]:
         matching.mkdir()
         shutil.copyfile(APP / "matching/wildcard.crk", matching / "wildcard.crk")
         (matching / "find.crk").write_bytes(variant(original, arm))
-        if arm in CALLS:
+        if arm in CALLS or arm in FILTERS:
             (matching / "scanner.crk").write_bytes(scanner)
         messages = []
         if lock_command(folder, out=messages.append):

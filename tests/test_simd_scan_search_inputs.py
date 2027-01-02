@@ -47,6 +47,18 @@ class SearchInputs(unittest.TestCase):
             self.assertEqual(coverage, dict(calls=rows, eligible_32=rows, eligible_64=rows,
                                             bytes_counted=sum(map(len, gaps))))
 
+    def test_filter_cases_cover_false_endpoints_and_late_misses(self):
+        for smoke, repeats in ((True, 1), (False, 128)):
+            corpus = inputs.cases(smoke)
+            data, stdout, coverage = corpus["collisions"]
+            self.assertEqual(data.count(b"neadle"), (32 * repeats + 1) * 16)
+            self.assertEqual(coverage["calls"], 32 * repeats)
+            self.assertEqual([int(line.split(b":", 3)[2]) for line in stdout.splitlines()],
+                             list(range(97, 129)) * repeats)
+            data, stdout, coverage = corpus["absent"]
+            self.assertGreater(len(data), 64)
+            self.assertEqual((stdout, coverage["calls"]), (b"", 0))
+
     def test_timed_cases_cover_both_fallback_and_bulk_scans(self):
         for smoke in (True, False):
             cases = inputs.cases(smoke)
