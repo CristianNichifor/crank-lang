@@ -417,7 +417,8 @@ class Lowerer:
         key = self.specializations.get(identity)
         if key is not None:
             if CONTENT_NAMES[0] and mapping: self._note_request(key, False)
-            self._record_reuse_recipe(original, mapping, site, key)
+            if self._function_reuse is not None:
+                self._record_reuse_recipe(original, mapping, site, key)
             return key
         key = name
         if mapping:
@@ -467,14 +468,15 @@ class Lowerer:
         else:
             fn = replayed
         self.ir.functions[key] = fn
-        if (self._observe is not None and self._function_reuse is None and not mapping
+        if (self._function_reuse is None and not mapping
                 and not signature.generic and not signature.foreign and not original.attrs.get("trait_dispatch")):
             # One concrete instance under the original name. No dispatch,
             # forwarding or incremental replay recipe is possible here.
             self._direct_arities[name] = len(signature.params)
         (self.pending.appendleft if grows else self.pending.append)(
             (fn, self._with_associated_types(original, mapping, site), replayed is not None))
-        self._record_reuse_recipe(original, mapping, site, key)
+        if self._function_reuse is not None:
+            self._record_reuse_recipe(original, mapping, site, key)
         return key
 
     def _note_request(self, key, grows):
@@ -702,11 +704,20 @@ class Lowerer:
                     self._active_function_keyed = _key(self._active_source_function) is not None
                 if self._active_function_keyed:
                     self._function_reuse.prepare_generic_call(self._active_source_function, n, self)
-            name, args = self.checker.call_parts(n)
+            callee = n.children[0]
             indirect = "indirect" in n.attrs
-            signature = None if indirect else self.function_signatures.get(name)
-            if (signature is not None and not signature.foreign
-                    and (self._direct_arities.get(name) != len(args) or n.attrs.get("allocator_injections"))):
+            # Concrete calls retain every operand. Detach the list just once
+            # to replace its head, without splitting and rejoining the tail.
+            direct = (not indirect and callee.kind == "name"
+                      and self._direct_arities.get(callee.value) == len(n.children) - 1
+                      and not n.attrs.get("allocator_injections"))
+            if direct:
+                name = callee.value
+                signature = None
+            else:
+                name, args = self.checker.call_parts(n)
+                signature = None if indirect else self.function_signatures.get(name)
+            if signature is not None and not signature.foreign:
                 params = signature.params
                 generic = signature.generic
                 bindings = {}
@@ -747,17 +758,28 @@ class Lowerer:
                     n.attrs["allocator_injections"] = {new_index: injections[old_index]
                         for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.comptime)
                         if old_index in injections}
-            head = n.children[0].attrs
+            head = callee.attrs
             kept = {"names_top_level": True} if "names_top_level" in head else {}
             if indirect: kept["resolved"] = self.subst(head["resolved"], mapping)
-            n.children = [Node("name", n.token, name, attrs=kept), *args]
+            lowered = Node("name", n.token, name, attrs=kept)
+            if direct:
+                n.children = list(n.children)
+                n.children[0] = lowered
+                args = iter(n.children)
+                next(args)
+            else:
+                n.children = [lowered, *args]
             # Only indirect calls need the special IR spelling. Avoid slicing
             # every direct call's arguments again just to recover the name.
             n.attrs["callee"] = self.ir.call_parts(n)[0] if indirect else name
             if not indirect and self._active_source_function is not None:
                 if name == self._active_source_function.value: self._self_recursive.add(name)
                 elif self._active_calls is not None and name in self.ir.functions: self._active_calls.add(name)
+            if name == "native_allocator": return
             type_operand = TYPE_OPERAND_POSITIONS.get(name)
+            if type_operand is None:
+                for a in args: self.node(a, mapping)
+                return
             for i, a in enumerate(args):
                 if i == type_operand:
                     ty = a.attrs.pop("comptime_type") if "comptime_type" in a.attrs else Ty(a.value)
@@ -765,7 +787,7 @@ class Lowerer:
                     a.value = element.name
                     # Structural elements (Buffer, array, applied data) lose their shape in a name.
                     if element.elem is not None or element.args: a.attrs["comptime_type"] = element
-                elif name != "native_allocator": self.node(a, mapping)
+                else: self.node(a, mapping)
             return
         for c in n.children: self.node(c, mapping)
         # Most nodes carry only "resolved": one test replaces five lookups.

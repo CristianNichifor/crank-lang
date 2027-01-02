@@ -75,6 +75,11 @@ class RecursionEdges(unittest.TestCase):
             self.assertIn("choose", [call.args[0].value for call in walk.call_args_list])
 
 
+class NoRegistrations(dict):
+    def __setitem__(self, key, value):
+        pass
+
+
 class RuntimeEdges(unittest.TestCase):
     WITH_VIEWS = SOURCE + """
 fn tail(bytes: []u8, n: usize) -> []u8 {
@@ -85,7 +90,7 @@ fn slice_at(bytes: []u8) -> []u8 { return tail(bytes, 1) }
 fn storage(space: mut Arena) -> i32 { return base(7) }
 """
 
-    def test_concrete_module_calls_use_registered_functions_without_respecializing(self):
+    def test_fresh_calls_use_registered_functions_without_respecializing(self):
         from crank_lang.ir.ir import Lowerer
 
         specialize = Lowerer.specialize
@@ -96,13 +101,27 @@ fn storage(space: mut Arena) -> i32 { return base(7) }
             return specialize(lowerer, name, mapping, site)
 
         with patch.object(Lowerer, "specialize", observed):
-            expected = lower(checked(self.WITH_VIEWS))
+            # Force every operand list through the general argument splitter.
+            general = Lowerer(checked(self.WITH_VIEWS))
+            general._direct_arities = NoRegistrations()
+            checker = general.checker
+            with patch.object(checker, "call_parts", wraps=checker.call_parts) as split:
+                expected = general.lower()
+            self.assertEqual(split.call_count, 13)
+            self.assertEqual(len(requests), 11)
             self.assertEqual(requests.count(("base", False)), 4)
             self.assertIn(("tail", False), requests)  # recursive call
-            requests.clear()
-            actual = _lower_owned_fresh(checked(self.WITH_VIEWS), _observe=lambda *args: None)
-        self.assertEqual(requests, [("identity", True)])
-        self.assertEqual(actual.dump(), expected.dump())
+            for lowering, observer in ((lower, None), (_lower_owned_fresh, None),
+                                       (_lower_owned_fresh, lambda *args: None)):
+                with self.subTest(lowering=lowering, observed=bool(observer)):
+                    requests.clear()
+                    checker = checked(self.WITH_VIEWS)
+                    with patch.object(checker, "call_parts", wraps=checker.call_parts) as split:
+                        actual = lowering(checker, _observe=observer)
+                    self.assertEqual(requests, [("identity", True)])
+                    # Indirect call, generic instantiation and print intrinsic.
+                    self.assertEqual(split.call_count, 3)
+                    self.assertEqual(actual.dump(), expected.dump())
 
     def test_view_result_and_argument_loan_share_the_projection(self):
         from crank_lang.semantics.origins import Origins
