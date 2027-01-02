@@ -159,7 +159,9 @@ interface with borrowed slices and bounded buffers.
    and undos on EPYC 7763. The candidate met 150 ms on all 36 requests
    on EPYC 9V45. On Neoverse N2 all 36 met 200 ms and none met 150 ms.
    A separate Xeon 6973P-C sustained job recorded a 134.5 ms median over
-   18 requests. Different CPUs prevent a speedup claim against the
+   18 requests. The [second sustained run](https://github.com/CristianNichifor/crank-lang/actions/runs/53263053689)
+   took 207.3 ms at the median, with all 18 requests above 200 ms.
+   Both runs retained 18.91 MB. Different CPUs prevent a speedup claim against the
    [#590 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729011).
 
    Repeat on the same hosts with independent controls. Keep the 1% cold
