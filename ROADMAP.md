@@ -129,7 +129,10 @@ interface with borrowed slices and bounded buffers.
    | Build tool | 7.2 | 1,085 | 31.4 |
    | KV | 5.5 | 649 | 16.7 |
 
-   Profile checking and lowering on the first open. Verify fresh answers
+   The [#600 comparison](docs/reports/python-compiler-priorities.md#editor-opening-after-600)
+   found that ordinary first opens still need reductions of about 61%,
+   53% and 21% respectively. Measure source checking and IR lowering
+   separately and confirm gains on uninstrumented opens. Verify fresh answers
    after private edits, close and undo. The [#580 restart experiment](docs/internals/editor-restart.md)
    uses an offline adapter. In the [#586 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53233254330)
    fresh processes reading validated summaries opened unchanged projects

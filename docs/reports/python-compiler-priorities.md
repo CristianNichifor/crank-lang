@@ -6,6 +6,36 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #600
+
+The [x64 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53290579121)
+paired #599 with the first #600 candidate (`ab8e3234c`) on a Xeon 6975P-C.
+Each ordinary opening includes diagnostics for both documents. Times in
+milliseconds are medians of six rounds. The control repeats the candidate
+to estimate timing variation on the same host.
+
+| Project | #599 | Candidate | Reduction still needed for 500 ms |
+| --- | ---: | ---: | ---: |
+| Formatter | 1,286.52 | 1,277.77 | 61% |
+| Build tool | 1,064.95 | 1,061.24 | 53% |
+| KV | 632.38 | 630.18 | 21% |
+
+Across ordinary and preview modes the candidate opened faster in 29 of
+36 pairs. Only the ordinary formatter improvement exceeded the control
+range. All 36 sessions matched fresh answers and missed the opening target.
+
+Separate instrumented runs attributed 331, 285 and 182 ms to source
+bodies in the same project order. Lowering still had 342, 265 and 152 ms
+outside the individually timed calls. Split that remaining interval before
+choosing the next pass to optimize. Tracing adds overhead, so judge changes
+using the paired openings above.
+
+The [restart experiment](https://github.com/CristianNichifor/crank-lang/actions/runs/53290579259)
+reused unchanged results in 72 cases. All 18 changed-provider trials
+rechecked two modules. In the build tool on x64, checking the importer
+`main.crk` took 263 ms against 83 ms for the provider `messages.crk`.
+Check importer freshness after private edits, interface changes and undo.
+
 ## Editor opening after #574
 
 The [x64 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53202888414)
