@@ -1,0 +1,39 @@
+module selfhost.project_driver
+
+import project.{check_project, Edge}
+import project_file.{ExtractError}
+import "core:owned_list"
+import "core:host" as core_host
+import "core:io"
+
+error Error { include ExtractError, include io.Error }
+
+fn drive() -> Error!void using IO {
+    mut heap = system_allocator()
+    let source = try io.read_all(mut heap)
+    let result = try check_project(view(source))
+    if result.code != 0 {
+        match result.code {
+            101 { print("ERR", "E101", result.file, result.at.start, result.at.end) }
+            103 { print("ERR", "E103", result.file, result.at.start, result.at.end) }
+            204 { print("ERR", "E204", result.file, result.at.start, result.at.end) }
+            _ { print("UNSUPPORTED") }
+        }
+        return
+    }
+    let edges = owned_list.as_slice(Edge, result.edges)
+    print("OK", edges.len)
+    for edge in edges {
+        print(edge.caller, edge.name.start, edge.name.end,
+            edge.provider, edge.declaration.start, edge.declaration.end)
+    }
+}
+
+fn main(host: core_host.Host) -> Error!i32 {
+    with IO = core_host.stdio(host) {
+        let outcome = drive()
+        assert_equal(live_allocations(), 0)
+        try outcome
+    }
+    return 0
+}

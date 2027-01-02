@@ -1,0 +1,203 @@
+module selfhost.project
+
+import project_file.{Span, FileFacts, FunctionFact, ImportFact, CallFact, ExtractError, extract}
+import "core:owned_list"
+
+// A file number identifies a frame, never an address or a global token number.
+// All spans except frame boundaries are relative to that file's UTF-8 bytes.
+pub type Edge {
+    caller: usize
+    name: Span
+    provider: usize
+    declaration: Span
+}
+
+pub type Resolution {
+    code: u16
+    file: usize
+    at: Span
+    edges: owned_list.List(Edge)
+}
+
+type Frame {
+    stem: Span
+    body: Span
+    facts: FileFacts
+}
+
+type Order {
+    visited: [16]u8
+    files: [16]usize
+    count: usize
+}
+
+fn letter(c: u8) -> bool {
+    return c == '_' or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+}
+
+fn digit(c: u8) -> bool {
+    return c >= '0' and c <= '9'
+}
+
+fn find_file(data: []u8, files: []Frame, name: []u8) -> usize {
+    for index in 0..files.len {
+        let stem = files[index].stem
+        if data[stem.start..stem.end] == name { return index }
+    }
+    return files.len
+}
+
+// Concatenated frames: stem, one space, decimal byte count, LF, source.
+// Entry first. There are no filesystem lookups or implicit dependencies.
+fn unpack(data: []u8, files: mut owned_list.List(Frame)) -> ExtractError!bool {
+    mut pos: usize = 0
+    while pos < data.len {
+        let count = owned_list.len(Frame, files)
+        if count == 16 or !letter(data[pos]) { return false }
+        let start = pos
+        while pos < data.len and (letter(data[pos]) or digit(data[pos])) { pos += 1 }
+        if pos - start > 255 or pos == data.len or data[pos] != ' ' { return false }
+        let stem = Span { start: start, end: pos }
+        if find_file(data, owned_list.as_slice(Frame, files), data[start..pos]) != count { return false }
+        pos += 1
+        if pos == data.len or data[pos] == '0' { return false }
+        mut size: usize = 0
+        while pos < data.len and digit(data[pos]) {
+            size = size * 10 + (data[pos] - '0') as usize
+            if size > 65536 { return false }
+            pos += 1
+        }
+        if size == 0 or pos == data.len or data[pos] != '\n' { return false }
+        pos += 1
+        if size > data.len - pos { return false }
+        let body = Span { start: pos, end: pos + size }
+        let facts = extract(data[pos..pos + size]) catch |reason| {
+            if reason == ExtractError.SelfhostLexerInvalidEncoding { return false }
+            fail reason
+        }
+        if !facts.ok { return false }
+        try owned_list.push(Frame, mut files, Frame { stem: stem, body: body, facts: move facts })
+        pos += size
+    }
+    return pos > 0
+}
+
+// Follow the import order, independently of transport order. State 1 is
+// the active path. A shared descendant in state 2 has already been checked.
+fn visit(data: []u8, files: []Frame, index: usize, order: mut Order) -> bool {
+    if order.visited[index] != 0 { return order.visited[index] == 2 }
+    order.visited[index] = 1
+    let body = files[index].body
+    let source = data[body.start..body.end]
+    for item in owned_list.as_slice(ImportFact, files[index].facts.imports) {
+        let provider = find_file(data, files, source[item.provider.start..item.provider.end])
+        if provider == files.len or !visit(data, files, provider, mut order) { return false }
+    }
+    order.visited[index] = 2
+    order.files[order.count] = index
+    order.count += 1
+    return true
+}
+
+type Binding {
+    name: Span
+    provider: usize
+    declaration: Span
+    input: u8
+    visible: bool
+}
+
+type Scope {
+    first: usize
+    stop: usize
+}
+
+fn lookup(source: []u8, names: []Binding, scope: Scope, symbol: []u8) -> usize {
+    for i in scope.first..scope.stop {
+        let name = names[i].name
+        if source[name.start..name.end] == symbol { return i }
+    }
+    return scope.stop
+}
+
+// Populate each scope only from its own declarations and explicit selections.
+// An imported binding cannot itself be selected from the importing file.
+fn resolve(data: []u8, files: []Frame, order: ref Order, result: mut Resolution) -> ExtractError!void {
+    mut heap = system_allocator()
+    mut names = try owned_list.new(Binding, mut heap)
+    mut scopes = [16]Scope { repeat Scope { first: 0, stop: 0 } }
+    mut wrong_type = false
+    for index in order.files[0..order.count] {
+        let body = files[index].body
+        let source = data[body.start..body.end]
+        let first = owned_list.len(Binding, names)
+        mut scope = Scope { first: first, stop: first }
+        for item in owned_list.as_slice(FunctionFact, files[index].facts.functions) {
+            let name = source[item.name.start..item.name.end]
+            if lookup(source, owned_list.as_slice(Binding, names), scope, name) != scope.stop { return }
+            try owned_list.push(Binding, mut names, Binding { name: item.name, provider: index,
+                    declaration: item.name, input: item.input, visible: item.visible })
+            scope.stop += 1
+        }
+        for item in owned_list.as_slice(ImportFact, files[index].facts.imports) {
+            let provider = find_file(data, files, source[item.provider.start..item.provider.end])
+            let target = files[provider].body
+            let name = source[item.name.start..item.name.end]
+            let declared = owned_list.as_slice(Binding, names)
+            if lookup(source, declared, scope, name) != scope.stop { return }
+            let slot = lookup(data[target.start..target.end], declared, scopes[provider], name)
+            if slot == scopes[provider].stop or !declared[slot].visible {
+                result.code = 204
+                result.file = index
+                result.at = item.keyword
+                return
+            }
+            let selected = declared[slot]
+            try owned_list.push(Binding, mut names, Binding { name: item.name, provider: provider,
+                    declaration: selected.declaration, input: selected.input, visible: false })
+            scope.stop += 1
+        }
+        scopes[index] = scope
+        for call in owned_list.as_slice(CallFact, files[index].facts.calls) {
+            let declared = owned_list.as_slice(Binding, names)
+            let slot = lookup(source, declared, scope, source[call.name.start..call.name.end])
+            if slot == scope.stop {
+                // Python qualifies provider calls during module discovery.
+                // Entry calls instead fail at the opening parenthesis during
+                // type checking, after any earlier argument mismatch.
+                if index == 0 and wrong_type { result.code = 103; return }
+                result.code = 101
+                result.file = index
+                result.at = call.name
+                if index == 0 { result.at = call.open }
+                return
+            }
+            let target = declared[slot]
+            // A later failure in import discovery takes precedence.
+            if !wrong_type and call.input != target.input {
+                wrong_type = true
+                result.file = index
+                result.at = call.argument
+            }
+            try owned_list.push(Edge, mut result.edges, Edge { caller: index, name: call.name,
+                    provider: target.provider, declaration: target.declaration })
+        }
+    }
+    result.code = 0
+    if wrong_type { result.code = 103 }
+}
+
+pub fn check_project(data: []u8) -> ExtractError!Resolution {
+    mut heap = system_allocator()
+    mut result = Resolution { code: 1, file: 0, at: Span { start: 0, end: 0 },
+        edges: try owned_list.new(Edge, mut heap) }
+    mut files = try owned_list.new(Frame, mut heap)
+    if !(try unpack(data, mut files)) { return move result }
+    let frames = owned_list.as_slice(Frame, files)
+    mut order = Order { visited: [16]u8 { repeat 0 }, files: [16]usize { repeat 0 }, count: 0 }
+    if visit(data, frames, 0, mut order) and order.count == frames.len {
+        try resolve(data, frames, ref order, mut result)
+        if result.code != 0 { result.edges = try owned_list.new(Edge, mut heap) }
+    }
+    return move result
+}
