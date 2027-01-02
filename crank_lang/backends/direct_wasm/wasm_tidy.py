@@ -20,6 +20,7 @@ can run is removed or moved:
 - unsigned interval membership or exclusion on one local, combined into a single test;
 - constant distance tests in scan loops, moving the offset to loop entry and exit;
 - byte sets on one local within a 32-value window, using an i32 mask;
+- comparisons against two literals guarded by complementary conditions;
 - byte masks made redundant by an unsigned range guard on a loaded byte;
 - unsigned left-shift overflow guards on zero-extended loads with enough spare bits;
 - overflow guards in a decimal accumulator limited to ten unsigned i32 inputs;
@@ -318,6 +319,31 @@ def _fold_byte_set(out, wide):
     return True
 
 
+def _fold_selected_comparison(out):
+    """Turn (flag and x op a) or (!flag and x op b) into x op select(a, b, flag).
+
+    Both tests read the same locals, and the alternative operands are
+    constants. No load or possibly trapping expression becomes eager.
+    Keep the assignment if the first condition also saves the flag.
+    """
+    (flag, first, x, a, op, otherwise, zero, end,
+     either, one, second_else, read, negate, second, y, b, other, last_else, last_zero, close) = out[-20:]
+    if (flag[0] not in (LOCAL_GET, LOCAL_TEE) or read[:2] != [LOCAL_GET, flag[1]]
+            or negate[0] != _I32_EQZ or x[0] != LOCAL_GET or x != y or op != other
+            or not first[2] == either[2] == second[2] == b"\x04\x7f"
+            or not otherwise[0] == second_else[0] == last_else[0] == ELSE
+            or not zero[2] == last_zero[2] == _ZERO[0] or one[2] != _ONE[0]
+            or end[0] != END or close[0] != END
+            or not (a[0] == b[0] == _I32_CONST and 0x46 <= op[0] <= 0x4f
+                    or a[0] == b[0] == _I64_CONST and 0x51 <= op[0] <= 0x5a)):
+        return False
+    result = [x, a, b, read, _op(0x1b), op]
+    if flag[0] == LOCAL_TEE:
+        result.insert(0, [LOCAL_SET, flag[1], bytes((LOCAL_SET,)) + flag[2][1:]])
+    out[-20:] = result
+    return True
+
+
 def _fold_shift_guard(out):
     """Remove only a lossless unsigned shift's round-trip overflow check.
 
@@ -412,6 +438,9 @@ def _fold(instructions):
                         and _fold_shift_guard(out)):
                     continue
                 if len(out) >= 9 and out[-1][2] == _ZERO[0] and _fold_interval(out):
+                    continue
+                if (len(out) >= 20 and out[-1][0] == END and out[-2][2] == _ZERO[0]
+                        and _fold_selected_comparison(out)):
                     continue
                 # A break or continue alone in a void if carries no values:
                 # the branch has no operands above the if's stack floor.
