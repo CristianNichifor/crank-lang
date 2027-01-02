@@ -8,7 +8,7 @@ import re
 import sys
 import weakref
 from itertools import islice
-from crank_lang.frontend.builtin_registry import having
+from crank_lang.frontend.builtin_registry import BUILTINS, having
 from crank_lang.semantics import affine
 from array import array
 from copy import deepcopy, _keep_alive
@@ -5980,7 +5980,7 @@ class Checker(ViewTypes):
             return ty
         if k == "member":
             source = n.children[0]
-            self.mark_disjoint_iteration_access(n)
+            if self.active_iteration: self.mark_disjoint_iteration_access(n)
             if self.dyn_views and source.kind == "name":
                 binding = next((scope[source.value] for scope in reversed(self.scopes) if source.value in scope), None)
                 if binding and binding.exclusive_slot:
@@ -6796,6 +6796,11 @@ class Checker(ViewTypes):
             resolve_call(self, n)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
+        # A resolved ordinary function needs none of the intrinsic dispatch
+        # below. Keep priority for registry names and internal operations.
+        fn = self.functions.get(name)
+        if fn is not None and name not in BUILTINS and not name.startswith("@"):
+            return self.declared_call(n, name, fn, args, source_args, expected, success)
         if name == "error_message" or name == "error_name":
             from crank_lang.frontend.error_handlers import check_text_call
             return check_text_call(self, n, name, args)
@@ -7217,7 +7222,6 @@ class Checker(ViewTypes):
                     convert_fail(self, n, args[0], types[0])
                 return self.ret
             self.fail("E108", f"Invalid arguments to {name}", n)
-        fn = self.functions.get(name)
         if not fn:
             if name == "dyn":
                 self.fail("E171", "Create a borrowed trait view at a dyn parameter or in a let binding typed ref dyn Trait", n)
@@ -7229,6 +7233,9 @@ class Checker(ViewTypes):
                           "float.sqrt of a number below zero is NaN and does not trap. Test x < 0.0 first where that is a mistake.")
             if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
+        return self.declared_call(n, name, fn, args, source_args, expected, success)
+
+    def declared_call(self, n, name, fn, args, source_args, expected, success):
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
         if fn.attrs.get("dyn_return") and not n.attrs.get("dyn_local"):
@@ -7246,8 +7253,8 @@ class Checker(ViewTypes):
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
         unbound = None
-        expected = self.fallible_expected(expected, success, fn.attrs["return"])
         if len(params) != len(args):
+            expected = self.fallible_expected(expected, success, fn.attrs["return"])
             # G1.1: a call passes every comptime argument or none of them.
             pairs = self.inference_pairs(fn, params, args)
             if pairs is None: self.argument_count_error(fn, args, n)
@@ -7313,7 +7320,12 @@ class Checker(ViewTypes):
                 # type once, even when this argument supplies the last missing name.
                 mentioned = self.unbound_in(declared, comptime_names)
                 pending = not mentioned.isdisjoint(unbound)
-            want = declared if pending else self.substitute(declared, mapping)
+            # A bare name with no bindings cannot change. Applied types
+            # still need substitution to resolve and sync their records.
+            want = declared
+            if not pending and (mapping or declared.elem is not None or declared.size is not None
+                                or declared.args or declared.name == "@simd.Vector"):
+                want = self.substitute(declared, mapping)
             readonly = p.attrs.get("readonly", False)
             if pending and untyped:
                 self.untyped_argument_error(fn, name, p, arg, actual, unbound, sources)
@@ -7423,7 +7435,10 @@ class Checker(ViewTypes):
                               f"Required: {declaration}. Supply valid arguments or strengthen the caller's where constraints.")
         if mapping and self.distinct: self.generic_calls.setdefault(self.current.value, []).append((name, mapping, n))
         if mapping: self.instances.add((name, tuple(str(mapping.get(p.value, "")) for p in params if p.attrs["comptime"])))
-        return self.substitute(fn.attrs["return"], mapping)
+        result = fn.attrs["return"]
+        if not mapping and result.elem is None and result.size is None and not result.args and result.name != "@simd.Vector":
+            return result
+        return self.substitute(result, mapping)
     def host_file_call(self, name, args, n):
         """Core-only host I/O primitives return host statuses (HOST-ABI.md).
         Core wrappers check the capability and translate the result into

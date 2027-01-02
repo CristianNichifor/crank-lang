@@ -285,6 +285,20 @@ def body_costs(modules):
     return sorted(rows, key=lambda row: (-row[1], row[0]))
 
 
+def lowering_costs(modules):
+    """Split the previously unassigned Lowerer._lower time for each consumer."""
+    rows = []
+    for path, module in modules.items():
+        if "Lowerer._lower" not in module:
+            continue
+        other = module["Lowerer._lower"]["ms"]
+        phases = sorted(((key.removeprefix("lower/pass/"), row["ms"])
+                         for key, row in module.items() if key.startswith("lower/pass/")),
+                        key=lambda item: (-item[1], item[0]))
+        rows.append((path, other + sum(ms for _, ms in phases), other, phases))
+    return sorted(rows, key=lambda row: (-row[1], row[0]))
+
+
 def report(result):
     print("### Interleaved editor sessions")
     print(f"Each arm uses {result['samples']} fresh servers per project per mode. The control repeats the candidate.")
@@ -373,6 +387,17 @@ def report(result):
                         totals.append(format(sum(values), ".2f" if metric == "ms" else "d") if values else "—")
                 print(f"| {project} | {method} | " + " | ".join(totals) + " |")
 
+        print()
+        print("### First entry lowering by consuming module")
+        print("Exclusive pass times and remaining Lowerer._lower time on separate instrumented servers.")
+        print("Subtotals exclude nested method rows such as specialization copies and checker calls.")
+        print("| Project | Arm | Consumer | Subtotal ms | Other ms | Three largest passes (ms) |")
+        print("| --- | --- | --- | ---: | ---: | --- |")
+        for project, data in result["projects"].items():
+            for arm, modules in data["cold_modules"].items():
+                for path, total, other, phases in lowering_costs(modules)[:3]:
+                    largest = ", ".join(f"{name} {ms:.2f}" for name, ms in phases[:3])
+                    print(f"| {project} | {arm} | {path} | {total:.2f} | {other:.2f} | {largest} |")
         print()
         print("### First entry diagnostics by source function checking cost")
         print("Three busiest consuming modules per arm, excluding lowering. Times include instrumentation overhead.")

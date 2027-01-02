@@ -135,7 +135,7 @@ class RestartProfileTests(unittest.TestCase):
         with (patch.dict(bench.PROJECTS, {root.name: ("worker.crk", "worker.value(")}),
               patch.object(profile, "_private_session", side_effect=check)):
             result = profile.private_replay(root, self.folder, inputs, None, {"status": "miss"})
-        self.assertEqual(result["summary"]["partial"]["misses"], 3)
+        self.assertEqual(result["summary"]["partial"]["misses"], len(profile.PRIVATE_ARMS))
         self.assertEqual(self.worker.read_bytes(), original)
 
     def test_definition_first_reuses_private_edit_after_restore(self):

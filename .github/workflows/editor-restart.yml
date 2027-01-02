@@ -33,7 +33,7 @@ jobs:
         arch: [x64, arm64]
     name: editor restart (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUNBUFFERED: '1'
@@ -107,20 +107,21 @@ jobs:
                       print(f"| {name} | {first.split('/')[-1]} | {arm} | {row['hits']} | "
                             f"{values['median']:.2f} | {values['maximum']:.2f} | " + " | ".join(cells) + " |")
           print("\n### Private dependency changed before opening")
-          print("Three rotations. An exact-cache attempt must miss. Times are milliseconds.\n")
-          print("| Project | Arm | Partial | Fallback | Open | Navigation | Through navigation | Slowest total |")
-          print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+          print("Four rotations. An exact-cache attempt must miss. Times are milliseconds.\n")
+          print("| Project | Arm | Partial | Fallback | Provider only | Open | Navigation | Through navigation | Slowest total |")
+          print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
           for name, project in report["projects"].items():
               private = project["private_edit"]
               seed = project["rounds"][-1]["empty"]["trial"]
               if private["summary"] != trial.private_summary(name, private["rounds"], seed):
                   raise ValueError(f"{name} has inconsistent private restart results")
               for group in private["rounds"]:
-                  stats = group["partial"]["trial"]
-                  if stats["status"] == "partial" and "module_check_ms" not in stats:
-                      raise ValueError(f"{name} missing private module timings")
+                  for arm in ("partial", "selective"):
+                      stats = group[arm]["trial"]
+                      if stats["status"] == "partial" and "module_check_ms" not in stats:
+                          raise ValueError(f"{name} missing private module timings")
               for arm, row in private["summary"].items():
-                  print(f"| {name} | {arm} | {row['partial']} | {row['misses']} | {row['open_ms']:.2f} | "
+                  print(f"| {name} | {arm} | {row['partial']} | {row['misses']} | {row['provider_only']} | {row['open_ms']:.2f} | "
                         f"{row['navigation_ms']:.2f} | {row['through_navigation_ms']:.2f} | {row['maximum_ms']:.2f} |")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

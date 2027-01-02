@@ -79,6 +79,42 @@ class EditorRestartTests(unittest.TestCase):
             result, _ = restart._restore(self.entry, {str(self.entry): MAIN}, self.folder, partial=True)
             self.assertEqual(result.modules, [str(self.worker), str(self.entry)])
 
+    def test_selective_relocates_calls_and_rejects_multiple_changes(self):
+        self.snapshot()
+        seed = self.record.read_bytes()
+
+        def selective():
+            return restart._restore(self.entry, {str(self.entry): MAIN}, self.folder, selective=True)
+
+        for prefix in ("// moved\n", "\n\n"):
+            changed = prefix + WORKER.replace("answer()", "answer() + 1")
+            self.worker.write_text(changed, encoding="utf-8", newline="")
+            result, restored = selective()
+            self.assertEqual(result.modules, [str(self.worker)])
+            fresh = self.checked()
+            for path in fresh.modules:
+                self.assertEqual(restored.opening_parts[path][1][0].occurrences,
+                                 fresh.opening_parts[path][1][0].occurrences)
+        self.leaf.write_text(LEAF.replace("7", "8"), encoding="utf-8", newline="")
+        with self.assertRaises(module_cache.Miss): selective()
+        self.leaf.write_text(LEAF, encoding="utf-8", newline="")
+        self.worker.write_text(WORKER, encoding="utf-8", newline="")
+        self.assertEqual(selective()[0].modules, [])
+        self.assertEqual(self.record.read_bytes(), seed)
+
+    def test_selective_never_guesses_an_unverified_target(self):
+        self.snapshot()
+        self.worker.write_text("\n" + WORKER, encoding="utf-8", newline="")
+        for move in (lambda x: x + 1, float):
+            document = restart._read(self.folder)
+            module = document["modules"][0]
+            target = module["occurrences"][str(self.entry)][0][3]
+            target[1] = move(target[1])
+            generation = restart._generation(document["files"], document["digests"])
+            module["navigation_digest"] = restart._navigation_digest(self.entry, generation, module)
+            with patch.object(restart, "_read", return_value=document), self.assertRaises(module_cache.Miss):
+                restart._restore(self.entry, {str(self.entry): MAIN}, self.folder, selective=True)
+
     def test_overlays_and_other_entry_do_not_reuse_the_record(self):
         self.snapshot()
         self.assertIsNone(self.restore({str(self.entry): "// edit\n" + MAIN}))

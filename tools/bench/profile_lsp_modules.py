@@ -4,7 +4,8 @@ The same script runs with each compiler checkout as cwd. Nested methods
 charge only their own time to the consuming module. High-frequency hooks
 are removed after the first opening and never installed in latency trials.
 """
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
+from importlib import import_module
 from inspect import getattr_static
 import json
 from pathlib import Path
@@ -21,6 +22,7 @@ from crank_lang.frontend.modules import ModuleLoader, in_bundled_folder
 from crank_lang.ir.ir import Lowerer
 from crank_lang.semantics.arena_provenance import ArenaProvenance
 from crank_lang.semantics.origins import Origins
+from crank_lang.support import compiler_profile
 from crank_lang.tooling import lsp_server
 from tools.bench.profile_lsp_cold import BufferStore, _module_name
 
@@ -51,6 +53,38 @@ def trace_modules(workload):
             if children:
                 children[-1] += elapsed
             current, body, lowering = previous, previous_body, previous_lowering
+
+    @contextmanager
+    def lower_part(name, mark=nullcontext()):
+        # Share the method stack so nested checks, dependency opens and
+        # specialized function copies are never charged to a pass twice.
+        children.append(0)
+        start = perf_counter_ns()
+        try:
+            with mark:
+                yield
+        finally:
+            elapsed = perf_counter_ns() - start
+            own = elapsed - children.pop()
+            children[-1] += elapsed
+            row = current.setdefault("lower/pass/" + name, {"calls": 0, "ms": 0.0, "inclusive_ms": 0.0})
+            row["calls"] += 1
+            row["ms"] += own / 1e6
+            row["inclusive_ms"] += elapsed / 1e6
+
+    phase = compiler_profile.phase
+
+    def marked(name):
+        inner = phase(name)
+        return lower_part(name, inner) if lowering else inner
+
+    def unmarked(function, label):
+        def measured(*args, **kwargs):
+            if not lowering:
+                return function(*args, **kwargs)
+            with lower_part(label):
+                return function(*args, **kwargs)
+        return measured
 
     def location(fn):
         token = getattr(fn, "token", None)
@@ -110,6 +144,21 @@ def trace_modules(workload):
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(BufferStore, "_check", checked))
+        stack.enter_context(patch.object(compiler_profile, "phase", marked))
+        # _lower imports these passes locally outside compiler phase marks.
+        for module, name, label in (
+                ("ir.allocator_lowering", "lower_allocators", "allocators"),
+                ("ir.enum_lowering", "lower_matches", "matches"),
+                ("ir.captured_bases", "capture_bases", "captured bases"),
+                ("frontend.key_policies", "validate_effects", "key effects")):
+            try:
+                owner = import_module("crank_lang." + module)
+            except ModuleNotFoundError as error:
+                if error.name != "crank_lang." + module:
+                    raise
+                continue
+            if hasattr(owner, name):
+                stack.enter_context(patch.object(owner, name, unmarked(getattr(owner, name), label)))
         for owner, names in (
                 (Checker, ("check_program", "block", "_unit_variants", "valid_type", "capability_type", "buffer_element_kind")),
                 (GenericData, ("run", "instantiate")),

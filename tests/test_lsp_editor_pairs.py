@@ -113,7 +113,9 @@ class EditorPairs(unittest.TestCase):
               patch.object(pairs.subprocess, "check_output", side_effect=["old", "new", "new"]),
               patch.object(pairs, "session", side_effect=session) as sessions,
               patch.object(pairs, "module_costs", return_value={
-                  "main.crk": {"Checker.valid_type": {"calls": 2, "ms": 1.5},
+                  "main.crk": {"Lowerer._lower": {"calls": 1, "ms": 4},
+                               "lower/pass/ownership": {"calls": 1, "ms": 3},
+                               "Checker.valid_type": {"calls": 2, "ms": 1.5},
                                "Checker.block": {"calls": 1, "ms": 2},
                                "body/Checker.expr": {"calls": 2, "ms": 5}}}) as measured,
               patch.object(pairs, "profile", return_value=trace) as traced):
@@ -134,6 +136,7 @@ class EditorPairs(unittest.TestCase):
         with redirect_stdout(StringIO()) as output:
             pairs.report(result)
         self.assertEqual([call.args[0] for call in measured.call_args_list], [base, target])
+        self.assertIn("candidate | main.crk | 7.00 | 4.00 | ownership 3.00", output.getvalue())
         self.assertIn("Checker.valid_type | 2 | 2 | 1.50 | 1.50", output.getvalue())
         self.assertIn("candidate | main.crk | 7.00 | 2.00 | 5.00", output.getvalue())
         self.assertIn("≤500 ms · 6/6/6", output.getvalue())
@@ -256,6 +259,43 @@ class ModuleCosts(unittest.TestCase):
         result = pairs.bundled_overlap(projects, "candidate")
         self.assertEqual(result["matching"], dict(paths=["a", "b"], ms=dict(x=6, y=6)))
         self.assertEqual(result["stable_slots"], dict(paths=[], ms=dict(x=0, y=0)))
+
+    def test_lowering_passes_exclude_nested_calls_and_dependency_work(self):
+        from crank_lang.ir import enum_lowering
+        root = Path.cwd() / "project"
+        original = costs.compiler_profile.phase
+
+        def check(store, path):
+            with costs.compiler_profile.phase("source check"):
+                if path.name == "main.crk":
+                    costs.Lowerer._lower(None)
+                else:
+                    enum_lowering.lower_matches(None)
+
+        def lower(owner):
+            with costs.compiler_profile.phase("ownership"):
+                costs.Checker.valid_type(None)
+                costs.BufferStore._check(None, root / "lib.crk")
+                with costs.compiler_profile.phase("inner"):
+                    pass
+            enum_lowering.lower_matches(None)
+
+        with (patch.object(costs, "perf_counter_ns", side_effect=count(0, 1000000)),
+              patch.object(costs.BufferStore, "_check", check),
+              patch.object(costs.Lowerer, "_lower", lower),
+              patch.object(costs.Checker, "valid_type"),
+              patch.object(enum_lowering, "lower_matches") as matches):
+            with costs.trace_modules(root) as modules:
+                costs.BufferStore._check(None, root / "main.crk")
+            self.assertIs(costs.compiler_profile.phase, original)
+            self.assertIs(enum_lowering.lower_matches, matches)
+            self.assertEqual(matches.call_count, 2)
+        main = modules["main.crk"]
+        self.assertEqual(main["lower/pass/ownership"], dict(ms=4, inclusive_ms=7, calls=1))
+        self.assertEqual(main["lower/Checker.valid_type"]["ms"], 1)
+        self.assertEqual(modules["lib.crk"], {"other_ms": 1})
+        self.assertEqual(pairs.lowering_costs(modules), [
+            ("main.crk", 9, 3, [("ownership", 4), ("inner", 1), ("matches", 1)])])
 
     def test_body_costs_follow_nested_expressions_modules_and_lowering(self):
         root = Path.cwd() / "project"
@@ -381,6 +421,17 @@ class OpeningStages(unittest.TestCase):
                 facts = modules["<compiler>/core/bytes.crk"]["bundle"]
                 self.assertIn("<compiler>/core/option.crk", facts["dependencies"])
                 self.assertGreater(facts["slot"], 0)
+
+            # The separate module profiler must see both compiler phase
+            # marks and the passes imported inside the lowering method.
+            server = lsp_server.Server(BytesIO())
+            server.handle({"method": "initialize", "params": {"capabilities": {}}})
+            with patch.object(costs, "perf_counter_ns", side_effect=count()), costs.trace_modules(root) as modules:
+                server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
+                    "uri": main.as_uri(), "version": 1, "text": source}}})
+            self.assertFalse(any(server.published[str(main)].values()))
+            for name in ("ownership", "liveness", "origins", "allocators", "matches", "captured bases", "key effects"):
+                self.assertEqual(modules["main.crk"]["lower/pass/" + name]["calls"], 1)
 
     def test_idle_collection_after_navigation_is_separate_from_reopen(self):
         message = {"method": "textDocument/definition"}

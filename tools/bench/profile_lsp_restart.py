@@ -19,7 +19,7 @@ from tools.bench import benchmark_lsp as bench, editor_pairs, editor_restart
 from tools.bench.profile_lsp_opener import peak_rss_kib
 
 ARMS = {"base": "ordinary", "candidate": "restart", "control": "control"}
-STATUSES = {"partial": ("hit", "partial", "miss"), "empty": ("saved", "miss"), "ordinary": ("ordinary",),
+STATUSES = {"selective": ("partial", "miss"), "partial": ("hit", "partial", "miss"), "empty": ("saved", "miss"), "ordinary": ("ordinary",),
             "restart": ("hit", "miss"), "control": ("hit", "miss")}
 
 
@@ -77,7 +77,8 @@ def serve(folder, arm, *, profile=False):
     def trial(server, inbox):
         if arm == "ordinary":
             return run(server, inbox)
-        with editor_restart.installed(server, folder, stats, publish=arm == "empty", partial=arm == "partial"):
+        with editor_restart.installed(server, folder, stats, publish=arm == "empty",
+                                      partial=arm == "partial", selective=arm == "selective"):
             return run(server, inbox)
 
     with patch.object(lsp_server, "run", trial), trace_navigation(stats) if profile else nullcontext():
@@ -169,7 +170,7 @@ def lookup_costs(row, first):
     return result
 
 
-PRIVATE_ARMS = ("ordinary", "restart", "partial")
+PRIVATE_ARMS = ("ordinary", "restart", "partial", "selective")
 
 
 def _private_session(folder, arm, initialize, entry, imported, query, expected):
@@ -188,7 +189,7 @@ def _private_session(folder, arm, initialize, entry, imported, query, expected):
 def private_summary(name, rounds, seed):
     """Treat every fallback as a measured result. A stale exact hit is a fault."""
     dependency = bench.PROJECTS[name][0]
-    if len(rounds) != 3: raise ValueError("incomplete private restart rounds")
+    if len(rounds) != len(PRIVATE_ARMS): raise ValueError("incomplete private restart rounds")
     for n, group in enumerate(rounds):
         if tuple(group) != PRIVATE_ARMS[n:] + PRIVATE_ARMS[:n]:
             raise ValueError("invalid private restart rotation")
@@ -199,9 +200,11 @@ def private_summary(name, rounds, seed):
                     or any(not isfinite(row[key]) or row[key] <= 0 for key in ("open_ms", "navigation_ms"))):
                 raise ValueError(f"{name}: invalid private restart result")
             if status == "partial":
+                expected = [dependency, "main.crk"]
+                if arm == "selective" and trial["rechecked"] == 1: expected = [dependency]
                 if (seed["status"] != "saved" or trial["bytes"] != seed["bytes"] or trial["bytes"] <= 0
                         or trial["modules"] != seed["modules"] or trial["modules"] <= 2
-                        or trial["rechecked"] != 2 or trial["checked_files"] != [dependency, "main.crk"]):
+                        or trial["rechecked"] != len(expected) or trial["checked_files"] != expected):
                     raise ValueError(f"{name}: private rechecks do not match seed")
                 # Older raw trials predate the per-module counters.
                 if "module_check_ms" not in trial: continue
@@ -217,6 +220,8 @@ def private_summary(name, rounds, seed):
         rows = [group[arm] for group in rounds]
         elapsed = [row["open_ms"] + row["navigation_ms"] for row in rows]
         result[arm] = dict(partial=sum(row["trial"]["status"] == "partial" for row in rows),
+                           provider_only=sum(row["trial"]["status"] == "partial" and row["trial"]["rechecked"] == 1
+                                             for row in rows),
                            misses=sum(row["trial"]["status"] == "miss" for row in rows),
                            open_ms=median(row["open_ms"] for row in rows),
                            navigation_ms=median(row["navigation_ms"] for row in rows),
@@ -242,7 +247,7 @@ def private_replay(root, folder, inputs, seed, seed_stats):
                 or targets[0] not in expected[1][references]
                 or expected != bench.fresh_answers(initialize, (entry,), query)):
             raise AssertionError(f"{root.name}: stale or inconsistent private edit oracle")
-        for n in range(3):
+        for n in range(len(PRIVATE_ARMS)):
             group = {}
             for arm in PRIVATE_ARMS[n:] + PRIVATE_ARMS[:n]:
                 group[arm] = _private_session(folder, arm, initialize, entry, changed, query, expected)
