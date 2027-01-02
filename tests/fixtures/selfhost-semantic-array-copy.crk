@@ -1,0 +1,5 @@
+fn snapshot() -> i32 {
+    let values = [2]i32 { 1, 2 }
+    let other = values
+    return other[1]
+}

@@ -1,0 +1,8 @@
+fn stop(limit: i32) -> i32 {
+    mut n = 0
+    while true {
+        if n >= limit { break }
+        n += 1
+    }
+    return n
+}

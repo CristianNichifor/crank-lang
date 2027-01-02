@@ -516,14 +516,30 @@ forward references and mutual recursion. The comparison checks operand
 sources, types and binding identities, including which declaration an
 assignment updates when a loop body shadows an outer name.
 
-The 100 fixtures require **33 complete matches, 53 first diagnostics and
-14 explicit unsupported results**. The checker distinguishes a potentially
-empty loop from a literal `while true` without exits. It reports E110 for
-writes to immutable bindings. The unsupported controls include indexed
-writes, bitwise assignment, `break` and `continue`. Next, compare loop
-exits and back edges before extending coverage to array elements.
-Keep unhandled forms separate from matches and verify resolution across
-files before adding imported names.
+The [#587 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53235399865)
+matched **174 complete syntax inputs and 111 parser diagnostics**.
+The semantic comparison matched 33 programs and 53 first diagnostics.
+Fourteen valid programs correctly reported unsupported constructs.
+
+The 147 fixtures require **53 complete matches, 74 first diagnostics and
+20 explicit unsupported results**. The checker resolves each unlabelled
+`break` and `continue` to the nearest enclosing loop. It tracks which
+breaks can exit a `while true` loop and reports E106 for jumps outside
+loops. It also checks boolean negation, integer negation and bitwise
+complement against the original operands before lowering.
+
+Local fixed arrays now support explicit element lists, reads and plain
+indexed writes. The comparison checks the target declaration, element
+type and length. Separate interpreter tests verify runtime bounds traps
+and compare the [inventory program](tests/fixtures/selfhost-semantic-inventory-bin.crk)
+against 348 combinations of bin, order size and inspection status.
+The [route planner](tests/fixtures/selfhost-semantic-route-plan.crk)
+checks all 60 departure minutes and both out-of-range boundaries against
+an independently enumerated timetable.
+
+Next, compare repeat initializers, array copies and compound updates.
+Keep labelled jumps, `for` loops and other unhandled forms separate from
+matches and verify resolution across files before adding imported names.
 
 Python still builds all three drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.

@@ -1,0 +1,4 @@
+fn nested() -> i32 {
+    let rows = [1][2]i32 { [2]i32 { 3, 5 } }
+    return rows[0][1]
+}

@@ -1,0 +1,4 @@
+fn repeated(n: i32) -> i32 {
+    let values = [3]i32 { repeat n }
+    return values[1]
+}

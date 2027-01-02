@@ -1,0 +1,4 @@
+fn invalid() -> i32 {
+    let values: [3]i32 = [2]i32 { 1, 2 }
+    return 0
+}

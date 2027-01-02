@@ -1,0 +1,6 @@
+fn stop(n: i32) -> i32 {
+    for i in 0..n {
+        if i > 0 { break }
+    }
+    return n
+}

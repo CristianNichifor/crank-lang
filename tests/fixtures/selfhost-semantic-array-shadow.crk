@@ -1,0 +1,9 @@
+// π
+fn select(gate: bool) -> i32 {
+    let row = [2]i32 { 3, 5 }
+    if gate {
+        let row = [1]bool { gate }
+        if row[0] { return 7 }
+    }
+    return row[1]
+}

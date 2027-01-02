@@ -1,0 +1,14 @@
+// δ
+fn nested(limit: i32) -> i32 {
+    mut n = 0
+    while n < limit {
+        n += 1
+        while true {
+            if n < 0 { continue }
+            break
+        }
+        if n == 1 { continue }
+        break
+    }
+    return n
+}

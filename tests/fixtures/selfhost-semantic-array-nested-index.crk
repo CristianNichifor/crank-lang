@@ -1,0 +1,5 @@
+fn pick(i: i32) -> bool {
+    let order = [2]i32 { 1, 0 }
+    let flags = [2]bool { true, false }
+    return flags[order[i]]
+}

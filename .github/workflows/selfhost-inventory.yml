@@ -65,6 +65,8 @@ on:
       - tests/fixtures/selfhost-semantic-*.crk
       - tests/test_selfhost_semantics.py
       - tests/test_selfhost_semantic_cases.py
+      - tests/test_selfhost_route_plan.py
+      - tests/test_selfhost_inventory_bin.py
       - tests/reject/*.crk
       - tests/test_selfhost_diagnostics.py
       - tools/checks/selfhost_*.py
@@ -89,7 +91,7 @@ jobs:
             tests.test_selfhost_inventory.InventoryTests.test_top_level_examples_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_compiler_applications_match_the_pinned_inventory \
             tests.test_selfhost_inventory.InventoryTests.test_hosted_paths_trigger_inventory_checks
-          python -m unittest tests.test_selfhost_semantic_cases
+          python -m unittest tests.test_selfhost_semantic_cases tests.test_selfhost_route_plan tests.test_selfhost_inventory_bin
       - name: Build lexer and parser drivers with the reference compiler
         id: drivers
         run: |
@@ -120,7 +122,7 @@ jobs:
           for error in report["diagnostic_errors"]:
               print(error)
           PYTHON
-      - name: Compare bounded scopes, scalar expressions, assignments, control flow, calls and diagnostics with Python
+      - name: Compare bounded scopes, scalar expressions, arrays, assignments, loop jumps, calls and diagnostics with Python
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: |
           ./crank build selfhost/checker-driver.crk --target native -o "$RUNNER_TEMP/checker"

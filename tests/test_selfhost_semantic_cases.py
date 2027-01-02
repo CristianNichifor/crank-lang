@@ -16,8 +16,8 @@ class SemanticCaseTests(unittest.TestCase):
         files = (root / "tests/fixtures").glob("selfhost-semantic-*.crk")
         self.assertCountEqual(CASES.keys(), [path.relative_to(root).as_posix() for path in files])
         self.assertEqual(Counter(CASES.values()),
-                         {"match": 33, "E101": 12, "E103": 21, "E104": 4, "E105": 4,
-                          "E108": 3, "E110": 2, "E130": 2, "E140": 2, "E382": 3, "unsupported": 14})
+                         {"match": 53, "E101": 12, "E103": 33, "E104": 4, "E105": 6, "E106": 2,
+                          "E108": 3, "E110": 3, "E130": 2, "E140": 2, "E382": 7, "unsupported": 20})
 
     def test_diagnostic_codes_match_and_unsupported_controls_are_valid(self):
         root = Path(__file__).resolve().parents[1]
@@ -30,6 +30,9 @@ class SemanticCaseTests(unittest.TestCase):
 
     def test_context_controls_report_the_first_erroneous_operand(self):
         for name, token in (
+            ("array-index-negated-division", b"/"),
+            ("array-index-complement-division", b"/"),
+            ("array-index-negated-addition", b"2147483648"),
             ("contextual-initializer", b"2147483648"),
             ("contextual-left", b"2147483648"),
             ("contextual-comparison", b"2147483648"),
@@ -47,6 +50,7 @@ class SemanticCaseTests(unittest.TestCase):
     def test_matched_fixtures_exercise_every_scalar_operator(self):
         root = Path(__file__).resolve().parents[1]
         operators = {}
+        unary = set()
         for path, expected in CASES.items():
             if expected != "match":
                 continue
@@ -57,9 +61,14 @@ class SemanticCaseTests(unittest.TestCase):
                 if "operator" in fact:
                     start, end = fact["operator"]
                     symbol = data[start:end].decode("ascii")
+                    if "operand" in fact:
+                        unary.add(symbol)
+                        self.assertEqual(fact["type"], "bool" if symbol == "!" else "i32")
+                        continue
                     symbols.append(symbol)
                     self.assertEqual(fact["type"], "i32" if symbol in {"+", "-", "*", "/", "%"} else "bool")
             operators[path] = symbols
+        self.assertEqual(unary, {"!", "-", "~"})
         self.assertEqual({symbol for row in operators.values() for symbol in row},
                          {"+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "and", "or"})
         self.assertEqual(operators["tests/fixtures/selfhost-semantic-precedence.crk"],
@@ -121,3 +130,40 @@ class SemanticCaseTests(unittest.TestCase):
         flow = reference(data.decode("utf-8"))["flow"]
         self.assertEqual([(site["kind"], data[slice(*site["expression"])], site["type"]) for site in flow],
                          [("while", b"<", "bool"), ("if", b">", "bool"), ("return", b"total", "i32")])
+
+    def test_nested_jumps_resolve_to_the_innermost_active_loop(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-jump-nested.crk").read_bytes()
+        outer, inner = [list(m.span()) for m in re.finditer(rb"while", data)]
+        jumps = reference(data.decode("utf-8"))["jumps"]
+        self.assertEqual([(jump["kind"], jump["loop"]) for jump in jumps],
+                         [("continue", inner), ("break", inner), ("continue", outer), ("break", outer)])
+        self.assertEqual([jump["keyword"] for jump in jumps],
+                         [list(m.span()) for m in re.finditer(rb"continue|break", data)])
+
+    def test_route_plan_projects_calls_and_both_loop_targets(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-route-plan.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        self.assertEqual([data[slice(*call["callee"])] for call in facts["calls"]],
+                         [b"runs", b"earliest", b"earliest", b"earliest", b"earliest"])
+        outer, inner = [site["keyword"] for site in facts["flow"] if site["kind"] == "while"]
+        self.assertEqual([jump["loop"] for jump in facts["jumps"]], [outer, inner, inner, inner])
+
+    def test_indexed_reads_recover_the_outer_array_after_shadowing(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-array-shadow.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        outer, inner, first, second = [list(m.span()) for m in re.finditer(rb"row", data)]
+        self.assertEqual([(a["declaration"], a["length"], a["type"]) for a in facts["arrays"]],
+                         [(outer, 2, "i32"), (inner, 1, "bool")])
+        self.assertEqual([(i["target"], i["declaration"], i["type"]) for i in facts["indices"]],
+                         [(first, inner, "bool"), (second, outer, "i32")])
+
+    def test_inventory_bin_separates_reads_from_writes(self):
+        data = Path(__file__).with_name("fixtures").joinpath("selfhost-semantic-inventory-bin.crk").read_bytes()
+        facts = reference(data.decode("utf-8"))
+        self.assertEqual([(a["kind"], a["length"], a["type"]) for a in facts["arrays"]],
+                         [("mut", 4, "i32"), ("let", 4, "bool")])
+        self.assertEqual(Counter(i["kind"] for i in facts["indices"]), {"read": 4, "write": 1})
+        write, = [i for i in facts["indices"] if i["kind"] == "write"]
+        self.assertEqual(write["declaration"], facts["arrays"][0]["declaration"])
+        self.assertEqual([data[slice(*write[key])] for key in ("target", "expression", "assignment", "value")],
+                         [b"stock", b"shelf", b"=", b"-"])

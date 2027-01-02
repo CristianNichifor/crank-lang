@@ -1,0 +1,4 @@
+fn invalid() -> i32 {
+    break
+    return 0
+}

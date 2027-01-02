@@ -1,0 +1,4 @@
+fn pick(n: i32) -> i32 {
+    let values: [3]i32 = [3]i32 { n, n + 1, n + 2 }
+    return values[1]
+}
