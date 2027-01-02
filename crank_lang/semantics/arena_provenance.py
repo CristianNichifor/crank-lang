@@ -842,11 +842,16 @@ class ArenaProvenance:
             self.expr(target)
             location = self.place(target)
             if location: self.read[location.binding] = self.tick
-            current = at(self.values.get(location.binding, self.empty).pv, location.path) if location else {}
-            operands = [self.expr(arg) for arg in args[1:]]
-            old = project(current, ELEMENT)
+            # Snapshot before evaluating later operands. Only operations
+            # returning an element need its provenance. Growth only reads
+            # the slab and must not walk every nested owner in the buffer.
             if name in _BUFFER_GROWTH:
-                self.found.allocates_from |= frozenset(current.get(SLAB, ())) or frozenset({Atom('system', 0)})
+                slab = slab_at(self.values.get(location.binding, self.empty).pv, location.path) if location else ()
+            if name in {'buffer.pop', 'buffer.replace', 'buffer.swap_remove'}:
+                old = at(self.values.get(location.binding, self.empty).pv, location.path + ELEMENT) if location else {}
+            operands = [self.expr(arg) for arg in args[1:]]
+            if name in _BUFFER_GROWTH:
+                self.found.allocates_from |= slab or frozenset({Atom('system', 0)})
             if name in {'buffer.push', 'buffer.replace'}:
                 incoming = operands[0] if name == 'buffer.push' else operands[1]
                 offered = args[1] if name == 'buffer.push' else args[2]
@@ -877,10 +882,18 @@ class ArenaProvenance:
                 is_arena = param.attrs['type'].name in AUTHORITY_TYPES
                 if self.enforce and is_arena and actual.kind != 'name': fail(arg, 'Arena arguments require a direct name')
                 value = self.expr(actual, arena_operand=is_arena)
-                # expr already stamps reads of names and their aliases at
-                # this tick, including the bases of projected values. Only
-                # stores and borrowed arguments consume a place. Keep every
-                # address evaluation: it may revisit a projection operand.
+                # expr stamps reads of names and their aliases at this
+                # tick. A direct loan needs no second lookup when its
+                # backing is unused. Keep projection addresses since they
+                # may revisit an operand, even for an effect-free callee.
+                if not collect and self.skip_unused_places:
+                    if actual.kind == 'name': continue
+                    if actual.kind == 'deref':
+                        # A lowered ref name already took the address in
+                        # expr. No projection or store can intervene here.
+                        loan = actual.children[0]
+                        if loan.kind == 'prefix' and loan.value == 'ref' and loan.children[0].kind == 'name':
+                            continue
                 lent = param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice'
                 if lent or places is not None or not self.skip_unused_places:
                     location = self.place(actual)

@@ -46,6 +46,31 @@ class ArenaSlabLookupTests(unittest.TestCase):
         self.assertEqual(check.read, {1: 7})
         self.assertEqual(roots.visits, 0)
 
+    def test_buffer_growth_only_looks_up_the_slab_and_pop_projects_once(self):
+        check = analysis()
+        check.ir.foreign_functions = {}
+        check.ir.call_parts = lambda call: (call.value, call.children)
+        check.found = arena.Summary()
+        slab = frozenset({arena.Atom('local', 2)})
+        held = Counted({arena.ELEMENT + ('field', str(i)) + arena.SLAB: frozenset({arena.Atom('local', i)})
+                        for i in range(128)})
+        held[arena.SLAB] = slab
+        check.values[1] = arena.Value(held)
+        ty = Ty('buffer', Ty('Row'))
+        target = node('prefix', 'mut', ty, node('name', 'items', ty))
+        count = node('name', 'n', Ty('usize'))
+        count.attrs['binding'] = 2
+        check.call(node('call', 'buffer.grow', Ty('void'), target, count))
+        self.assertEqual(check.found.allocates_from, slab)
+        self.assertEqual(check.read, {1: 7, 2: 7})
+        self.assertEqual(held.visits, 0)
+        expected = arena.prefix(arena.project(dict(held), arena.ELEMENT), arena.SUCCESS)
+        with patch.object(arena, 'project', wraps=arena.project) as project:
+            result = check.call(node('call', 'buffer.pop', Ty('error', Ty('Row')), target))
+            self.assertEqual(project.call_count, 1)
+        self.assertEqual(result.pv, expected)
+        self.assertEqual(held.visits, len(held))
+
     def test_choice_paths_join_all_alternatives(self):
         one, two = ('variant', 1), ('variant', 2)
         roots = {one + arena.SLAB: {arena.Atom('local', 5)},
