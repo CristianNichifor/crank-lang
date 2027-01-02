@@ -255,6 +255,8 @@ class InventoryTests(unittest.TestCase):
                     source = resolve_import(root / path, name, target="native", token=item.token)
                     yield source.relative_to(root).as_posix()
 
+        files = (path.relative_to(root).as_posix() for path in (root / "selfhost").rglob("*.crk"))
+        self.assertCountEqual(files, scan.PROTOTYPES)
         prototypes = set(scan.PROTOTYPES)
         direct = {dep for path in prototypes for dep in imports(path)} - prototypes
         self.assertCountEqual(direct, scan.DIRECT_IMPORTS)
