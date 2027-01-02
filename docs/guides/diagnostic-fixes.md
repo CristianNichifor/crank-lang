@@ -30,6 +30,11 @@ Eligible editor actions cover specific cases of E101, E103, E107, E110, E111,
 E151, E160, E170, E228, E295, E360 and E714. These include [qualified calls
 and reference field borrows](editor-projects.md#choose-a-quick-fix).
 
+For a missing storage mode (E111), a call such as `buffer.push(items, 7)`
+can have an insertion with `expected` set to the empty string and
+`replacement` set to `"mut "`. A read-only binding or a conflicting loan
+prevents the edit. The ordinary hint describes the required mode.
+
 For an unknown name (E101), the edit replaces the name with the spelling in
 the hint, such as `totl` with `total`. Crank offers it only when the two
 differ by one inserted, deleted, changed or swapped character and no other

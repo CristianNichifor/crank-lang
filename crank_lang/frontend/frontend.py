@@ -6871,7 +6871,7 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one arena", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut Arena argument", target)
+                self.missing_storage_mut(name, "Arena", target)
             place = target.children[0]
             self.expect_type(Ty("Arena"), self.expr(place), place)
             self.mutable(place, owning_ok=True)
@@ -6912,7 +6912,7 @@ class Checker(ViewTypes):
                 self.fail("E108", f"{name} expects a mutable slab" + (" and an item" if name == "slab_push" else ""), n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut slab argument", target)
+                self.missing_storage_mut(name, "slab", target)
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)
@@ -6958,7 +6958,7 @@ class Checker(ViewTypes):
                 self.fail("E108", f"{name} expects {description}", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut buffer argument", target)
+                self.missing_storage_mut(name, "buffer", target)
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)
@@ -7579,6 +7579,12 @@ class Checker(ViewTypes):
             notes.append(("First extra argument", args[len(params)].token))
         raise Fault("E108", f"{name} expects {expected}, found {len(args)}", call.token, hint, notes=tuple(notes)) from None
 
+    def missing_storage_mut(self, name, storage, target):
+        hint = ""
+        if target.kind == "name" and target.token.kind == "id" and target.value == target.token.text:
+            hint = f"If the storage is writable, pass mut {target.value} as the first argument of {name}."
+        self.fail("E111", f"{name} requires an explicit mut {storage} argument", target, hint)
+
     @staticmethod
     def argument_mode_hint(fn, param, args, arg):
         if fn.attrs.get("base_atomic") and not param.attrs["mutable"]:
@@ -7801,7 +7807,7 @@ class Checker(ViewTypes):
         target = args[0]
         if name in BYTE_BUILDER_MUTATION_INTRINSICS:
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut ByteBuilder argument", target)
+                self.missing_storage_mut(name, "ByteBuilder", target)
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)

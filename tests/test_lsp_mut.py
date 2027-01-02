@@ -78,6 +78,14 @@ fn main(system: Host) -> fs.Error!void {
 }
 """, "data")
 
+    def test_storage_intrinsic_preserves_existing_try(self):
+        self.check_action("""import "base:mem"
+fn append(xs: mut Buffer(u8)) -> mem.Error!void {
+    try buffer.push(xs, 7)
+}
+fn main() {}
+""", "xs")
+
     def test_closure_specialization_preserves_source_argument(self):
         self.check_action("""fn id(value: i32) -> i32 { return value }
 fn apply(f: ref fn(i32) -> i32, out: mut i32) { out = f(1) }
