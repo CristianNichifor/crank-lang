@@ -1,6 +1,6 @@
 module selfhost.checker_driver
 
-import checker.{Use, Expression, Flow, Call, Argument, check, CheckError}
+import checker.{Use, Expression, Flow, Call, Argument, Mutable, Assignment, check, CheckError}
 import parser.{Node, ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
@@ -44,6 +44,22 @@ fn calls(stream: []Token, sites: []Call, arguments: []Argument) {
     }
 }
 
+fn writes(stream: []Token, mutables: []Mutable, assignments: []Assignment) {
+    for site in mutables {
+        let name = stream[site.token_index]
+        let initial = stream[site.expression_token]
+        print("mut", name.start, name.end, initial.start, initial.end, scalar(site.type_code))
+    }
+    for site in assignments {
+        let op = stream[site.token_index]
+        let target = stream[site.target_token]
+        let declaration = stream[site.declaration_token]
+        let value = stream[site.expression_token]
+        print("assignment", op.start, op.end, target.start, target.end, declaration.start, declaration.end,
+            value.start, value.end, scalar(site.type_code))
+    }
+}
+
 fn drive() -> Error!void using IO {
     mut heap = system_allocator()
     let source = try io.read_all(mut heap)
@@ -69,6 +85,7 @@ fn drive() -> Error!void using IO {
             104 { print("ERR", "E104", at.start, at.end) }
             105 { print("ERR", "E105", at.start, at.end) }
             108 { print("ERR", "E108", at.start, at.end) }
+            110 { print("ERR", "E110", at.start, at.end) }
             130 { print("ERR", "E130", at.start, at.end) }
             140 { print("ERR", "E140", at.start, at.end) }
             182 { print("ERR", "E382", at.start, at.end) }
@@ -81,7 +98,8 @@ fn drive() -> Error!void using IO {
     let program = nodes[tree.root]
     let roots = edges[program.first_child..program.first_child + program.child_count]
     print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions),
-        owned_list.len(Flow, result.flow), roots.len, owned_list.len(Call, result.calls))
+        owned_list.len(Flow, result.flow), roots.len, owned_list.len(Call, result.calls),
+        owned_list.len(Mutable, result.mutables), owned_list.len(Assignment, result.assignments))
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
@@ -105,11 +123,14 @@ fn drive() -> Error!void using IO {
         let keyword = stream[site.token_index]
         let root = stream[site.expression_token]
         mut kind: str = "return"
-        if site.condition { kind = "if" }
+        if site.kind == 17 { kind = "if" }
+        else if site.kind == 18 { kind = "while" }
+        else { assert_equal(site.kind, 5) }
         print(kind, keyword.start, keyword.end, root.start, root.end, scalar(site.type_code))
     }
     signatures(stream, nodes, edges, roots)
     calls(stream, owned_list.as_slice(Call, result.calls), owned_list.as_slice(Argument, result.arguments))
+    writes(stream, owned_list.as_slice(Mutable, result.mutables), owned_list.as_slice(Assignment, result.assignments))
     return
 }
 

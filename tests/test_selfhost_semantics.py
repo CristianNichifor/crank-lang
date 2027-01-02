@@ -99,6 +99,29 @@ class SemanticDriverTests(unittest.TestCase):
         self.assertEqual(choose["arguments"], [dict(span=first["call"], type="i32"),
                                                 dict(span=valid["call"], type="bool")])
 
+    def test_loop_local_shadowing_resolves_before_and_after_the_write(self):
+        source = ("fn count(stop:i32) -> i32 { mut n = 0 while n < stop { "
+                  "n += 1 mut n = n n = n + 1 } n += 2 return n }")
+        data = source.encode()
+        report = semantics.compare(source, self.reply(data))
+        self.assertEqual(report["status"], "match", report)
+        facts = report["worker"]
+        outer, inner = (item["declaration"] for item in facts["mutables"])
+        self.assertEqual([item["declaration"] for item in facts["assignments"]], [outer, inner, outer])
+        self.assertEqual([item["declaration"] for item in facts["uses"]
+                          if data[slice(*item["use"])] == b"n"],
+                         [outer, outer, outer, inner, inner, outer, outer])
+
+    def test_literal_endless_loop_prevents_fallthrough_but_still_checks_later_code(self):
+        source = "fn f(flag:bool) -> i32 { if flag { while true {} } else { return 1 } }"
+        self.assertEqual(semantics.compare(source, self.reply(source.encode()))["status"], "match")
+        for tail, code in (("return absent", "E101"), ("return false", "E103")):
+            with self.subTest(tail=tail):
+                source = f"fn f() -> i32 {{ while true {{}} {tail} }}"
+                report = semantics.compare(source, self.reply(source.encode()))
+                self.assertEqual(report["status"], "diagnostic_match", report)
+                self.assertEqual(report["worker"]["code"], code)
+
     def test_integer_type_names_are_never_unresolved_locals(self):
         for name in INTEGER_TYPES:
             with self.subTest(name=name):

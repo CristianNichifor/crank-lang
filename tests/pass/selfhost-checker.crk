@@ -55,7 +55,7 @@ test "unsupported input cannot masquerade as an unresolved local" {
     try outside("fn print()->i32 { return 1 }")
     try outside("fn f()->i32 { return 0x7F }")
     try outside("fn f()->i32 { return GLOBAL } const GLOBAL:i32 = 1")
-    try outside("fn f()->i32 { mut x = 1 return x }")
+    try outside("fn f()->i32 { mut x = 1 x <<= 1 return x }")
 }
 
 test "postorder facts preserve operator operands and inferred binding types" {
@@ -117,11 +117,11 @@ test "the initializer sees the previous declaration and leaving a branch restore
     assert_equal(uses[4].declaration_token, 15)
     let flow = owned_list.as_slice(result.flow)
     assert_equal(flow.len, 3)
-    assert(flow[0].condition)
+    assert_equal(flow[0].kind, 17)
     assert_equal(flow[0].token_index, 21)
     assert_equal(flow[0].expression_token, 24)
     assert_equal(flow[0].type_code, 9)
-    assert(!flow[1].condition)
+    assert_equal(flow[1].kind, 5)
     assert_equal(flow[1].expression_token, 39)
     assert_equal(flow[2].expression_token, 45)
 }
@@ -247,4 +247,72 @@ test "an integer peer supplies context to nested literal arithmetic on either si
     let untyped = try inspect("fn f()->i32{let y=2147483648+(1/0) return y}")
     assert_equal(untyped.error_code, 182)
     assert_equal(untyped.error_token, 16)
+}
+
+test "a while condition and its counter update retain their source tokens" {
+    let result = try inspect("fn f(n:i32)->i32{mut i=0 while i<n{i+=1}return i}")
+    assert_equal(result.error_code, 0)
+    let declarations = owned_list.as_slice(result.mutables)
+    assert_equal(declarations.len, 1)
+    assert_equal(declarations[0].token_index, 13)
+    assert_equal(declarations[0].expression_token, 15)
+    assert_equal(declarations[0].type_code, 1)
+    let flow = owned_list.as_slice(result.flow)
+    assert_equal(flow.len, 2)
+    assert_equal(flow[0].kind, 18)
+    assert_equal(flow[0].expression_token, 20)
+    let assignments = owned_list.as_slice(result.assignments)
+    assert_equal(assignments.len, 1)
+    assert_equal(assignments[0].token_index, 24)
+    assert_equal(assignments[0].target_token, 23)
+    assert_equal(assignments[0].declaration_token, 13)
+    assert_equal(assignments[0].expression_token, 25)
+    let uses = owned_list.as_slice(result.uses)
+    assert_equal(uses.len, 4)
+    assert_equal(uses[2].use_token, assignments[0].target_token)
+}
+
+test "loop shadowing keeps updates local and target reads precede their values" {
+    let result = try inspect("fn f(b:bool)->bool{mut x=b while x{mut x=false x=b}x=false return x}")
+    assert_equal(result.error_code, 0)
+    let assignments = owned_list.as_slice(result.assignments)
+    assert_equal(assignments.len, 2)
+    assert_equal(assignments[0].declaration_token, 23)
+    assert_equal(assignments[0].type_code, 9)
+    assert_equal(assignments[1].declaration_token, 13)
+    let uses = owned_list.as_slice(result.uses)
+    assert_equal(uses[2].use_token, 27)
+    assert_equal(uses[3].use_token, 29)
+    let hidden = try inspect("fn f(b:bool)->i32{while b{mut x=0}x=1 return x}")
+    assert_equal(hidden.error_code, 101)
+}
+
+test "target, right operand and operator checks run in that order" {
+    let immutable = try inspect("fn f(x:i32)->i32{x=missing return x}")
+    assert_equal(immutable.error_code, 110)
+    assert_equal(immutable.error_token, 11)
+    let operand = try inspect("fn f()->i32{mut b=true b+=1 return 0}")
+    assert_equal(operand.error_code, 103)
+    assert_equal(operand.error_token, 16)
+    let operator = try inspect("fn f()->i32{mut b=true b+=false return 0}")
+    assert_equal(operator.error_code, 103)
+    assert_equal(operator.error_token, 15)
+}
+
+test "a literal true loop diverges but an ordinary condition may skip the body" {
+    let forever = try inspect("fn f()->i32{while true {}}")
+    assert_equal(forever.error_code, 0)
+    let ordinary = try inspect("fn f(b:bool)->i32{while b{return 0}}")
+    assert_equal(ordinary.error_code, 105)
+    let bad = try inspect("fn f()->i32{while 1{return 0}}")
+    assert_equal(bad.error_code, 103)
+    assert_equal(bad.error_token, 10)
+}
+
+test "unsupported jumps, targets and assignment operators stay separate" {
+    try outside("fn f()->i32{while true {break}return 0}")
+    try outside("fn f()->i32{while true {continue}}")
+    try outside("fn f(x:i32)->i32{x.field=1 return 0}")
+    try outside("fn f(x:i32)->i32{x[0]=1 return 0}")
+    try outside("fn f()->i32{mut x=0 x|=1 return x}")
 }

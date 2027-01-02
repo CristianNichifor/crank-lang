@@ -27,7 +27,17 @@ pub type Flow {
     token_index: usize
     expression_token: usize
     type_code: u8
-    condition: bool
+    kind: u8
+}
+
+pub type Mutable { token_index: usize, expression_token: usize, type_code: u8 }
+
+pub type Assignment {
+    token_index: usize
+    target_token: usize
+    declaration_token: usize
+    expression_token: usize
+    type_code: u8
 }
 
 pub type Argument { token_index: usize, type_code: u8 }
@@ -49,6 +59,8 @@ pub type CheckResult {
     flow: owned_list.List(Flow)
     calls: owned_list.List(Call)
     arguments: owned_list.List(Argument)
+    mutables: owned_list.List(Mutable)
+    assignments: owned_list.List(Assignment)
 }
 
 // Type spellings in expression position have their own diagnostics.
@@ -83,7 +95,7 @@ fn ordinary_function(name: []u8) -> bool {
     }
 }
 
-type Local { declaration: usize, type_code: u8 }
+type Local { declaration: usize, type_code: u8, mutable: bool }
 
 // Only integer literals and arithmetic entirely on them are evaluated.
 // The wider accumulator holds every intermediate product of two valid i32s.
@@ -236,6 +248,31 @@ fn direct_call(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     return dynamic_value(function.type_code)
 }
 
+// Both reads and assignment targets resolve the closest declaration.
+// Record an assignment target exactly once, before the right-hand side.
+fn resolve_local(name: []u8, at: usize, functions: ref map.Map(usize),
+    scopes: []map.Map(Local), result: mut CheckResult) -> CheckError!Local {
+    // The frontend resolves these before looking in lexical scopes.
+    // Unused declarations with the same spelling are still legal.
+    if name == "context" { diagnostic(mut result, 140, at) }
+    else if name == "IO" { diagnostic(mut result, 130, at) }
+    else if type_word(name) { unsupported(mut result, at) }
+    else {
+        mut remaining = scopes.len
+        while remaining != 0 {
+            remaining -= 1
+            if !map.contains(scopes[remaining], name) { continue }
+            let item = try map.get(scopes[remaining], name)
+            try owned_list.push(Use, mut result.uses,
+                Use { use_token: at, declaration_token: item.declaration, type_code: item.type_code })
+            return Local { declaration: item.declaration, type_code: item.type_code, mutable: item.mutable }
+        }
+        if map.contains(functions, name) { unsupported(mut result, at) }
+        else { diagnostic(mut result, 101, at) }
+    }
+    return Local { declaration: at, type_code: 0, mutable: false }
+}
+
 fn expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     node: Node, functions: ref map.Map(usize), scopes: []map.Map(Local),
     result: mut CheckResult, depth: usize, typed: bool) -> CheckError!Checked {
@@ -247,23 +284,8 @@ fn expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         return try direct_call(source, tokens, nodes, edges, node, functions, scopes, mut result, depth)
     }
     if node.kind == 8 {
-        // The frontend resolves these before looking in lexical scopes.
-        // Unused declarations with the same spelling are still legal.
-        if name == "context" { diagnostic(mut result, 140, at); return dynamic_value(0) }
-        if name == "IO" { diagnostic(mut result, 130, at); return dynamic_value(0) }
-        if type_word(name) { unsupported(mut result, at); return dynamic_value(0) }
-        mut remaining = scopes.len
-        while remaining != 0 {
-            remaining -= 1
-            if !map.contains(scopes[remaining], name) { continue }
-            let item = try map.get(scopes[remaining], name)
-            try owned_list.push(Use, mut result.uses,
-                Use { use_token: at, declaration_token: item.declaration, type_code: item.type_code })
-            return dynamic_value(item.type_code)
-        }
-        if map.contains(functions, name) { unsupported(mut result, at) }
-        else { diagnostic(mut result, 101, at) }
-        return dynamic_value(0)
+        let local = try resolve_local(name, at, functions, scopes, mut result)
+        return dynamic_value(local.type_code)
     }
     mut left_token = at
     mut right_token = at
@@ -322,7 +344,7 @@ fn declare(source: []u8, tokens: []Token, locals: mut map.Map(Local), item: Node
     let name = source[token.start..token.end]
     if type_word(name) { unsupported(mut result, item.token_index); return }
     if map.contains(locals, name) { diagnostic(mut result, 104, item.token_index); return }
-    try map.set(mut locals, name, Local { declaration: item.token_index, type_code: code })
+    try map.set(mut locals, name, Local { declaration: item.token_index, type_code: code, mutable: item.kind == 4 and item.value_code == 1 })
 }
 
 fn check_site(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
@@ -335,9 +357,14 @@ fn check_site(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     let initial = nodes[edges[item.first_child]]
     let actual = try expression(source, tokens, nodes, edges, initial, functions, scopes, mut result, 0, expected == 1)
     if expected != 0 and expected != actual.type_code { diagnostic(mut result, 103, initial.token_index) }
-    if result.error_code == 0 and item.kind != 4 {
-        try owned_list.push(Flow, mut result.flow, Flow { token_index: item.token_index,
-                expression_token: initial.token_index, type_code: actual.type_code, condition: item.kind == 17 })
+    if result.error_code == 0 {
+        if item.kind != 4 {
+            try owned_list.push(Flow, mut result.flow, Flow { token_index: item.token_index,
+                    expression_token: initial.token_index, type_code: actual.type_code, kind: item.kind })
+        } else if item.value_code == 1 {
+            try owned_list.push(Mutable, mut result.mutables, Mutable { token_index: item.token_index,
+                    expression_token: initial.token_index, type_code: actual.type_code })
+        }
     }
     return actual.type_code
 }
@@ -367,6 +394,31 @@ fn check_conditional(source: []u8, tokens: []Token, nodes: []Node, edges: []usiz
     }
 }
 
+fn check_assignment(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    item: Node, functions: ref map.Map(usize), scopes: []map.Map(Local), result: mut CheckResult) -> CheckError!void {
+    let target = nodes[edges[item.first_child]]
+    if target.kind != 8 { unsupported(mut result, target.token_index); return }
+    let operator = tokens[item.token_index]
+    let op = source[operator.start..operator.end]
+    match op {
+        "=", "+=", "-=", "*=", "/=", "%=" {}
+        _ { unsupported(mut result, item.token_index); return }
+    }
+    let name = tokens[target.token_index]
+    let local = try resolve_local(source[name.start..name.end], target.token_index, functions, scopes, mut result)
+    if result.error_code == 9 { return }
+    if !local.mutable { diagnostic(mut result, 110, target.token_index) }
+    let right = nodes[edges[item.first_child + 1]]
+    let value = try expression(source, tokens, nodes, edges, right, functions, scopes, mut result, 0, local.type_code == 1)
+    if value.type_code != local.type_code { diagnostic(mut result, 103, right.token_index) }
+    if op != "=" and local.type_code != 1 { diagnostic(mut result, 103, item.token_index) }
+    if result.error_code == 0 {
+        try owned_list.push(Assignment, mut result.assignments, Assignment { token_index: item.token_index,
+                target_token: target.token_index, declaration_token: local.declaration,
+                expression_token: right.token_index, type_code: local.type_code })
+    }
+}
+
 fn check_block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
     body: []usize, expected: u8, functions: ref map.Map(usize), scopes: mut Buffer(map.Map(Local)),
     result: mut CheckResult) -> CheckError!bool {
@@ -380,7 +432,7 @@ fn check_block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
         let item = nodes[index]
         match item.kind {
             4 {
-                if item.value_code != 0 or (item.type_code != 0 and !scalar(item.type_code)) {
+                if item.value_code > 1 or (item.type_code != 0 and !scalar(item.type_code)) {
                     unsupported(mut result, item.token_index)
                     break
                 }
@@ -397,6 +449,20 @@ fn check_block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
             17 {
                 let paired = try check_conditional(source, tokens, nodes, edges, item, expected, functions, mut scopes, mut result)
                 complete = complete or paired
+            }
+            18 {
+                try check_site(source, tokens, nodes, edges, item, 9, functions, view(scopes), mut result)
+                if result.error_code == 9 { break }
+                let start = item.first_child + 1
+                try check_block(source, tokens, nodes, edges, edges[start..start + item.value_code],
+                    expected, functions, mut scopes, mut result)
+                // Only a literal true excludes a zero-iteration path.
+                // Loop jumps remain unsupported in this subset.
+                let condition = nodes[edges[item.first_child]]
+                if condition.kind == 7 and condition.value_code == 1 { complete = true }
+            }
+            35 {
+                try check_assignment(source, tokens, nodes, edges, item, functions, view(scopes), mut result)
             }
             _ { unsupported(mut result, item.token_index) }
         }
@@ -425,8 +491,8 @@ fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
 }
 
 // Use the successful parse and the lossless tokens for the same source.
-// Plain functions accept i32 and bool parameters, immutable bindings and
-// conditional returns. Unsupported input takes precedence over diagnostics
+// Plain functions accept i32 and bool parameters, scalar locals, branches
+// and loops. Unsupported input takes precedence over diagnostics
 // so partial coverage never looks like a complete check.
 pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError!CheckResult {
     mut heap = system_allocator()
@@ -435,7 +501,9 @@ pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError
         expressions: try owned_list.with_capacity(Expression, mut heap, 0),
         flow: try owned_list.with_capacity(Flow, mut heap, 0),
         calls: try owned_list.with_capacity(Call, mut heap, 0),
-        arguments: try owned_list.with_capacity(Argument, mut heap, 0) }
+        arguments: try owned_list.with_capacity(Argument, mut heap, 0),
+        mutables: try owned_list.with_capacity(Mutable, mut heap, 0),
+        assignments: try owned_list.with_capacity(Assignment, mut heap, 0) }
     if !tree.ok { unsupported(mut result, 0); return move result }
     let nodes = owned_list.as_slice(Node, tree.nodes)
     let edges = owned_list.as_slice(usize, tree.edges)
