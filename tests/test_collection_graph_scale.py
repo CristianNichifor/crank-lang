@@ -103,6 +103,48 @@ class CollectionGraphScaleTests(unittest.TestCase):
                 link.unlink()
             self.assertEqual(graph.collection_graph(app).missing[0].root, link)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX sibling resolution")
+    def test_wide_table_checks_only_final_component_for_plain_siblings(self):
+        names = [f"carrier{i:02}" for i in range(64)]
+        app = self.manifest("app", rates="../rates")
+        rates = self.manifest("rates", **{name: f"../{name}" for name in names})
+        for name in names:
+            (self.root / name).mkdir()
+        observed, resolved, real = [], [], Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path.name in names: resolved.append(path)
+            return real(path, *args, **kwargs)
+
+        with patch.object(modules, "asked", observed.append), patch.object(Path, "resolve", resolve):
+            first = graph.collection_graph(app)
+            self.assertTrue(first.ok)
+            self.assertEqual([first.roots[name] for name in names], [self.root / name for name in names])
+            self.assertEqual(resolved, [])
+            self.assertTrue(all(rates / ".." / name in observed for name in names))
+            changed = self.root / names[32]
+            changed.rmdir()
+            target = self.root / "replacement"
+            target.mkdir()
+            changed.symlink_to(target)
+            self.assertEqual(graph.collection_graph(app).roots[names[32]], target)
+            self.assertEqual(resolved, [rates / ".." / names[32]])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX sibling resolution")
+    def test_mixed_table_preserves_intervening_links_and_parent_steps(self):
+        (self.root / "group").mkdir()
+        app = self.manifest("app", rates="../group/rates")
+        rates = self.manifest("group/rates", plain="../plain", nested="link/../nested", up="../..")
+        (self.root / "group/plain").mkdir()
+        (self.root / "nested").mkdir()
+        target = self.root / "other"
+        (target / "inner").mkdir(parents=True)
+        (target / "nested").mkdir()
+        (rates / "link").symlink_to(target / "inner")
+        result = graph.collection_graph(app)
+        self.assertEqual(result.roots["nested"], target / "nested")
+        self.assertEqual(result.roots["up"], self.root)
+
     def test_sibling_targets_keep_their_distinct_parent_directories(self):
         app = self.manifest("app", a="../left/a", b="../right/b")
         for area, name in (("left", "a"), ("right", "b")):

@@ -202,6 +202,18 @@ class ContentKeyTests(unittest.TestCase):
         self.assertTrue(_content(Ty('capability', size='task.Cancel'))[1])
         self.assertFalse(_content([name(), Ty('i32')])[1])
 
+    def test_short_type_keys_omit_only_trailing_defaults(self):
+        item = Ty("i32")
+        view = Ty("slice", item)
+        values = [item, view, Ty("array", view, 0), Ty("fn", view, args=(item,)),
+                  Ty("array", view, False), Ty("array", view), Ty("i32", args=[])]
+        self.assertEqual(len({_content(ty) for ty in values}), len(values))
+        self.assertEqual([len(emission_fragments._type_content(ty)[1]) for ty in values],
+                         [1, 2, 3, 4, 3, 2, 4])
+        self.assertEqual(decoded(values), values)
+        content = emission_fragments._declaration_content(name(types=values))
+        self.assertEqual(decoded(content, inline_declaration=True), unplaced(content))
+
     def test_equal_fields_of_different_classes_have_different_keys(self):
         ty = Ty('i32')
         fields = (ty.name, ty.elem, ty.size, ty.args)

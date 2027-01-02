@@ -174,6 +174,7 @@ class ModuleStore:
     # Optional source of private syntax trees. A hit also replays the
     # parser's task marker for this file. Imports are always resolved anew.
     parse_cache = None
+    _declaration_owners = None  # checked module -> name index, only during check_modules
     keep_lowered = None  # program_join.Keeping: then each module keeps its lowered program, to be joined
 
     def __init__(self, entry):
@@ -217,6 +218,7 @@ class ModuleStore:
     def check_modules(self):
         """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
         self.modules_checked = False
+        self._declaration_owners = {}
         if self.keep_lowered: self.keep_lowered.spans.clear()
         self._has_imports, self.c_inputs = False, ()
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
@@ -232,7 +234,8 @@ class ModuleStore:
             return self.finished()
         except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
         except RecursionError: raise WholeProgram("nesting") from None
-        finally: self._request_loader = None
+        finally:
+            self._declaration_owners = self._request_loader = None
 
     def finished(self):
         """The answer once every module was checked."""

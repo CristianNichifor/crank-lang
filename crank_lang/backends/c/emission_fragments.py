@@ -99,8 +99,17 @@ def _inline_node_content(token_type, file):
 
 
 def _type_content(ty):
-    if len(vars(ty)) != 4:
+    if len(ty.__dict__) != 4:
         return ty.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+    # Omit only trailing constructor defaults. Scalar and slice types
+    # recur throughout checked expressions, including nested element types.
+    # Up to three fields also let pickle use its short tuple instructions.
+    if type(ty.args) is tuple and not ty.args:
+        if ty.size is not None:
+            return type(ty), (ty.name, ty.elem, ty.size)
+        if ty.elem is not None:
+            return type(ty), (ty.name, ty.elem)
+        return type(ty), (ty.name,)
     return type(ty), (ty.name, ty.elem, ty.size, ty.args)
 
 

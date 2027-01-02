@@ -1,4 +1,5 @@
 """Entry opt-in, validation and request lifetime for local collection resolution."""
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -45,10 +46,16 @@ class TransitiveResolutionTests(unittest.TestCase):
             resolves.append(path)
             return resolve(path, *args, **kwargs)
 
-        with patch.object(Path, "resolve", observe):
+        with patch.object(Path, "resolve", observe), \
+                patch.object(Path, "lstat", autospec=True, side_effect=Path.lstat) as probe:
             roots = modules.named_collections(self.entry)
-        self.assertEqual(resolves, [self.config.parent, self.config.parent / "../parser",
-                                    self.dependency.parent / "../tokens"])
+        expected = [self.config.parent, self.config.parent / "../parser"]
+        if os.name == "posix":
+            probe.assert_called_once_with(self.root / "tokens")
+        else:
+            expected.append(self.dependency.parent / "../tokens")
+            probe.assert_not_called()
+        self.assertEqual(resolves, expected)
         report = collection_graph.collection_graph(self.entry)
         self.assertEqual(roots, {**collection_graph.validated_union(report), "project": report.project})
         (self.root / "tokens").rmdir()

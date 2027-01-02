@@ -3027,8 +3027,32 @@ class MemoryEmitter(FunctionEmitter):
             self.backend.fail(node, f"unsupported SIMD operation {operation}")
         return code + result
 
+    def guarded_addition(self, n):
+        """Apply the checked cursor step proof to a value such as end = at + 4."""
+        if (not self.proven or self.backend.line_table or self.backend.trap_reports
+                or self.backend.no_trap):
+            return None
+        base, delta = n.children
+        if (base.kind != "name" or base.attrs.get("binding") in self.fact_blockers
+                or delta.kind != "literal"):
+            return None
+        # The same live bound proves both at += k and at + k. Only use
+        # the assignment for validation. Neither operand can change at.
+        from crank_lang.frontend.frontend import Node
+        step = Node("assign", n.token, "+=", [base, delta])
+        if not exact_step(step, self.proven):
+            return None
+        if self.backend.audit_ir:
+            from crank_lang.ir import loop_verify
+            loop_verify.increment(self.fn.value, step, self.proven)
+        return self.expr(base) + self.expr(delta) + OP["i64.add"]
+
     def emit_expr(self, n):
         ty, k = n.attrs["resolved"], n.kind
+        if k == "binary" and n.value == "+" and ty == Ty("usize"):
+            result = self.guarded_addition(n)
+            if result is not None:
+                return result
         if k == "simd":
             return self.simd(n)
         if k == "deref":

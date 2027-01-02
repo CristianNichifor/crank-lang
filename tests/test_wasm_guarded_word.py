@@ -40,11 +40,15 @@ def original(source, **options):
 
 class GuardedWord(unittest.TestCase):
     def test_paired_reads_drop_three_guards_but_keep_the_distance_check(self):
-        before, after = original(SCAN), emit(SCAN)
-        self.assertEqual(trap_sites(after) + 3, trap_sites(before))
+        with patch.object(memory.MemoryEmitter, "guarded_addition", return_value=None):
+            before = original(SCAN)
+        # Without word folding the caller can still prove at + 4.
+        middle, after = original(SCAN), emit(SCAN)
+        self.assertEqual(trap_sites(middle) + 1, trap_sites(before))
+        self.assertEqual(trap_sites(after) + 2, trap_sites(middle))
         self.assertLess(len(after.encode()), len(before.encode()))
         if shutil.which("node"):
-            for module in (before, after):
+            for module in (before, middle, after):
                 test_wasm_binary.EngineTests().run_module(module, """
 const input = Buffer.from("0123456789abcdefghijklmnop");
 for (let end = 0; end <= input.length; end++) {

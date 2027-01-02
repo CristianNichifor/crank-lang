@@ -1,10 +1,13 @@
 """A cold module check walks the declarations of a module below only where one of them is reached."""
+from pathlib import Path
+import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import Node
 from crank_lang.incremental import program_join
 from crank_lang.incremental.module_store import ModuleStore
-from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit
+from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
+from crank_lang.tooling.lsp_index import OpeningStore
 
 
 class Forms(dict):
@@ -57,6 +60,71 @@ class ProvidersOfReachedDeclarations(unittest.TestCase):
         # Without the providers every module is scanned, and the one that gives is scanned twice.
         unit._take_imports(reached)
         self.assertEqual([module.forms.walks for module in (idle, other, used)], [2, 2, 4])
+
+    def test_shared_provider_is_indexed_once_per_opening_and_edits_match_fresh(self):
+        class CountedOpening(OpeningStore):
+            def _check(self, path):
+                super()._check(path)
+                if path == shared:
+                    module = self.modules[path]
+                    module.forms = Forms(module.forms)
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "crank.toml").write_text("", encoding="utf-8")
+        source = 'pub fn value() -> i32 { return 7 }\n'
+        shared, main = root / "shared.crk", root / "main.crk"
+        names = ("left", "right", "middle")
+        importer = 'import "project:shared"\npub fn read() -> i32 { return shared.value() }\n'
+        entry = ''.join(f'import "project:{name}"\n' for name in names)
+        entry += 'fn main() { print(left.read(), right.read(), middle.read()) }\n'
+        # No source has been saved. A second disk probe during the module
+        # check used to reject even the entry loaded from this overlay.
+        buffers = {str(main): entry, str(shared): source}
+        for name in names: buffers[str(root / f"{name}.crk")] = importer
+        store = CountedOpening(main, buffers)
+
+        def compare():
+            self.assertEqual(store.check_resident().diagnostics, [])
+            self.assertIsNone(store._declaration_owners)
+            fresh = OpeningStore(main, buffers)
+            self.assertEqual(fresh.check_resident().diagnostics, [])
+            for path, module in fresh.modules.items():
+                self.assertEqual(store.modules[path].items, module.items)
+
+        compare()
+        # Three direct importers and the entry need the index. Only the
+        # three direct importers also walk the forms to take a declaration.
+        self.assertEqual(store.modules[shared].forms.walks, 4)
+        left = str(root / "left.crk")
+        for value in ("answer", "value"):
+            buffers[str(shared)] = source.replace("value", value)
+            for name in names:
+                buffers[str(root / f"{name}.crk")] = importer.replace("value", value)
+            compare()
+            buffers[left] = "// moved\n" + buffers[left]
+            compare()
+        buffers[left] = importer
+        compare()
+        del buffers[str(shared)]
+        with self.assertRaisesRegex(WholeProgram, "missing module"):
+            store.check_resident()
+        self.assertIsNone(store._declaration_owners)
+        buffers[str(shared)] = source
+        compare()
+
+    def test_same_path_replacement_and_colliding_constant_keep_scan_semantics(self):
+        original = below("dep", "m1__a")
+        replacement = below("dep", "m1__b", constants={"m1__b": "m1__b"})
+        unit = self.unit(original)
+        unit.store._declaration_owners = {}
+        self.assertEqual(unit._reached(["m1__a"]), {"m1__a"})
+        unit.adopted["dep"] = replacement
+        reached, scanned, selected = self.both(unit, ["m1__a", "m1__b"])
+        self.assertEqual(reached, {"m1__b"})
+        self.assertIsNone(unit.providers)
+        self.assertEqual(selected, scanned)
 
     def test_providers_take_what_a_scan_of_every_module_takes(self):
         def modules():

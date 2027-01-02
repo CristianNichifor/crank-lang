@@ -219,11 +219,16 @@ class ExecutionTests(unittest.TestCase):
         # Keep the packet reader call in this control. A proved direct
         # word load has no callee frame to retain, so disabling frame
         # elision alone no longer exercises that cost in the packet loop.
+        # Also retain the original checked offset + 1 argument. Otherwise
+        # the fallback call alone benefits from guarded addition there,
+        # masking some of the frame cost under the 1% work threshold.
         module = 'crank_lang.backends.direct_wasm.direct_wasm_memory'
         with mock.patch(module + '.without_frame', return_value=None), \
+                mock.patch(module + '.MemoryEmitter.guarded_addition', return_value=None) as addition, \
                 mock.patch(module + '.MemoryEmitter.guarded_word_load', return_value=None) as fallback:
             status, out, _ = call('check', '--only', 'json/small', '--only', 'packets/small', '--json')
         fallback.assert_called()
+        addition.assert_called()
         self.assertEqual(status, 1)
         over = {(item['workload'], item['kind']) for item in json.loads(out)['rows'] if not item['passed']}
         self.assertIn(('json/small', 'static'), over)

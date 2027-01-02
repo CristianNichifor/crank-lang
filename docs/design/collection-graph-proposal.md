@@ -226,7 +226,7 @@ conflicts between owners and repeats the walk after an invalid edit and
 repair. This removes 126 carrier parses across the two walks on a hit
 when the declarations repeat consecutively.
 
-The next change targets the two graph walks, together about 17 ms
+The #567 change targets the two graph walks, together about 17 ms
 per hit in #565. Each carrier declares just one sibling directory,
 `../tariff`. On POSIX, the walk knows the canonical directory of a
 dependency before reading its manifest. Two such owners with the same
@@ -236,3 +236,14 @@ checks the target directory on every edge. Entry mappings and paths
 with intervening links follow normal resolution. The 64-carrier test
 requires one resolution per walk and a fresh answer after retargeting
 the link. The latency effect awaits a hosted run.
+
+The rates manifest also declares 64 **distinct** sibling directories.
+For a direct sibling of a resolved dependency on POSIX, the walk uses
+`lstat` on the sibling itself. An ordinary directory needs no further
+path resolution. Links and failed probes use the full resolver. Paths
+with intervening components also use the full resolver, since following
+a link can change the meaning of a later `..`. The wide table test
+requires zero full resolutions for 64 plain siblings and exactly one
+after replacing a directory with a link. Every walk still records the
+original paths and checks every target. These are counts of resolver
+calls, not a measured latency improvement.
