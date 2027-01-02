@@ -1,7 +1,10 @@
 """module_ctypes.py: the exports of a native library called from Python through ctypes."""
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.test_c_export_errors import SOURCE
 from tests.test_c_exports import BORDER, CLANG, CExportTestCase
@@ -93,6 +96,41 @@ class GoldenText(unittest.TestCase):
     def test_module_ctypes_py_matches_the_golden_text(self):
         text, path = golden()
         self.assertEqual(text, path.read_text())
+
+
+class BindingImport(unittest.TestCase):
+    def test_find_the_first_adjacent_image_without_pathlib(self):
+        source, _ = golden()
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve() / "module files"
+            folder.mkdir()
+            binding = folder / "module_ctypes.py"
+            binding.write_text(source)
+            if sys.platform != "win32":
+                # Follow a symlink to the binding before looking for the library.
+                alias = folder.parent / binding.name
+                alias.symlink_to(binding)
+                binding = alias
+            for name in ("module.dll", "module.dylib", "module.so"):
+                image = folder / name
+                image.touch()
+                with self.subTest(name=name), patch("ctypes.CDLL") as load, patch.dict(sys.modules, {"pathlib": None}):
+                    exec(source, {"__file__": str(binding)})
+                    load.assert_called_once_with(str(image))
+
+    def test_missing_image_rejected_before_loading(self):
+        source, _ = golden()
+        with tempfile.TemporaryDirectory() as folder, patch("ctypes.CDLL") as load:
+            with self.assertRaisesRegex(ImportError, "no module.so beside"):
+                exec(source, {"__file__": str(Path(folder) / "module_ctypes.py")})
+            load.assert_not_called()
+
+    def test_path_export_keeps_its_public_name(self):
+        from crank_lang.frontend.export_surface import python_binding
+        from tests.test_export_surface import emitter
+        source = 'export extern "C" fn Path(value: i32) -> i32 { return value }'
+        binding = python_binding(emitter({"lib.crk": source}, "lib.crk").surface)
+        self.assertIn("def Path_(value):", binding)
 
 
 @unittest.skipUnless(CLANG, 'needs clang')

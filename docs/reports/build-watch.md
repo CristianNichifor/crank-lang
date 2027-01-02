@@ -822,3 +822,57 @@ retain their original diagnostic path. The call-origin fixture with 32
 single-slice calls avoids 64 temporary sets and 32 projection lookups.
 These counts describe the fixtures. The effect on project latency remains
 to be measured.
+
+### First-open costs on #588
+
+[Hosted x64 run 53238890165](https://github.com/CristianNichifor/crank-lang/actions/runs/53238890165)
+compared `5965c4b33` with `7f3962130` across six paired rounds per mode.
+Times below are ordinary-session medians in milliseconds. Each ratio is
+the median of paired ratios. The control repeats the candidate independently.
+
+| Project | Open base → candidate | Control | Candidate/base | Control/candidate range | Candidate navigation | Reopen | Undo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1550.69 → 1537.89 | 1552.66 | 1.009 | 0.940–1.075 | 44.61 | 15.61 | 18.24 |
+| Build tool | 1148.41 → 1159.76 | 1163.82 | 0.988 | 0.957–1.055 | 61.21 | 29.65 | 48.76 |
+| KV | 667.59 → 672.63 | 661.48 | 1.012 | 0.952–1.075 | 42.91 | 16.83 | 27.00 |
+
+Every opening ratio fell inside the corresponding control range. All 18
+ordinary candidate opens missed 500 ms. Requested syntax previews reached
+the entry in 2.30, 6.14 and 5.01 ms respectively. They answer a smaller
+question and do not establish complete diagnostic latency.
+
+The separate candidate module profiles show where the compiler spent
+time. The first four method columns are exclusive milliseconds. Lowerer
+excludes instrumented descendants and includes several uninstrumented
+passes. The last column groups work by module and overlaps those columns.
+
+| Project | Modules | Lowerer._lower | Checker.block | Checker.check_program | ModuleLoader.visit | All bundled / common paths (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 46 | 436.8 | 287.1 | 161.3 | 104.0 | 407.4 / 370.4 |
+| Build tool | 46 | 293.0 | 286.6 | 107.6 | 69.9 | 693.6 / 401.6 |
+| KV | 31 | 159.4 | 169.0 | 87.7 | 37.5 | 396.3 / 363.8 |
+
+Source checking called the new unit-variant scan 383, 322 and 193 times.
+Including concrete checking, the scan itself accounted for at most 3.7 ms
+per project. Origin analysis visited 628, 564 and 365 distinct pairs of
+source position and consuming module in 628, 581 and 368 calls. The same
+source position can stand for different type arguments. This offers
+little evidence for caching those calls by source location.
+
+The larger opportunity is preparing bundled library summaries once.
+Twenty-four bundled paths occur in all three projects, led by `core:dir`,
+`core:map`, `core:fs` and `core:bytes`. Common-path time sums each matching
+module's exclusive methods and unassigned time once. It is an upper bound
+on work to investigate. Fresh discovery, source validation, reading
+summaries and attaching navigation would still cost time.
+
+The next hosted profile records a `bundle` row for each captured bundled
+module known at discovery. `matching` counts the complete shared dependency
+closure with equal source digest, module name, permission mode, import
+targets and ordered dependencies. `stable_slots` also requires the same
+module number throughout that closure. Compare both before deciding whether
+relocation is worth pursuing. The compiler does not consume these profile
+rows. Any future prepared library trial must still validate fresh inputs,
+fall back on any mismatch, and compare diagnostics and navigation against
+fresh compilation. Keep the [same-project restart trial](../internals/editor-restart.md)
+separate from a first-ever project open.

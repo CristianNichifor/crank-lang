@@ -81,6 +81,34 @@ def stress_evidence(report, schedule, worker, cycle_steps):
     return cycles, failures
 
 
+def _store_sequence(workers):
+    rounds = [run["requests"]["store.crk"]["ms"] for run in workers]
+    later = [value for row in rounds for value in row[2::2]]
+    return {
+        "first_ms": median(row[0] for row in rounds),
+        "repeat_ms": median(later) if later else None,
+        "undo_ms": median(value for row in rounds for value in row[1::2]),
+        "first_slowest": sum(row[0] == max(row) for row in rounds),
+        "rounds": len(rounds),
+        "samples": sum(map(len, rounds)),
+        "within_150": sum(value <= 150 for row in rounds for value in row),
+        "within_target": sum(value <= KV_TARGET_MS for row in rounds for value in row),
+    }
+
+
+def _sequence_rows(summaries):
+    lines = ["", "Store medians in ms by request order within each round. First slowest includes ties. "
+             "Thresholds include edits and undos.", "",
+             f"| Tree | First edit | Later edits | Undo | First slowest | ≤150 ms | ≤{KV_TARGET_MS} ms |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for arm, row in summaries.items():
+        later = "n/a" if row["repeat_ms"] is None else f"{row['repeat_ms']:.2f}"
+        lines.append(f"| {arm} | {row['first_ms']:.2f} | {later} | {row['undo_ms']:.2f} | "
+                     f"{row['first_slowest']}/{row['rounds']} | {row['within_150']}/{row['samples']} | "
+                     f"{row['within_target']}/{row['samples']} |")
+    return lines
+
+
 def kv_evidence(report, samples, rounds, *, arm="candidate"):
     failures = [f"KV {failure}" for failure in report["failures"]]
     workers = report["projects"].get("kv", {}).get(arm, [])
@@ -136,6 +164,7 @@ def kv_evidence(report, samples, rounds, *, arm="candidate"):
             label: {"samples": len(values), "min": min(values), "median": median(values), "max": max(values)}
             for label, values in counts.items()
         },
+        "store_sequence": _store_sequence(workers) if store_ms and not failures else None,
         "store_samples": len(store_ms), "target_ms": KV_TARGET_MS, "answers_compared": answers,
         "max_retained_bytes": max(retained, default=None),
         "store_median_ms": median(store_ms) if store_ms else None,
@@ -222,6 +251,7 @@ def describe_control(comparison, control):
             cells.append(f"{median(changes):+.2f}% ({min(changes):+.2f}% to {max(changes):+.2f}%)")
         lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
     lines += store_target_rows(paired)
+    lines += _sequence_rows({arm: _store_sequence(paired[arm]) for arm in ("base", "candidate")})
     lines += ["", _cold_target(paired, repeated)]
     for title, workers in (("Candidate vs base", paired), ("Same revision", repeated)):
         rows = paired_cpu_rows(workers)
@@ -275,6 +305,7 @@ def describe_paired_kv(report):
             lines.append(f"| {number} | {order[0]} | {arm} | {cold[arm]:.2f} | {store:.2f} | "
                          f"{peak:,} | {file} | {direction} |")
         cold_ratios.append(cold["candidate"] / cold["base"])
+    lines += _sequence_rows({arm: _store_sequence(workers[arm]) for arm in arms})
     lines += paired_cpu_rows(workers)
     lines += ["", f"Median paired cold change {100 * (median(cold_ratios) - 1):+.2f}%. "
               f"The two rounds span {100 * (min(cold_ratios) - 1):+.2f}% to {100 * (max(cold_ratios) - 1):+.2f}%. "
@@ -353,6 +384,31 @@ def _phase_costs(profile):
     return costs
 
 
+def _first_edit_rows(workers, turn):
+    runs = [workers[arm][turn] for arm in ("base", "candidate")]
+    if all("first_store_pass" not in run for run in runs):
+        return []  # Older reports contain only repeat profiles.
+    lines = [f"### First store.crk edit, round {turn + 1}", "",
+             "First minus repeat on each tree, in exclusive ms. A fresh store starts the verification "
+             "replay. A phase absent on one path contributes zero.", "",
+             "| Phase | Base first | Base repeat | Difference | Candidate first | Candidate repeat | Difference |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    pairs = []
+    for run in runs:
+        first = run.get("first_store_pass")
+        if not first or first.get("direction") != "new":
+            raise ValueError("Expected first store edit on both trees")
+        pairs.append((_phase_costs(first), _phase_costs(run["passes"]["store.crk"][0])))
+    names = {name for pair in pairs for costs in pair for name in costs}
+    for name in [*sorted(names), None]:
+        cells = [name or "Total"]
+        for pair in pairs:
+            first, repeat = (sum(costs.values()) if name is None else costs.get(name, 0) for costs in pair)
+            cells.extend((f"{first / 1e6:.3f}", f"{repeat / 1e6:.3f}", f"{(first - repeat) / 1e6:+.3f}"))
+        lines.append("| " + " | ".join(cells) + " |")
+    return [*lines, ""]
+
+
 def describe_paired_profiles(report):
     """Compare the two instrumented KV trees from one sustained job."""
     workers = report["projects"]["kv"]
@@ -397,6 +453,7 @@ def describe_paired_profiles(report):
                 for phase, left, right in rows:
                     lines.append(f"| {phase} | {left / 1e6:.3f} | {right / 1e6:.3f} | {(right - left) / 1e6:+.3f} |")
                 lines.append("")
+        lines += _first_edit_rows(workers, turn)
     return "\n".join(lines)
 
 
@@ -531,6 +588,8 @@ def describe(evidence):
         lines += ["", f"KV store edits and reversals through hosted C took a median {med:.1f} ms "
                   f"({low:.1f}–{high:.1f} ms across {kv['store_samples']} samples). "
                   f"The median was {med - target:+.1f} ms relative to the {target} ms target."]
+    if kv and kv.get("store_sequence"):
+        lines += _sequence_rows({"candidate": kv["store_sequence"]})
     if kv and kv["request_ms"]:
         lines += ["", "KV hosted C emission, including checking and lowering.", "",
                   "| Request | Samples | Min ms | Median ms | Max ms |", "| --- | ---: | ---: | ---: | ---: |"]

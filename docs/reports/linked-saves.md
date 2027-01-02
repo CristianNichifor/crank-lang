@@ -1,5 +1,57 @@
 # Linked saves through client exit
 
+## Binding import after #588
+
+[Hosted run 53241510378](https://github.com/CristianNichifor/crank-lang/actions/runs/53241510378)
+compared #587 (`5965c4b33`) with #588 (`76cfff651`) on Linux x64
+(Xeon 6975P-C) and ARM64 (Neoverse N2). Both hosts used Python 3.14.0
+and Clang 18.1.3. In the [separate probe](#replaying-and-extending-the-measurement),
+importing the generated binding accounted for 81.2–81.9% of each
+x64 client's elapsed time and 80.3–80.6% on ARM64. Each range covers
+six clients per host across both lowerings of the base, candidate and
+independent control.
+
+| Host | Startup, ms | Binding import, ms | Export call, µs | Print through exit, ms |
+| --- | ---: | ---: | ---: | ---: |
+| x64 | 11.91–12.68 | 72.89–74.21 | 7.00–7.51 | 4.26–4.73 |
+| ARM64 | 13.68–13.98 | 80.83–81.46 | 7.69–37.99 | 5.70–6.04 |
+
+The ordinary interleaved comparison still ran twelve timed saves per
+case and lowering. All paired median candidate/base ratios through exit
+fell inside their control ranges. The following candidate medians in
+milliseconds use incremental lowering. Launch to exit is measured within
+each save. The foreign client executes directly without importing Python.
+
+| Host | Edit | Save to publication | Launch to exit | Save to exit |
+| --- | --- | ---: | ---: | ---: |
+| x64 | Shared comment | 40.41 | 90.95 | 131.54 |
+| x64 | Shared body | 96.54 | 90.87 | 187.43 |
+| x64 | Foreign object | 66.59 | 0.37 | 67.19 |
+| x64 | Foreign body | 94.94 | 0.37 | 95.51 |
+| ARM64 | Shared comment | 46.76 | 100.68 | 147.87 |
+| ARM64 | Shared body | 113.48 | 100.44 | 214.04 |
+| ARM64 | Foreign object | 77.41 | 0.46 | 78.24 |
+| ARM64 | Foreign body | 116.59 | 0.47 | 117.40 |
+
+### Follow-up for generated bindings
+
+The import interval includes Python dependencies, library loading and
+wrapper setup. A Python 3.14 import trace with `-I -B` showed that
+`pathlib` pulled in `glob`, `re` and `enum` just to find the adjacent
+image. The [binding generator](../../crank_lang/frontend/export_surface.py)
+now uses `os.path` for that lookup. It still resolves the binding path,
+checks the same library names in order and loads the library at import.
+[Focused checks](../../tests/test_python_binding.py) cover this lookup
+and the existing Python name for an export called `Path`.
+
+The #588 run predates this change. Repeat the linked comparison on
+both hosts with the same fresh client process and verified call. Check
+the import interval alongside timed launch-to-exit and save-to-exit
+ratios for the shared workloads. The foreign workloads remain a control
+for changes outside Python import.
+
+## Linked saves after #583
+
 [Hosted run 53228840452](https://github.com/CristianNichifor/crank-lang/actions/runs/53228840452)
 compared #582 (`144607043`) with #583 (`7f2d06f09`) on Linux x64
 (Xeon Platinum 8573C) and ARM64 (Neoverse N2). Both used Python 3.14.0

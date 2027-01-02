@@ -17,7 +17,7 @@ if __name__ == "__main__":
 
 from crank_lang.frontend.frontend import Checker
 from crank_lang.frontend.generic_data import GenericData
-from crank_lang.frontend.modules import ModuleLoader
+from crank_lang.frontend.modules import ModuleLoader, in_bundled_folder
 from crank_lang.ir.ir import Lowerer
 from crank_lang.semantics.arena_provenance import ArenaProvenance
 from crank_lang.semantics.origins import Origins
@@ -107,6 +107,26 @@ def trace_modules(workload):
         yield modules
 
 
+def bundled_inputs(server, workload, modules):
+    """Describe potential overlap after checking. Never supply facts to a compiler."""
+    held = server.stores.held.get(str(workload / "main.crk"))
+    if not held: return
+    store = held[0]
+    if not store.modules_checked or not getattr(store, "opening_parts", None): return
+    for path, (version, _) in store.opening_parts.items():
+        name = _module_name(path, workload)
+        if name not in modules or not in_bundled_folder(path): continue
+        slot = store.numbers[path]
+        module = store.modules[path]
+        if (slot >= len(store.checked_names) or version is not module.graph_version
+                or any(not in_bundled_folder(dep) for dep in module.used)):
+            continue
+        modules[name]["bundle"] = dict(
+            slot=slot, name=store.checked_names[slot], source=module.source, keeps_calls=store.keeps_calls,
+            targets={key: _module_name(file, workload) for key, file in module.targets.items()},
+            dependencies=[_module_name(dep, workload) for dep in module.used])
+
+
 def main():
     workload, output = map(Path, sys.argv[1:])
     handle = lsp_server.Server.handle
@@ -116,7 +136,9 @@ def main():
         nonlocal modules
         if modules is None and message.get("method") == "textDocument/didOpen":
             with trace_modules(workload) as modules:
-                return handle(server, message)
+                result = handle(server, message)
+            bundled_inputs(server, workload, modules)
+            return result
         return handle(server, message)
 
     with patch.object(lsp_server.Server, "handle", request):
