@@ -12,6 +12,8 @@ can run is removed or moved:
   (unsigned, equal or signed), a mask that keeps every bit of an unsigned subword load, a
   local read back directly behind its write and values pushed only to be
   dropped;
+- widening a masked table index for an addition immediately truncated to i32;
+- subtraction guards for zero-based fixed steps that stay within the remaining length;
 - conversions after byte, halfword and word loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
 - constant distance tests in scan loops, moving the offset to loop entry and exit;
@@ -335,6 +337,26 @@ def _fold_shift_guard(out):
     return True
 
 
+def _narrow_index_sum(out):
+    """Wrap(k + extend(index)) is i32.add(low(k), index) for either extension.
+
+    Match a complete local read with optional constant shifts and masks.
+    In particular, keep the addition wrapping instead of moving a constant
+    into a load offset, which would trap on address wraparound.
+    """
+    if len(out) < 4 or out[-2][0] not in (_EXTEND_S, _EXTEND_U):
+        return False
+    at = len(out) - 3
+    while at >= 3 and out[at][0] in (_I32_SHR_U, _I32_AND) and out[at - 1][0] == _I32_CONST:
+        at -= 2
+    if out[at][0] != LOCAL_GET or out[at - 1][0] != _I64_CONST:
+        return False
+    low = _signed_leb(out[at - 1][2]) & 0xffffffff
+    out[at - 1] = [_I32_CONST, None, const(low, "i32")]
+    out[-2:] = [_op(_I32_ADD)]
+    return True
+
+
 def _fold(instructions):
     """instructions with adjacent sequences replaced by shorter ones.
     A label is an instruction of its own, so none can stand between them."""
@@ -427,6 +449,8 @@ def _fold(instructions):
                 out[-1] = [LOCAL_SET, local, bytes((LOCAL_SET,)) + raw[1:]]
                 continue
         elif op == _WRAP:
+            if before == _I64_ADD and _narrow_index_sum(out):
+                continue
             if before in _WRAPPED_LOAD:
                 # A byte used as a table index only needs its low word.
                 narrow = _WRAPPED_LOAD[before]
@@ -625,6 +649,46 @@ def _tidied(instructions, results, arity):
             return instructions
 
 
+def _fixed_step_guards(code):
+    """Prove index <= length at the loop head and at its only normal exit.
+
+    The adjacent zero write dominates the first iteration. The body runs
+    only for length - index >= step and cannot write either operand until
+    its single increment. Thus index + step cannot wrap or exceed length.
+    No intervening block, branch target or other path can repeat the step.
+    """
+    remove = set()
+    for loop, (op, _, raw) in enumerate(code):
+        if (op != LOOP or raw != b"\x03\x40" or loop < 3 or loop + 19 >= len(code)
+                or code[loop - 1][2] != b"\x02\x40" or code[loop - 3][2] != _ZERO[1]):
+            continue
+        guard = code[loop + 1:loop + 7]
+        length, index = guard[:2]
+        if (length[0] != LOCAL_GET or index[0] != LOCAL_GET or length[1] == index[1]
+                or code[loop - 2][:2] != [LOCAL_SET, index[1]]
+                or [item[2] for item in guard[2:]] != [b"\x54", b"\x04\x40", b"\x00", b"\x0b"]):
+            continue
+        width = code[loop + 10]
+        if (code[loop + 7:loop + 9] != guard[:2] or code[loop + 9][0] != _I64_SUB
+                or width[0] != _I64_CONST or _signed_leb(width[2]) <= 0
+                or code[loop + 11][0] != _I64_LT_U or code[loop + 12][:2] != [BR_IF, 1]):
+            continue
+        for at in range(loop + 13, len(code) - 3):
+            kind, slot, _ = code[at]
+            if kind in _STRUCTURE or kind in _LEAVES or kind == ELSE:
+                break
+            if kind not in (LOCAL_SET, LOCAL_TEE) or slot not in (index[1], length[1]):
+                continue
+            if (at >= loop + 16 and code[at - 3] == index and code[at - 2] == width
+                    and code[at - 1][0] == _I64_ADD and kind == LOCAL_SET and slot == index[1]
+                    and code[at + 1][:2] == [BR, 0] and code[at + 2][0] == code[at + 3][0] == END):
+                remove.update(range(loop + 1, loop + 7))
+                if code[at + 4:at + 10] == guard:
+                    remove.update(range(at + 4, at + 10))
+            break
+    return [item for i, item in enumerate(code) if i not in remove] if remove else code
+
+
 def _hoist_distance(code, byte_budget):
     """Keep start + width instead of start in a scanner's private snapshot.
 
@@ -789,6 +853,8 @@ def tidy(code, params, results, locals_, arity):
     # loses two instructions at a cost of two at entry and two on exit.
     if len(instructions) + 2 <= original_count and b'\x7d\x42' in code and b'\x03\x40' in code:
         instructions = _hoist_distance(instructions, len(code))
+    if b"\x54\x04\x40\x00\x0b" in code and b"\x7d\x42" in code:
+        instructions = _fixed_step_guards(instructions)
     if _TENTH_MAX in code:
         instructions = _bounded_accumulator(instructions)
     return _compact_locals(instructions, params, locals_)
