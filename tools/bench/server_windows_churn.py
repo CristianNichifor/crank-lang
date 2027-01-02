@@ -204,6 +204,46 @@ def stability_summary(rows):
     return blocks
 
 
+def within_lag(value, target=0):
+    return type(value) in (float, int) and abs(value - target) <= MAX_LAG_MS
+
+
+def verify_windows(report):
+    """Apply the same count and timing gates during collection and offline replay."""
+    rows = report["windows"]
+    rounds = report["requested_windows"]
+    period = report["round_seconds"]
+    matched = period == MATCHED_SECONDS
+    if len(rows) != rounds or any(
+        row["window"] != i or row["connections"] != SLOTS or row["replies"] != SLOTS * 2
+        for i, row in enumerate(rows, 1)
+    ):
+        raise RuntimeError("incomplete churn trial")
+    if period and any(row["work_overrun_ms"] != 0 or not within_lag(row["boundary_lag_ms"])
+                      or not within_lag(row["boundary_elapsed_ms"], row["window"] * period * 1000)
+                      for row in rows):
+        raise RuntimeError("churn trial missed its requested schedule")
+    if matched and any(not 0 <= row[key] <= MAX_LAG_MS for row in rows
+                       for key in ("max_connect_lag_ms", "max_lifetime_error_ms")):
+        raise RuntimeError("churn trial missed its matched connection schedule")
+    if rounds == LONG_RUN or matched:
+        if (any(not within_lag(row.get("drain_lag_ms", 0)) or
+                not within_lag(row["idle_ms"], DRAIN_SECONDS * 1000) for row in rows)
+                or any(not within_lag(sample["lag_ms"]) for sample in report.get("idle_tail", []))):
+            raise RuntimeError("churn trial missed its matched idle schedule")
+    return rounds * SLOTS, rounds * SLOTS * 2
+
+
+def verify_allocations(totals):
+    fields = ("allocations", "bytes_allocated", "frees", "peak_live_bytes", "live_bytes_at_exit")
+    if any(type(totals[key]) is not int or totals[key] < 0 for key in fields):
+        raise RuntimeError("invalid echo allocation counters")
+    if not 0 < totals["peak_live_bytes"] <= totals["bytes_allocated"] or not totals["allocations"]:
+        raise RuntimeError("empty or inconsistent echo allocation profile")
+    if totals["live_bytes_at_exit"] or totals["allocations"] != totals["frees"]:
+        raise RuntimeError("echo allocations remain live after shutdown")
+
+
 def exercise(child, port, report, profile=None):
     try:
         rounds = report["requested_windows"]
@@ -246,30 +286,15 @@ def exercise(child, port, report, profile=None):
         finally:
             _listen.close_server_event(child)
     rows = report["windows"]
-    connections = sum(row["connections"] for row in rows)
-    replies = sum(row["replies"] for row in rows)
-    if connections != rounds * SLOTS or replies != connections * 2:
-        raise RuntimeError("incomplete churn trial")
     if period:
         report["boundary_quarter_medians_bytes"] = quarter_medians(rows, "boundary", "working_set_bytes")
         report["boundary_private_quarter_medians_bytes"] = quarter_medians(rows, "boundary", "private_committed_bytes")
-        if any(row["work_overrun_ms"] or abs(row["boundary_lag_ms"]) > MAX_LAG_MS for row in rows):
-            raise RuntimeError("churn trial missed its requested schedule")
-    if matched and any(max(row["max_connect_lag_ms"], row["max_lifetime_error_ms"]) > MAX_LAG_MS for row in rows):
-        raise RuntimeError("churn trial missed its matched connection schedule")
-    if long_run or matched:
-        if (any(abs(row.get("drain_lag_ms", 0)) > MAX_LAG_MS or
-                abs(row["idle_ms"] - DRAIN_SECONDS * 1000) > MAX_LAG_MS for row in rows)
-                or any(abs(sample["lag_ms"]) > MAX_LAG_MS for sample in report.get("idle_tail", []))):
-            raise RuntimeError("churn trial missed its matched idle schedule")
+    connections, replies = verify_windows(report)
     if profile is not None:
         from tools.bench.benchmark_streaming import allocation_totals
         totals = allocation_totals(profile.read_text(encoding="ascii").split())
         report["crank_allocations"] = totals
-        if not 0 < totals["peak_live_bytes"] <= totals["bytes_allocated"] or not totals["allocations"]:
-            raise RuntimeError("empty or inconsistent echo allocation profile")
-        if totals["live_bytes_at_exit"] or totals["allocations"] != totals["frees"]:
-            raise RuntimeError("echo allocations remain live after shutdown")
+        verify_allocations(totals)
     final = report["idle_tail"][-1] if long_run else rows[-1].get("boundary", rows[-1]["drained"])
     report.update(drained_quarter_medians_bytes=quarter_medians(rows, "drained", "working_set_bytes"),
                   drained_private_quarter_medians_bytes=quarter_medians(rows, "drained", "private_committed_bytes"),

@@ -232,6 +232,21 @@ bytes after shutdown fail the profiled run. The hook changes allocation
 overhead and excludes Winsock and heap retention. Use uninstrumented
 runs for latency comparisons.
 
+Download each profiled `windows-churn.json` into a separate directory.
+Compare the serial and 32-arrival reports offline on any platform with
+`python -m tools.bench.server_windows_profiles serial/windows-churn.json burst/windows-churn.json`.
+Both reports must have the same commit and Windows platform string.
+The tool rechecks round counts, timing, allocation balance and the idle
+minute. It also requires 512 extra handles at full occupancy and a return
+to each process's initial count after every drain, at each boundary and
+throughout the idle minute.
+
+The JSON output compares the final idle reading minus the pre-traffic
+reading with peak live Crank bytes for each process. It also shows the
+differences between modes (32 arrivals minus serial). The peak spans the
+whole run. It cannot tell how many bytes were live at either reading.
+Matching Windows versions do not imply identical machines.
+
 ## An echo server
 
 ```crk
