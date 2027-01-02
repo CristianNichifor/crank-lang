@@ -5,6 +5,31 @@ saves checked interfaces, declaration headers and resolved occurrences
 for a checked project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
 installs the adapter. Ordinary `crank lsp` sessions do not read or write it.
 
+## Repeat on the merged #596 revision
+
+[Both Linux hosts](https://github.com/CristianNichifor/crank-lang/actions/runs/53268031687)
+ran `b0c288a1a`. All 72 unchanged restart and repeat sessions restored
+the saved project. After one private change, all 18 strict attempts missed
+and all 18 partial attempts rechecked the provider and importer. Times
+are medians in milliseconds. The first three measurements use six rounds
+with the same files at startup. The remaining three use three rounds with
+a change on disk before startup.
+
+| Host | Project | Ordinary open | Restored open | Undo after restore | Changed ordinary open | Partial open | Partial through navigation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ARM64 | Formatter | 1660.7 | 204.6 | 23.6 | 1641.8 | 295.4 | 371.9 |
+| ARM64 | Build tool | 1270.9 | 212.6 | 60.9 | 1271.8 | 469.4 | 574.4 |
+| ARM64 | KV | 762.3 | 163.1 | 33.2 | 750.8 | 298.1 | 371.6 |
+| x64 | Formatter | 2186.4 | 248.1 | 27.2 | 2223.1 | 358.8 | 442.7 |
+| x64 | Build tool | 1658.9 | 262.7 | 81.3 | 1645.6 | 574.7 | 694.8 |
+| x64 | KV | 967.7 | 194.9 | 40.3 | 963.0 | 367.2 | 448.8 |
+
+Unchanged restarts met the 500 ms opening goal on both hosts. The x64
+build tool missed 75 ms for undo and 500 ms for partial opening. Its
+ordinary undo also exceeded 75 ms. The two build tool partial medians
+through navigation exceeded 500 ms. Keep these stages separate when
+deciding whether to expand the trial.
+
 ## Hosted partial restart results
 
 [PR #592, run 53252866451](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866451)
