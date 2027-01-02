@@ -698,9 +698,23 @@ def constant_integer(n):
 def literal_arithmetic(n, ty=None):
     """Whether n is arithmetic on integer literals alone, which takes its type from where it stands.
     A named constant has a type of its own and counts only where that is ty."""
-    if n.kind == "literal": return type(n.value) is int and n.attrs.get("constant_type") in (None, ty)
-    if n.kind == "prefix": return n.value in {"-", "~"} and literal_arithmetic(n.children[0], ty)
-    return n.kind == "binary" and n.value in CONSTANT_OPERATORS and all(literal_arithmetic(child, ty) for child in n.children)
+    # Most arithmetic chains have a nonliteral leftmost operand. Descend
+    # to it without a generator or recursive call per operator. Inspect
+    # right operands in source order only if the left side passed.
+    pending = None
+    while True:
+        if n.kind == "literal":
+            if type(n.value) is not int or n.attrs.get("constant_type") not in (None, ty): return False
+            if not pending: return True
+            n = pending.pop()
+        elif n.kind == "prefix" and n.value in {"-", "~"}:
+            n = n.children[0]
+        elif n.kind == "binary" and n.value in CONSTANT_OPERATORS:
+            if pending is None: pending = []
+            pending.append(n.children[1])
+            n = n.children[0]
+        else:
+            return False
 # Return number.Error!T, failing with Overflow where the exact result leaves the type.
 # int.convert(T, x) is the same for a value of another integer type: x itself, or Overflow.
 INT_CHECKED_INTRINSICS = frozenset({"int.checked_add", "int.checked_sub", "int.checked_mul", "int.convert"})
@@ -3632,6 +3646,12 @@ class Checker(ViewTypes):
             if operation and operation.group(1) == "compare_exchange" and p.value == "failure": invalid = {"release", "acquire_release"}
             if order in invalid:
                 self.fail("E763", f"MemoryOrder.{order} is not valid for {operation.group(1)}", arg)
+    def _scalar_equality(self, left, right):
+        """Neither operand can carry a view, private field or Equal implementation."""
+        return (left.name in _PLAIN_SCALARS and right.name in _PLAIN_SCALARS
+                and left.elem is None and right.elem is None and left.size is None and right.size is None
+                and not left.args and not right.args and left.name not in self.records and right.name not in self.records)
+
     def user_equality(self, ty, site):
         """The Equal impl function == calls on a record or enum, or None for built-in equality."""
         while ty.name == "ref": ty = ty.elem
@@ -6021,10 +6041,13 @@ class Checker(ViewTypes):
             elif is_id(idx) or lowered: self.fail("E240", "An Id indexes only its Slab", n)
             if not is_id(idx): self.reject_token(idx, n.children[1])
             if idx.name not in LANGUAGE_INTEGERS: self.fail("E103", "Index must be an integer", n)
-            if source.attrs.get("owning_element_projection") or self.owning_element(base.elem):
-                n.attrs["owning_element_projection"] = True
-            if source.attrs.get('readonly_slice_projection') or (base.name == 'slice' and self.owning_element(base.elem)):
-                n.attrs['readonly_slice_projection'] = True
+            # A slice of owners sets both marks from one classification.
+            # An inherited owner mark alone does not make a slice readonly.
+            inherited = source.attrs.get("owning_element_projection")
+            readonly = source.attrs.get("readonly_slice_projection")
+            owning = (not inherited or base.name == "slice" and not readonly) and self.owning_element(base.elem)
+            if inherited or owning: n.attrs["owning_element_projection"] = True
+            if readonly or base.name == "slice" and owning: n.attrs["readonly_slice_projection"] = True
             if source.attrs.get("borrowed_projection"):
                 n.attrs["borrowed_projection"] = True
                 if source.attrs.get("alias_mut"): n.attrs["alias_mut"] = True
@@ -6117,13 +6140,14 @@ class Checker(ViewTypes):
             a, b = n.children
             # Arithmetic on literals takes the type of the other side.
             waiting = n.value not in {"catch", "and", "or"} and a.kind in {"binary", "prefix"} and literal_arithmetic(a) and not literal_arithmetic(b)
-            read = self.read_operand if n.value in {"==", "!="} else self.expr
+            equality = n.value in {"==", "!="}
+            read = self.read_operand if equality else self.expr
             if waiting:
                 bt = self.expr(b)
                 at = self.arithmetic_operand(a, bt, n.value == "*") or self.expr(a)
             else:
                 at = read(a)
-                if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
+                if n.value == "catch" or equality and "open_data" in b.attrs: self.expect_data(at, b)
                 if b.kind in {"binary", "prefix"} and n.value not in {"catch", "and", "or"} and not literal_arithmetic(a):
                     bt = self.arithmetic_operand(b, at, n.value in {"*", "/"}) or read(b)
                 else: bt = read(b)
@@ -6140,7 +6164,7 @@ class Checker(ViewTypes):
                     elif n.value == "*" and bt == TIME_DURATION and not is_token(at): self.expect_type(_TIME_COUNT, at, a); at = _TIME_COUNT
                     timed = time_arithmetic(n.value, at, bt)
                     if timed is not None: return timed
-                if n.value in {"==", "!="} or n.value in _TIME_ORDERING and at == bt and at in (TIME_INSTANT, TIME_DURATION):
+                if equality or at.size is not None and n.value in _TIME_ORDERING and at == bt and at in (TIME_INSTANT, TIME_DURATION):
                     if self.distinct:
                         self.reject_distinct_operand(at, n, n.value); self.reject_distinct_operand(bt, n, n.value)
                 elif self.distinct or at.size is not None or bt.size is not None:
@@ -6150,35 +6174,35 @@ class Checker(ViewTypes):
                     self.refuse_try_catch(a)
                     self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
-            if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
-                self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
-            if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
-                self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
-            hidden = (self.exposes_private(at, comparison=True) or self.exposes_private(bt, comparison=True)
-                      if n.value in {"==", "!="} else None)
-            if hidden:
-                self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
-            if n.value in {"==", "!="} and any(
-                    self.contains_owning_buffer(ty, include_byte_builder=True) for ty in (at, bt)):
-                self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
-            if n.value in {"==", "!="}:
+            # Keep contextual literal typing and mismatch diagnostics below.
+            if equality and not self._scalar_equality(at, bt):
+                if borrowed_type(at) or borrowed_type(bt):
+                    self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
+                if not self.in_capability_module() and (self.capability_type(at) or self.capability_type(bt)):
+                    self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
+                hidden = self.exposes_private(at, comparison=True) or self.exposes_private(bt, comparison=True)
+                if hidden:
+                    self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
+                if (self.contains_owning_buffer(at, include_byte_builder=True)
+                        or self.contains_owning_buffer(bt, include_byte_builder=True)):
+                    self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
                 at, bt = self.match_text(a, at, b, bt)
-            if n.value in {"==", "!="} and (equal := self.user_equality(at, n)) is not None:
-                # One equality: == on a record or enum is Equal.equal, != its negation.
-                call = Node("call", n.token, children=[Node("name", n.token, equal), a, b])
-                if n.value == "==": n.kind, n.value, n.children, n.attrs = "call", None, call.children, {}
-                else: n.children, n.value = [call, Node("literal", n.token, False)], "=="
-                return self.expr(n)
-            if n.value in {"==", "!="} and at.name in self.records: self.reject_reference_comparison(at, n)
-            if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
-                if at.elem is not None: self.expect_type(at.elem, bt.elem, b)  # a bare slice is an unknown type
-                return BOOL
+                if (equal := self.user_equality(at, n)) is not None:
+                    # One equality: == on a record or enum is Equal.equal, != its negation.
+                    call = Node("call", n.token, children=[Node("name", n.token, equal), a, b])
+                    if n.value == "==": n.kind, n.value, n.children, n.attrs = "call", None, call.children, {}
+                    else: n.children, n.value = [call, Node("literal", n.token, False)], "=="
+                    return self.expr(n)
+                if at.name in self.records: self.reject_reference_comparison(at, n)
+                if at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
+                    if at.elem is not None: self.expect_type(at.elem, bt.elem, b)  # a bare slice is an unknown type
+                    return BOOL
             # Numeric literal on either side takes its peer's type.
             # A byte literal keeps u8 beside a plain number: 'a' + 1 has the type of 1 + 'a'.
             if a.kind == "literal" and "constant_type" not in a.attrs and not ("byte" in a.attrs and _numeric_literal(b)) and at.name in NUMBERS and bt.name in NUMBERS: self.expect_type(bt, at, a); at = bt
             self.expect_type(at, bt, b)
             if n.value in {"and", "or"}: self.expect_type(BOOL, at, a); return BOOL
-            if n.value in {"==", "!="}: return BOOL
+            if equality: return BOOL
             if at.name in self.current.attrs.get("bounds", {}):
                 self.fail("E225", f"Operator {n.value} is not provided by the bounds of {at.name}", n)
             if n.value in {"<", "<=", ">", ">="}:

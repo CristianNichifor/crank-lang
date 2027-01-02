@@ -48,3 +48,65 @@ class CheckerOperandTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual([(d.code, d.token.text, d.message) for d in compile_source(text)[3]],
                                  [(code, token, message)])
+
+    def test_scalar_equality_keeps_literal_types_and_diagnostics_without_aggregate_queries(self):
+        def checked(source):
+            program, _, _, diagnostics = compile_source(source)
+            return program.dump(), [(d.code, d.message, d.hint, d.token.start) for d in diagnostics]
+
+        for expression, code in (("x == 255 and 'a' != x", None), ("true != false", None),
+                                 ("256 == x", "E103"), ("x != -1", "E103"), ("x == true", "E103")):
+            with self.subTest(expression=expression):
+                source = f"fn same(x: u8) -> bool {{ return {expression} }}"
+                with patch.object(Checker, "_scalar_equality", return_value=False):
+                    reference = checked(source)
+                with (patch.object(Checker, "user_equality", side_effect=AssertionError("trait lookup")),
+                      patch.object(Checker, "match_text", side_effect=AssertionError("text conversion"))):
+                    answer = checked(source)
+                self.assertEqual(answer, reference)
+                self.assertEqual([d[0] for d in answer[1]], [code] if code else [])
+
+    def test_nominal_and_structured_operands_still_use_full_comparison(self):
+        checker = Checker(Node("program", None))
+        integer = Ty("i32")
+        self.assertTrue(checker._scalar_equality(integer, integer))
+        for ty in (frontend.TIME_DURATION, Ty("u32", integer, "id"), Ty("i32", args=(integer,)),
+                   Ty("ref", integer), Ty("slice", integer), Ty("Record")):
+            self.assertFalse(checker._scalar_equality(integer, ty))
+            self.assertFalse(checker._scalar_equality(ty, integer))
+        checker.records["i32"] = Node("type", None, "i32")
+        self.assertFalse(checker._scalar_equality(integer, integer))
+
+    def test_one_storage_classification_per_slice_index_preserves_both_owner_marks(self):
+        original, calls = Checker.owning_element, []
+
+        def observed(checker, ty):
+            calls.append(ty)
+            return original(checker, ty)
+
+        for element, read, owner in (("u8", "xs[0]", False), ("Buffer(u8)", "xs[0].len", True)):
+            with self.subTest(element=element), patch.object(Checker, "owning_element", observed):
+                calls.clear()
+                source = f"fn first(xs: []{element}) -> {'usize' if owner else 'u8'} {{ return {read} }}"
+                program, _, _, diagnostics = compile_source(source)
+                self.assertEqual(diagnostics, [])
+                self.assertEqual(len(calls), 1)
+                result = program.children[0].children[0].children[0]
+                index = result.children[0] if owner else result
+                self.assertEqual(index.kind, "index")
+                for mark in ("owning_element_projection", "readonly_slice_projection"):
+                    self.assertEqual(mark in index.attrs, owner)
+
+    def test_literal_walk_needs_no_recursion_and_checks_named_constant_type(self):
+        one = Node("literal", None, 1)
+        integer = Ty("i32")
+        constant = Node("literal", None, 3, attrs={"constant_type": integer})
+        tree = Node("prefix", None, "~", [constant])
+        for _ in range(128):
+            tree = Node("binary", None, "+", [tree, one])
+        with patch.object(frontend, "literal_arithmetic", wraps=frontend.literal_arithmetic) as walk:
+            self.assertTrue(walk(tree, integer))
+            self.assertEqual(walk.call_count, 1)
+        self.assertFalse(frontend.literal_arithmetic(tree))
+        self.assertFalse(frontend.literal_arithmetic(tree, Ty("u8")))
+        self.assertFalse(frontend.literal_arithmetic(Node("binary", None, "+", [one, Node("name", None, "x")])))
