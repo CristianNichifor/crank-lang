@@ -99,6 +99,31 @@ class SemanticDriverTests(unittest.TestCase):
         self.assertEqual(choose["arguments"], [dict(span=first["call"], type="i32"),
                                                 dict(span=valid["call"], type="bool")])
 
+    def test_array_call_assignment_and_return_require_all_shapes_and_sources(self):
+        source = ("fn f(a:[2]i32)->[2]i32{mut b=a b=echo(a) return b} "
+                  "fn echo(c:[2]i32)->[2]i32{return c}")
+        rows = self.reply(source.encode()).decode().splitlines()
+        report = semantics.compare(source, ("\n".join(rows) + "\n").encode())
+        self.assertEqual(report["status"], "match", report)
+        facts = report["worker"]
+        first, arg, update, ret, other = facts["arrays"]
+        call, = facts["calls"]
+        assignment, = facts["assignments"]
+        self.assertEqual(first["source"], arg["source"])
+        self.assertEqual(arg["declaration"], call["call"])
+        self.assertEqual(update["initializer"], "call")
+        self.assertEqual(update["declaration"], assignment["operator"])
+        self.assertEqual(update["expression"], call["call"])
+        self.assertEqual(assignment["declaration"], first["declaration"])
+        self.assertEqual(ret["source"], first["declaration"])
+        self.assertEqual(other["source"], facts["signatures"][1]["parameters"][0]["span"])
+        for i, row in enumerate(rows):
+            if "i32" in row:
+                with self.subTest(row=i):
+                    changed = rows.copy()
+                    changed[i] = row.replace("i32", "bool")
+                    self.assertEqual(semantics.compare(source, "\n".join(changed).encode())["status"], "mismatch")
+
     def test_loop_local_shadowing_resolves_before_and_after_the_write(self):
         source = ("fn count(stop:i32) -> i32 { mut n = 0 while n < stop { "
                   "n += 1 mut n = n n = n + 1 } n += 2 return n }")
@@ -521,7 +546,8 @@ class SemanticComparisonTests(unittest.TestCase):
             "fn f() -> i32 {let x = [1]u32 {repeat 1} return 0}",
             "fn f() -> i32 {let x = [1+1]i32 {1,2} return x[0]}",
             "fn f() -> i32 {mut x = [1]i32 {1} x[0] &= 1 return x[0]}",
-            "fn f() -> i32 {let x = [1]i32 {1} mut y = x y = x return y[0]}",
+            "fn f() -> [1 + 1]i32 { return [2]i32 { 1, 2 } }",
+            "fn f(x: mut [1]i32) -> i32 { x[0] = 3 return x[0] }",
             "fn f() -> i32 {return 1 & 2}", "fn f() -> i32 {let unused = f return 1}",
         ):
             with self.subTest(source=source):

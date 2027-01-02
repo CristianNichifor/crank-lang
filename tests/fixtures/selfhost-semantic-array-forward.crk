@@ -1,0 +1,14 @@
+fn choose(input: [2]i32, take: bool) -> [2]i32 {
+    if take { return input }
+    return pair(3)
+}
+
+fn pair(n: i32) -> [2]i32 { return [2]i32 { repeat n } }
+
+fn run(n: i32, take: bool) -> i32 {
+    let source = pair(n)
+    mut next = [2]i32 { 0, 0 }
+    next = choose(source, take)
+    next[0] += 1
+    return next[0] - source[0]
+}

@@ -12,8 +12,10 @@ For a project built with a different snapshot, follow the
 [host support matrix](docs/status/production-readiness.md#general-purpose-candidate).
 The [#290 qualification record](docs/status/qualification-290.md) identifies the tested tree and host exclusions.
 The Python frontend is the reference implementation for this draft. The
-[ASCII lexer](docs/internals/selfhost-lexer.md) and
-[scalar parser](docs/internals/selfhost-parser.md) in `selfhost/` implement
+[ASCII lexer](docs/internals/selfhost-lexer.md),
+[scalar parser](docs/internals/selfhost-parser.md) and
+[semantic checker](docs/internals/selfhost-inventory.md#bounded-semantic-comparisons)
+in `selfhost/` implement
 bounded subsets for differential testing. Their input limits, accepted
 forms and driver error codes apply only to those tools. In particular,
 a parser driver rejection of an unsupported form does not make that form

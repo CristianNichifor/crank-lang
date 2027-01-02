@@ -1,0 +1,7 @@
+fn empty() -> [0]i32 { return [0]i32 { repeat 1 } }
+
+fn keep(x: [0]i32) -> [0]i32 {
+    mut y = empty()
+    y = x
+    return y
+}

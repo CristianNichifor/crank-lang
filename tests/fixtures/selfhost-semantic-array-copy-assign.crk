@@ -1,0 +1,10 @@
+fn update(flags: [1]bool) -> bool {
+    mut live = [1]bool { false }
+    if flags[0] {
+        let flags = live
+        live = flags
+    }
+    live = flags
+    live[0] = !live[0]
+    return flags[0] != live[0]
+}

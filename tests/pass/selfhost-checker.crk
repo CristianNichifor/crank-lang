@@ -432,8 +432,27 @@ test "array errors distinguish shape index writability and assigned value" {
     assert_equal(wrong.error_token, 25)
 }
 
-test "array facts exclude whole reassignments nested arrays and wider index literals" {
-    try outside("fn f()->i32{mut a=[1]i32{repeat 0} a=[1]i32{1} return a[0]}")
+test "array assignments and calls preserve the value shape and declaration" {
+    let result = try inspect("fn f(a:[2]i32)->[2]i32{mut b=a b=echo(a) return b} fn echo(c:[2]i32)->[2]i32{return c}")
+    assert_equal(result.error_code, 0)
+    let arrays = owned_list.as_slice(result.arrays)
+    let calls = owned_list.as_slice(result.calls)
+    let assignments = owned_list.as_slice(result.assignments)
+    assert_equal(arrays.len, 5)
+    assert_equal(calls.len, 1)
+    assert_equal(assignments.len, 1)
+    assert_equal(arrays[0].copy_token, arrays[1].copy_token)
+    assert_equal(arrays[1].token_index, calls[0].token_index)
+    assert(arrays[2].from_call)
+    assert_equal(arrays[2].token_index, assignments[0].token_index)
+    assert_equal(arrays[2].initializer_token, calls[0].token_index)
+    assert_equal(arrays[3].copy_token, arrays[0].token_index)
+    assert_equal(assignments[0].declaration_token, arrays[0].token_index)
+    assert_equal(arrays[4].length, 2)
+}
+
+test "array facts exclude borrowed parameters nested arrays and wider index literals" {
+    try outside("fn f(a:mut [1]i32)->i32{a[0]=1 return a[0]}")
     try outside("fn f()->i32{let a=[1][1]i32{[1]i32{0}} return a[0][0]}")
     try outside("fn f()->i32{let a=[1]i32{0} return a[2147483648]}")
     try outside("fn f()->i32{let a=[65537]i32{} return 0}")

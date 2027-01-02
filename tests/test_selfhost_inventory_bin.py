@@ -60,3 +60,13 @@ class InventoryBinTests(unittest.TestCase):
                                 "units": Cell(units), "shelf": Cell(shelf),
                             })
                             self.assertEqual(result, expected)
+
+    def test_returned_array_is_independent_of_the_original(self):
+        path = Path(__file__).with_name("fixtures") / "selfhost-semantic-array-forward.crk"
+        program = checked(path)
+        vm = Interpreter(program, limit=30_000)
+        for n in range(-8, 9):
+            for take in (True, False):
+                with self.subTest(n=n, take=take):
+                    value = vm.invoke(program.functions["run"], {"n": Cell(n), "take": Cell(take)})
+                    self.assertEqual(value, 1 if take else 4 - n)

@@ -1,0 +1,4 @@
+fn adjust(pair: [2]i32) -> i32 {
+    pair = [2]i32 { 1, 2 }
+    return pair[0]
+}
