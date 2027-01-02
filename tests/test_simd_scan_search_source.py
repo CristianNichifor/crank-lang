@@ -11,13 +11,14 @@ from tools.bench import simd_scan_search_source as trial
 
 
 class SearchApplicationSources(unittest.TestCase):
-    def test_only_the_newline_counter_changes_in_the_existing_application(self):
+    def test_only_the_selected_search_operation_changes_in_the_application(self):
         original = (trial.APP / "matching/find.crk").read_bytes()
         original_lock = (trial.APP / "crank.lock").read_bytes()
         with tempfile.TemporaryDirectory() as work:
             projects = trial.prepare(Path(work))
             self.assertEqual(tuple(projects), ("scalar", "word", "simd128", "simd256", "grouped256", "logical64",
-                                               "mask128", "mask256", "mask_grouped256", "mask_logical64"))
+                                               "mask128", "mask256", "mask_grouped256", "mask_logical64",
+                                               "find16", "find32"))
             counters = set()
             scalar = (projects["scalar"].parent / "matching/find.crk").read_bytes().replace(b"\r\n", b"\n")
             for arm, source in projects.items():
@@ -33,6 +34,14 @@ class SearchApplicationSources(unittest.TestCase):
                         self.assertFalse(scanner.exists())
                         self.assertEqual(text, original)
                         self.assertEqual((folder / "crank.lock").read_text(), (trial.APP / "crank.lock").read_text())
+                    elif arm in trial.FILTERS:
+                        self.assertTrue(scanner.read_bytes().endswith(trial.SOURCE.read_bytes()))
+                        before, after = original.split(b"    mut at = from")
+                        changed = text.replace(b'import "matching:scanner"\n', b"").replace(
+                            b'import "matching:scanner"\r\n', b"")
+                        self.assertTrue(changed.startswith(before))
+                        self.assertTrue(changed.endswith(after))
+                        self.assertIn(f"scanner.first_blocks({trial.FILTERS[arm]}, text, wanted, from)".encode(), changed)
                     elif arm == "scalar":
                         self.assertFalse(scanner.exists())
                         self.assertIn(trial.SCALAR.encode(), scalar)
@@ -51,7 +60,7 @@ class SearchApplicationSources(unittest.TestCase):
                     _, checker, diagnostics, _ = compile_path(source)
                     self.assertEqual(list(diagnostics), [])
                     lower(checker)  # Includes the manifest permission check.
-            self.assertEqual(len(counters), len(trial.ARMS))
+            self.assertEqual(len(counters), len(trial.ARMS) + len(trial.FILTERS))
             with self.assertRaises(FileExistsError):
                 trial.prepare(Path(work))
         self.assertEqual((trial.APP / "crank.lock").read_bytes(), original_lock)
@@ -63,6 +72,12 @@ class SearchApplicationSources(unittest.TestCase):
                        original.replace(b'import "core:option"', b"")):
             with self.assertRaises(ValueError):
                 trial.variant(source, "word")
+
+    def test_filter_rejects_missing_or_ambiguous_search_cursor(self):
+        original = (trial.APP / "matching/find.crk").read_bytes()
+        for source in (original.replace(b"mut at = from", b"mut at = 0"), original + b"    mut at = from\n"):
+            with self.assertRaisesRegex(ValueError, "cursor"):
+                trial.variant(source, "find32")
 
     def test_preserves_line_endings_and_selects_direct_or_explicit_mask(self):
         for newline in (b"\n", b"\r\n"):

@@ -846,8 +846,9 @@ The report gives totals and per-pass counts. A missing counter means zero.
   bytes previously decoded in the same mode during this emission. The
   profiler keeps those byte strings for comparison. Measure memory
   separately with profiling off.
-- `copied_rows` counts entries copied by the mutable scalar `decode()`
-  API. It excludes a pass's own edits and temporary slices.
+- `copied_rows` counts entries copied into private mutable scalar lists,
+  both by `decode()` and when a temporary join needs a writable list
+  after inspecting shared rows. It excludes a pass's edits and slices.
   `unchanged_copied_rows` counts the subset copied inside rewrites
   whose output bytes match their input.
 - `visits` counts calls to other compiler operations such as inlining,

@@ -1,6 +1,7 @@
 """Corpus and independent expected output for search needle corpus.txt."""
 
 TIMED = ("short", "dense", "mixed", "sparse", "streaming")
+FILTER_TIMED = (*TIMED, "dense_blocks", "collisions", "absent")
 
 
 def oracle(data: bytes) -> tuple[bytes, dict[str, int]]:
@@ -60,6 +61,11 @@ def cases(smoke: bool = False) -> dict[str, tuple[bytes, bytes, dict[str, int]]]
         "unmatched": b"need\nle\n",
         "binary": b"needle\nlate\0byte",
         "boundaries": _boundaries(),
+        # "neadle" passes both byte filters but fails exact comparison.
+        # Rotate the true match through lanes and retain an unmatched suffix.
+        "collisions": (b"".join(b"neadle" * 16 + b"." * i + b"needle needle\n"
+                                for i in range(32)) * (1 if smoke else 128) + b"neadle" * 16),
+        "absent": b"event: read complete\n" * (64 if smoke else 65536),
         "short": b"first\nneedle\nneedle again\nlast",
         "dense": b"x\nneedle\nneedle twice needle\n" * (16 if smoke else 4096),
         "dense_blocks": _dense_blocks() * (1 if smoke else 128),

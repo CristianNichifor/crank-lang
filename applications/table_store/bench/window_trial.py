@@ -1,5 +1,6 @@
 """Matched Linux native table_store scans over sequential and strided leaf layouts."""
 import argparse
+from itertools import combinations, permutations
 import json
 from pathlib import Path
 import statistics
@@ -18,7 +19,8 @@ MEMORY_LIMIT = 8 << 20
 ROWS = 96
 FANOUT = 128
 # None runs an ordinary scan without reserving any frames for a window.
-READERS = {None: "cache", 1: "window_1", 4: "window_4"}
+READERS = {None: "cache", 1: "window_1", 4: "window_4", "auto": "window_auto"}
+WINDOW_ORDERS = tuple(permutations((1, 4, "auto")))
 LAYOUTS = ("sequential", "sparse")
 
 
@@ -60,8 +62,11 @@ def fixture_bytes(leaves, layout):
 def check_pages(stats, leaves, layout, width):
     # Sparse visits never reuse a window. Even the last leaf has at least
     # three whole pages behind it (inner root, table names and checkpoint).
-    fills = leaves // width if layout == "sequential" else leaves
-    fetched = fills * width
+    effective = width
+    if width == "auto":
+        effective = 4 if layout == "sequential" else 1
+    fills = leaves // effective if layout == "sequential" else leaves
+    fetched = fills * effective
     expected = dict(fills=fills, fetched=fetched, used=leaves, wasted=fetched - leaves, retries=0)
     if stats != expected:
         raise RuntimeError(f"{layout} window {width}: expected {expected}, received {stats}")
@@ -75,9 +80,11 @@ def scan_command(program, fixture, width):
 
 def timed_order(index):
     # Reverse every adjacent pair for equal precedence in any even run count.
-    # Rotate the cache position so six rounds cover all permutations.
-    order = [1, 4]
-    order.insert(index // 2 % 3, None)
+    # Permute the three windows and alternate the cache between the
+    # edge and the middle. Each reader gets each position three times.
+    pair = index // 2
+    order = list(WINDOW_ORDERS[pair % len(WINDOW_ORDERS)])
+    order.insert(pair % 2, None)
     return order if index % 2 == 0 else order[::-1]
 
 
@@ -94,9 +101,11 @@ def check_corrupt_neighbor(program, folder):
         if width is None:
             if limited.stderr:
                 raise RuntimeError(f"unexpected cache diagnostics: {limited.stderr!r}")
-        elif measure_scan.parse_window(limited.stderr, width) != dict(
-                fills=1, fetched=width, used=1, wasted=width - 1, retries=0):
-            raise RuntimeError(f"window {width} miscounted the limited scan")
+        else:
+            fetched = 4 if width == "auto" else width
+            if measure_scan.parse_window(limited.stderr, fetched) != dict(
+                    fills=1, fetched=fetched, used=1, wasted=fetched - 1, retries=0):
+                raise RuntimeError(f"window {width} miscounted the limited scan")
         if measure_scan.sha256(fixture) != original:
             raise RuntimeError("limited scan modified damaged fixture")
         requested = subprocess.run(command, cwd=folder, capture_output=True)
@@ -133,7 +142,7 @@ def measure_layout(program, folder, leaves, layout, runs, fixture_dir=None):
         values = [row[reader] for row in times]
         summaries[reader] = {"median_ns": statistics.median(values), "stdev_ns": statistics.stdev(values)}
     comparisons = {}
-    for control, candidate in (("cache", "window_1"), ("cache", "window_4"), ("window_1", "window_4")):
+    for control, candidate in combinations(READERS.values(), 2):
         ratios = [row[control] / row[candidate] for row in times]
         comparisons[f"{control}_over_{candidate}"] = {
             "paired_speedups": ratios, "median_paired_speedup": statistics.median(ratios),
@@ -166,7 +175,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--leaves", type=int, default=2048)
-    parser.add_argument("--runs", type=int, default=10)
+    parser.add_argument("--runs", type=int, default=12)
     parser.add_argument("--also-tmpfs", action="store_true", help="repeat with input files in /dev/shm")
     args = parser.parse_args()
     if not 8 <= args.leaves <= 8192 or args.leaves % 4:
@@ -188,7 +197,7 @@ def main():
                 raise RuntimeError("expected a separate tmpfs in /dev/shm")
             inputs["tmpfs"] = measure_filesystem(program, folder, args.leaves, args.runs, Path(tmp))
             check_matched_inputs(inputs["workspace"], inputs["tmpfs"])
-    report = {"schema": "crank.table-store.window.v2", "host": task_scaling.runner(),
+    report = {"schema": "crank.table-store.window.v3", "host": task_scaling.runner(),
               "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
               "clang": subprocess.check_output(["clang", "--version"], text=True).splitlines()[0],
               "flags": flags, "program_sha256": measure_scan.sha256(program), "corrupt_neighbor_checked": True,

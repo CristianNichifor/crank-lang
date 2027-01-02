@@ -40,7 +40,7 @@ class WindowTrialTests(unittest.TestCase):
             if "--limit" in command:
                 stats = b""
                 if "--scan-window" in command:
-                    width = int(command[2])
+                    width = 4 if command[2] == "auto" else int(command[2])
                     stats = (f"table_store: leaf window fills=1 fetched={width} used=1 "
                              f"wasted={width - 1} retries=0\n").encode()
                 return subprocess.CompletedProcess(command, 0, b"k000000000\tvalue-000000000\n", stats)
@@ -49,7 +49,7 @@ class WindowTrialTests(unittest.TestCase):
         diagnostic = b"table_store: page 2 is damaged: its checksum is wrong\n"
         with tempfile.TemporaryDirectory() as work, patch.object(trial.subprocess, "run", side_effect=read) as mock:
             trial.check_corrupt_neighbor("program", Path(work))
-            self.assertEqual(mock.call_count, 6)
+            self.assertEqual(mock.call_count, 8)
             damaged = (Path(work) / "damaged.db").read_bytes()
             with self.assertRaises(oracle.Damaged):
                 oracle.Reading(damaged)
@@ -58,20 +58,20 @@ class WindowTrialTests(unittest.TestCase):
                 trial.check_corrupt_neighbor("program", Path(work))
 
     def test_timing_pairs_exclude_warmup_and_account_for_sparse_waste(self):
-        elapsed = iter((600, 500, 300, 60, 30, 10, 20, 40, 20))
+        elapsed = iter((600, 500, 300, 200, 60, 30, 10, 20, 10, 20, 40, 20))
 
         def scan(command, folder, expected, fixture, digest, *, window, output_dir):
             if "--scan-window" not in command:
                 self.assertEqual(command, ["program", "sparse.db", "scan", "items"])
                 return next(elapsed)
-            width = int(command[2])
+            width = 1 if command[2] == "auto" else int(command[2])
             window.update(fills=8, fetched=8 * width, used=8, wasted=8 * (width - 1), retries=0)
             return next(elapsed)
 
         with tempfile.TemporaryDirectory() as work, patch.object(trial.measure_scan, "run_scan", side_effect=scan):
             report = trial.measure_layout("program", Path(work), 8, "sparse", 2)
         self.assertEqual([[row["width"] for row in pair] for pair in report["passes"]], [
-            [None, 1, 4], [4, 1, None]])
+            [None, 1, 4, "auto"], ["auto", 4, 1, None]])
         self.assertEqual(report["summary"]["cache"]["median_ns"], 40)
         self.assertEqual(report["passes"][0][0], {"reader": "cache", "width": None, "wall_ns": 60})
         self.assertEqual(report["summary"]["window_1"]["median_ns"], 35)
@@ -82,14 +82,17 @@ class WindowTrialTests(unittest.TestCase):
         self.assertEqual(pairs["cache_over_window_1"]["paired_speedups"], [2, 0.5])
         self.assertEqual(pairs["cache_over_window_4"]["paired_speedups"], [6, 1])
         self.assertEqual(pairs["cache_over_window_4"]["candidate_wins"], 1)
-        self.assertEqual(report["passes"][1][0]["wasted_bytes"], 24 * oracle.PAGE)
-        self.assertEqual(report["passes"][1][1]["wasted_bytes"], 0)
+        self.assertEqual(pairs["cache_over_window_auto"]["paired_speedups"], [3, 2])
+        self.assertEqual(report["passes"][1][1]["wasted_bytes"], 24 * oracle.PAGE)
+        self.assertEqual(report["passes"][1][0]["wasted_bytes"], 0)
 
     def test_reader_precedence_balances_each_pair_and_rotates_positions(self):
-        orders = [trial.timed_order(i) for i in range(6)]
-        self.assertEqual(len(set(map(tuple, orders))), 6)
+        orders = [trial.timed_order(i) for i in range(12)]
+        self.assertEqual(len(set(map(tuple, orders))), 12)
+        for column in zip(*orders):
+            self.assertCountEqual(column, list(trial.READERS) * 3)
         for forward, reverse in zip(orders[::2], orders[1::2]):
-            self.assertCountEqual(forward, [None, 1, 4])
+            self.assertCountEqual(forward, [None, 1, 4, "auto"])
             self.assertEqual(reverse, forward[::-1])
 
     def test_ordinary_cache_requires_exact_bytes_silence_and_unchanged_fixture(self):
@@ -115,7 +118,7 @@ class WindowTrialTests(unittest.TestCase):
             self.assertEqual(output_dir, expected.parent)
             self.assertEqual(output_dir, Path(work))
             if "--scan-window" in command:
-                width = int(command[2])
+                width = (4 if fixture.stem == "sequential" else 1) if command[2] == "auto" else int(command[2])
                 fills = 8 if fixture.stem == "sparse" else 8 // width
                 window.update(fills=fills, fetched=fills * width, used=8, wasted=fills * width - 8, retries=0)
             return 100
@@ -130,13 +133,19 @@ class WindowTrialTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, field):
                         trial.check_matched_inputs(first, second)
 
+    def test_auto_rejects_fixed_width_behavior_on_the_wrong_layout(self):
+        for layout, fills, fetched in (("sequential", 8, 8), ("sparse", 8, 32)):
+            with self.subTest(layout=layout), self.assertRaisesRegex(RuntimeError, f"{layout} window auto"):
+                trial.check_pages(dict(fills=fills, fetched=fetched, used=8, wasted=fetched - 8, retries=0),
+                                  8, layout, "auto")
+
     def test_count_check_applies_to_timed_samples(self):
         def scan(command, folder, expected, fixture, digest, *, window, output_dir):
             if "--scan-window" not in command:
                 return 100
-            width = int(command[2])
+            width = 4 if command[2] == "auto" else int(command[2])
             window.update(fills=8 // width, fetched=8, used=8, wasted=0, retries=0)
-            if simulate.call_count == 6:
+            if simulate.call_count == 7:
                 window.update(fills=3, fetched=12, wasted=4)
             return 100
 
@@ -144,4 +153,4 @@ class WindowTrialTests(unittest.TestCase):
                 trial.measure_scan, "run_scan", side_effect=scan) as simulate:
             with self.assertRaisesRegex(RuntimeError, "sequential window 4"):
                 trial.measure_layout("program", Path(work), 8, "sequential", 2)
-            self.assertEqual(simulate.call_count, 6)
+            self.assertEqual(simulate.call_count, 7)

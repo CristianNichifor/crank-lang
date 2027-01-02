@@ -103,11 +103,11 @@ class SearchTrialTests(unittest.TestCase):
             arm = command[0].parent.parent.name
             self.assertEqual(command[1:], ["needle", "corpus.txt"])
             self.assertEqual(name, cwd.name)
-            self.assertEqual(status, 1 if name in ("binary", "empty", "unmatched") else 0)
+            self.assertEqual(status, 1 if name in ("binary", "empty", "unmatched", "absent") else 0)
             self.assertEqual(expected, corpus[name][1])
             self.assertEqual((cwd / "corpus.txt").stat().st_size, len(corpus[name][0]))
             runs.append((name, arm))
-            wall = {"scalar": 16, "grouped256": 2, "logical64": 4}.get(arm, 8)
+            wall = {"scalar": 16, "grouped256": 2, "logical64": 4, "find32": 2}.get(arm, 8)
             # A faster median can still hide a worse tail.
             if name == "dense" and arm == "simd256" and runs.count((name, arm)) % 10 == 0:
                 wall = 32
@@ -128,6 +128,14 @@ class SearchTrialTests(unittest.TestCase):
             self.assertIn("Arm/grouped", (folder / "summary").read_text())
             self.assertIn("Dense latency · 120 additional passes", (folder / "summary").read_text())
             self.assertIn("Dense 64-byte blocks · 120 passes", (folder / "summary").read_text())
+        self.assertEqual(tuple(report["filters"]), trial.inputs.FILTER_TIMED)
+        for name, case in report["filters"].items():
+            cycles = 30 if name in ("dense", "dense_blocks") else 6
+            self.assertEqual(case["orders"], trial.timing.orders(trial.FILTER_ARMS, cycles=cycles))
+            if name != "dense":
+                self.assertEqual(case["vs_production"]["find32"], dict(
+                    paired_speedup=4, wins=cycles * 4, p95_over_production=0.25, paired_ratio_p95=0.25))
+                self.assertEqual(case["vs_production"]["repeat256"]["paired_speedup"], 1)
         blocks = report["block_tail"]
         self.assertEqual(blocks["orders"], trial.timing.orders(trial.BLOCK_ARMS, cycles=30))
         self.assertEqual(blocks["vs_production"]["repeat256"]["paired_ratio_p95"], 1)
@@ -145,13 +153,15 @@ class SearchTrialTests(unittest.TestCase):
         self.assertIn("matching/scanner.crk", report["builds"]["logical64"]["sources"])
         self.assertEqual(len(report["orders"]), 24)
         self.assertEqual(rss.call_count, 3 * 12 * len(trial.inputs.TIMED))
-        self.assertEqual(runs, [(name, arm) for name in corpus for arm in trial.sources.ARMS] +
+        self.assertEqual(runs, [(name, arm) for name in corpus for arm in (*trial.sources.ARMS, *trial.sources.FILTERS)] +
                          [(name, "scalar" if arm.startswith("control") else arm)
                           for name in trial.inputs.TIMED for order in report["orders"] for arm in order] +
                          [("dense", "scalar" if arm == "control_a" else arm)
                           for order in tail["orders"] for arm in order] +
                          [("dense_blocks", "simd256" if arm == "repeat256" else arm)
-                          for order in blocks["orders"] for arm in order])
+                          for order in blocks["orders"] for arm in order] +
+                         [(name, "simd256" if arm == "repeat256" else arm)
+                          for name, case in report["filters"].items() for order in case["orders"] for arm in order])
         for name in trial.inputs.TIMED:
             case = report["cases"][name]
             self.assertEqual(case["control"]["paired_speedup"], 1)

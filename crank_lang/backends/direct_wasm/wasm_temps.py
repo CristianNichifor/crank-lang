@@ -25,10 +25,11 @@ declines is returned unchanged.
 from collections import Counter
 
 from crank_lang.backends.shared.wasm_binary import const
+from crank_lang.backends.direct_wasm import wasm_code
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, FOLD_LIMIT,
                                                        GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE,
                                                        LOOP, RETURN, UNREACHABLE, Unsupported, _encode_u32, _leb,
-                                                       _instructions, _remember, _small_const, _stack_effect, decode)
+                                                       _instructions, _remember, _small_const, _stack_effect)
 
 _CONTROL = frozenset((BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN, UNREACHABLE))
 _CALL_INDIRECT, _MEMORY_GROW = 0x11, 0x40
@@ -268,11 +269,13 @@ def join_temporaries(code):
     if LOCAL_TEE not in code and (LOCAL_SET not in code or LOCAL_GET not in code):
         return code
     try:
-        instructions = decode(code)
+        instructions = _instructions(code)
     except Unsupported:
         return code
-    # The ends of the lines, and the locals with a read that no write of the same line precedes.
+    # Collect carried reads across all lines. Only a tee or a local copy
+    # can trigger a join, so skip the second walk of lines without either.
     written, carried, lines, guarded, count = set(), set(), [], 0, len(instructions)
+    start, candidate = 0, False
     for at, (op, local, raw) in enumerate(instructions):
         if op > LOCAL_TEE:
             continue
@@ -281,19 +284,26 @@ def join_temporaries(code):
                 carried.add(local)
         elif op > LOCAL_GET:
             written.add(local)
+            if op == LOCAL_TEE or (at > start and instructions[at - 1][0] == LOCAL_GET):
+                candidate = True
         elif op <= RETURN and at >= guarded:
             if (op == IF and at + 2 < count and instructions[at + 1][0] == UNREACHABLE and raw == b'\x04\x40'
                     and instructions[at + 2][0] == END):
                 guarded = at + 3
             else:
-                lines.append(at)
+                if candidate and at - start > 2:
+                    lines.append((start, at))
+                start, candidate = at + 1, False
                 written.clear()
-    lines.append(count)
-    dropped, start, changed = set(), 0, False
-    for stop in lines:
-        if stop - start > 2:
-            changed |= _join_line(instructions, start, stop, carried, dropped)
-        start = stop + 1
+    if candidate and count - start > 2:
+        lines.append((start, count))
+    if not lines:
+        return code
+    # Only a join needs a private mutable list. The rows are still cached.
+    instructions = wasm_code._copy_rows(instructions)
+    dropped, changed = set(), False
+    for start, stop in lines:
+        changed |= _join_line(instructions, start, stop, carried, dropped)
     if not dropped and not changed:
         return code
     if dropped:

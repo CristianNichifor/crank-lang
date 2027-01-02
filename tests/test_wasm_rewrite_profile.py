@@ -73,7 +73,7 @@ class RewriteProfile(unittest.TestCase):
             code = b'\xfd\x0c' + bytes(16)
             for _ in range(2):
                 wasm_code.decode_structure(code)
-            wasm_temps.decode(result)
+            wasm_code.decode(result)
             return result
 
         other = observe(emit)['passes']['other']
@@ -171,7 +171,30 @@ class RewriteProfile(unittest.TestCase):
         self.assertEqual(memory['repeat_rows'], 2)
         self.assertEqual(memory['cached_rows'], 2)
         self.assertEqual(memory['copied_rows'], 24)
-        self.assertEqual(passes['join_temporaries']['unchanged_copied_rows'], 2)
+        self.assertEqual(passes['join_temporaries']['scalar_rows'], 2)
+        self.assertNotIn('copied_rows', passes['join_temporaries'])
+
+    def test_only_lines_with_a_possible_join_get_a_second_walk(self):
+        # A long run of non-copy writes, followed by one qualifying line.
+        ordinary = local_get(0) + const(1, 'i32') + b'\x6a' + local_set(1)
+        prefix = (b'\x02\x40' + ordinary + b'\x0b') * 24
+        copy = local_get(2) + local_set(3) + local_get(3) + SINK
+
+        def emit():
+            frame()
+            self.assertIs(direct_wasm.join_temporaries(prefix), prefix)
+            result = direct_wasm.join_temporaries(prefix + copy)
+            self.assertEqual(result, prefix + local_get(2) + SINK)
+            return result
+
+        with patch.object(wasm_temps, '_join_line', wraps=wasm_temps._join_line) as walk:
+            passes = observe(emit)['passes']
+        # The control and the instrumented run must each visit the final line only.
+        self.assertEqual([call.args[1:3] for call in walk.call_args_list], [(144, 148)] * 2)
+        joins = passes['join_temporaries']
+        self.assertEqual(joins['scalar_rows'], 144 + 148)
+        self.assertEqual(joins['copied_rows'], 148)
+        self.assertNotIn('unchanged_copied_rows', joins)
 
     def test_mismatch_and_absent_passes_fail_closed(self):
         with self.assertRaisesRegex(ValueError, 'changed the emitted'):
@@ -181,7 +204,7 @@ class RewriteProfile(unittest.TestCase):
 
     def test_observers_restore_after_error(self):
         def bindings():
-            return (wasm_code._DECODED, wasm_code._decode, wasm_temps.decode, direct_wasm.fold_offsets,
+            return (wasm_code._DECODED, wasm_code._decode, wasm_code._copy_rows, direct_wasm.fold_offsets,
                     wasm_inline.inline_calls, wasm_inline._body, wasm_inline._instructions, wasm_inline.move_tail_equality)
 
         saved = bindings()

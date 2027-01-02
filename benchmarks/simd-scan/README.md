@@ -463,9 +463,10 @@ reused. The streaming case describes large gaps between matches in a file
 read into memory.
 
 [Isolated copies](../../tools/bench/simd_scan_search_source.py) preserve
-the application manifest, permissions, CLI and search algorithm. Each
-copy pins its own matching collection. Only the implementation of
-`matching.find.count_newlines` varies.
+the application manifest, permissions and CLI. Each copy pins its own
+matching collection. For the ten newline comparisons only the implementation
+of `matching.find.count_newlines` varies. The [literal search
+trial](#literal-search-filters) holds this counter fixed.
 
 | Arm | [LF counter](search.crk) |
 | --- | --- |
@@ -585,6 +586,31 @@ time was 1.002× and 0.994×. The smaller single-block implementation
 captures most of the benefit. Dense x64 wall p95 rose from 1.244 to
 1.490 ms in this trial even though no gap filled a block. That observation
 prompted a longer dense comparison.
+
+### Literal search filters
+
+The [#601 dense block trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53296082138)
+measured a median paired speedup of 1.000× on x64 and 1.013× on ARM64
+for a private 64-byte LF counter over production. The separate `filters`
+comparison keeps the production 32-byte LF counter and changes where
+[the matcher](../../applications/search/matching/find.crk) looks for a
+literal. The application still performs all its usual I/O and formatting.
+
+- `simd256` and `repeat256` run the same production executable, which
+  checks eight possible starting positions at a time.
+- `find16` and `find32` compare the first byte across 16 or 32 positions.
+  They load the corresponding last bytes only when a first byte matches.
+  [The filter](search.crk) checks candidates in ascending order against
+  the whole literal. It hands the first untested position to the original
+  word and scalar loops. Both vector loads must fit completely.
+
+Each input has its own balanced ordering, wall and CPU samples and
+`vs_production` ratios. Dense and dense block inputs each get 120 passes.
+Short, mixed, sparse, streaming, collisions and absent each get 24.
+Collisions repeatedly match both endpoints of `needle` with `neadle`,
+then place a real match at each lane offset. Absent checks a complete
+unsuccessful scan, including status 1 and empty output. Compare both
+paired medians and p95 against the repeat before changing defaults.
 
 ### Integrated search results on #582
 

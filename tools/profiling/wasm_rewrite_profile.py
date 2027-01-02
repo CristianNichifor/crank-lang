@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm import (
     body_verify, direct_wasm, direct_wasm_memory, output_verify, wasm_code,
-    wasm_error_data, wasm_inline, wasm_temps,
+    wasm_error_data, wasm_inline,
 )
 from crank_lang.backends.shared.wasm_binary import Module
 
@@ -65,7 +65,7 @@ def _observe(emit, reference):
     rows = {'other': Counter()}
     seen = set()
     current = rows['other']
-    decode, walk = wasm_code.decode, wasm_code._decode
+    copy_rows, walk = wasm_code._copy_rows, wasm_code._decode
 
     class Cache(dict):
         def get(self, code, default=None):
@@ -101,8 +101,8 @@ def _observe(emit, reference):
             seen.add(key)
         return result
 
-    def copied(code):
-        result = decode(code)
+    def copied(instructions):
+        result = copy_rows(instructions)
         current['copied_rows'] += len(result)
         return result
 
@@ -149,10 +149,8 @@ def _observe(emit, reference):
         stack.enter_context(patch.object(wasm_inline, '_instructions', inline_instructions))
         stack.enter_context(patch.object(wasm_code, '_DECODED', Cache()))
         stack.enter_context(patch.object(wasm_code, '_decode', decode_rows))
-        # Also intercept direct imports of the mutable scalar list API.
-        for module in (wasm_code, wasm_temps, direct_wasm_memory):
-            if getattr(module, 'decode', None) is decode:
-                stack.enter_context(patch.object(module, 'decode', copied))
+        # Count both eager decode() copies and deferred join copies.
+        stack.enter_context(patch.object(wasm_code, '_copy_rows', copied))
         for name in PASSES:
             run = getattr(direct_wasm, name)
             stack.enter_context(patch.object(direct_wasm, name, observer(run, name, rewrite=True)))

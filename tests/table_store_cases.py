@@ -152,6 +152,7 @@ class Store:
         rows = oracle.scan(oracle.Reading(original).tables[b"t"])
         self.assertEqual(self.run_store("scan", "t", way=way), (0, rows, ""))
         self.assertEqual(scan("1"), (0, rows, "leaf window fills=5 fetched=5 used=5 wasted=0 retries=0"))
+        self.assertEqual(scan("auto"), (0, rows, "leaf window fills=4 fetched=5 used=5 wasted=0 retries=0"))
         self.assertEqual(scan("4"), (0, rows, "leaf window fills=2 fetched=8 used=5 wasted=3 retries=0"))
         self.assertEqual(self.file.read_bytes(), original)
         pages[2] = bytes(oracle.PAGE)
@@ -160,6 +161,7 @@ class Store:
         self.assertEqual(scan("4", "--limit", "2"),
                          (0, b"a\tv\nb\tv\n", "leaf window fills=1 fetched=4 used=2 wasted=2 retries=0"))
         failure = (2, b"", "page 2 is damaged: its checksum is wrong")
+        self.assertEqual(scan("auto"), failure)
         self.assertEqual(scan("4"), failure)
         # Finding the exclusive upper bound still requests the leaf containing c.
         self.assertEqual(self.run_store("scan", "t", "--to", "c", way=way), failure)
