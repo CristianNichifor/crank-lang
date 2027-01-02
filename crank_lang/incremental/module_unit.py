@@ -366,6 +366,9 @@ class ModuleUnit(ModuleLoader):
 
     def parse(self, path, source): return self.program
     def module_number(self, path): return self.number
+    # Discovery already read the current snapshot. A new editor buffer may
+    # supply that source even when no file exists on disk yet.
+    def source_exists(self, path): return path in self.store.sources
     def read_source(self, path): return self.store.sources[path]
 
     def real(self, path):
@@ -483,11 +486,19 @@ class ModuleUnit(ModuleLoader):
             return previous.reached
         owner, waiting, single = {}, [], 0
         found, pending = set(), [*roots]
+        # Multiple importers in one opening see the same finished interfaces.
+        # Share only the name index, keyed by the actual checked module. The
+        # order of adoption, closure and current function facts remain local.
+        indexes = self.store._declaration_owners
         for module in self.adopted.values():
-            forms, constants = dict.fromkeys(module.forms, module), dict.fromkeys(module.constant_names, module)
-            single += len(forms) + len(constants)
-            owner.update(forms)
-            owner.update(constants)
+            index = indexes.get(module) if indexes is not None else None
+            if index is None:
+                index = dict.fromkeys(module.forms, module)
+                if module.constant_names: index.update(dict.fromkeys(module.constant_names, module))
+                if indexes is not None: indexes[module] = index
+            # Count both namespaces even if a key collides within a module.
+            single += len(module.forms) + len(module.constant_names)
+            owner.update(index)
             if module.path in self.named: waiting += module.implementations.items()
             # The compiler looks these up by itself, for the faults of builtins.
             pending += module.error_enums
