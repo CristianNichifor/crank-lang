@@ -22,11 +22,12 @@ class _Names:
         self.spans = spans
         self.uses = []
         self.targets = {}
+        self.bindings = {}
 
     def reference(self, token, name, declaration, ty):
         if declaration is not None and declaration.kind in {"param", "bind"}:
-            self.uses.append(dict(use=self.spans(token)[:2], declaration=self.spans(declaration.token)[:2],
-                                  type=str(ty)))
+            self.bindings[token.start] = self.spans(declaration.token)[:2]
+            self.uses.append(dict(use=self.spans(token)[:2], declaration=self.bindings[token.start], type=str(ty)))
         elif declaration is not None and declaration.kind == "fn":
             self.targets[token.start] = declaration.token.start
 
@@ -42,9 +43,9 @@ def _checked_nodes(node):
     for child in node.children:
         yield from _checked_nodes(child)
     yield node
-    if node.kind == "if":
+    if node.kind in {"if", "while"}:
         for branch in ("body", "else"):
-            for statement in node.attrs[branch]:
+            for statement in node.attrs.get(branch, ()):
                 yield from _checked_nodes(statement)
 
 
@@ -64,7 +65,13 @@ def _projectable(program, declarations):
     for node in _checked_nodes(program):
         if node.kind == "bind":
             ty = node.attrs["type"]
-            if node.attrs["mutable"] or (ty is not None and str(ty) not in SCALARS):
+            if ty is not None and str(ty) not in SCALARS:
+                return False
+        elif node.kind == "while":
+            if "label" in node.attrs:
+                return False
+        elif node.kind == "assign":
+            if node.children[0].kind != "name" or node.value not in {"=", "+=", "-=", "*=", "/=", "%="}:
                 return False
         elif node.kind == "literal":
             if node.token.text not in {"true", "false"} and not node.token.text.isdecimal():
@@ -79,6 +86,7 @@ def _projectable(program, declarations):
 
 def _facts(program, names, tokens):
     expressions, flow, signatures, calls = [], [], [], []
+    mutables, assignments = [], []
     spans = names.spans
     # The checked function node points to the fn keyword. Its name is the
     # next non-comment token in the parser's original token stream.
@@ -89,16 +97,26 @@ def _facts(program, names, tokens):
             signatures.append(dict(declaration=declarations[fn.token.start], type=str(fn.attrs["return"]),
                                    parameters=params))
     for node in _checked_nodes(program):
-        if node.kind == "bind" and str(node.attrs["resolved"]) not in SCALARS:
-            # Even an unused function value would disappear from the rows.
-            return dict(outside_protocol=True)
-        if node.kind == "literal":
+        if node.kind == "bind":
+            ty = str(node.attrs["resolved"])
+            if ty not in SCALARS:
+                # Even an unused function value would disappear from the rows.
+                return dict(outside_protocol=True)
+            if node.attrs["mutable"]:
+                mutables.append(dict(declaration=spans(node.token)[:2], expression=spans(node.children[0].token)[:2],
+                                     type=ty))
+        elif node.kind == "assign":
+            target, value = node.children
+            assignments.append(dict(operator=spans(node.token)[:2], target=spans(target.token)[:2],
+                                    declaration=names.bindings[target.token.start], expression=spans(value.token)[:2],
+                                    type=str(target.attrs["resolved"])))
+        elif node.kind == "literal":
             expressions.append(dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"])))
         elif node.kind == "binary":
             left, right = node.children
             expressions.append(dict(operator=spans(node.token)[:2], left=spans(left.token)[:2],
                                     right=spans(right.token)[:2], type=str(node.attrs["resolved"])))
-        elif node.kind in {"if", "return"} and node.children:
+        elif node.kind in {"if", "while", "return"} and node.children:
             value = node.children[0]
             flow.append(dict(kind=node.kind, keyword=spans(node.token)[:2], expression=spans(value.token)[:2],
                              type=str(value.attrs["resolved"])))
@@ -111,7 +129,8 @@ def _facts(program, names, tokens):
             args = [dict(span=spans(arg.token)[:2], type=str(arg.attrs["resolved"])) for arg in node.children[1:]]
             calls.append(dict(call=spans(node.token)[:2], callee=spans(callee)[:2], declaration=declaration,
                               type=str(node.attrs["resolved"]), arguments=args))
-    return dict(uses=names.uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls)
+    return dict(uses=names.uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls,
+                mutables=mutables, assignments=assignments)
 
 
 def reference(source):
@@ -158,9 +177,10 @@ def _reply(output):
             return dict(unsupported=list(map(_number, head[1:])))
         if len(head) == 4 and head[0] == "ERR" and re.fullmatch(r"E[0-9]{3}", head[1]):
             return dict(code=head[1], span=list(map(_number, head[2:])))
-    if len(head) != 6 or head[0] != "OK":
+    if len(head) != 8 or head[0] != "OK":
         raise ValueError("invalid checker header")
-    use_count, expression_count, flow_count, signature_count, call_count = map(_number, head[1:])
+    (use_count, expression_count, flow_count, signature_count, call_count,
+     mutable_count, assignment_count) = map(_number, head[1:])
     rows = iter(lines[1:])
 
     def fields():
@@ -193,7 +213,7 @@ def _reply(output):
     flow = []
     for _ in range(flow_count):
         kind, start, end, a, b, ty = fields()
-        if kind not in {"if", "return"}:
+        if kind not in {"if", "while", "return"}:
             raise ValueError("invalid flow kind")
         flow.append(dict(kind=kind, keyword=[_number(start), _number(end)],
                          expression=[_number(a), _number(b)], type=_scalar(ty)))
@@ -206,9 +226,24 @@ def _reply(output):
         start, end, a, b, c, d, ty, count = fields()
         calls.append(dict(call=[_number(start), _number(end)], callee=[_number(a), _number(b)],
                           declaration=[_number(c), _number(d)], type=_scalar(ty), arguments=typed_spans(count)))
+    mutables, assignments = [], []
+    for _ in range(mutable_count):
+        kind, start, end, a, b, ty = fields()
+        if kind != "mut":
+            raise ValueError("invalid mutable row")
+        mutables.append(dict(declaration=[_number(start), _number(end)], expression=[_number(a), _number(b)],
+                             type=_scalar(ty)))
+    for _ in range(assignment_count):
+        kind, start, end, a, b, c, d, e, f, ty = fields()
+        if kind != "assignment":
+            raise ValueError("invalid assignment row")
+        assignments.append(dict(operator=[_number(start), _number(end)], target=[_number(a), _number(b)],
+                                declaration=[_number(c), _number(d)], expression=[_number(e), _number(f)],
+                                type=_scalar(ty)))
     if next(rows, None) is not None:
         raise ValueError("unexpected checker rows")
-    return dict(uses=uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls)
+    return dict(uses=uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls,
+                mutables=mutables, assignments=assignments)
 
 
 def compare(source, output):
@@ -243,7 +278,7 @@ def inventory(checker, cases):
         rows.append(dict(path=path, expected=expected, sha256=hashlib.sha256(data).hexdigest(), **result))
     if not rows:
         raise ValueError("empty semantic corpus")
-    return dict(format="crank.selfhost.semantics.v4", counts=Counter(row["status"] for row in rows),
+    return dict(format="crank.selfhost.semantics.v5", counts=Counter(row["status"] for row in rows),
                 files=rows, errors=errors)
 
 
