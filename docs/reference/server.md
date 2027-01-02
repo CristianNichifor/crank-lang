@@ -34,10 +34,11 @@ its count before its place can be reused or retired.
 At 8,192 places, the [address index trial](../guides/ci.md#address-index-results-on-linux)
 finished filling and verifying connections sooner in two of four pairs
 and used 214 KiB more RSS at the median. The index remains experimental.
-A [separate HTTP trial](../guides/ci.md#reader-results-at-100000-connections)
-verified 100,000 open sockets with up to 1,024 active readers. The driver
-missed 2,872 scheduled sends at that load. The service's maximum sustained
-rate remains unknown.
+[HTTP trials on two Linux hosts](../guides/ci.md#http-timer-results-at-100000-connections)
+verified 100,000 open sockets with up to 1,024 active readers. All 71
+missed sends were final ticks where the driver resumed after the window
+closed. No outstanding exchange cost a tick in these runs. The service's
+maximum sustained rate remains unknown.
 
 Save the example below as `echo.crk` and start it on loopback.
 

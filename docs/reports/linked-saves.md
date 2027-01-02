@@ -1,5 +1,25 @@
 # Linked saves through client exit
 
+## Merged revision repeat on #596
+
+[Run 53267831915](https://github.com/CristianNichifor/crank-lang/actions/runs/53267831915)
+compared #589 and #596 on the same hosts within each pair. The table
+uses incremental lowering and shows medians in milliseconds. The ratio
+is the median of paired save-to-exit ratios.
+
+| Host | Edit | Save to publication | Save to verified exit | Ratio |
+| --- | --- | ---: | ---: | ---: |
+| x64 | Comment | 36.09 → 37.10 | 125.15 → 59.87 | 0.473 |
+| x64 | Body | 87.98 → 86.41 | 176.84 → 108.98 | 0.616 |
+| ARM64 | Comment | 46.68 → 46.32 | 148.88 → 73.39 | 0.495 |
+| ARM64 | Body | 114.25 → 112.53 | 215.88 → 139.28 | 0.644 |
+
+Shared client completion improved again. The earlier ARM64 comment
+publication increase did not repeat. Its paired publication ratio was
+0.998 within a wide control range of 0.962–5.146. The repeat spans
+multiple compiler changes, so use the #590 comparison below to assess
+the binding change in isolation.
+
 ## Shared client results after #590
 
 [Hosted run 53246022207](https://github.com/CristianNichifor/crank-lang/actions/runs/53246022207)
