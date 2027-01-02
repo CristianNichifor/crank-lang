@@ -965,6 +965,20 @@ At 1,024 readers the one, two, two and one driver windows missed 0, 0,
 3 and 1 sends respectively. The first pair tied, so the earlier advantage
 for one driver did not repeat in every pair.
 
+The [#604 Xeon 8573C repeat](https://github.com/CristianNichifor/crank-lang/actions/runs/53313529386)
+passed all 12 windows, drain and recovery. Of 430,080 scheduled requests,
+430,034 replies arrived in time and 21 arrived late. All 25 missed sends
+came from final timers resuming at or after cutoff. All 424,704 earlier
+requests were sent.
+
+At 1,024 readers, two drivers reduced the busiest timer p95 from
+2.27–4.40 ms to 1.05 ms. Yet in the last millisecond of each earlier
+50 ms interval, more send decisions crossed the next boundary with two
+drivers in both orders (549 to 749 and 527 to 674 out of 1,580). Those
+sends still counted. Final misses fell from five to zero in one order
+and rose from five to six in the other. Keep one driver as the baseline
+and compare the same timing bands in both orders.
+
 ##### Reader results at 100,000 connections
 
 [The #507 sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52895767876)

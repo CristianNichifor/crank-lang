@@ -215,6 +215,19 @@ for both single-process wall time and wall time per batch over eight
 batches. Use the serial control to assess noise. The scheduler default
 remains adaptive.
 
+The [#604 width trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53313532034)
+found that cap 128 beat adaptive in all 144 warm midpoint pairs with
+256–1,024 long records. Median paired speedups were 1.209–1.251× on
+EPYC 9V45 and 1.596–1.742× on ARM64. At width 128 the entire midpoint
+cluster still fit in one capped claim. Speedups fell to 1.003× and
+1.051× respectively. Even spacing gave small opposite effects across
+hosts. Test a cap when one expensive claim can split into useful pieces.
+
+Include startup when choosing a policy. On x64, serial beat cap 128 on
+median wall time for a single batch in all 12 cases. Across eight batches
+cap 128 beat serial in every case (1.404–1.768× per batch). ARM64 favored
+cap 128 over serial in both modes.
+
 ## Inputs and policies
 
 In the original trial each layout has 16,384 LF-terminated JSON objects.
