@@ -46,14 +46,21 @@ class LinkedSaveTests(unittest.TestCase):
                 (arm.output / "module.native.json").write_text(json.dumps(
                     {"foreign_objects": [{"sha256": bench.digest_file(obj)}]}))
             return (bench.Snapshot({}, {}, (0, f"{expected}\n".encode(), b""), ""),
-                    dict(zip(bench.LINKED_CLOCKS, (10, 20, 30, 40), strict=True)))
+                    dict(zip(bench.LINKED_CLOCKS, (10, 20, 30, 40), strict=True), objects=4, objects_reused=3))
 
         def facts(output, source, runtime, **options):
             return {"inputs": {"main.crk": bench.digest_file(source / "main.crk")},
-                    "outputs": {options["image"]: "a" * 64}}
+                    "outputs": {k: "a" * 64 for k in (*options["artifacts"], options["image"], "module.ir.json")}}
+
+        def probe(output, expected):
+            self.assertEqual(boundaries, list(range(count + 2)))
+            self.assertEqual(output.parent.name, "shared_body")
+            self.assertEqual(expected, 41 + count)
+            return {"answer": expected, "startup_ns": 2000000, "binding_import_ns": 1000000, "call_ns": 5, "exit_ns": 10}
 
         with (patch.object(bench, "compile_provider", provider), patch.object(bench.Arm, "sample", sample),
-              patch.object(bench, "checked_facts", facts), patch.object(bench, "profile_save") as profile):
+              patch.object(bench, "shared_client_probe", probe), patch.object(bench, "checked_facts", facts),
+              patch.object(bench, "profile_save") as profile):
             result = bench.linked_benchmark(folder, count, boundaries.append)
             profile.assert_not_called()
         self.assertEqual(boundaries, list(range(count + 2)))
@@ -86,12 +93,53 @@ class LinkedSaveTests(unittest.TestCase):
         self.assertIn("foreign_object / incremental | save_to_launch_ms | 30.00 | 36.00 | 30.00 | 1.200", out.getvalue())
         self.assertIn("shared_comment / fresh | save_to_running_ms | 40.00", out.getvalue())
         self.assertNotIn("Separate attribution", out.getvalue())
+        self.assertIn("shared_body / incremental | 10.000 | 10.000 | 10.000 | 18/24", out.getvalue())
+        self.assertIn("candidate | incremental | 2.000000 | 1.000000 | 0.000005 | 0.000010", out.getvalue())
+
+    def test_old_reports_keep_intervals_without_inventing_probe_data(self):
+        report = self.report()
+        report["format"] = pairs.LINKED_LEGACY
+        for worker in report["workers"].values():
+            worker.pop("shared_client_probe")
+        rows = report["workers"]["candidate"]["cases"]["shared_body"]
+        for row, launch, exit_time in zip(rows, (22, 23, 24, 31, 32, 33), (42, 43, 44, 32, 33, 60), strict=True):
+            row["fresh"].update(save_to_launch_ms=launch, save_to_running_ms=exit_time)
+        result = pairs.describe(report)
+        self.assertIn("shared_body / fresh | 10.000 | 7.500 | 20.000 | 18/24", result)
+        self.assertNotIn("Binding import ms", result)
+
+    def test_probe_executes_the_final_binding_in_a_separate_python(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            (output / "module_ctypes.py").write_text("def scalar_adjust(x): return x + 7\n", encoding="utf-8")
+            probe = bench.shared_client_probe(output, 47)
+        self.assertEqual(probe["answer"], 47)
+        self.assertTrue(all(probe[key] >= 0 for key in pairs.PROBE_FIELDS))
+
+    def test_cold_client_probe_checks_result_and_clock_order(self):
+        for stdout in (b"47 10 30 31", b"46 10 30 31", b"47 10 30 29", b"47 10 30 55"):
+            with (patch.object(bench, "perf_counter_ns", side_effect=[5, 50]),
+                  patch.object(bench.subprocess, "run", return_value=SimpleNamespace(stdout=stdout, stderr=b"")) as run):
+                if stdout == b"47 10 30 31":
+                    self.assertEqual(bench.shared_client_probe(Path("arm"), 47),
+                                     dict(answer=47, startup_ns=5, binding_import_ns=20, call_ns=1, exit_ns=19))
+                    self.assertIn("scalar_adjust(40)", run.call_args.args[0][-2])
+                    self.assertTrue(run.call_args.kwargs["check"])
+                else:
+                    with self.assertRaises(ValueError):
+                        bench.shared_client_probe(Path("arm"), 47)
 
     def test_reject_stale_milestones_sources_or_provider(self):
         valid = self.report()
         for alter in (
             lambda w: w.update(revision="a" * 40),
             lambda w: w.update(parity_comparisons=6),
+            lambda w: w.pop("shared_client_probe"),
+            lambda w: w["shared_client_probe"]["fresh"].update(call_ns=-1),
+            lambda w: w["shared_client_probe"]["incremental"].update(answer=46),
+            lambda w: w["cases"]["shared_body"][0]["outputs"]["fresh"].update({"module_ctypes.py": "f" * 64}),
+            lambda w: w["cases"]["foreign_object"][0]["outputs"]["incremental"].pop("program"),
+            lambda w: w["cases"]["shared_comment"][0]["fresh"].update(objects_reused=5),
             lambda w: w["cases"].pop("shared_body"),
             lambda w: w["cases"]["foreign_object"].pop(),
             lambda w: w["cases"]["foreign_object"][1].update(foreign_object="c" * 64),
@@ -122,6 +170,21 @@ class LinkedSaveTests(unittest.TestCase):
             launch.return_value.__enter__.return_value = client
             bench.Arm.publish(arm, 2, [], [], 0, "", "")
         client.kill.assert_called_once_with()
+
+    def test_failed_publication_never_launches_and_cancel_reaps_client(self):
+        arm = SimpleNamespace(client=["program"], incremental=True, record_launch=True,
+                              watch=SimpleNamespace(used_incremental=True))
+        with patch.object(bench.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "publication failed"):
+                bench.Arm.publish(arm, 1, [], [], 1, "", "publication failed")
+            launch.assert_not_called()
+            client = launch.return_value.__enter__.return_value
+            client.communicate.side_effect = [KeyboardInterrupt(), (b"", b"")]
+            with self.assertRaises(KeyboardInterrupt):
+                bench.Arm.publish(arm, 2, [], [], 0, "", "")
+            client.kill.assert_called_once_with()
+            self.assertEqual(client.communicate.call_count, 2)
+            self.assertFalse(hasattr(arm, "ran"))
 
     def test_workflow_and_isolated_process_request_linked_run(self):
         path = bench.ROOT / ".github/workflows/watch-editor-evidence.yml"
