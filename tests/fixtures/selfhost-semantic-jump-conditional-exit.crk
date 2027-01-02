@@ -1,0 +1,6 @@
+fn incomplete(gate: bool) -> i32 {
+    while true {
+        if gate { break }
+        continue
+    }
+}

@@ -1,0 +1,5 @@
+fn invalid(gate: bool) -> i32 {
+    while gate { break }
+    if gate { continue }
+    return 0
+}

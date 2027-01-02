@@ -1,0 +1,5 @@
+fn invert(n: i32) -> i32 { return ~n }
+
+fn from_negative() -> i32 { return ~(-1) }
+
+fn from_difference() -> i32 { return ~(1 - 2) }

@@ -1,0 +1,3 @@
+fn incomplete() -> i32 {
+    while true { break }
+}

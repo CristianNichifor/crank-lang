@@ -1,0 +1,1 @@
+fn invalid() -> i32 { return -true }

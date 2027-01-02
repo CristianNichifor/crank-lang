@@ -120,7 +120,7 @@ jobs:
           for error in report["diagnostic_errors"]:
               print(error)
           PYTHON
-      - name: Compare bounded scopes, scalar expressions, assignments, control flow, calls and diagnostics with Python
+      - name: Compare bounded scopes, scalar expressions, assignments, loop jumps, calls and diagnostics with Python
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: |
           ./crank build selfhost/checker-driver.crk --target native -o "$RUNNER_TEMP/checker"

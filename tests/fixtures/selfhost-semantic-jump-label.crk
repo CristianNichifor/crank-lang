@@ -1,0 +1,6 @@
+fn exit_loop() -> i32 {
+    outer: while true {
+        while true { break outer }
+    }
+    return 0
+}

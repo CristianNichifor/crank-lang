@@ -1,0 +1,1 @@
+fn enabled(a: bool, b: bool) -> bool { return !a and !!b }

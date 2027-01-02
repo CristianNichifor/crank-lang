@@ -1,0 +1,3 @@
+fn positive(n: i32) -> bool { return n > 0 }
+
+fn nonpositive(value: i32) -> bool { return !positive(value) }
