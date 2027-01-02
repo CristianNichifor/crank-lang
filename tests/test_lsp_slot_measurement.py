@@ -35,6 +35,11 @@ class SlotTrial(unittest.TestCase):
         for key, value in (("parity", "failed"), ("open_ms", 0), ("donor_ms", float("nan"))):
             with patch.dict(groups[2]["control"], {key: value}), self.assertRaises(ValueError):
                 slots.summarize(groups, entry)
+        for key in ("move_ms", "edit_navigation_ms", "undo_navigation_ms", "move_navigation_ms",
+                    "invalidate_navigation_ms", "repair_navigation_ms"):
+            self.assertEqual(result[key]["medians"]["candidate"], 10)
+            with patch.dict(groups[1]["candidate"], {key: float("nan")}), self.assertRaises(ValueError):
+                slots.summarize(groups, entry)
         del groups[1]["base"]
         with self.assertRaises(ValueError):
             slots.summarize(groups, entry)
@@ -59,6 +64,11 @@ class SlotTrial(unittest.TestCase):
         with redirect_stdout(StringIO()) as table:
             slots.report(result)
         self.assertIn("kv → formatter | open_ms | 100.00 | 100.00 | 100.00", table.getvalue())
+        self.assertIn("kv → formatter | move_navigation_ms | 10.00", table.getvalue())
+        del result["projects"]["kv → formatter"]["summary"]["move_navigation_ms"]
+        with redirect_stdout(StringIO()) as older:
+            slots.report(result)
+        self.assertNotIn("kv → formatter | move_navigation_ms", older.getvalue())
 
     def test_replay_checks_every_edit_and_original_donor(self):
         client = Mock()

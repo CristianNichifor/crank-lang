@@ -43,7 +43,7 @@ class RestartWorkflowTests(unittest.TestCase):
             timings["open_entry_ms"] = timings["open_import_ms"] = timings["open_ms"] / 2
             timings["definition_ms"] = timings["references_ms"] = timings["navigation_ms"] / 2
             return dict(timings, navigation_order=list(order), samples=1, server_exit=0, parity="passed",
-                        trial=dict(status=status, rechecked=0, bytes=20, modules=2))
+                        trial=dict(status=status, rechecked=5 if status == "miss" else 0, bytes=20, modules=5))
 
         rounds = []
         methods = trial.bench.NAVIGATION
@@ -71,10 +71,13 @@ class RestartWorkflowTests(unittest.TestCase):
                 for arm in trial.PRIVATE_ARMS[n:] + trial.PRIVATE_ARMS[:n]:
                     group[arm] = row("miss" if arm == "restart" else arm, methods)
                     if arm == "partial":
-                        group[arm]["trial"].update(rechecked=2, modules=5,
-                                                   checked_files=[trial.bench.PROJECTS[name][0], "main.crk"])
+                        files = [trial.bench.PROJECTS[name][0], "main.crk"]
+                        group[arm]["trial"].update(rechecked=2, checked_files=files,
+                                                   module_check_ms=dict.fromkeys(files, 2),
+                                                   validate_ms=5, read_ms=6)
                 private.append(group)
-            project["private_edit"] = dict(rounds=private, summary=trial.private_summary(name, private))
+            seed = project["rounds"][-1]["empty"]["trial"]
+            project["private_edit"] = dict(rounds=private, summary=trial.private_summary(name, private, seed))
         return dict(format="crank.editor-restart-trial.v1", samples=6, projects=projects)
 
     def render(self, report):
@@ -108,12 +111,21 @@ class RestartWorkflowTests(unittest.TestCase):
     def test_private_replay_rejects_stale_hits_and_wrong_rechecks(self):
         report = self.report()
         self.assertIn("| kv | partial | 3 | 0 |", self.render(report))
+        seed = report["projects"]["kv"]["rounds"][-1]["empty"]["trial"]
         rounds = report["projects"]["kv"]["private_edit"]["rounds"]
+        with patch.dict(rounds[0]["partial"]["trial"]):
+            del rounds[0]["partial"]["trial"]["module_check_ms"]
+            with self.assertRaises(ValueError): self.render(report)
+        for key, bad in (("bytes", 12), ("modules", 3), ("validate_ms", 3)):
+            with self.subTest(key=key), patch.dict(rounds[0]["partial"]["trial"], {key: bad}):
+                with self.assertRaises(ValueError): trial.private_summary("kv", rounds, seed)
+        with patch.dict(rounds[1]["restart"]["trial"], rechecked=2):
+            with self.assertRaises(ValueError): trial.private_summary("kv", rounds, seed)
         rounds[0]["restart"]["trial"]["status"] = "hit"
-        with self.assertRaises(ValueError): trial.private_summary("kv", rounds)
+        with self.assertRaises(ValueError): trial.private_summary("kv", rounds, seed)
         rounds[0]["restart"]["trial"]["status"] = "miss"
         rounds[2]["partial"]["trial"]["checked_files"][0] = "other.crk"
-        with self.assertRaises(ValueError): trial.private_summary("kv", rounds)
+        with self.assertRaises(ValueError): trial.private_summary("kv", rounds, seed)
 
     def test_trace_counts_only_first_pair_and_restores_hooks(self):
         from crank_lang.tooling.lsp_index import IndexStore

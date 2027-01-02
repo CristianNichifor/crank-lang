@@ -1,5 +1,75 @@
 # Linked saves through client exit
 
+## Shared client results after #590
+
+[Hosted run 53246022207](https://github.com/CristianNichifor/crank-lang/actions/runs/53246022207)
+compared #589 (`6d3ef4c2b`) with #590 (`8a458e43f`) on Linux x64
+(AMD EPYC 9V45) and ARM64 (Neoverse N2), both using Python 3.14.0
+and Clang 18.1.3. After the [binding lookup change](#follow-up-for-generated-bindings),
+the shared Python client took **73–74% less time from launch through
+verified exit** by paired median. It improved on all 96 matched saves.
+Time from save through exit fell on 95 of 96.
+
+### Timed saves
+
+Each row pairs twelve edits under the same lowering. Times are medians
+in ms, base → candidate. The client interval subtracts launch from exit
+within each save. The ratio column takes the median of the individual
+candidate/base save-to-exit ratios. The range compares a second independent
+run of the candidate with the first on the same edits.
+
+| Host | Edit / lowering | Save to publication | Launch to exit | Save to exit | Ratio | Control range |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| x64 | comment / fresh | 43.07 → 43.44 | 81.46 → 21.86 | 125.99 → 65.74 | 0.521 | 0.870–2.197 |
+| x64 | comment / incremental | 45.69 → 44.17 | 82.04 → 21.31 | 130.06 → 65.66 | 0.498 | 0.925–1.230 |
+| x64 | body / fresh | 109.21 → 105.34 | 81.67 → 21.81 | 192.81 → 127.12 | 0.662 | 0.938–1.440 |
+| x64 | body / incremental | 113.67 → 109.37 | 81.70 → 22.22 | 203.92 → 132.04 | 0.680 | 0.523–1.309 |
+| ARM64 | comment / fresh | 46.94 → 47.30 | 101.78 → 26.56 | 149.13 → 74.37 | 0.498 | 0.882–1.017 |
+| ARM64 | comment / incremental | 47.15 → 47.87 | 101.61 → 26.72 | 149.15 → 75.32 | 0.503 | 0.899–1.015 |
+| ARM64 | body / fresh | 115.59 → 116.16 | 101.40 → 26.54 | 217.41 → 143.52 | 0.658 | 0.983–1.105 |
+| ARM64 | body / incremental | 116.51 → 116.43 | 102.01 → 26.54 | 218.48 → 143.15 | 0.657 | 0.885–1.027 |
+
+Seven of the eight save-to-exit ratios fell below the control range.
+The x64 incremental body result lay inside its wide range. Looking
+only at launch through exit, all eight ratios (0.260–0.269) fell below
+their respective control ranges. The directly executed foreign workloads
+showed no clear change through exit. All eight ratios (0.990–1.039)
+lay inside their control ranges.
+
+Publication still accounts for most of the elapsed time. On ARM64,
+incremental comment saves took longer to publish on eleven of twelve
+edits. The paired median publication ratio of 1.023 slightly exceeded
+the control range of 0.894–1.019. Repeat this case before drawing a
+conclusion about compiler costs.
+
+### Separate client probes
+
+After the timed saves, each worker started one additional Python client
+per lowering on the final shared body image. The first three measurements
+cover importing the generated binding, including library loading.
+The remaining columns show the other costs for the candidate.
+
+| Host | Lowering | Base import, ms | Candidate import, ms | Control import, ms | Startup, ms | Call, µs | Print through exit, ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | fresh | 67.03 | 7.68 | 7.57 | 11.34 | 6.27 | 2.47 |
+| x64 | incremental | 66.52 | 7.53 | 7.50 | 11.27 | 4.92 | 2.16 |
+| ARM64 | fresh | 81.45 | 9.53 | 9.61 | 14.13 | 7.69 | 3.43 |
+| ARM64 | incremental | 81.63 | 9.40 | 9.55 | 13.86 | 7.12 | 3.35 |
+
+The independent control reproduced the smaller import cost. Each probe
+is one observation and includes more than path lookup. The comparison
+covers fresh Python processes calling a small scalar export. It does
+not measure repeated calls in a long-lived client.
+
+Both archived JSON reports replayed to the published tables. The workers
+matched source and runtime inputs, provider digests and generated object
+reuse counts for each edit. The generated Python binding changed between
+base and candidate and matched the control. Generated C and image digests
+differed across isolated workers even between candidate and control.
+The harness checks fresh and incremental parity within each worker and
+verifies the client result. These receipts cannot establish byte-for-byte
+reproduction across workers.
+
 ## Binding import after #588
 
 [Hosted run 53241510378](https://github.com/CristianNichifor/crank-lang/actions/runs/53241510378)
@@ -44,11 +114,9 @@ checks the same library names in order and loads the library at import.
 [Focused checks](../../tests/test_python_binding.py) cover this lookup
 and the existing Python name for an export called `Path`.
 
-The #588 run predates this change. Repeat the linked comparison on
-both hosts with the same fresh client process and verified call. Check
-the import interval alongside timed launch-to-exit and save-to-exit
-ratios for the shared workloads. The foreign workloads remain a control
-for changes outside Python import.
+The #588 run predates this change. The [#590 comparison](#shared-client-results-after-590)
+repeats the workloads on both architectures. Compare revisions within
+a single hosted run because the x64 processor changed between runs.
 
 ## Linked saves after #583
 

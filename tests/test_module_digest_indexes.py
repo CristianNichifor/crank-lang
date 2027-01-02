@@ -42,6 +42,81 @@ class DigestIndexTests(unittest.TestCase):
         self.assertEqual(self.held.digests, {id(self.fn): self.entry})
 
 
+class KeptContentTests(unittest.TestCase):
+    @staticmethod
+    def function(*files, at=1):
+        from crank_lang.frontend.frontend import Node, Token
+        token = Token("name", "f", 0, 1, at, 1, "a")
+        children = [Node("name", Token("id", "n", 0, 1, at, 1, file), "n") for file in files]
+        return Node("fn", token, "f", children)
+
+    def test_only_same_file_tokens_skip_their_own_reduction(self):
+        from crank_lang.backends.c import emission_fragments
+        reduce = emission_fragments._token_content
+        seen = []
+
+        def observe():
+            ordinary = reduce()
+
+            def token(item):
+                seen.append(item.file)
+                return ordinary(item)
+            return token
+
+        fn = self.function("a", "a", "b", "a", "b")
+        fn.attrs["token"] = fn.children[0].token
+        with patch.object(emission_fragments, "_token_content", observe):
+            self.assertIsNotNone(module_c._kept_content(fn))
+        self.assertEqual(seen, ["a", "b", "b", "a"])
+
+    def test_keys_agree_with_full_walk_on_file_changes_shared_nodes_and_attributes(self):
+        from itertools import product
+        variants = [self.function(*files) for files in product("ab", repeat=3)]
+        shared = self.function("a", at=9)
+        shared.children *= 3
+        variants.append(shared)
+        for key in ("kind", "value", "token", "extra", "text", "attrs", "children"):
+            fn = self.function("a", "a", "a")
+            node = fn.children[0]
+            if key == "token": node.token = ("id", "n")
+            elif key == "text":
+                from dataclasses import replace
+                node.token = replace(node.token, text="changed")
+            elif key == "attrs": node.attrs["flag"] = True
+            elif key == "children": node.children.append(fn.children[1])
+            else: setattr(node, key, "changed")
+            variants.append(fn)
+        old, new = {}, {}
+        for fn in variants:
+            plain = module_c._content(module_c._declaration_content(fn))
+            compact = module_c._kept_content(fn)
+            self.assertIsNotNone(compact)
+            self.assertEqual(old.setdefault(plain, compact), compact)
+            self.assertEqual(new.setdefault(compact, plain), plain)
+        self.assertEqual(len(old), len(variants) - 1)
+        shared.children[0].children.append(shared)
+        self.assertIsNone(module_c._kept_content(shared))
+
+    def test_cold_is_lazy_and_only_the_first_edit_walks_the_prior_function(self):
+        from crank_lang.support.compiler_profile import CompilerProfiler
+        held = module_c.KeptC()
+        keys = []
+        for turn, fn in enumerate([self.function("a"), self.function("a", at=8), self.function("b")]):
+            contents = module_c._Contents({}, held, {"f": fn})
+            profiler = contents.setup_profile = CompilerProfiler()
+            with patch.object(module_c, "_kept_content", wraps=module_c._kept_content) as walk:
+                keys.append(contents.digest(fn))
+                self.assertEqual(keys[-1], contents.digest(fn))
+                self.assertEqual(walk.call_count, (0, 2, 1)[turn])
+            self.assertEqual(profiler.counters.get("prior declarations", 0), int(turn == 1))
+            self.assertEqual(profiler.counters.get("current declarations", 0), int(turn > 0))
+            if turn == 1:
+                self.assertIs(next(iter(held.digests.values()))[2], module_c._UNKNOWN)
+            held.digests = {id(fn): contents.digests[id(fn)]}
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[1], keys[2])
+
+
 class RecordDigestTests(unittest.TestCase):
     @staticmethod
     def record(name, **attrs):

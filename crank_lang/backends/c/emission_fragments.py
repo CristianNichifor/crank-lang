@@ -83,6 +83,21 @@ def _node_content(node):
     return type(node), (node.kind, node.token, node.value, node.children, node.attrs)
 
 
+def _inline_node_content(token_type, file):
+    """Fold a same-file token into the node in a kept declaration's key.
+
+    The declaration token already names the file. Six arguments distinguish
+    the inline form from the ordinary five, even when node.value is a tuple.
+    File changes and loose tokens still use the ordinary token stream.
+    """
+    def reduce(node):
+        token = node.token
+        if type(token) is token_type and token.file == file and len(node.__dict__) == 5:
+            return type(node), (node.kind, token.kind, token.text, node.value, node.children, node.attrs)
+        return _node_content(node)
+    return reduce
+
+
 def _type_content(ty):
     if len(vars(ty)) != 4:
         return ty.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
@@ -100,7 +115,7 @@ def _declaration_content(node):
              if not (key.startswith("source_") and key.endswith("_sha256"))})
 
 
-def _content(value):
+def _content(value, *, inline_declaration=False):
     """(digest, mentions a task) of checked IR, or None if it has no canonical form.
 
     The pickle memo holds the three classes of the IR under fixed numbers and
@@ -114,6 +129,8 @@ def _content(value):
         pickler.fast = True
         pickler.memo = {id(kind): (index, kind) for index, kind in enumerate((Node, Token, Ty))}
         pickler.dispatch_table = {Node: _node_content, Token: _token_content(), Ty: _type_content}
+        if inline_declaration and type(value[1]) is Token:
+            pickler.dispatch_table[Node] = _inline_node_content(Token, value[1].file)
         pickler.dump(value)
     except (RecursionError, pickle.PickleError, TypeError, AttributeError, ValueError):
         return None

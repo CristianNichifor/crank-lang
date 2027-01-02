@@ -11,7 +11,8 @@ class ClosureTests(unittest.TestCase):
 
     def test_complete_closures_example(self):
         source = (parser.ROOT / 'examples' / 'closures.crk').read_text()
-        self.assert_matches_frontend(source, steps=2000000)
+        # Allow the same wall time as the other two-million-step parser fixtures.
+        self.assert_matches_frontend(source, steps=2000000, timeout=60)
 
     def test_capture_modes_and_inference(self):
         for body in (

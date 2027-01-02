@@ -114,7 +114,7 @@ def name(text='x', file='a.crk', **attrs):
     return Node('name', token(text, file), text, [], attrs)
 
 
-def decoded(value):
+def decoded(value, *, inline_declaration=False):
     """value, read back from the bytes its key is a digest of."""
     data = io.BytesIO()
 
@@ -123,18 +123,26 @@ def decoded(value):
             data.write(part)
             return super().write(part)
     with patch.object(emission_fragments, '_ContentDigest', Sink):
-        if _content(value) is None:
+        if _content(value, inline_declaration=inline_declaration) is None:
             raise AssertionError('no digest')
     file = None
+    root = []
 
     def read_token(kind, text, *named):
         nonlocal file
         if named:
             file, = named
+        if not root: root.append(file)
         return Token(kind, text, 0, 0, 0, 0, file)
+
+    def read_node(*fields):
+        if len(fields) == 5: return Node(*fields)
+        kind, tag, text, value, children, attrs = fields
+        return Node(kind, Token(tag, text, 0, 0, 0, 0, root[0]), value, children, attrs)
+
     data.seek(0)
     unpickler = pickle._Unpickler(data)  # The C one drops a memo it is given.
-    unpickler.memo = dict(enumerate((Node, read_token, Ty)))
+    unpickler.memo = dict(enumerate((read_node if inline_declaration else Node, read_token, Ty)))
     return unpickler.load()
 
 
@@ -164,7 +172,17 @@ class ContentKeyTests(unittest.TestCase):
         self.assertGreater(len(declarations), 100)
         for declaration in declarations:
             content = emission_fragments._declaration_content(declaration)
-            self.assertEqual(decoded(content), unplaced(content), declaration.value)
+            expected = unplaced(content)
+            self.assertEqual(decoded(content), expected, declaration.value)
+            self.assertEqual(decoded(content, inline_declaration=True), expected, declaration.value)
+
+    def test_inline_tokens_preserve_the_file_of_loose_and_mixed_tokens(self):
+        node = name(file="task.crk")
+        node.children = [name(file=f) for f in ("a", "task.crk", "a", "", "task.crk")]
+        node.attrs["loose"] = [token(file=""), token(file="b")]
+        content = emission_fragments._declaration_content(node)
+        self.assertEqual(decoded(content, inline_declaration=True), unplaced(content))
+        self.assertTrue(_content(content, inline_declaration=True)[1])
 
     def test_an_omitted_file_is_the_file_of_the_token_before_it(self):
         def files(*names):

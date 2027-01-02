@@ -201,6 +201,28 @@ class EmissionEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unreconciled phase"):
             evidence.describe_paired_profiles(report)
 
+    def test_setup_walks_are_nested_and_old_profiles_are_distinct_from_zero(self):
+        report = self.paired_profiles()
+        workers = report["projects"]["kv"]
+        for runs in workers.values():
+            runs[0]["first_store_pass"] = self.profile()
+        run = workers["candidate"][0]
+        first = run["first_store_pass"]["counters"]
+        first.update({"prior declarations": 2, "prior declaration ns": 1_000_000,
+                      "current declarations": 3, "current declaration ns": 2_000_000})
+        run["passes"]["store.crk"][0]["counters"].update(first | {"prior declarations": 0, "prior declaration ns": 0})
+        text = evidence.describe_paired_profiles(report)
+        self.assertIn("| base | first | n/a | n/a |", text)
+        self.assertIn("| candidate | first | 2 / 1.000 | 3 / 2.000 |", text)
+        self.assertIn("| candidate | repeat | 0 / 0.000 | 3 / 2.000 |", text)
+        for value in (None, False, -1, 0, 4):
+            first["prior declarations"] = value
+            with self.assertRaisesRegex(ValueError, "declaration counters"):
+                evidence.describe_paired_profiles(report)
+        first.update({"prior declarations": 2, "prior declaration ns": 2_000_001})
+        with self.assertRaisesRegex(ValueError, "declaration counters"):
+            evidence.describe_paired_profiles(report)
+
     def test_paired_profiles_charge_repeated_passes_once_and_keep_undo_separate(self):
         report = self.paired_profiles()
         profile = report["projects"]["kv"]["candidate"][0]["passes"]["store.crk"][0]
