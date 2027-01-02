@@ -86,7 +86,9 @@ The [experimental Crank frontend](docs/internals/selfhost-inventory.md#bounded-s
 now checks a subset of scalar functions, loops and local fixed arrays.
 In the [#591 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53246212515),
 it matched Python on 53 valid programs and 74 first diagnostics and
-reported 20 cases as unsupported. The [self-hosting checklist](ROADMAP.md#before-self-hosting)
+reported 20 cases as unsupported. The current comparison adds repeated
+initializers, array copies and indexed arithmetic updates for 166 cases
+in total. The [self-hosting checklist](ROADMAP.md#before-self-hosting)
 tracks the remaining work before bootstrapping.
 
 - The [#290 qualification](docs/status/qualification-290.md) records the
