@@ -25,6 +25,17 @@ class CopyInstructionsTests(unittest.TestCase):
         self.assertEqual(remove_local_copies(local_get(0) + local_set(1)), b'')
         self.assertEqual(remove_local_copies(local_get(0) + local_tee(1)), local_get(0))
 
+    def test_decisions_wait_for_all_reads_of_repeated_destinations(self):
+        first = local_get(0) + local_set(1)
+        second = local_get(2) + local_set(1)
+        read = local_get(1) + OP['drop']
+        # The destination is dead throughout, read only after the second
+        # assignment, read before both, or read after each.
+        self.assertEqual(remove_local_copies(first + second), b'')
+        self.assertEqual(remove_local_copies(first + second + read), first + local_get(2) + OP['drop'])
+        self.assertEqual(remove_local_copies(read + first + second), read + first + second)
+        self.assertEqual(remove_local_copies(first + read + second + read), first + read + second + read)
+
     def test_guard_does_not_change_fallthrough_or_consume_the_value(self):
         guard = OP['i32.eqz'] + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end']
         original = local_get(0) + local_tee(1) + guard + local_get(1)
