@@ -311,7 +311,7 @@ test "a literal true loop diverges but an ordinary condition may skip the body" 
 
 test "unsupported targets and assignment operators stay separate" {
     try outside("fn f(x:i32)->i32{x.field=1 return 0}")
-    try outside("fn f(x:i32)->i32{x[0]+=1 return 0}")
+    try outside("fn f(x:i32)->i32{x[0]|=1 return 0}")
     try outside("fn f()->i32{mut x=0 x|=1 return x}")
 }
 
@@ -432,9 +432,9 @@ test "array errors distinguish shape index writability and assigned value" {
     assert_equal(wrong.error_token, 25)
 }
 
-test "array facts exclude repeats aggregate copies and wider index literals" {
-    try outside("fn f()->i32{let a=[1]i32{repeat 0} return a[0]}")
-    try outside("fn f()->i32{let a=[1]i32{0} let b=a return b[0]}")
+test "array facts exclude whole reassignments nested arrays and wider index literals" {
+    try outside("fn f()->i32{mut a=[1]i32{repeat 0} a=[1]i32{1} return a[0]}")
+    try outside("fn f()->i32{let a=[1][1]i32{[1]i32{0}} return a[0][0]}")
     try outside("fn f()->i32{let a=[1]i32{0} return a[2147483648]}")
     try outside("fn f()->i32{let a=[65537]i32{} return 0}")
 }
@@ -445,5 +445,52 @@ test "array annotations check scalar operands before reporting a shape mismatch"
     assert_equal(bad.error_token, 17)
     let missing = try inspect("fn f()->i32{let a:[1]i32=x return 1}")
     assert_equal(missing.error_code, 101)
-    try outside("fn f()->i32{let a=[1]i32{0} let b:[1]i32=a return 0}")
+    let wrong = try inspect("fn f()->i32{let a=[1]i32{1} let b:[2]i32=a return 0}")
+    assert_equal(wrong.error_code, 103)
+    assert_equal(wrong.error_token, 29)
+}
+
+test "repeated values appear once and indexed updates resolve distinct copies" {
+    let result = try inspect("fn f(n:i32)->i32{let a=[3]i32{repeat n+1} mut b:[3]i32=a b[n]+=a[0] return b[n]}")
+    assert_equal(result.error_code, 0)
+    let arrays = owned_list.as_slice(result.arrays)
+    assert_equal(arrays.len, 2)
+    assert(arrays[0].repeat)
+    assert(!arrays[0].mutable)
+    assert(!arrays[1].repeat)
+    assert(arrays[1].mutable)
+    assert_equal(arrays[1].initializer_token, 36)
+    assert_equal(arrays[1].copy_token, arrays[0].token_index)
+    let indices = owned_list.as_slice(result.indices)
+    assert_equal(indices.len, 3)
+    assert_equal(indices[0].declaration_token, arrays[1].token_index)
+    assert_equal(indices[0].assignment_token, 42)
+    assert_equal(indices[0].expression_token, indices[1].token_index)
+    assert_equal(indices[1].declaration_token, arrays[0].token_index)
+    assert_equal(indices[2].declaration_token, arrays[1].token_index)
+    assert_equal(owned_list.as_slice(result.uses).len, 3)
+    assert_equal(owned_list.as_slice(result.expressions).len, 3)
+}
+
+test "repeat budget counts written leaves and zero repetitions drop the operand" {
+    let valid = try inspect("fn f(n:i32)->i32{let a=[4096]i32{repeat n+1} let b=[0]bool{repeat absent} return a[0]}")
+    assert_equal(valid.error_code, 0)
+    assert_equal(owned_list.as_slice(valid.uses).len, 1)
+    let over = try inspect("fn f()->i32{let a=[4097]i32{repeat 1+2} return 0}")
+    assert_equal(over.error_code, 181)
+    assert_equal(over.error_token, 12)
+    let call = try inspect("fn f()->i32{let a=[1]i32{repeat f()} return 0}")
+    assert_equal(call.error_code, 103)
+    assert_equal(call.error_token, 20)
+}
+
+test "indexed compounds check the operand before rejecting the operator" {
+    let bad = try inspect("fn f()->i32{mut a=[1]bool{true} a[0]+=true return 0}")
+    assert_equal(bad.error_code, 103)
+    assert_equal(bad.error_token, 24)
+    let operand = try inspect("fn f()->i32{mut a=[1]bool{true} a[0]+=1 return 0}")
+    assert_equal(operand.error_code, 103)
+    assert_equal(operand.error_token, 25)
+    let fixed = try inspect("fn f()->i32{mut a=[1]i32{1} let b=a b[0]-=1 return 0}")
+    assert_equal(fixed.error_code, 110)
 }

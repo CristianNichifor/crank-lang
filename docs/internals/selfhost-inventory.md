@@ -171,7 +171,12 @@ lowering are outside the survey.
 
 ## Bounded semantic comparisons
 
-The hosted workflow checks 147 fixtures against Python and saves
+[Hosted run #591](https://github.com/CristianNichifor/crank-lang/actions/runs/53246212515)
+matched all 174 complete sources at both syntax stages and all 111
+parser diagnostics. The v7 semantic checks matched 53 programs and 74
+first diagnostics. All 20 unsupported controls were explicitly declined.
+
+The hosted workflow now checks 166 fixtures against Python and saves
 `selfhost-semantics.json` alongside the syntax reports. Reproduce the
 comparison with the checker driver and the Python frontend from the same
 revision.
@@ -213,13 +218,25 @@ assignment.
 
 The checker accepts local arrays with a decimal length from 0 to 65,536
 and `i32` or `bool` elements, subject to the parser's existing limits.
-Both `let a = [2]i32 { 3, 5 }` and an explicitly annotated binding
-accept an enumerated initializer. Elements are checked against the
-declared element type. Indexing uses a named local array and an `i32`
+A binding can infer its array type or specify it explicitly. An element
+list such as `[2]i32 { 3, 5 }` checks each element against the declared
+type. A repeat such as `[3]bool { repeat ready }` records the expression
+once, even when Python expands multiple copies. A zero-length repeat
+has no evaluated operand. The checker reports E181 when the length
+times the number of values written in the operand exceeds 8,192.
+An ordinary function call in a nonempty repeat gives E103.
+
+A new binding such as `mut closing = opening` copies the named array.
+It resolves the source before introducing the destination, including
+when a local shadows another array with the same name. An explicit
+annotation must match both the length and the element type.
+
+Indexing uses a named local array and an `i32`
 expression. Wider standalone index literals return `UNSUPPORTED`.
 A negation or complement around a failing expression preserves the
 inner diagnostic. For example, `a[-(1 / 0)]` reports E382 at `/`. An
 indexed write requires a mutable array and a matching element type.
+An integer element also accepts `+=`, `-=`, `*=`, `/=` and `%=`.
 The comparison checks the declared length even when the index is dynamic.
 Bounds are enforced at runtime. A well-typed read at `-1` or write at the
 array length can still trap with R004.
@@ -258,7 +275,7 @@ The checker driver reads one source file on stdin. All spans are zero-based,
 half-open UTF-8 byte ranges. Successful output starts with
 `OK use_count expression_count flow_count signature_count call_count mutable_count assignment_count jump_count array_count index_count`,
 followed by the rows below. The JSON report uses format
-`crank.selfhost.semantics.v7`.
+`crank.selfhost.semantics.v8`.
 
 | Row | Fields |
 | --- | --- |
@@ -274,7 +291,7 @@ followed by the rows below. The JSON report uses format
 | Mutable declaration | `mut name_start name_end initializer_start initializer_end type` |
 | Assignment | `assignment operator_start operator_end target_start target_end declaration_start declaration_end rhs_start rhs_end type` |
 | Jump | `kind keyword_start keyword_end while_start while_end` |
-| Array declaration | `kind name_start name_end initializer_start initializer_end element_type length` |
+| Array declaration | `kind name_start name_end initializer_start initializer_end element_type length form` followed by `source_start source_end` for copies |
 | Index read | `read open_start open_end name_start name_end declaration_start declaration_end index_start index_end element_type length` |
 | Index write | `write open_start open_end name_start name_end declaration_start declaration_end index_start index_end element_type length assignment_start assignment_end value_start value_end` |
 
@@ -299,10 +316,14 @@ once in the name uses before any uses on the right-hand side. Jump rows
 follow in source order. Each records `break` or `continue` and the
 span of its target `while` keyword.
 
-Array declarations follow, tagged `let` or `mut`. Index rows carry the
+Array declarations follow, tagged `let` or `mut`. The form is `list`,
+`repeat` or `copy`. A copy records the source name as its initializer
+and the declaration of that name in its final two fields. Index rows carry the
 opening bracket span, the array name and its declaration, the index
 expression root, the element type and the array length. A write also
-identifies the assignment operator and the value root. The declaration
+identifies the assignment operator and the value root. A compound
+operator has one write row covering the full operator token. An explicit
+read on the right produces its own read row. The declaration
 and access groups replace the scalar mutable, name use and assignment
 rows for the array itself. Scalar expressions inside the initializer,
 index and assigned value still appear in the earlier groups. The
@@ -315,22 +336,23 @@ Unrecognized constructs, syntax errors and expression nesting reaching
 
 | Expected outcome | Files | Required evidence |
 | --- | ---: | --- |
-| Match | 53 | Types, bindings, literals, operands, conditions, returns, signatures, calls, assignments, jump targets and indexed accesses |
+| Match | 64 | Types, bindings, literals, operands, conditions, returns, signatures, calls, assignments, jump targets and indexed accesses |
 | E101 | 12 | First unresolved name or call target and exact byte span |
-| E103 | 33 | First type mismatch, missing return value or out-of-range literal and exact span |
+| E103 | 39 | First type mismatch, missing return value or out-of-range literal and exact span |
 | E104 | 4 | Duplicate parameter or local binding at the second name |
 | E105 | 6 | Missing return path at the function keyword |
 | E106 | 2 | Jump outside a loop at the keyword |
 | E108 | 3 | Too few or too many arguments at the opening parenthesis |
-| E110 | 3 | Immutable assignment target at the name or opening bracket |
+| E110 | 4 | Immutable assignment target at the name or opening bracket |
 | E130 | 2 | Use of the built-in type `IO` as a value |
 | E140 | 2 | Use of `context` without a bound capability |
+| E181 | 1 | Repeat exceeds the written-value limit at its opening bracket |
 | E382 | 7 | Overflow or division by zero at the same operator |
 | Unsupported | 20 | Python accepts the program and Crank identifies a source token outside its supported subset |
 
 The unsupported controls cover binary bitwise operations, indirect and intrinsic
-calls, unsigned functions, array copies, nested arrays, array parameters,
-repeat initializers, compound indexed assignments, labels, `for` loops and
+calls, unsigned functions, whole-array reassignment, nested arrays, array
+parameters and results, bitwise indexed updates, labels, `for` loops and
 programs outside the scalar declaration subset. If the Python program cannot be represented
 by the protocol, the report marks it with `outside_protocol`. An empty
 success response cannot stand in for a valid record, enum, test, extern
@@ -358,6 +380,18 @@ equal to the length on a write still trap in the interpreter.
 
 ```sh
 ./crank run tests/fixtures/selfhost-semantic-inventory-bin.crk --backend interpreter
+python3 -m unittest tests.test_selfhost_inventory_bin
+```
+
+The [stock audit](../../tests/fixtures/selfhost-semantic-stock-audit.crk)
+initializes four shelves with the same count, copies the opening stock
+and applies both sides of a transfer to the copy. The interpreter test
+compares net movement with a direct calculation over 960 combinations
+of source, destination, amount and queried shelf. It includes transfers
+to the same shelf, negative requests and requests above the opening balance.
+
+```sh
+./crank run tests/fixtures/selfhost-semantic-stock-audit.crk --backend interpreter
 python3 -m unittest tests.test_selfhost_inventory_bin
 ```
 
