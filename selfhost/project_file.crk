@@ -1,0 +1,147 @@
+module selfhost.project_file
+
+import checker.{ordinary_function}
+import lexer.{Token}
+import parser.{Node, ParsedSource, ParserError, parse_with_tokens}
+import "core:owned_list"
+
+pub error ExtractError { include ParserError }
+
+// All spans are half-open offsets into the original file, including trivia.
+// The project protocol uses 1 for i32 and 2 for a boolean argument.
+pub type Span { start: usize, end: usize }
+pub type ImportFact { keyword: Span, provider: Span, name: Span }
+pub type FunctionFact { name: Span, visible: bool, input: u8, output: u8 }
+pub type CallFact { name: Span, argument: Span, input: u8 }
+pub type FileFacts {
+    ok: bool
+    imports: owned_list.List(ImportFact)
+    functions: owned_list.List(FunctionFact)
+    calls: owned_list.List(CallFact)
+}
+
+fn span(token: Token) -> Span { return Span { start: token.start, end: token.end } }
+
+fn identifier(source: []u8, token: Token) -> bool {
+    return token.kind == 5 and ordinary_function(source[token.start..token.end])
+}
+
+// Import nodes preserve the whole line without validating its grammar.
+// Stop at the last significant token, even on a truncated selection.
+fn next(tokens: []Token, index: usize, last: usize) -> usize {
+    mut at = index + 1
+    while at <= last and tokens[at].kind <= 2 { at += 1 }
+    return at
+}
+
+fn selection(source: []u8, tokens: []Token, item: Node, facts: mut FileFacts) -> ExtractError!bool {
+    let last = item.aux_token_index
+    let provider = next(tokens, item.token_index, last)
+    if provider >= last or !identifier(source, tokens[provider]) { return false }
+    let dot = next(tokens, provider, last)
+    if dot >= last or source[tokens[dot].start..tokens[dot].end] != "." { return false }
+    let open = next(tokens, dot, last)
+    if open >= last or source[tokens[open].start..tokens[open].end] != "{" { return false }
+    if source[tokens[last].start..tokens[last].end] != "}" { return false }
+    mut at = next(tokens, open, last)
+    while at < last {
+        if !identifier(source, tokens[at]) or owned_list.len(facts.imports) >= 64 { return false }
+        try owned_list.push(mut facts.imports, ImportFact { keyword: span(tokens[item.token_index]),
+                provider: span(tokens[provider]), name: span(tokens[at]) })
+        let separator = next(tokens, at, last)
+        if separator == last { return true }
+        if source[tokens[separator].start..tokens[separator].end] != "," { return false }
+        at = next(tokens, separator, last)
+    }
+    return false
+}
+
+// A return expression is built from the sole parameter, decimal literals,
+// arithmetic and direct calls. Do not silently accept folded overflows or
+// shadowed targets. Calls appear after calls inside their argument.
+fn integer(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    node: Node, parameter: []u8, depth: usize, facts: mut FileFacts) -> ExtractError!bool {
+    if depth >= 24 { return false }
+    let token = tokens[node.token_index]
+    let text = source[token.start..token.end]
+    if node.kind == 6 {
+        if text.len > 9 { return false }
+        for byte in text {
+            if byte < '0' or byte > '9' { return false }
+        }
+        return true
+    }
+    if node.kind == 8 { return text == parameter }
+    if node.child_count != 2 { return false }
+    let left = nodes[edges[node.first_child]]
+    let right = nodes[edges[node.first_child + 1]]
+    if node.kind == 11 {
+        if text != "+" and text != "-" and text != "*" { return false }
+        if left.kind == 6 and right.kind == 6 { return false }
+        if !try integer(source, tokens, nodes, edges, left, parameter, depth + 1, mut facts) { return false }
+        return try integer(source, tokens, nodes, edges, right, parameter, depth + 1, mut facts)
+    }
+    if node.kind != 9 or left.kind != 8 { return false }
+    let name = tokens[left.token_index]
+    if !identifier(source, name) or source[name.start..name.end] == parameter { return false }
+    mut input: u8 = 1
+    if right.kind == 7 { input = 2 }
+    else if !try integer(source, tokens, nodes, edges, right, parameter, depth + 1, mut facts) { return false }
+    if owned_list.len(facts.calls) >= 64 { return false }
+    try owned_list.push(mut facts.calls, CallFact { name: span(name), argument: span(tokens[right.token_index]), input })
+    return true
+}
+
+fn function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    item: Node, facts: mut FileFacts) -> ExtractError!bool {
+    if item.kind != 2 and item.kind != 31 { return false }
+    if item.kind == 31 {
+        // The parser also uses 31 for export fn. Only pub is supported.
+        mut at = item.token_index
+        while at > 0 and tokens[at - 1].kind <= 2 { at -= 1 }
+        if at == 0 or source[tokens[at - 1].start..tokens[at - 1].end] != "pub" { return false }
+    }
+    if item.type_code != 1 or item.value_code != 1 or item.child_count != 2 { return false }
+    let name = tokens[item.aux_token_index]
+    if !identifier(source, name) or owned_list.len(facts.functions) >= 64 { return false }
+    let param = nodes[edges[item.first_child]]
+    if param.kind != 3 or param.value_code != 0 or param.type_code != 1 { return false }
+    let parameter = tokens[param.token_index]
+    if !identifier(source, parameter) { return false }
+    let body = nodes[edges[item.first_child + 1]]
+    if body.kind != 5 or body.child_count != 1 { return false }
+    let value = nodes[edges[body.first_child]]
+    if !try integer(source, tokens, nodes, edges, value, source[parameter.start..parameter.end], 0, mut facts) {
+        return false
+    }
+    try owned_list.push(mut facts.functions, FunctionFact { name: span(name), visible: item.kind == 31, input: 1, output: 1 })
+    return true
+}
+
+fn empty() -> ExtractError!FileFacts {
+    mut heap = system_allocator()
+    return FileFacts { ok: false, imports: try owned_list.new(ImportFact, mut heap),
+        functions: try owned_list.new(FunctionFact, mut heap), calls: try owned_list.new(CallFact, mut heap) }
+}
+
+// Never publish a partial prefix. Resolution across files belongs to the
+// caller and must only observe facts for a completely supported source.
+pub fn extract(source: []u8) -> ExtractError!FileFacts {
+    if source.len > 65536 { return try empty() }
+    let ParsedSource { tree, tokens } = try parse_with_tokens(source)
+    if !tree.ok { return try empty() }
+    let stream = owned_list.as_slice(tokens)
+    let nodes = owned_list.as_slice(tree.nodes)
+    let edges = owned_list.as_slice(tree.edges)
+    let root = nodes[tree.root]
+    mut facts = try empty()
+    for index in edges[root.first_child..root.first_child + root.child_count] {
+        let item = nodes[index]
+        if item.kind == 13 {
+            if !try selection(source, stream, item, mut facts) { return try empty() }
+        } else if !try function(source, stream, nodes, edges, item, mut facts) { return try empty() }
+    }
+    if owned_list.len(facts.functions) == 0 { return try empty() }
+    facts.ok = true
+    return move facts
+}

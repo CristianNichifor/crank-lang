@@ -106,7 +106,7 @@ fn type_word(name: []u8) -> bool {
 
 // Exclude compiler-reserved declarations and intrinsic families. Deciding
 // whether a module may define a particular intrinsic belongs to the compiler.
-fn ordinary_function(name: []u8) -> bool {
+pub fn ordinary_function(name: []u8) -> bool {
     if type_word(name) { return false }
     if name.len >= 5 and name[0..5] == "host_" { return false }
     if name.len >= 10 and name[0..10] == "allocator_" { return false }
