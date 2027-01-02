@@ -16,6 +16,7 @@ def observe(rows, compiler_root):
         return
     from unittest.mock import patch
     from crank_lang.frontend import closures
+    from crank_lang.frontend.frontend import Checker
 
     path = str(compiler_root / "core" / "sort_by.crk")
     snapshot, clone, instantiate = closures._snapshot_template, closures.clone_ast, closures._instantiate
@@ -39,10 +40,31 @@ def observe(rows, compiler_root):
                          reused_body_walk=result is not None))
         return result
 
-    with (patch.object(closures, "_snapshot_template", lambda fn: copy_operation("snapshot", snapshot, fn)),
+    # Count walks without starting a clock at every operand. Attribute each
+    # to the source body checked at the time, including recursive callbacks.
+    walks = {}
+
+    def counted(method):
+        def observe_walk(checker, *args, **kwargs):
+            fn = checker.current
+            if fn is not None and not checker._lowered and fn.token.file == path:
+                counts = walks.setdefault(fn.value, {})
+                counts[method.__name__] = counts.get(method.__name__, 0) + 1
+            return method(checker, *args, **kwargs)
+        return observe_walk
+
+    first = len(rows)
+    with (patch.object(Checker, "shared_roots", counted(Checker.shared_roots)),
+          patch.object(Checker, "mentioned_roots", counted(Checker.mentioned_roots)),
+          patch.object(Checker, "report_order", counted(Checker.report_order)),
+          patch.object(closures, "_snapshot_template", lambda fn: copy_operation("snapshot", snapshot, fn)),
           patch.object(closures, "clone_ast", lambda fn: copy_operation("clone", clone, fn)),
           patch.object(closures, "_instantiate", substitute)):
         yield
+    # Associate totals by function once even if a body ran repeatedly.
+    for event in rows[first:]:
+        if event["operation"] == "body":
+            event["loan_walks"] = walks.pop(event["function"], {})
 
 
 def describe(report):
@@ -59,9 +81,15 @@ def describe(report):
                 top = max(bodies, key=lambda e: e["cpu_ns"], default=None)
                 name = f"`{top['function']}` ({top['cpu_ns'] / 1e6:.3f})" if top else "—"
                 change = {"new": "edit", "old": "undo"}[direction]
-                rows.append(f"| {arm} | {turn} | {change} | {' | '.join(totals)} | {name} |")
+                counts = "n/a"
+                if bodies and all("loan_walks" in e for e in bodies):
+                    counts = " / ".join(str(sum(e["loan_walks"].get(key, 0) for e in bodies))
+                                        for key in ("shared_roots", "mentioned_roots", "report_order"))
+                rows.append(f"| {arm} | {turn} | {change} | {' | '.join(totals)} | {name} | {counts} |")
     if not rows: return []
     return ["", "KV store sort_by callbacks in the body replay. Each cell gives count / CPU ms. "
             "Cloning and instantiation can occur inside a generated body check, so times overlap.", "",
-            "| Tree | Round | Change | Snapshot | Clone | Instantiate | Generated checks | Slowest check (ms) |",
-            "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |", *rows, ""]
+            "The final column counts shared-root, mentioned-root and diagnostic-order requests in generated source "
+            "bodies. Wrappers add overhead. Compare uninstrumented timings separately.", "",
+            "| Tree | Round | Change | Snapshot | Clone | Instantiate | Generated checks | Slowest check (ms) | Shared / mentioned / order |",
+            "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- | ---: |", *rows, ""]

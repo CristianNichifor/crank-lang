@@ -596,6 +596,47 @@ must be a nonnegative integer. Check **Reused declarations** in the next hosted 
 The records and names check moves from body work into signatures, so
 compare total generation time and uninstrumented latency as well.
 
+### KV edit latency after #583
+
+[Run 53226565231](https://github.com/CristianNichifor/crank-lang/actions/runs/53226565231)
+compared `144607043e8e` with `bbe635ed8b4c` on Python 3.14. Counts include
+both store edits and reversals through hosted C. Control jobs also
+ran six alternating rounds of the candidate against itself.
+
+| Job and CPU | Candidate ≤150 ms | ≤200 ms | Paired store change | Same-revision store range | Paired cold change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two paired rounds, EPYC 9V45 | 12/12 | 12/12 | −1.2% | — | +1.20% |
+| Six control rounds, EPYC 9V45 | 34/36 | 36/36 | −3.29% | −9.62% to +19.36% | −3.76% |
+| Six control rounds, Neoverse N2 | 0/36 | 36/36 | −0.54% | −5.66% to +0.18% | +1.10% |
+| Sustained, EPYC 7763 | 0/18 | 0/18 | — | — | — |
+
+The two paired store medians were 121.06 → 121.20 and 123.06 → 119.90 ms.
+Both control changes fell within same-revision variation. Cold overhead
+remains unresolved against 1%. Five of six x64 and two of six ARM64 rounds
+met that limit. The sustained job took 208.1 ms at the median
+(203.8–219.6). All isolated arms passed the 240-request correctness
+schedule. Peak retained Python allocations stayed below 20 MB at 18.91 MB.
+Module worker peak RSS was 97.1 MiB.
+
+In the separate paired phase replay, C generation took 23.98 → 21.74 ms
+on edit and 24.22 → 21.61 ms on undo. The candidate emission trace reused 76
+signature declarations and 178 of 180 bodies each time. Checking remained
+the largest phase at 61.66 and 63.57 ms. The generated `quick_sort`
+body accounted for 4.80 and 5.18 ms of 11.39 and 12.89 ms spent checking
+generated `sort_by` callbacks in the separate body replay.
+
+The next trial reduces repeated work in calls where several reads follow
+the last mutable argument. Once all writers are known, a read that mentions
+none of the lent roots needs no second storage walk. Reads between writers
+still participate in later conflicts. [Call tests](../../tests/test_call_accesses.py)
+cover those conflicts, index operands, nested writes and reference arguments.
+The body replay now counts shared-root, mentioned-root and diagnostic-order
+requests per generated function. On the [small sort fixture](../../tests/test_sort_by_trace.py),
+edit and undo each went from 111 to 44 shared-root requests and 111 to
+zero diagnostic-order requests. Both versions made 67 mentioned-root
+requests. Compare KV counts in `sort_by_trace` and
+uninstrumented edit, undo and cold times separately.
+
 ### Original estimate
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
