@@ -1,0 +1,196 @@
+module applications.jsonl_query.count
+
+import "core:format"
+import "core:host" as system
+import "core:io"
+import "core:json"
+import "core:lines"
+import "core:option"
+import "core:utf8"
+import "core:work"
+
+const LINE: usize = 65536
+const ROWS: usize = 16384
+const WINDOW: usize = 2097152
+
+error Failure {
+    include lines.Error,
+    include format.Error,
+    include system.Error,
+    include task.Error,
+    include work.Error,
+    include utf8.Error,
+    Usage = "usage: jsonl_count [--adaptive|--bounded] FIELD VALUE",
+    CountOverflow = "line count exceeds u64",
+}
+
+enum Policy { Serial, Adaptive, Bounded }
+impl Equal for Policy from fields
+
+type Filter { field: []u8, value: []u8, policy: Policy }
+
+fn arguments(data: []u8) -> Failure!Filter {
+    mut ends = [3]usize { repeat 0 }
+    mut count: usize = 0
+    for i in 0..data.len {
+        if data[i] == 0 {
+            if count == 3 { fail Failure.Usage }
+            ends[count] = i
+            count += 1
+        }
+    }
+    if count < 2 or ends[count - 1] + 1 != data.len { fail Failure.Usage }
+    mut start: usize = 0
+    mut policy = Policy.Serial
+    if count == 3 {
+        match data[0..ends[0]] {
+            "--adaptive" { policy = Policy.Adaptive }
+            "--bounded" { policy = Policy.Bounded }
+            _ { fail Failure.Usage }
+        }
+        start = ends[0] + 1
+    }
+    let field = data[start..ends[count - 2]]
+    let value = data[ends[count - 2] + 1..ends[count - 1]]
+    try utf8.validate(field)
+    try utf8.validate(value)
+    return Filter { field, value, policy }
+}
+
+type Counts { matched: u64, errors: u64 }
+
+fn add(total: mut Counts, part: Counts) {
+    total.matched += part.matched
+    total.errors += part.errors
+}
+
+// Use the query command's top-level string semantics, including first-key wins.
+fn inspect(row: []u8, field: []u8, value: []u8, scratch: mut []u8) -> json.Error!bool {
+    match try json.lookup(row, field) {
+        option.Option.Some(item) {
+            if item.kind != json.Kind.String { return false }
+            let n = try json.decode_string(item.raw, mut scratch)
+            return scratch[0..n] == value
+        }
+        option.Option.None { return false }
+    }
+}
+
+fn account(total: mut Counts, row: []u8, field: []u8, value: []u8, scratch: mut []u8) {
+    let found = inspect(row, field, value, mut scratch) catch {
+        total.errors += 1
+        return
+    }
+    if found { total.matched += 1 }
+}
+
+fn drain(jobs: ref work.Batch, data: []u8, ends: []usize, field: []u8, value: []u8, scratch: mut []u8) -> Counts {
+    mut total = Counts { matched: 0, errors: 0 }
+    while true {
+        let span = work.claim(ref jobs)
+        if span.start == span.end { break }
+        for i in (span.start as usize)..(span.end as usize) {
+            account(mut total, data[ends[i]..ends[i + 1]], field, value, mut scratch)
+        }
+    }
+    return total
+}
+
+fn batch(executor: task.Executor, data: []u8, ends: []usize, filter: Filter,
+    first: mut []u8, second: mut []u8, third: mut []u8, fourth: mut []u8) -> Failure!Counts {
+    let count = (ends.len - 1) as u32
+    mut grain = work.adaptive_grain(count, 4)
+    if filter.policy == Policy.Bounded { grain = work.bounded_grain(count, 4, 128) }
+    let jobs = try work.batch(count, grain)
+    mut total = Counts { matched: 0, errors: 0 }
+    let field: []u8 = filter.field
+    let value: []u8 = filter.value
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, drain(ref jobs, data, ends, field, value, mut first)
+        let b = try spawn group, drain(ref jobs, data, ends, field, value, mut second)
+        let c = try spawn group, drain(ref jobs, data, ends, field, value, mut third)
+        let d = try spawn group, drain(ref jobs, data, ends, field, value, mut fourth)
+        add(mut total, try task.join(move a))
+        add(mut total, try task.join(move b))
+        add(mut total, try task.join(move c))
+        add(mut total, try task.join(move d))
+    }
+    return total
+}
+
+fn run(host: mut system.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let argv = try os.args(host, mut heap)
+    let filter = try arguments(argv)
+    let executor = task.parallel(host)
+    mut reader = try lines.reader(mut heap, LINE)
+    mut first = try buffer(u8, mut heap, LINE)
+    // Serial needs no index or extra scratch. Parallel windows reuse storage.
+    mut extra: usize = 0
+    mut capacity: usize = 0
+    mut offsets: usize = 0
+    if filter.policy != Policy.Serial {
+        extra = LINE
+        capacity = WINDOW
+        offsets = ROWS + 1
+    }
+    mut second = try buffer(u8, mut heap, extra)
+    mut third = try buffer(u8, mut heap, extra)
+    mut fourth = try buffer(u8, mut heap, extra)
+    mut data = try buffer.reserve(u8, mut heap, capacity)
+    mut ends = try buffer.reserve(usize, mut heap, offsets)
+    mut total = Counts { matched: 0, errors: 0 }
+    mut rows: u64 = 0
+    mut done = false
+    while !done {
+        if filter.policy != Policy.Serial { try buffer.push(mut ends, 0) }
+        // Leave room for one maximum-length record before reading again.
+        // Equal consecutive offsets preserve blank lines as invalid records.
+        while ends.len <= ROWS and data.len <= WINDOW - LINE {
+            let next = try lines.next_line(mut reader, mut host.stdin)
+            match next {
+                lines.Next.End {
+                    done = true
+                    break
+                }
+                lines.Next.TooLong {
+                    if rows == 18446744073709551615 { fail Failure.CountOverflow }
+                    rows += 1
+                    total.errors += 1
+                }
+                lines.Next.Line { start, end } {
+                    if rows == 18446744073709551615 { fail Failure.CountOverflow }
+                    rows += 1
+                    let row = lines.line_bytes(ref reader, start, end)
+                    if filter.policy == Policy.Serial {
+                        account(mut total, row, filter.field, filter.value, mut first)
+                    } else {
+                        try buffer.append(mut data, row)
+                        try buffer.push(mut ends, data.len)
+                    }
+                }
+            }
+        }
+        if ends.len > 1 {
+            let part = try batch(executor, data, ends, filter, mut first, mut second, mut third, mut fourth)
+            add(mut total, part)
+        }
+        buffer.truncate(mut ends, 0)
+        buffer.truncate(mut data, 0)
+    }
+    mut message = [96]u8 { repeat 0 }
+    mut writer = format.Writer { out: message[0..], used: 0 }
+    try format.write(mut writer, "lines={} matched={} errors={}\n", rows, total.matched, total.errors)
+    try io.write_stream(host.stdout, message[0..writer.used])
+    if total.errors > 0 { return 1 }
+    return 0
+}
+
+fn main(host: system.Host) -> i32 {
+    mut own = move host
+    return run(mut own) catch |why| {
+        io.write_stream(own.stderr, view(error_message(why))) catch return 2
+        io.write_stream(own.stderr, "\n") catch {}
+        return 2
+    }
+}

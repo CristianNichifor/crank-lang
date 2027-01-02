@@ -35,6 +35,45 @@ emits nothing. The projected value keeps its original spelling, including
 quotes around strings. An absent filter field or a filter field of any other
 JSON type never matches. Use `--help` for the command syntax.
 
+## Count matching rows without a projection
+
+The separate [count command](count.crk) reads standard input until EOF.
+Pass a top-level field and a UTF-8 string. A matching record needs no
+output field. The command compares decoded strings and uses the first
+occurrence of a duplicate key, like the basic query above.
+
+```sh
+./crank build applications/jsonl_query/count.crk --target native --release --threads 4 -o outputs/jsonl_count
+printf '%s\n' '{"kind":"ok"}' '{"kind":"skip"}' | outputs/jsonl_count/program kind ok
+outputs/jsonl_count/program --adaptive kind ok < records.jsonl
+outputs/jsonl_count/program --bounded kind ok < records.jsonl
+```
+
+The first query prints `lines=2 matched=1 errors=0`. Malformed,
+non-object, blank and overlong records each add one error. The command
+continues, writes one summary to stdout and returns 1 for any record
+errors, 0 otherwise. Usage, allocation and stream failures return 2.
+The 65,535-byte line limit, CRLF and final unterminated line rules
+match the projection command.
+
+The default streams serially with one line reader and one decode buffer.
+Both optional policies group up to 16,384 records in at most 2 MiB of
+line data per window, with a separate offset index and four 64 KiB decode
+buffers. They reserve space for one maximum-length line before reading
+another. Each worker returns counts for its claimed rows. The caller
+joins the four workers before reusing the window.
+
+- `--adaptive` targets 16 claims per full window.
+- `--bounded` caps that grain at 128 records. Try this when long messages
+  arrive together and one adaptive claim would hold most of the work.
+
+In the [fixed-budget scheduling trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53313532034)
+the cap won all 144 warm comparisons for midpoint clusters of 256 to
+1,024 long records. On x64, serial won all 12 single-process wall-time
+comparisons against the cap. The [trial](../../benchmarks/task-jsonl/README.md#varying-cluster-width-at-a-fixed-byte-budget)
+used resident input and a scoring kernel. Measure the complete command
+on your own stream, including input and copying costs.
+
 ## Page through results
 
 Prefix any query with `--skip N` to discard the first N complete rows
