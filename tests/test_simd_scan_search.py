@@ -20,10 +20,21 @@ class SearchTrialTests(unittest.TestCase):
         collector.assert_not_called()
 
     def test_rejects_mislabeled_gaps(self):
-        for name, length in (("short", 64), ("dense", 31), ("mixed", 0), ("sparse", 1), ("streaming", 0)):
+        for name, length in (("short", 64), ("dense", 31), ("dense_blocks", 62),
+                             ("mixed", 0), ("sparse", 1), ("streaming", 0)):
             data = b"x" * length + (b"\n" if length else b"") + b"needle"
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "coverage"):
                 trial.describe(name, data, *trial.inputs.oracle(data))
+
+    def test_block_tail_rejects_mismatched_tails_even_with_identical_coverage(self):
+        data, expected, coverage = trial.inputs.cases(smoke=True)["dense_blocks"]
+        gaps = data.split(b"needle\n")
+        gaps[1] = gaps[1][:-2] + b"\n"
+        gaps[31] = b"x" + gaps[31]
+        altered = b"needle\n".join(gaps)
+        self.assertEqual(trial.inputs.oracle(altered), (expected, coverage))
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            trial.describe("dense_blocks", altered, expected, coverage)
 
     def test_production_identity_is_checked_against_the_real_application(self):
         project = {file: trial.digest((trial.sources.APP / file).read_bytes())
@@ -65,8 +76,20 @@ class SearchTrialTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "input changed"):
             trial.measure(dict.fromkeys(trial.sources.ARMS, "program"), Path(work), True)
 
+    def test_paired_tail_is_distinct_from_ratio_of_tails(self):
+        def row(samples):
+            return {"wall_ns": trial.timing.stats(samples)}
+
+        metrics = {"simd256": row([2, 8, 2, 8]), "logical64": row([8, 2, 8, 2])}
+        result = trial.block_tail([list(metrics)] * 4, metrics)
+        pair = result["vs_production"]["logical64"]
+        self.assertEqual(pair["wins"], 2)
+        self.assertEqual(pair["p95_over_production"], 1)
+        self.assertEqual(pair["paired_ratio_p95"], 4)
+
     def test_full_protocol_with_synthetic_process_measurements(self):
         corpus = trial.inputs.cases(smoke=True)
+        corpus["dense_blocks"] = trial.inputs.cases()["dense_blocks"]
         runs = []
 
         def build(command, **kwargs):
@@ -104,6 +127,12 @@ class SearchTrialTests(unittest.TestCase):
             report = json.loads((folder / "search.json").read_text())
             self.assertIn("Arm/grouped", (folder / "summary").read_text())
             self.assertIn("Dense latency · 120 additional passes", (folder / "summary").read_text())
+            self.assertIn("Dense 64-byte blocks · 120 passes", (folder / "summary").read_text())
+        blocks = report["block_tail"]
+        self.assertEqual(blocks["orders"], trial.timing.orders(trial.BLOCK_ARMS, cycles=30))
+        self.assertEqual(blocks["vs_production"]["repeat256"]["paired_ratio_p95"], 1)
+        self.assertEqual(blocks["vs_production"]["logical64"],
+                         dict(paired_speedup=2, wins=120, p95_over_production=0.5, paired_ratio_p95=0.5))
         self.assertEqual(report["format"], "crank.simd-scan.search.v2")
         self.assertEqual((report["production"], report["baseline"]), ("simd256", "scalar"))
         tail = report["dense_tail"]
@@ -120,7 +149,9 @@ class SearchTrialTests(unittest.TestCase):
                          [(name, "scalar" if arm.startswith("control") else arm)
                           for name in trial.inputs.TIMED for order in report["orders"] for arm in order] +
                          [("dense", "scalar" if arm == "control_a" else arm)
-                          for order in tail["orders"] for arm in order])
+                          for order in tail["orders"] for arm in order] +
+                         [("dense_blocks", "simd256" if arm == "repeat256" else arm)
+                          for order in blocks["orders"] for arm in order])
         for name in trial.inputs.TIMED:
             case = report["cases"][name]
             self.assertEqual(case["control"]["paired_speedup"], 1)

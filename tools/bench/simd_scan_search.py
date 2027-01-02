@@ -12,6 +12,7 @@ from tools.bench.benchmark_programs import digest
 
 ARGS = ("needle", "corpus.txt")
 DENSE_ARMS = ("scalar", "simd256", "grouped256", "control_a")
+BLOCK_ARMS = ("simd256", "grouped256", "logical64", "repeat256")
 MASKS = {"simd128": "mask128", "simd256": "mask256",
          "grouped256": "mask_grouped256", "logical64": "mask_logical64"}
 
@@ -38,6 +39,11 @@ def describe(name, data, expected, coverage):
             or (name in ("sparse", "streaming") and (not eligible or 2 * counted < len(data)))
             or (name == "mixed" and not 0 < eligible < direct < calls)):
         raise ValueError(f"{name}: inconsistent newline-count coverage {coverage}")
+    if name == "dense_blocks":
+        gaps = list(range(64, 96)) * (calls // 32)
+        if (eligible != calls or len(gaps) != calls or not calls or sum(gaps) != counted
+                or [len(gap) for gap in data.split(b"needle\n")] != gaps + [0]):
+            raise ValueError(f"{name}: inconsistent block coverage {coverage}")
     return {"bytes": len(data), "input_sha256": digest(data), "stdout_sha256": digest(expected),
             "stdout_bytes": len(expected), "status": 0 if expected else 1, "coverage": coverage}
 
@@ -60,9 +66,23 @@ def comparisons(metrics):
             "direct_vs_mask": {direct: pair(mask, direct) for direct, mask in MASKS.items()}}
 
 
+def block_tail(orders, metrics):
+    reference = metrics["simd256"]["wall_ns"]
+    comparisons = {}
+    for arm, row in metrics.items():
+        wall = row["wall_ns"]
+        paired = timing.paired(reference["samples"], wall["samples"])
+        penalties = timing.stats(value / base for base, value in
+                                 zip(reference["samples"], wall["samples"], strict=True))
+        comparisons[arm] = {**paired, "p95_over_production": wall["p95"] / reference["p95"],
+                            "paired_ratio_p95": penalties["p95"]}
+    return {"orders": orders, "metrics": metrics, "vs_production": comparisons}
+
+
 def measure(paths, root, smoke):
     executables = dict(paths, control_a=paths["scalar"], control_b=paths["scalar"])
     orders = timing.orders(tuple(executables), cycles=1 if smoke else 2)
+    executables["repeat256"] = paths["simd256"]
     rss_orders = orders[:1 if smoke else 3]
     corpus = inputs.cases(smoke=smoke)
     descriptions, results = {}, {}
@@ -83,6 +103,10 @@ def measure(paths, root, smoke):
         for path in paths.values():
             run(name, path)
         check_file(name)
+
+    block_calls = 64 if smoke else 8192
+    if descriptions["dense_blocks"]["coverage"]["calls"] != block_calls:
+        raise ValueError(f"dense_blocks: expected {block_calls} eligible gaps")
 
     def timed(name, passes):
         samples = {arm: [] for arm in passes[0]}
@@ -107,9 +131,12 @@ def measure(paths, root, smoke):
                   "p95_over_scalar": {arm: row["wall_ns"]["p95"] / baseline["p95"]
                                       for arm, row in dense.items()}}
 
+    block_orders = timing.orders(BLOCK_ARMS, cycles=1 if smoke else 30)
+    blocks = block_tail(block_orders, timed("dense_blocks", block_orders))
+
     # Fork the memory samples from the native supervisor after all time samples.
     for name in inputs.TIMED:
-        peaks = {arm: [] for arm in executables}
+        peaks = {arm: [] for arm in rss_orders[0]}
         for order in rss_orders:
             for arm in order:
                 peaks[arm].append(peak(executables[arm], root / name, corpus[name][1], descriptions[name]["status"]))
@@ -117,7 +144,7 @@ def measure(paths, root, smoke):
         for arm, values in peaks.items():
             results[name]["metrics"][arm]["peak_rss_kib"] = timing.stats(values)
     return {"inputs": descriptions, "orders": orders, "rss_orders": rss_orders, "cases": results,
-            "dense_tail": dense_tail, "smoke": smoke}
+            "dense_tail": dense_tail, "block_tail": blocks, "smoke": smoke}
 
 
 def summary(report):
@@ -138,6 +165,20 @@ def summary(report):
         wall = tail["metrics"][arm]["wall_ns"]
         lines.append(f"| {arm} | {wall['median']/1e6:.3f} | {wall['p95']/1e6:.3f} | "
                      f"{tail['p95_over_scalar'][arm]:.3f}× | {tail['vs_scalar'][arm]['paired_speedup']:.3f}× |")
+    blocks = report["block_tail"]
+    calls = report["inputs"]["dense_blocks"]["coverage"]["calls"]
+    lines += ["", f"### Dense 64-byte blocks · {len(blocks['orders'])} passes",
+              f"{calls:,} gaps with equal scalar tails. repeat256 repeats production. "
+              "Both tail ratios above one mean slower than production.", "",
+              "| Arm | Median ms | P95 ms | P95 / production p95 | Paired p95 arm / production | "
+              "Paired median production / arm | Wins |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for arm in BLOCK_ARMS:
+        wall = blocks["metrics"][arm]["wall_ns"]
+        pair = blocks["vs_production"][arm]
+        lines.append(f"| {arm} | {wall['median']/1e6:.3f} | {wall['p95']/1e6:.3f} | "
+                     f"{pair['p95_over_production']:.3f}× | {pair['paired_ratio_p95']:.3f}× | "
+                     f"{pair['paired_speedup']:.3f}× | {pair['wins']} |")
     for name, case in report["cases"].items():
         source = report["inputs"][name]
         coverage = source["coverage"]
