@@ -2018,6 +2018,36 @@ class Brands:
     def fail(self, code, message, node):
         raise Fault(code, message, node.token)
 
+    def required(self):
+        """Check the union of has_id and has_slab in one walk of the reachable declarations.
+        Both stop at a buffer. Only a binding itself can require the extra H5 check
+        for stray ids under ordinary buffers, never a field reached through a record.
+        """
+        records = self.ir.records
+        pending, seen = [], set()
+
+        def visit(ty, binding=False):
+            while ty is not None:
+                if ty.size == "id": return True
+                if ty.name == "buffer":
+                    return ty.size == "slab" or (binding and self.stray_ids(ty))
+                if ty.elem is None:
+                    if ty.name in records and ty.name not in seen:
+                        seen.add(ty.name)
+                        pending.append(ty.name)
+                    break
+                ty = ty.elem
+            return False
+
+        for ty in {info["type"] for info in self.info.values()}:
+            if visit(ty, binding=True): return True
+        while pending:
+            for field in records[pending.pop()].children:
+                # Large enums of unit variants have no payload to inspect.
+                held = field.attrs.get("type")
+                if held is not VOID and visit(held): return True
+        return False
+
     def has_id(self, ty):
         if ty is None: return False
         if ty.size == "id": return True
@@ -2343,6 +2373,6 @@ class Brands:
 def analyze_brands(ir):
     """Check Id brands and mark every proven slab[id]; a no-op without slabs or ids. Returns the Brands."""
     brands = Brands(ir)
-    if any(brands.has_id(ty) or brands.has_slab(ty) or brands.stray_ids(ty) for ty in {info["type"] for info in ir.binding_info.values()}):
+    if brands.required():
         brands.run()
     return brands

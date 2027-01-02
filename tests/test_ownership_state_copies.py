@@ -10,7 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Fault, Node, Ty
+from crank_lang.ir.ir import ProgramIR
 from crank_lang.semantics import ownership
 from tools.checks.conformance import checked
 
@@ -133,6 +134,36 @@ class OperandLoans(unittest.TestCase):
     def test_a_later_operand_does_not_protect_an_earlier_move(self):
         self.assertEqual(verdict("    if both(pair(other, move data), empty(data)) { total += 1 }"),
                          ("E160", "Use of moved or possibly moved value 'data'", 0, (("'data' moved here", 0),)))
+
+    def test_only_earlier_operands_enter_the_protection_stack(self):
+        pushes = []
+
+        class Stack(list):
+            def append(self, item):
+                pushes.append(item)
+                super().append(item)
+
+        param = Node("param", None, attrs={"type": Ty("i32"), "mutable": False})
+        fn = Node("fn", None, attrs={"params": [param, param]})
+        analysis = ownership.Ownership(ProgramIR(functions={"pair": fn}))
+        analysis.protecting = Stack()
+        first, second = Node("literal", None, 1), Node("literal", None, 2)
+        unary = Node("prefix", None, "-", [first])
+        binary = Node("binary", None, "+", [unary, second])
+        call = Node("call", None, children=[Node("name", None, "pair"), binary, first])
+        analysis.expr(Node("call", None, children=[Node("name", None, "intrinsic"), call, second]))
+        self.assertEqual(pushes, [unary, binary, call])
+        self.assertFalse(analysis.protecting)
+
+    def test_a_protected_operand_is_resolved_once_across_distinct_moves(self):
+        analysis = ownership.Ownership(ProgramIR())
+        analysis.env["data"] = (Ty("buffer", Ty("u8")), True, False)
+        operand = Node("name", None, "data")
+        analysis.protecting.append(operand)
+        with mock.patch.object(analysis, "roots", wraps=analysis.roots) as roots:
+            self.assertFalse(analysis.protects("other"))
+            self.assertTrue(analysis.protects("data"))
+            roots.assert_called_once_with(operand)
 
     def test_several_moves_after_one_operand_resolve_it_once(self):
         calls = []

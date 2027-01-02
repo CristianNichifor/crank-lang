@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Node, compile_source, expression_children
 from crank_lang.ir import ir_verify
+from crank_lang.ir.pass_verify import verification
 from crank_lang.ir.ir import lower
 from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
 from tools.checks.conformance import checked
@@ -203,9 +204,9 @@ class WorkTests(unittest.TestCase):
             seen['parts'].append(node)
             return parts(node)
 
-        def counting_operands(node):
+        def counting_operands(node, parts=None):
             seen['operands'].append(node)
-            return operands(node)
+            return operands(node, parts)
         ir.call_parts = call_parts
         with patch.object(ir_verify, 'operands', counting_operands):
             verify_ir(ir)
@@ -222,6 +223,62 @@ class WorkTests(unittest.TestCase):
                 calls = [n for n in nodes if n.kind == 'call']
                 self.assertTrue(calls)
                 self.assertEqual([id(n) for n in seen['parts']], [id(n) for n in calls])
+
+    def test_readonly_slice_parameter_and_loop_skip_ownership_searches(self):
+        ir = compiled('fn visit(values: []Buffer(u8)) { for item in values {} }')
+        fn = ir.functions['visit']
+        param, = fn.attrs['params']
+        view = param.attrs['type']
+        with verification(None), patch.object(ir_verify, 'owns', wraps=ir_verify.owns) as owns:
+            verify_ir(ir)
+            owns.assert_not_called()
+            param.attrs['mutable'] = True
+            error = failure(ir)
+            self.assertIs(error.node, param)
+            self.assertIn('mutable view of owning elements', error.diagnostic.message)
+            owns.assert_called_once_with(view.elem, ir.records)
+            param.attrs['mutable'] = False
+            loop = first(fn.children, 'for')
+            loop.attrs['mutable'] = True
+            error = failure(ir)
+            self.assertIs(error.node, loop)
+            self.assertIn('mutable iteration over owning slice', error.diagnostic.message)
+
+    def test_ordinary_call_children_are_sliced_only_once(self):
+        class Tracked(list):
+            def __getitem__(self, index):
+                if isinstance(index, slice):
+                    slices.append(index)
+                return super().__getitem__(index)
+
+        for source in (FOREIGN, CONTEXT, BRANCHES):
+            with self.subTest(source=source.splitlines()[0]):
+                ir = compiled(source)
+                calls = [node for fn in ir.functions.values() for node in walk(fn.children) if node.kind == 'call']
+                self.assertTrue(calls)
+                slices = []
+                for call in calls:
+                    call.children = Tracked(call.children)
+                with verification(None):
+                    verify_ir(ir)
+                self.assertEqual(slices, [slice(1, None)] * len(calls))
+
+    def test_reused_call_operands_match_the_frontend_and_preserve_arguments(self):
+        ir = compiled(BRANCHES)
+        call = first(ir.functions['main'].children, 'call')
+        head, arg = call.children
+        call.children.extend([head, arg])
+        for name in (*ir_verify.TYPE_OPERAND_POSITIONS, 'native_allocator', 'pick'):
+            for indirect in (True, False):
+                with self.subTest(name=name, indirect=indirect):
+                    head.value = name
+                    call.attrs = {'fields': {'a': head, 'b': arg}}
+                    if indirect:
+                        call.attrs['indirect'] = True
+                    parts = ir.call_parts(call)
+                    actual = ir_verify.operands(call, parts)
+                    self.assertEqual(list(map(id, actual)), list(map(id, expression_children(call))))
+                    self.assertEqual(parts[1], call.children[1:])
 
     def test_operands_of_a_call_exclude_the_callee_and_include_record_fields(self):
         ir = compiled(CONTEXT)

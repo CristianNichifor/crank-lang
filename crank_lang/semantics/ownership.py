@@ -234,8 +234,8 @@ class Ownership:
         self.deferred=set()
         self.discharged=set()
         self.pending=[]
-        # Operands and destinations that are still accessed: [node, roots or None]. The roots are
-        # worked out when a move asks, which is sound because no expression binds a name.
+        # Earlier operands and destinations. Save the node directly until a move needs its
+        # roots, then keep the set in its place. No expression introduces a new binding.
         self.protecting=[]
         # (name, entry it replaced) for each binding an expression ended, so a short-circuit
         # or catch copies the state before its right side only when that side ended one.
@@ -253,9 +253,10 @@ class Ownership:
     def end(self,name,entry):
         self.ended.append((name,self.env[name])); self.env[name]=entry
     def protects(self,name):
-        for entry in self.protecting:
-            if entry[1] is None: entry[1]=self.roots(entry[0])
-            if name in entry[1]: return True
+        for index,entry in enumerate(self.protecting):
+            if isinstance(entry,Node):
+                entry=self.protecting[index]=self.roots(entry)
+            if name in entry: return True
         return False
     def rejoin(self,mark):
         """Join the state before a conditionally evaluated operand with the state after it."""
@@ -331,10 +332,10 @@ class Ownership:
     def operand(self,n,consume):
         """One of several operands; a later one that propagates would abandon a host token moved here."""
         self.expr(n,consume)
-        if consume and self.must_consume is not None and self.must_consume.leaks_on_try(n.attrs.get("resolved",Ty("void"))):
+        if consume and self.must_consume is not None and self.must_consume.leaks_on_try(n.attrs.get("resolved",VOID)):
             self.pending.append(n)
     def unconsumed(self,n,where):
-        if self.must_consume is not None and self.must_consume(n.attrs.get("resolved",Ty("void"))):
+        if self.must_consume is not None and self.must_consume(n.attrs.get("resolved",VOID)):
             raise Fault("E331",f"A value that must be consumed is destroyed implicitly by {where}",n.token)
     def owned(self,n): return self.affine(n.attrs.get("resolved",VOID))
     def expr(self,n,consume=False):
@@ -386,26 +387,31 @@ class Ownership:
             fn=self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
             previous=len(self.protecting); pending=len(self.pending)
             if fn:
+                # Protect each argument only when another one follows it.
+                preceding=None
                 for p,a in zip(fn.attrs["params"],args):
+                    if preceding is not None: self.protecting.append(preceding)
+                    preceding=a
                     if p.attrs.get("readonly"):
                         if self.owned(a) and a.kind not in {"name", "member", "index", "enum_borrow", "deref"}:
                             self.fail(a, "An owning ref argument requires stable storage, not a move or temporary")
                         self.expr(a, False)
                     elif p.attrs["mutable"]: self.expr(a.children[0])
                     else: self.operand(a,self.affine(p.attrs["type"]))
-                    self.protecting.append([a,None])
             elif name in BUFFER_MUTATION_INTRINSICS or name in BYTE_BUILDER_MUTATION_INTRINSICS:  # No union per call.
                 place = args[0].children[0]
                 self.expr(place)
-                self.protecting.append([place,None])
+                self.protecting.append(place)
                 for index, operand in enumerate(args[1:], 1):
                     self.expr(operand, consume=(name, index) in {("buffer.push", 1), ("buffer.replace", 2)})
             elif name == "byte_builder.into_bytes":
                 self.expr(args[0], consume=True)
             else:
+                preceding=None
                 for a in expression_children(n):
+                    if preceding is not None: self.protecting.append(preceding)
                     self.expr(a)
-                    self.protecting.append([a,None])
+                    preceding=a
                 if name in {"host_file_close", "host_net_close", "host_net_grant_close"}:
                     # Reserved to core.*: closing the descriptor is what ends the token it was read from.
                     for root in self.roots(n):
@@ -432,10 +438,22 @@ class Ownership:
             return
         if k=="binary" and n.value in {"and","or"}:
             self.expr(n.children[0]); mark=len(self.ended); self.expr(n.children[1]); self.rejoin(mark); return
+        children=expression_children(n) if "fields" in n.attrs else n.children
+        if not children: return
+        if len(children)==1:
+            self.expr(children[0]); return
+        if len(children)==2:
+            self.expr(children[0])
+            self.protecting.append(children[0])
+            self.expr(children[1])
+            self.protecting.pop()
+            return
         previous=len(self.protecting)
-        for c in expression_children(n):
+        preceding=None
+        for c in children:
+            if preceding is not None: self.protecting.append(preceding)
             self.expr(c)
-            self.protecting.append([c,None])
+            preceding=c
         del self.protecting[previous:]
     def branch_conflict(self,name,live,first_moves,code,message,renewed_message,hint=""):
         token=self.declared.get(name,next(iter(self.declared.values()))).token
@@ -555,7 +573,7 @@ class Ownership:
                     self.discharged=self.discharged|{n.value}
             elif n.kind=="destructure":
                 # The whole owner is consumed once; its fields become independent bindings.
-                if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",Ty("void"))):
+                if self.has_drop is not None and self.has_drop.direct(n.children[0].attrs.get("resolved",VOID)):
                     raise Fault("E332","Fields cannot be moved out of a value whose type has a Cleanup impl; it is destroyed whole",n.token)
                 # A record that owns only through a Cleanup field is known to own only now.
                 if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
@@ -592,7 +610,7 @@ class Ownership:
                     # A record that owns only through a Cleanup field is known to own only now.
                     n.attrs["replaces_owner"]=True
                 previous=len(self.protecting)
-                self.protecting.append([n.children[0],None])
+                self.protecting.append(n.children[0])
                 self.expr(n.children[1],replaced)
                 del self.protecting[previous:]
             elif n.kind=="return":
