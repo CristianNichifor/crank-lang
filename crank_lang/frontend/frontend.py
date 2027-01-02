@@ -1338,75 +1338,59 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
     """
     if symbols is None: symbols = new_symbol_table()
     tokens, diagnostics = [], []
-    significant, significant_symbols = ([], array("I")) if _view is None else _view
+    if _view is not None:
+        add_significant, add_symbol = _view[0].append, _view[1].append
     find, intern, texts = symbols.find, symbols.intern, symbols.texts
-    add_token, add_significant, add_symbol = tokens.append, significant.append, significant_symbols.append
+    add_token = tokens.append
     kind_by_first = _KIND_BY_FIRST.get
     # A column is start - line_base: only a newline updates the line state.
     line, start, line_base = 1, 0, -1
     length, find_newline = len(source), source.find
     scan = _SPELLINGS.findall
-    if not _lossless:
-        # Keep frequent operator and identifier classifications across
-        # stretches of this source only. The keys are interned already.
-        classified = {}
-        lookup = classified.get
+    # Both views use the same bounded classifications. Only interned
+    # identifiers and operators can be carried into the next stretch.
+    classified = {}
+    lookup = classified.get
     while start < length:
         cut = find_newline("\n", start + _SCAN_CHARS) + 1 or length
-        if _lossless:
-            for text in scan(source, start, cut):
-                end = start + len(text)
+        if len(classified) > _CLASSIFIED_CARRY: classified.clear()
+        for text in scan(source, start, cut):
+            if text == " " and not _lossless:
+                start += 1
+                continue
+            end = start + len(text)
+            known = lookup(text)
+            if known is not None:
+                kind, symbol, text = known
+            else:
                 kind = kind_by_first(text[0]) or _kind_of(text)
                 if kind == "id" or kind == "op":
                     symbol = find(text)
                     if symbol is None: symbol = intern(text)
-                    t = Token(kind, texts[symbol], start, end, line, start - line_base, file)
-                    add_token(t); add_significant(t); add_symbol(symbol)
-                elif kind == "space" or kind == "comment":
-                    add_token(Token(kind, text, start, end, line, start - line_base, file))
-                elif kind == "nl":
-                    add_token(Token(kind, text, start, end, line, start - line_base, file))
-                    line += 1; line_base = start
-                else:
-                    t = Token(kind, text, start, end, line, start - line_base, file)
-                    add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
-                    if kind == "bad": diagnostics.append(_unexpected(t))
-                start = end
-        else:
-            # A large vocabulary, even on one long line, must not grow
-            # the auxiliary table across the rest of the file.
-            if len(classified) > _CLASSIFIED_CARRY: classified.clear()
-            for text in scan(source, start, cut):
-                if text == " ":
-                    start += 1
+                    text = texts[symbol]
+                    classified[text] = kind, symbol, text
+                elif kind == "space" or kind == "comment" or kind == "nl":
+                    if _lossless: add_token(Token(kind, text, start, end, line, start - line_base, file))
+                    if kind == "nl":
+                        line += 1; line_base = start
+                    start = end
                     continue
-                end = start + len(text)
-                known = lookup(text)
-                if known is None:
-                    kind = kind_by_first(text[0]) or _kind_of(text)
-                    if kind == "id" or kind == "op":
-                        symbol = find(text)
-                        if symbol is None: symbol = intern(text)
-                        classified[texts[symbol]] = kind, symbol
-                    else:
-                        if kind == "nl":
-                            line += 1; line_base = start
-                        elif kind != "space" and kind != "comment":
-                            t = Token(kind, text, start, end, line, start - line_base, file)
-                            add_significant(t); add_symbol(NO_SYMBOL)
-                            if kind == "bad": diagnostics.append(_unexpected(t))
-                        start = end
-                        continue
                 else:
-                    kind, symbol = known
-                add_significant(Token(kind, texts[symbol], start, end, line, start - line_base, file))
-                add_symbol(symbol)
-                start = end
-    start = len(source)
-    t = Token("eof", "<eof>", start, start, line, start - line_base, file)
-    if _lossless: tokens.append(t)
-    significant.append(t)
-    significant_symbols.append(NO_SYMBOL)
+                    symbol = NO_SYMBOL
+            # A standalone lex has no parser view. With neither output
+            # requested only a diagnostic needs its token.
+            if _lossless or _view is not None or kind == "bad":
+                t = Token(kind, text, start, end, line, start - line_base, file)
+                if _lossless: add_token(t)
+                if _view is not None:
+                    add_significant(t); add_symbol(symbol)
+                if kind == "bad": diagnostics.append(_unexpected(t))
+            start = end
+    if _lossless or _view is not None:
+        t = Token("eof", "<eof>", start, start, line, start - line_base, file)
+        if _lossless: add_token(t)
+        if _view is not None:
+            add_significant(t); add_symbol(NO_SYMBOL)
     return tokens if _lossless else None, diagnostics
 
 # Set by the first parsed task_scope or spawn, so a program without them
@@ -2967,11 +2951,8 @@ class Parser:
         if kind == "id" and text not in _EXPRESSION_WORDS:
             # A plain name, first because it is the usual operand. The words left out
             # are read by the forms below, or fall to the bare name at their end.
-            n = Node("name", t, text)
             if record and tokens[self.pos].text == "{" and text[:1].isupper():
                 n = self.record_literal(t)
-            elif (text == "time" or text == "task") and tokens[self.pos].text == ".":
-                _TASK_FORMS_PARSED[0] = True  # time.* and task.* forms lower in task_forms
             elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
                 scope = self.take(); self.take()
                 init = self.expr(record=False)
@@ -2981,6 +2962,10 @@ class Parser:
                 scope = self.take(); self.take()
                 _TASK_FORMS_PARSED[0] = True
                 return Node("spawn", t, scope.text, [self.expr(13, record)])
+            else:
+                if (text == "time" or text == "task") and tokens[self.pos].text == ".":
+                    _TASK_FORMS_PARSED[0] = True  # time.* and task.* forms lower in task_forms
+                n = Node("name", t, text)
         elif kind == "number" and text[0] == "'":
             # The number itself; "byte" only makes u8 its type where no other is expected.
             n = Node("literal", t, byte_literal(text), attrs={"byte": True})
@@ -3040,14 +3025,22 @@ class Parser:
                 self.pos = pos = pos + 1
                 children = [n]
                 while tokens[pos].text != ")":
-                    # A delimiter directly after a plain name rules out
-                    # every continuation, including task and record forms.
-                    # Subclasses can observe recursive expression entries.
+                    # A delimiter directly after a simple operand rules
+                    # out every continuation. Preserve recursive entries for
+                    # subclasses and the ordinary literal decoder for escapes,
+                    # prefixed numbers, bytes and floating-point values.
                     arg = tokens[pos]
-                    if (arg.kind == "id" and tokens[pos + 1].text in {",", ")"}
-                            and arg.text not in _EXPRESSION_WORDS and type(self) is Parser):
-                        children.append(Node("name", arg, arg.text))
+                    simple = (arg.kind in {"id", "number"} and tokens[pos + 1].text in {",", ")"}
+                              and type(self) is Parser)
+                    if simple and arg.kind == "id" and arg.text not in _EXPRESSION_WORDS:
                         self.pos = pos = pos + 1
+                        children.append(Node("name", arg, arg.text))
+                    elif simple and arg.kind == "number" and arg.text.isdigit():
+                        self.pos = pos = pos + 1
+                        children.append(Node("literal", arg, int(arg.text)))
+                    elif simple and arg.text in {"true", "false"}:
+                        self.pos = pos = pos + 1
+                        children.append(Node("literal", arg, arg.text == "true"))
                     else:
                         children.append(self.expr())
                         pos = self.pos

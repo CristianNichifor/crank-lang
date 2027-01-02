@@ -11,7 +11,23 @@ def positional(record):
     return names if len(names) == len(fields(record)) else None
 
 
-def _record(plain, names):
+class _PathReference:
+    """Memoize a relocated token path once within a single pickle.
+
+    Persistent IDs bypass the pickle memo. The first occurrence of this
+    object loads the path through the snapshot's persistent ID and str
+    returns that exact string. Subsequent occurrences use the memo.
+    """
+    __slots__ = ("path",)
+
+    def __init__(self, path):
+        self.path = path
+
+    def __reduce__(self):
+        return str, (self.path,)
+
+
+def _record(plain, names, references=None):
     names = list(names)
 
     def reduce(value):
@@ -19,13 +35,21 @@ def _record(plain, names):
         # and reordered attributes via the class's normal named state.
         state = value.__dict__
         if [*state] == names:
-            return plain, tuple(state.values())
+            values = tuple(state.values())
+            if references and type(values[-1]) is str and values[-1] in references:
+                values = (*values[:-1], references[values[-1]])
+            return plain, values
         return value.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
     return reduce
 
 
-def record_reducers():
+def record_reducers(paths=()):
     """For plain nodes and tokens a reader needs no intermediate state dictionary."""
     from crank_lang.frontend.frontend import Node, Token
-    return {plain: _record(plain, names) for plain in (Token, Node)
-            if (names := positional(plain)) is not None}
+    reducers = {}
+    for plain in (Token, Node):
+        names = positional(plain)
+        if names is not None:
+            refs = {path: _PathReference(path) for path in paths} if plain is Token and names[-1] == "file" else None
+            reducers[plain] = _record(plain, names, refs)
+    return reducers

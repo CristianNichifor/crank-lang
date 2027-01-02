@@ -1,5 +1,8 @@
 """The parser's in-place token matching keeps the trees and diagnostics of accept(), take() and expect()."""
 import unittest
+from unittest.mock import patch
+
+from crank_lang.frontend import frontend
 
 from crank_lang.frontend.frontend import Fault, Parser, Ty
 
@@ -120,6 +123,8 @@ class ExpressionTests(unittest.TestCase):
 
         for source in ("f(a, a, T, task, task_scope, spawn, error, fail,)",
                        "f(a, true, false, ref b, move c, try g(x), mut v)",
+                       "f(0, 123, 001, 0x11, 0b01, 1.0, 1e2, 'x', true, false,)",
+                       "f(0x_, 0b_)", "f(42 + 1, 0 as u8, false or true, true, 1,)",
                        "f(a, x.y, x.y(z), x[i], a as T, Point { x: a }, a + b)",
                        "f(a, x..y)", "f(a,", "f(try, a)", "f(a b)", "f(a, bad.)"):
             with self.subTest(source=source):
@@ -138,6 +143,15 @@ class ExpressionTests(unittest.TestCase):
         parsed = Parser("f(a, a)").expr()
         self.assertIsNot(parsed.children[1], parsed.children[2])
         self.assertEqual([arg.token.start for arg in parsed.children[1:]], [2, 5])
+
+    def test_no_discarded_names_for_record_and_task_expressions(self):
+        for source, kind, value in (("Point { x: 1 }", "record", "Point"),
+                                    ("spawn tasks, work()", "spawn", "spawn"),
+                                    ("task_scope tasks = init() {}", "task_scope", "task_scope")):
+            parser = Parser(source)
+            with patch.object(frontend, "Node", wraps=frontend.Node) as node:
+                self.assertEqual(parser.expr().kind, kind)
+            self.assertFalse(any(c.args[0] == "name" and c.args[2] == value for c in node.call_args_list))
 
     def test_member_intrinsics_only_collapse_on_calls(self):
         for name in ("int.wrapping_add", "buffer.push", "byte_builder.len"):

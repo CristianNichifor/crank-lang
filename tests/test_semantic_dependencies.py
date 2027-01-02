@@ -40,6 +40,26 @@ class DependencyManifestTests(unittest.TestCase):
     def capture(self, path):
         return capture_manifest(path, parse_cache=self.cache)
 
+    def test_locate_each_spelling_once_per_manifest_key(self):
+        def manifest(folder):
+            entry = str(self.root / "main.crk")
+            provider = str(folder / "price.crk")
+            source = dependencies.SourceIdentity(provider, "raw", "text")
+            edges = tuple(dependencies.ImportIdentity(entry, provider, provider, i, i + 1, 1, i + 1)
+                          for i in range(64))
+            probe = dependencies.ResolutionProbe(provider, True)
+            return dependencies.DependencyManifest(entry, entry, (source,), edges, (probe,), None,
+                                                   collections=(("tariff", str(folder)),))
+
+        original, moved = manifest(self.root / "old"), manifest(self.root / "new")
+        with patch.object(dependencies, "_locate", wraps=dependencies._locate) as locate:
+            first = original.key
+            self.assertEqual(locate.call_count, 2)
+            self.assertEqual(moved.key, first)
+            self.assertEqual(locate.call_count, 4)
+        self.assertNotEqual(first, replace(original, imports=original.imports[:-1]).key)
+        self.assertNotEqual(first, replace(original, collections=moved.collections).key)
+
     def program(self):
         library = self.write('lib.crk', 'export fn value()->i32{return 1}')
         entry = self.write('main.crk', 'import lib.{value}\nfn main()->i32{return value()}')

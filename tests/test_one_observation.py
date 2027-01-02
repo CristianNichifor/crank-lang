@@ -119,6 +119,21 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(dep.manifest_still_holds(manifest, str(self.entry)))
         with self.assertRaisesRegex(dep.DependencyChanged, "Import path changed"): self.manifest(loader)
 
+    def test_positive_probe_reuses_only_the_path_object_inside_one_observation(self):
+        loader = self.load()
+        leaf = self.root / "app/low.crk"
+        with patch.object(dep, "Path", wraps=Path) as construct:
+            def leaf_paths():
+                return sum(call.args == (str(leaf),) for call in construct.call_args_list)
+
+            manifest = self.manifest(loader)
+            self.assertEqual(leaf_paths(), 1)
+            self.assertTrue(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(leaf_paths(), 2)
+            leaf.write_text(leaf.read_text().replace("return 1", "return 2"))
+            self.assertFalse(dep.manifest_still_holds(manifest, str(self.entry)))
+            self.assertEqual(leaf_paths(), 3)
+
     def test_duplicate_negative_probes_are_observed_once_per_check(self):
         loader = self.load()
         path = self.entry.parent / "missing.crk"
