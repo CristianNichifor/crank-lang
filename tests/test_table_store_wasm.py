@@ -55,7 +55,7 @@ class TableStoreUnitTests(unittest.TestCase):
     def test_unit_tests_pass_on_every_backend(self):
         run = crank("test", "--backend", "all", "--steps", "5000000", APPLICATION / "checks.crk")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("8/8 tests passed"), 4)
+        self.assertEqual(run.stdout.count("9/9 tests passed"), 4, run.stdout)
 
 
 if __name__ == "__main__":

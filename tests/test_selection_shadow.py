@@ -153,6 +153,28 @@ class ShadowSelectionTests(unittest.TestCase):
         self.ir.closure_environments["unknown"] = {}
         self.assertEqual(self.measure()["reason"], "unsupported")
 
+    def test_warm_report_is_parsed_once_and_rechecked_before_publication(self):
+        self.measure()
+        with patch.object(shadow.json, "loads", wraps=json.loads) as parse:
+            report = shadow.record(self.path, self.ir, self.entry, self.cases, [])
+            self.assertEqual(parse.call_count, 1)
+        self.assertEqual(report["selected"], [])
+        self.assertEqual(report["executed"], ["one", "two"])
+
+        # A concurrent formatting-only rewrite still belongs to another writer.
+        rewritten = self.path.read_bytes() + b" "
+        compare = shadow._compare
+
+        def intervene(*args):
+            result = compare(*args)
+            self.path.write_bytes(rewritten)
+            return result
+
+        with patch.object(shadow, "_compare", intervene), self.assertRaisesRegex(ValueError, "changed"):
+            self.measure()
+        self.assertEqual(self.path.read_bytes(), rewritten)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+
     def test_reject_partial_runs_foreign_reports_and_failed_publication(self):
         self.measure()
         before = self.path.read_bytes()

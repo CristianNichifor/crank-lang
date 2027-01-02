@@ -6871,7 +6871,7 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects one arena", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut Arena argument", target)
+                self.missing_storage_mut(name, "Arena", target)
             place = target.children[0]
             self.expect_type(Ty("Arena"), self.expr(place), place)
             self.mutable(place, owning_ok=True)
@@ -6912,7 +6912,7 @@ class Checker(ViewTypes):
                 self.fail("E108", f"{name} expects a mutable slab" + (" and an item" if name == "slab_push" else ""), n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut slab argument", target)
+                self.missing_storage_mut(name, "slab", target)
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)
@@ -6958,7 +6958,7 @@ class Checker(ViewTypes):
                 self.fail("E108", f"{name} expects {description}", n)
             target = args[0]
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut buffer argument", target)
+                self.missing_storage_mut(name, "buffer", target)
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)
@@ -7148,8 +7148,9 @@ class Checker(ViewTypes):
             target = args[1].value if args[1].kind == "name" else None
             if target in self.generics: self.number_operand(Ty(target), args[1], name)
             if target not in self.generics and (target not in LANGUAGE_INTEGERS or INTEGER_TYPES[target].bits == 8):
-                self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1],
-                          "A single byte is an element: data[at].")
+                hint = ("A single byte is an element: data[at]." if target in LANGUAGE_INTEGERS else
+                        "Choose an integer field such as u16 or i32 and encode the value explicitly.")
+                self.fail("E380", f"{target or 'this'} is not an integer of 16, 32 or 64 bits", args[1], hint)
             lent = None
             if name == "store_little_endian":
                 self.read_into_view(name, args[0])
@@ -7579,6 +7580,12 @@ class Checker(ViewTypes):
             notes.append(("First extra argument", args[len(params)].token))
         raise Fault("E108", f"{name} expects {expected}, found {len(args)}", call.token, hint, notes=tuple(notes)) from None
 
+    def missing_storage_mut(self, name, storage, target):
+        hint = ""
+        if target.kind == "name" and target.token.kind == "id" and target.value == target.token.text:
+            hint = f"If the storage is writable, pass mut {target.value} as the first argument of {name}."
+        self.fail("E111", f"{name} requires an explicit mut {storage} argument", target, hint)
+
     @staticmethod
     def argument_mode_hint(fn, param, args, arg):
         if fn.attrs.get("base_atomic") and not param.attrs["mutable"]:
@@ -7801,7 +7808,7 @@ class Checker(ViewTypes):
         target = args[0]
         if name in BYTE_BUILDER_MUTATION_INTRINSICS:
             if target.kind != "prefix" or target.value != "mut":
-                self.fail("E111", f"{name} requires an explicit mut ByteBuilder argument", target)
+                self.missing_storage_mut(name, "ByteBuilder", target)
             place = target.children[0]
             ty = self.expr(place, projection_base=True)
             self.check_projection(place, ty, owning_ok=True)

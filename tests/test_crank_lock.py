@@ -687,8 +687,11 @@ if __name__ == "__main__":
 class ApplicationLockTests(unittest.TestCase):
     def test_application_pins_match_bundled_and_local_sources(self):
         applications = Path(__file__).resolve().parents[1] / "applications"
-        for path in sorted(applications.glob("*/crank.lock")):
-            with self.subTest(application=path.parent.name):
+        # Include workspace members and the documentation index, but avoid
+        # walking generated output directories in a developer checkout.
+        paths = [*applications.glob("*/crank.lock"), *applications.glob("*/*/crank.lock")]
+        for path in sorted(paths):
+            with self.subTest(application=str(path.parent.relative_to(applications))):
                 report = []
                 status = lockfile.lock_command(path.parent, check=True, out=report.append)
                 self.assertEqual(status, 0, "\n".join(report))

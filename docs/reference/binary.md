@@ -62,3 +62,42 @@ If the offset is past the end or too few bytes remain, reads fail with
 A failed write leaves the entire slice unchanged. Earlier successful
 writes remain in place. For input split across chunks, keep the prefix,
 append enough bytes in caller storage and retry the read at the same offset.
+
+
+## Adjacent integer fields
+
+Use `binary.write_pair` when two fields must fit before either changes.
+The first field begins at the supplied offset. The second follows it
+immediately. The same byte order applies to each field, so switching
+order does not change their positions. The wire representation has no
+padding. The returned `binary.Pair(A, B)` has ordinary record layout.
+
+Each field accepts the same 16-, 32- and 64-bit integer types as
+`bytes.read_le`, including `usize`. Use the single-byte helpers above for
+`i8` or `u8`. A short pair read fails with `IntegerTruncated`. A short
+pair write fails with `NoRoom` and leaves the entire destination intact.
+An 8-bit integer or floating-point field fails at compile time with E380.
+
+A read needs both field types. Supply them first as in the example below,
+or let a result annotation such as `let lengths: binary.Pair(u16, u32)`
+supply them. A write can infer both types from typed values. Offsets and
+returned positions are relative to the slice, including when it starts
+partway through a larger buffer.
+
+The [table store](../../applications/table_store/pages/changes.crk) puts
+a key length and a value length immediately after its two tag bytes.
+The six-byte pair occupies the rest of the eight-byte log header.
+
+```crk test
+import "core:binary"
+
+test "log header lengths" {
+    mut header = [8]u8 { 1, 1, 0, 0, 0, 0, 0, 0 }
+    let order = binary.Endian.Little
+    let end = try binary.write_pair(u16, u32, mut header, 2, 5, 70000, order)
+    assert_equal(end, 8)
+    let lengths = try binary.read_pair(u16, u32, header, 2, order)
+    assert_equal(lengths.first, 5)
+    assert_equal(lengths.second, 70000)
+}
+```

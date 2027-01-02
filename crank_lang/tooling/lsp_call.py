@@ -140,10 +140,19 @@ def _function_edit(program, diagnostic, source):
     return None
 
 
-def _argument_edit(program, diagnostic, source, analysis, path, remove):
+def _argument_edit(program, diagnostic, source, analysis, path, remove, intrinsic):
     token = diagnostic.token
-    arg = next((arg for node in nodes_of(program) if node.kind == "call" for arg in node.children[1:]
-                if arg.token.start == token.start and arg.token.end == token.end), None)
+    def arguments():
+        for call in nodes_of(program):
+            if call.kind != "call":
+                continue
+            head = call.children[0]
+            if not intrinsic:
+                yield from call.children[1:]
+            elif head.kind == "name" and head.value == intrinsic and len(call.children) > 1:
+                yield call.children[1]
+
+    arg = next((a for a in arguments() if a.token.start == token.start and a.token.end == token.end), None)
     if arg is None:
         return None
     if diagnostic.code in ("E103", "E360"):
@@ -185,18 +194,24 @@ def call_actions(server, params):
         return []
     diagnostic = found[0]
     remove = propagate = storage = False
+    intrinsic = None
     if diagnostic.code == "E110":
         # A string literal has the same message with a hint: its bytes stay read-only.
         storage = diagnostic.message == _NOT_A_PLACE and not diagnostic.hint
         if not storage and not diagnostic.message.startswith("Cannot mutate immutable binding "):
             return []
     elif diagnostic.code == "E111":
-        # Aliases and intrinsics without a named parameter also report E111.
-        if not diagnostic.message.startswith("Parameter "):
-            return []
-        remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
-        if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
-            return []
+        if diagnostic.message.startswith("Parameter "):
+            remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
+            if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
+                return []
+        else:
+            # Aliases and other operations also report E111.
+            match = re.fullmatch(r"(\w+(?:\.\w+)?) requires an explicit mut (?:buffer|ByteBuilder|slab|Arena) argument",
+                                 diagnostic.message)
+            if not match or not diagnostic.hint:
+                return []
+            intrinsic = match.group(1)
     elif diagnostic.code == "E228":
         if not diagnostic.message.startswith("A trait method is called through its trait: "):
             return []
@@ -267,7 +282,7 @@ def call_actions(server, params):
                 return []
             title, replacement, end = "Propagate call error with try", "try ", start
         else:
-            candidate = _argument_edit(program, diagnostic, source, analysis, path, remove)
+            candidate = _argument_edit(program, diagnostic, source, analysis, path, remove, intrinsic)
             if candidate is None:
                 return []
             start, end, title, replacement = candidate
@@ -284,7 +299,7 @@ def call_actions(server, params):
                 return []
         if checked.sources != {**analysis.sources, path: edited}:
             return []
-    if storage and checked.sources != {**analysis.sources, path: edited}:
+    if (storage or intrinsic) and checked.sources != {**analysis.sources, path: edited}:
         return []
     edit ={"range": server._range(lines, start, end), "newText": replacement}
     return [{"title": title, "kind": "quickfix", "diagnostics": [current],

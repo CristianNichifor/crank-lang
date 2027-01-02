@@ -1,6 +1,6 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:367192e4fb21f3a6f077167712ca3e1bb596434827547598c893dea9ff8182de"
+compiler = "crank sha256:f81bff432ac525b201734bfcf2551f958e1308641bd7cbed5724ae88fdb25e91"
 
 [[root]]
 name = "crc"
@@ -14,9 +14,9 @@ files = [
 [[root]]
 name = "pages"
 path = "pages"
-tree = "sha256:288005f037949bebb099af43c3e177a6893e5336e3a171866962255621851c6f"
+tree = "sha256:bff7641a3f8ac2bcebf027a13464dfdf878408e2d4af1639506441426c535eaf"
 files = [
-  ["changes.crk", "sha256:0605ab8c124fe7ad4c37a05a9b1a774db8c72e3c9aa05285621c29ba544c291a"],
+  ["changes.crk", "sha256:c4432a44a58b9f8f44fc4d4923c94cc82bb962e2fddb24ff35dda9302399f932"],
   ["layout.crk", "sha256:f0ef12bccd65373efe14d199ffe82bff2974bec153514dfa429b6870e8e33af0"],
 ]
 

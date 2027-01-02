@@ -41,6 +41,14 @@ With `--json`, the `format` is `crank.api-contracts.v1`. The object contains
 `declaration` and `docs`. The docs string joins lines with newlines, removes
 the `///` prefix and one optional space, and is empty for an undocumented item.
 
+Documentation immediately above a visible field, enum variant, trait
+associated type or method stays inside `declaration` beside that member,
+in both text and JSON. The `docs` field still describes the top-level
+item alone. For example, `crank api core:io_source --contracts-only`
+shows the short-read and EOF rules above `Source.read`. Comments on
+hidden fields, comments inside bodies and documentation separated by
+a blank line are omitted.
+
 This view has no inferred facts or hashes. Use `api --json` for the canonical
 interface. Run `--declared`, `--effects`, `--compare` and `--check` separately
 from `--contracts-only`.

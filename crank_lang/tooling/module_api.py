@@ -182,6 +182,15 @@ def api_text(source, interface=None):
 _IMPL_SUBJECTS = {"type", "enum", "trait", "context", "type_alias"}
 
 
+def _field_start(field, positions):
+    i = positions[field.token.start]
+    if "align" in field.attrs:
+        i -= 4  # align ( integer-literal )
+    if field.attrs.get("private"):
+        i -= 1
+    return i
+
+
 def _contract_tokens(node, tokens):
     if node.kind in {"fn", "trait", "impl"}:
         return _without_bodies(tokens)
@@ -196,14 +205,7 @@ def _contract_tokens(node, tokens):
     # Fields need no separator. Use the parser's field positions to keep each
     # public field with its alignment and complete (possibly nested) type.
     positions = {t.start: i for i, t in enumerate(tokens)}
-    starts = []
-    for field in node.children:
-        i = positions[field.token.start]
-        if "align" in field.attrs:
-            i -= 4  # align ( integer-literal )
-        if field.attrs.get("private"):
-            i -= 1
-        starts.append(i)
+    starts = [_field_start(field, positions) for field in node.children]
     visible = tokens[:starts[0]]
     starts.append(len(tokens) - 1)
     for field, start, end in zip(node.children, starts, starts[1:]):
@@ -212,12 +214,40 @@ def _contract_tokens(node, tokens):
     return visible + tokens[-1:]
 
 
+def _leading_docs(token, docs):
+    first = token.line
+    while first - 1 in docs:
+        first -= 1
+    return [docs[line] for line in range(first, token.line)]
+
+
+def _documented_members(node, tokens, docs):
+    """Add comments only at retained member starts, never inside signatures or bodies."""
+    if not docs or node.kind not in {"type", "enum", "trait", "impl"}:
+        return tokens
+    if node.kind == "type":
+        positions = {t.start: i for i, t in enumerate(tokens)}
+        starts = {tokens[_field_start(field, positions)].start for field in node.children
+                  if field.kind == "field" and not field.attrs.get("private")}
+    else:
+        starts = {member.token.start for member in node.children}
+        # Trait associated types are stored as names rather than child nodes.
+        if node.kind == "trait":
+            starts.update(t.start for t in tokens if t.text == "type")
+    result = []
+    for token in tokens:
+        if result and result[-1].line < token.line and token.start in starts:
+            result.extend(_leading_docs(token, docs))
+        result.append(token)
+    return result
+
+
 def _contracts(source):
     """Project checked source independently of the compiler's interface hashes."""
     parser = _Declarations(source)
     parser.program()
     lines = source.split("\n")
-    docs = {t.line: t.text[3:].removeprefix(" ") for t in parser.lossless
+    docs = {t.line: t for t in parser.lossless
             if t.kind == "comment" and t.text.startswith("///")
             and not lines[t.line - 1][:t.col - 1].strip()}
     def public(node, tokens):
@@ -240,13 +270,11 @@ def _contracts(source):
             name = " ".join(_text(source, tokens[1:end]).split())
         elif not public(node, tokens):
             continue
-        line = tokens[0].line - 1
-        attached = []
-        while line in docs:
-            attached.append(docs[line])
-            line -= 1
-        yield dict(kind=node.kind, name=name, docs="\n".join(reversed(attached)),
-                   declaration=_text(source, _contract_tokens(node, tokens)))
+        attached = _leading_docs(tokens[0], docs)
+        visible = _documented_members(node, _contract_tokens(node, tokens), docs)
+        yield dict(kind=node.kind, name=name,
+                   docs="\n".join(t.text[3:].removeprefix(" ") for t in attached),
+                   declaration=_text(source, visible))
 
 
 def _contract_text(items):

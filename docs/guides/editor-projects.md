@@ -149,6 +149,13 @@ change `count`. The fix leaves the declaration alone and only applies
 to a bare name. Fields, indexed expressions and explicit `ref` arguments
 need a manual edit.
 
+This action also applies to the first argument of operations such as
+`buffer.push`, `byte_builder.clear`, `slab_clear` and `arena_remaining`.
+For example, the editor can change `try buffer.push(items, value)` to
+`try buffer.push(mut items, value)`. It leaves the declaration and error
+handling alone. If a live view prevents the write, the diagnostic still
+explains the argument mode but the editor offers no edit.
+
 If E111 says a parameter does not accept `mut`, request a quick fix on
 the `mut` keyword. **Remove mut from argument** changes `show(mut count)`
 to `show(count)` for a parameter declared as an integer, float or `bool`.
