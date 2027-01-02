@@ -6,6 +6,35 @@ expanded C input support. Repeat them on the new base before crediting a
 change. The proposed targets below are review criteria. Existing CI limits
 still apply.
 
+## Editor opening after #602
+
+The [x64 opening replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53299905918)
+compared #601 and #602 in six rounds with an identical candidate control.
+Each cell gives a median in milliseconds for ordinary opening, including
+diagnostics for both documents.
+
+| Project | #601 | #602 | Repeated #602 |
+| --- | ---: | ---: | ---: |
+| Formatter | 1,777 | 1,745 | 1,791 |
+| Build tool | 1,393 | 1,351 | 1,366 |
+| KV | 795 | 801 | 780 |
+
+None of the 36 ordinary and preview openings reached 500 ms. The two
+candidate medians for Formatter and KV lie on opposite sides of the base.
+Compare revisions within a trial because hosts differ between trials.
+
+The separate instrumented candidate attributed 115, 104 and 43 ms to
+specialization in project order. Formatter also spent 95 ms on brands.
+Measure each pass independently and compare whole opening times without
+tracing before drawing conclusions.
+
+The [experimental restart trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53299905951)
+rechecked only the provider in all four selective build tool runs on
+each host. Median opening after a private change fell from 370 to 192 ms
+on x64 and from 293 to 157 ms on ARM64 compared with rechecking both
+modules. Formatter and KV kept both checks. The experiment requires a
+saved project and does not apply to a first opening.
+
 ## Editor opening after #600
 
 The [x64 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53290579121)

@@ -25,6 +25,10 @@ on:
     paths:
       - .github/workflows/watch-editor-evidence.yml
       - crank_lang/frontend/modules.py
+      - crank_lang/ir/ir.py
+      - crank_lang/ir/ir_verify.py
+      - crank_lang/semantics/ownership.py
+      - crank_lang/semantics/origins.py
       - crank_lang/incremental/module_store.py
       - crank_lang/semantics/arena_provenance.py
       - crank_lang/tooling/lsp_freshness.py
