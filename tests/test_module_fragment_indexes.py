@@ -103,6 +103,54 @@ class FragmentIndexTests(unittest.TestCase):
                 self.assertTrue(search.has("prefix"))  # new queries always fall back
                 self.assertEqual(text.probes, len(search.markers) + 1)
 
+    def test_directory_writers_keep_only_exact_text_facts_across_edits_and_undo(self):
+        class CountedText(str):
+            probes = 0
+
+            def __contains__(self, value):
+                self.probes += 1
+                return super().__contains__(value)
+
+        def fragment(call):
+            return _Body(CountedText("uni_dir_" + call + "("), frozenset(), markers=_MarkerFacts())
+
+        def writers(*parts):
+            search = _BodySearch([])
+            for name, text, body in parts:
+                search.append(text, body)
+            return search.directory_changes(SimpleNamespace(value=name) for name, _, _ in parts)
+
+        create, read, rename = map(fragment, ("create", "open", "rename"))
+        original = (("new", create.text, create), ("read", read.text, read), ("move", rename.text, rename))
+        self.assertEqual(writers(*original), {"new", "move"})
+        self.assertEqual([body.text.probes for body in (create, read, rename)], [1, 3, 3])
+        # Changed text cannot inherit a positive or a negative answer.
+        self.assertEqual(writers(("gone", "unrelated", create), ("added", "uni_dir_change(", read),
+                                 ("plain", "uni_dir_create(", None), ("same", read.text, read),
+                                 ("renamed", rename.text, rename)), {"added", "plain", "renamed"})
+        self.assertEqual(writers(*original), {"new", "move"})
+        self.assertEqual([body.text.probes for body in (create, read, rename)], [1, 3, 3])
+
+    def test_listener_selection_reuses_probes_but_checks_new_wrappers(self):
+        from crank_lang.backends.c.backend import CBackend, LISTEN_ABSENT, SERVE_ABSENT
+
+        class CountedText(str):
+            probes = 0
+
+            def __contains__(self, value):
+                self.probes += 1
+                return super().__contains__(value)
+
+        body = _Body(CountedText("no listener"), frozenset(), markers=_MarkerFacts())
+        backend = object.__new__(CBackend)
+        for wrapper, expected in (("", ""), ("uni_net_listen(", LISTEN_ABSENT),
+                                  ("uni_net_serve_read(", LISTEN_ABSENT + SERVE_ABSENT), ("", "")):
+            search = _BodySearch([])
+            search.append(body.text, body)
+            search.bodies.append(wrapper)
+            self.assertEqual(backend.listener_runtime("grants", search, True), expected + "grants")
+            self.assertEqual(body.text.probes, 2)
+
     def test_early_match_leaves_the_suffix_unknown_until_the_witness_disappears(self):
         marker = "uni_os_env("
         first, second = [_Body(marker + suffix, frozenset(), markers=_MarkerFacts()) for suffix in ("x", "y")]
