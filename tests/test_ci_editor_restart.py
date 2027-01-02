@@ -66,13 +66,14 @@ class RestartWorkflowTests(unittest.TestCase):
                                by_first_request=trial.split_navigation(rounds)) for name in trial.bench.PROJECTS}
         for name, project in projects.items():
             private = []
-            for n in range(3):
+            for n in range(len(trial.PRIVATE_ARMS)):
                 group = {}
                 for arm in trial.PRIVATE_ARMS[n:] + trial.PRIVATE_ARMS[:n]:
                     group[arm] = row("miss" if arm == "restart" else arm, methods)
-                    if arm == "partial":
-                        files = [trial.bench.PROJECTS[name][0], "main.crk"]
-                        group[arm]["trial"].update(rechecked=2, checked_files=files,
+                    if arm in ("partial", "selective"):
+                        files = [trial.bench.PROJECTS[name][0]]
+                        if arm == "partial": files.append("main.crk")
+                        group[arm]["trial"].update(status="partial", rechecked=len(files), checked_files=files,
                                                    module_check_ms=dict.fromkeys(files, 2),
                                                    validate_ms=5, read_ms=6)
                 private.append(group)
@@ -110,9 +111,12 @@ class RestartWorkflowTests(unittest.TestCase):
 
     def test_private_replay_rejects_stale_hits_and_wrong_rechecks(self):
         report = self.report()
-        self.assertIn("| kv | partial | 3 | 0 |", self.render(report))
+        self.assertIn("| kv | partial | 4 | 0 | 0 |", self.render(report))
+        self.assertIn("| kv | selective | 4 | 0 | 4 |", self.render(report))
         seed = report["projects"]["kv"]["rounds"][-1]["empty"]["trial"]
         rounds = report["projects"]["kv"]["private_edit"]["rounds"]
+        with patch.dict(rounds[0]["selective"]["trial"], checked_files=["main.crk"]):
+            with self.assertRaises(ValueError): trial.private_summary("kv", rounds, seed)
         with patch.dict(rounds[0]["partial"]["trial"]):
             del rounds[0]["partial"]["trial"]["module_check_ms"]
             with self.assertRaises(ValueError): self.render(report)

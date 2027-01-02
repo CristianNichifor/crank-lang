@@ -22,6 +22,7 @@ from crank_lang.incremental import module_cache as cache
 from crank_lang.incremental.module_unit import CheckedModule, WholeProgram
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.tooling.lsp_index import IndexStore, OpeningStore, _Sink
+from crank_lang.tooling.lsp_server import name_span, short_name, signature
 from crank_lang.tooling.lsp_store import Superseded
 
 FORMAT = "crank.editor-restart.v2"
@@ -311,16 +312,16 @@ def _prepare(store, data):
     return captures
 
 
-def _attach(store, captures, original):
+def _attach(store, captures, original, relocated):
     files = list(map(str, store.files))
     generation = _generation(files, original)
-    # No restored span may touch either newly checked source. Only fresh
-    # captures can refer to a declaration whose position might have moved.
+    # Saved offsets are valid only in unchanged files. The selective arm
+    # can replace a direct call target with an independently resolved one.
     lengths = {str(path): len(text) for path, text in store.sources.items() if path not in store.opening_parts}
     remaining = _remaining_spans(store.opening_parts)
 
     def valid(file, start, end):
-        _require(type(start) is int and type(end) is int and 0 <= start < end <= lengths[file])
+        _require(type(start) is int and type(end) is int and 0 <= start < end <= lengths.get(file, 0))
 
     parts = dict(store.opening_parts)
     for path, (record, headers, missing) in zip(store.files, captures, strict=True):
@@ -347,7 +348,11 @@ def _attach(store, captures, original):
                 if target is not None:
                     _require(type(target) is list and len(target) == 3)
                     target = _file(files, target[0]), target[1], target[2]
-                    valid(*target)
+                    _require(type(target[1]) is type(target[2]) is int)
+                    if path == store.entry and target in relocated:
+                        target = relocated[target]
+                    else:
+                        valid(*target)
                 resolved.append((start, end, hover, target))
         remaining -= len(record["closures"])
         _require(remaining >= 0)
@@ -364,8 +369,31 @@ def _miss(*args, **kwargs):
     raise cache.Miss
 
 
-def _partial_check(store, data, stats):
-    """Allow one changed direct project dependency and recheck its sole importer."""
+def _call_targets(store, previous):
+    """Relocate direct calls to ordinary functions only. No saved source is needed."""
+    file = str(previous.path)
+    text = store.sources[previous.path]
+    current = store.modules[previous.path]
+    entry = store.modules[store.entry]
+    targets = {}
+    for name in entry.items[previous.path]:
+        old, new = previous.forms[name], current.forms[name]
+        _require(old.kind == new.kind == "fn" and old.token.file == new.token.file == file)
+        _require(old.token.text == new.token.text == "fn" and signature(old) == signature(new))
+        # Accept the canonical old spelling only when the authenticated
+        # reference actually points there. Unmatched spans fail in _attach.
+        short = short_name(name)
+        start = old.token.end + 1
+        key = file, start, start + len(short)
+        span = name_span(text, new.token.start, name)
+        _require(short.isidentifier() and span is not None and text[slice(*span)] == short)
+        _require(key not in targets)
+        targets[key] = file, *span
+    return targets
+
+
+def _partial_check(store, data, stats, selective, relocated, entry_files):
+    """Check one changed dependency and validate or recheck its sole importer."""
     start, check = store._start, store._check
     fresh, times = {}, {}
 
@@ -382,13 +410,21 @@ def _partial_check(store, data, stats):
         _require(all(path not in module.reach for module in store.modules.values() if module is not entry))
         _require(previous.source != store.texts[path] and previous.targets == store.targets[path][1])
         _require([s[0] for s in previous.spellings] == [s[0] for s in store.targets[path][0]])
-        # Remove both interfaces before the checker can select either. Never
-        # validate the old entry spans through interface equivalence alone.
-        for item in (path, store.entry):
+        # The selective arm keeps the importer only for a provider of
+        # plain functions. Its own saved declarations and diagnostics must
+        # contain no tokens from the edited file. ModuleStore._current_below
+        # still compares the traits, inferred facts and every used declaration.
+        reuse = (selective and store.numbers[path] not in entry_files
+                 and entry.items.get(path) and all(f.kind == "fn" and not f.children
+                                                   for f in previous.forms.values()))
+        for item in ((path,) if reuse else (path, store.entry)):
             fresh[item] = store.modules.pop(item)
             if item not in store.parsed: store.parsed_helpers.pop(item, None)
 
     def recheck(path):
+        if path == store.entry and fresh and path not in fresh:
+            # The normal semantic check requested a fresh importer.
+            fresh[path] = store.modules[path]
         _require(path in fresh)
         # Discovering dependencies can recurse from the entry into the
         # provider. Charge that nested interval only to the provider.
@@ -404,14 +440,18 @@ def _partial_check(store, data, stats):
     if fresh:
         provider, = fresh.keys() - {store.entry}
         _require(fresh[provider].declares_the_same(store.modules[provider]))
-        old, current = fresh[store.entry], store.modules[store.entry]
-        _require(old.targets == current.targets and old.direct == current.direct and old.reach == current.reach)
+        if store.entry in fresh:
+            old, current = fresh[store.entry], store.modules[store.entry]
+            _require(old.targets == current.targets and old.direct == current.direct and old.reach == current.reach)
+        else:
+            _require(selective)
+            relocated.update(_call_targets(store, fresh[provider]))
         if stats is not None:
             stats["module_check_ms"] = {name: ns / 1e6 for name, ns in times.items()}
     return result
 
 
-def _restore(entry, buffers, folder, stop=None, stats=None, *, partial=False):
+def _restore(entry, buffers, folder, stop=None, stats=None, *, partial=False, selective=False):
     store = OpeningStore(entry, buffers)
     # Keep the normal shared text facts private until discovery succeeds.
     store.ownership, store.stop, store.facts = False, stop, {}
@@ -419,12 +459,14 @@ def _restore(entry, buffers, folder, stop=None, stats=None, *, partial=False):
     start = perf_counter_ns()
     data = _read(folder)
     decoded = perf_counter_ns()
+    relocated = {}
+    entry_files = {token[-1] for token in data["modules"][0]["tokens"]} if selective else set()
     captures = _prepare(store, data)
     prepared = perf_counter_ns()
     # Discovery resolves current targets, policy, permissions and pins.
     # An edit must not use a previous interface to validate old spans.
-    if partial:
-        result = _partial_check(store, data, stats)
+    if partial or selective:
+        result = _partial_check(store, data, stats, selective, relocated, entry_files)
     else:
         store._check = store._parse = _miss
         try: result = store.check_resident()
@@ -436,7 +478,7 @@ def _restore(entry, buffers, folder, stop=None, stats=None, *, partial=False):
     _require(changed == set(result.modules) - {str(store.entry)})
     _require(_config(store) == data["config"])
     validated = perf_counter_ns()
-    _attach(store, captures, data["digests"])
+    _attach(store, captures, data["digests"], relocated)
     if stats is not None:
         stats.update(decode_ms=(decoded - start) / 1e6, prepare_ms=(prepared - decoded) / 1e6,
                      validate_ms=(validated - prepared) / 1e6, attach_ms=(perf_counter_ns() - validated) / 1e6)
@@ -464,7 +506,7 @@ class _RestartIndex(IndexStore):
 
 
 @contextmanager
-def installed(server, folder, stats, *, publish=True, partial=False):
+def installed(server, folder, stats, *, publish=True, partial=False, selective=False):
     """Offer restart on one eligible open in an isolated profiling process."""
     stores, original = server.stores, server.stores.check
     restored = None
@@ -487,7 +529,7 @@ def installed(server, folder, stats, *, publish=True, partial=False):
             return normal()
         start = perf_counter_ns()
         try:
-            answer, store = _restore(entry, buffers, folder, stop, stats, partial=partial)
+            answer, store = _restore(entry, buffers, folder, stop, stats, partial=partial, selective=selective)
         except _ERRORS as error:
             stats["miss"] = type(error).__name__
         else:

@@ -53,7 +53,7 @@ class RestartStdio(unittest.TestCase):
         if status == "hit":
             self.assertEqual(stats["rechecked"], 0)
         elif status == "partial":
-            self.assertEqual(stats["rechecked"], 2)
+            self.assertEqual(stats["rechecked"], 1 if arm == "selective" else 2)
             self.assertGreater(stats["modules"], 2)
         elif not errors:  # Failing checks fall back to whole analysis without module counters.
             self.assertGreater(stats["rechecked"], 0)
@@ -113,26 +113,27 @@ class RestartStdio(unittest.TestCase):
         # Only the private body changes. All public locations move by one
         # line, including the target captured in the unchanged importer's index.
         changed = original.replace("return 7", "\n    return 8")
-        self.worker.write_text(changed, newline="")
-        with self.session("partial", "partial") as client:
-            self.parity(client, 2, references_first=True)
-            self.worker.write_text(original, newline="")
-            self.parity(client, 1)
+        for arm in ("partial", "selective"):
+            self.worker.write_text(changed, newline="")
+            with self.session(arm, "partial") as client:
+                self.parity(client, 2, references_first=True)
+                self.worker.write_text(original, newline="")
+                self.parity(client, 1)
 
-        # A different public return type still compiles at this call site.
-        # Reject it even though there is no diagnostic to force a fallback.
-        signature = changed.replace("value() -> i32 { return helper()", "value() -> bool { return helper() > 0")
-        self.worker.write_text(signature, newline="")
-        with self.session("partial", "miss") as client:
-            self.parity(client, 2)
+            # A different public return type still compiles at this call site.
+            # Reject it even though there is no diagnostic to force a fallback.
+            signature = changed.replace("value() -> i32 { return helper()", "value() -> bool { return helper() > 0")
+            self.worker.write_text(signature, newline="")
+            with self.session(arm, "miss") as client:
+                self.parity(client, 2)
 
-        arity = changed.replace("value()", "value(n: i32)").replace("return helper()", "return n + helper()")
-        for text, code in ((arity, "E108"), (changed.replace("value()", "other()"), "E204")):
-            with self.subTest(code=code):
-                self.worker.write_text(text, newline="")
-                expected = bench.fresh_answers(self.initialize, [self.entry], self.navigation)
-                with self.session("partial", "miss", errors=(code,)) as client:
-                    bench.require_parity(client, self.navigation, expected, code)
+            arity = changed.replace("value()", "value(n: i32)").replace("return helper()", "return n + helper()")
+            for text, code in ((arity, "E108"), (changed.replace("value()", "other()"), "E204")):
+                with self.subTest(code=code):
+                    self.worker.write_text(text, newline="")
+                    expected = bench.fresh_answers(self.initialize, [self.entry], self.navigation)
+                    with self.session(arm, "miss", errors=(code,)) as client:
+                        bench.require_parity(client, self.navigation, expected, code)
         self.worker.write_text(original, newline="")
         with self.session("partial", "hit") as client:
             self.parity(client, 1)
