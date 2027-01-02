@@ -1,0 +1,6 @@
+fn both(a: bool, b: bool) -> bool { return a and b }
+
+fn enabled(gate: bool) -> bool {
+    let active = both(gate, true)
+    return both(active, gate)
+}

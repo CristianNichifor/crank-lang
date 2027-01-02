@@ -1,0 +1,8 @@
+fn classify(n: i32, ready: bool) -> bool {
+    let value = n + 1
+    if ready {
+        let value = value > 0
+        if value { return true }
+    }
+    return value == 0
+}

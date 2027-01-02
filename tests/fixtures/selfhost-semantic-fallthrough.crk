@@ -1,0 +1,7 @@
+fn threshold(n: i32, active: bool) -> i32 {
+    if active {
+        let bound = n + 2
+        if bound > 10 { return bound }
+    } else { return 0 }
+    return n
+}

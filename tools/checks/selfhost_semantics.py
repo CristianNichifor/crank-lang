@@ -12,6 +12,7 @@ from tools.checks.selfhost_trees import ByteSpans
 
 
 ROOT = Path(__file__).resolve().parents[2]
+SCALARS = {"i32", "bool"}
 
 
 class _Names:
@@ -20,11 +21,14 @@ class _Names:
     def __init__(self, spans):
         self.spans = spans
         self.uses = []
+        self.targets = {}
 
     def reference(self, token, name, declaration, ty):
         if declaration is not None and declaration.kind in {"param", "bind"}:
             self.uses.append(dict(use=self.spans(token)[:2], declaration=self.spans(declaration.token)[:2],
                                   type=str(ty)))
+        elif declaration is not None and declaration.kind == "fn":
+            self.targets[token.start] = declaration.token.start
 
     def declared(self, program): pass
     def bodies(self): pass
@@ -33,27 +37,115 @@ class _Names:
     def return_annotation(self, token, name, declarations): pass
 
 
+def _checked_nodes(node):
+    """Visit expression operands before their roots and conditions before either branch."""
+    for child in node.children:
+        yield from _checked_nodes(child)
+    yield node
+    if node.kind == "if":
+        for branch in ("body", "else"):
+            for statement in node.attrs[branch]:
+                yield from _checked_nodes(statement)
+
+
+def _projectable(program, declarations):
+    """Check original declaration starts before generated methods or folded items can hide them."""
+    if not declarations or any(token.text != "fn" or kind != "fn" for token, kind, _ in declarations):
+        return False
+    for fn in program.children:
+        if fn.kind != "fn" or fn.token.text != "fn" or str(fn.attrs["return"]) not in SCALARS:
+            return False
+        if fn.attrs.get("using") or fn.attrs.get("constraints"):
+            return False
+        for param in fn.attrs["params"]:
+            if (param.attrs["mutable"] or param.attrs["comptime"] or param.attrs.get("readonly")
+                    or str(param.attrs["type"]) not in SCALARS):
+                return False
+    for node in _checked_nodes(program):
+        if node.kind == "bind":
+            ty = node.attrs["type"]
+            if node.attrs["mutable"] or (ty is not None and str(ty) not in SCALARS):
+                return False
+        elif node.kind == "literal":
+            if node.token.text not in {"true", "false"} and not node.token.text.isdecimal():
+                return False
+        elif node.kind == "binary":
+            if node.value not in {"+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "and", "or"}:
+                return False
+        elif node.kind not in {"program", "fn", "name", "call", "if", "return"}:
+            return False
+    return True
+
+
+def _facts(program, names, tokens):
+    expressions, flow, signatures, calls = [], [], [], []
+    spans = names.spans
+    # The checked function node points to the fn keyword. Its name is the
+    # next non-comment token in the parser's original token stream.
+    declarations = {t.start: spans(tokens[i + 1])[:2] for i, t in enumerate(tokens) if t.text == "fn"}
+    for fn in program.children:
+        if fn.kind == "fn":
+            params = [dict(span=spans(p.token)[:2], type=str(p.attrs["type"])) for p in fn.attrs["params"]]
+            signatures.append(dict(declaration=declarations[fn.token.start], type=str(fn.attrs["return"]),
+                                   parameters=params))
+    for node in _checked_nodes(program):
+        if node.kind == "bind" and str(node.attrs["resolved"]) not in SCALARS:
+            # Even an unused function value would disappear from the rows.
+            return dict(outside_protocol=True)
+        if node.kind == "literal":
+            expressions.append(dict(literal=spans(node.token)[:2], type=str(node.attrs["resolved"])))
+        elif node.kind == "binary":
+            left, right = node.children
+            expressions.append(dict(operator=spans(node.token)[:2], left=spans(left.token)[:2],
+                                    right=spans(right.token)[:2], type=str(node.attrs["resolved"])))
+        elif node.kind in {"if", "return"} and node.children:
+            value = node.children[0]
+            flow.append(dict(kind=node.kind, keyword=spans(node.token)[:2], expression=spans(value.token)[:2],
+                             type=str(value.attrs["resolved"])))
+        elif node.kind == "call":
+            callee = node.children[0].token
+            # Only direct calls have a same-module function declaration.
+            declaration = declarations.get(names.targets.get(callee.start))
+            if declaration is None:
+                return dict(outside_protocol=True)
+            args = [dict(span=spans(arg.token)[:2], type=str(arg.attrs["resolved"])) for arg in node.children[1:]]
+            calls.append(dict(call=spans(node.token)[:2], callee=spans(callee)[:2], declaration=declaration,
+                              type=str(node.attrs["resolved"]), arguments=args))
+    return dict(uses=names.uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls)
+
+
 def reference(source):
     """Run the standalone frontend for the single-file, import-free comparison corpus."""
     parser = Parser(source)
-    program = parser.program()
+    items = {"declarations": [], "constants": {}, "aliases": {}}
+    program = parser.program(item_docs=items)
     names = _Names(ByteSpans(source))
     diagnostics = parser.diagnostics
     if not diagnostics:
+        projectable = _projectable(program, items["declarations"])
         construct_units(program)
         checker = Checker(program)
-        checker.index_sink = names
+        if projectable:
+            checker.index_sink = names
         diagnostics = checker.check()
     if diagnostics:
         first = diagnostics[0]
         return dict(code=first.code, span=names.spans(first.token)[:2])
-    return dict(uses=names.uses)
+    if not projectable:
+        return dict(outside_protocol=True)
+    return _facts(checker.program, names, parser.tokens)
 
 
 def _number(text):
     if not text.isdecimal():
         raise ValueError("expected an unsigned decimal")
     return int(text)
+
+
+def _scalar(text):
+    if text not in SCALARS:
+        raise ValueError("invalid scalar type")
+    return text
 
 
 def _reply(output):
@@ -66,13 +158,57 @@ def _reply(output):
             return dict(unsupported=list(map(_number, head[1:])))
         if len(head) == 4 and head[0] == "ERR" and re.fullmatch(r"E[0-9]{3}", head[1]):
             return dict(code=head[1], span=list(map(_number, head[2:])))
-    if len(head) != 2 or head[0] != "OK" or _number(head[1]) != len(lines) - 1:
-        raise ValueError("invalid checker header or use count")
-    uses = []
-    for line in lines[1:]:
-        start, end, target, stop, ty = line.split()
-        uses.append(dict(use=[_number(start), _number(end)], declaration=[_number(target), _number(stop)], type=ty))
-    return dict(uses=uses)
+    if len(head) != 6 or head[0] != "OK":
+        raise ValueError("invalid checker header")
+    use_count, expression_count, flow_count, signature_count, call_count = map(_number, head[1:])
+    rows = iter(lines[1:])
+
+    def fields():
+        line = next(rows, None)
+        if line is None:
+            raise ValueError("missing checker row")
+        return line.split()
+
+    def typed_spans(count):
+        result = []
+        for _ in range(_number(count)):
+            start, end, ty = fields()
+            result.append(dict(span=[_number(start), _number(end)], type=_scalar(ty)))
+        return result
+
+    uses, expressions = [], []
+    for _ in range(use_count):
+        start, end, target, stop, ty = fields()
+        uses.append(dict(use=[_number(start), _number(end)], declaration=[_number(target), _number(stop)],
+                         type=_scalar(ty)))
+    for _ in range(expression_count):
+        row = fields()
+        if len(row) == 3:
+            start, end, ty = row
+            expressions.append(dict(literal=[_number(start), _number(end)], type=_scalar(ty)))
+        else:
+            start, end, a, b, c, d, ty = row
+            expressions.append(dict(operator=[_number(start), _number(end)], left=[_number(a), _number(b)],
+                                    right=[_number(c), _number(d)], type=_scalar(ty)))
+    flow = []
+    for _ in range(flow_count):
+        kind, start, end, a, b, ty = fields()
+        if kind not in {"if", "return"}:
+            raise ValueError("invalid flow kind")
+        flow.append(dict(kind=kind, keyword=[_number(start), _number(end)],
+                         expression=[_number(a), _number(b)], type=_scalar(ty)))
+    signatures, calls = [], []
+    for _ in range(signature_count):
+        start, end, ty, count = fields()
+        signatures.append(dict(declaration=[_number(start), _number(end)], type=_scalar(ty),
+                               parameters=typed_spans(count)))
+    for _ in range(call_count):
+        start, end, a, b, c, d, ty, count = fields()
+        calls.append(dict(call=[_number(start), _number(end)], callee=[_number(a), _number(b)],
+                          declaration=[_number(c), _number(d)], type=_scalar(ty), arguments=typed_spans(count)))
+    if next(rows, None) is not None:
+        raise ValueError("unexpected checker rows")
+    return dict(uses=uses, expressions=expressions, flow=flow, signatures=signatures, calls=calls)
 
 
 def compare(source, output):
@@ -82,7 +218,7 @@ def compare(source, output):
     except ValueError as error:
         return dict(status="mismatch", python=expected, reason=str(error))
     status = "mismatch"
-    if "unsupported" in worker and "uses" in expected:
+    if "unsupported" in worker and "code" not in expected:
         # Only valid programs can pin the unsupported boundary. A refusal
         # must still point to a source token using UTF-8 byte coordinates.
         spans = ByteSpans(source)
@@ -107,7 +243,7 @@ def inventory(checker, cases):
         rows.append(dict(path=path, expected=expected, sha256=hashlib.sha256(data).hexdigest(), **result))
     if not rows:
         raise ValueError("empty semantic corpus")
-    return dict(format="crank.selfhost.semantics.v1", counts=Counter(row["status"] for row in rows),
+    return dict(format="crank.selfhost.semantics.v4", counts=Counter(row["status"] for row in rows),
                 files=rows, errors=errors)
 
 

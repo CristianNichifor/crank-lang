@@ -1,0 +1,9 @@
+fn choose(left: i32, gate: bool, right: i32) -> i32 {
+    if gate { return left }
+    return right
+}
+
+fn select(value: i32, limit: i32) -> i32 {
+    let result: i32 = choose(value + 1, value < limit, limit)
+    return result
+}

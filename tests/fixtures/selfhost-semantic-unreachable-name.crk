@@ -1,0 +1,4 @@
+fn still_checked() -> i32 {
+    return 1
+    return missing
+}

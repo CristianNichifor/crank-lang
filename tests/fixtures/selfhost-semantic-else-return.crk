@@ -1,0 +1,4 @@
+fn valid(n: i32) -> bool {
+    if n > 0 { return true }
+    else { return n }
+}

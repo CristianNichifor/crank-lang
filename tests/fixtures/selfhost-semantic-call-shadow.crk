@@ -1,0 +1,3 @@
+fn target(x: i32) -> i32 { return x }
+
+fn invalid(target: i32) -> i32 { return target(1) }

@@ -1,0 +1,7 @@
+// π
+fn decide(value: i32) -> i32 {
+    if positive(value) { return value }
+    return 0
+}
+
+fn positive(value: i32) -> bool { return value > 0 }

@@ -1,0 +1,8 @@
+fn duplicate(gate: bool) -> i32 {
+    if gate {
+        let x = 1
+        let x = 2
+        return x
+    }
+    return 0
+}

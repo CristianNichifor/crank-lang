@@ -1,0 +1,4 @@
+fn pick(n: i32) -> i32 {
+    if n { return 1 }
+    return 0
+}

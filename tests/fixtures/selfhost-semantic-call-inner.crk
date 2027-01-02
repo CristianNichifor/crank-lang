@@ -1,0 +1,5 @@
+fn identity(n: i32) -> i32 { return n }
+
+fn ready() -> bool { return true }
+
+fn invalid() -> i32 { return identity(ready()) }

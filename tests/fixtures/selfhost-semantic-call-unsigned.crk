@@ -1,0 +1,3 @@
+fn one() -> u32 { return 1 }
+
+fn relay() -> u32 { return one() }

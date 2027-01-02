@@ -1,0 +1,4 @@
+fn repeat(gate: bool) -> i32 {
+    while gate { return 1 }
+    return 0
+}

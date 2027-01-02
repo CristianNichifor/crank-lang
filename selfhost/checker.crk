@@ -11,12 +11,44 @@ pub error CheckError { include mem.Error, include map.Error }
 pub type Use {
     use_token: usize
     declaration_token: usize
+    type_code: u8
+}
+
+// Literals point both operands at themselves. A binary operand points
+// to the root token of the immediate child, even for nested expressions.
+pub type Expression {
+    token_index: usize
+    left_token: usize
+    right_token: usize
+    type_code: u8
+}
+
+pub type Flow {
+    token_index: usize
+    expression_token: usize
+    type_code: u8
+    condition: bool
+}
+
+pub type Argument { token_index: usize, type_code: u8 }
+
+pub type Call {
+    token_index: usize
+    callee_token: usize
+    declaration_token: usize
+    argument_start: usize
+    argument_count: usize
+    type_code: u8
 }
 
 pub type CheckResult {
     error_code: u8
     error_token: usize
     uses: owned_list.List(Use)
+    expressions: owned_list.List(Expression)
+    flow: owned_list.List(Flow)
+    calls: owned_list.List(Call)
+    arguments: owned_list.List(Argument)
 }
 
 // Type spellings in expression position have their own diagnostics.
@@ -51,89 +83,370 @@ fn ordinary_function(name: []u8) -> bool {
     }
 }
 
-fn decimal_i32(raw: []u8) -> bool {
-    mut value: u32 = 0
-    for byte in raw {
-        if byte < '0' or byte > '9' { return false }
-        let digit = (byte - '0') as u32
-        if value > (2147483647 - digit) / 10 { return false }
-        value = value * 10 + digit
-    }
-    return raw.len != 0
+type Local { declaration: usize, type_code: u8 }
+
+// Only integer literals and arithmetic entirely on them are evaluated.
+// The wider accumulator holds every intermediate product of two valid i32s.
+// Keep the first fault in typed, left-to-right arithmetic as well as the
+// diagnostic from untyped inference. A later peer can supply i32 context.
+type Checked {
+    type_code: u8
+    constant: bool
+    value: i64
+    typed_code: u8
+    typed_token: usize
 }
+
+fn constant_fault(code: u8, at: usize, result: mut CheckResult) -> Checked {
+    diagnostic(mut result, code, at)
+    return Checked { type_code: 0, constant: true, value: 0, typed_code: code, typed_token: at }
+}
+
+fn dynamic_value(code: u8) -> Checked {
+    return Checked { type_code: code, constant: false, value: 0, typed_code: 0, typed_token: 0 }
+}
+
+fn scalar(code: u8) -> bool { return code == 1 or code == 9 }
 
 fn unsupported(result: mut CheckResult, at: usize) {
     result.error_code = 9
     result.error_token = at
 }
 
-fn operand(source: []u8, tokens: []Token, node: Node, functions: ref map.Map(bool),
-    locals: ref map.Map(usize), result: mut CheckResult) -> CheckError!void {
-    let at = node.token_index
-    let token = tokens[at]
-    let name = source[token.start..token.end]
-    if node.kind == 6 and decimal_i32(name) { return }
-    if node.kind != 8 or type_word(name) { unsupported(mut result, at); return }
-    if map.contains(locals, name) {
-        let declaration: usize = try map.get(locals, name)
-        try owned_list.push(Use, mut result.uses, Use { use_token: at, declaration_token: declaration })
-    } else if map.contains(functions, name) { unsupported(mut result, at) }
-    else if result.error_code == 0 {
-        result.error_code = 101
+fn diagnostic(result: mut CheckResult, code: u8, at: usize) {
+    if result.error_code == 0 {
+        result.error_code = code
         result.error_token = at
     }
 }
 
-fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
-    function: Node, functions: ref map.Map(bool), result: mut CheckResult) -> CheckError!void {
-    mut heap = system_allocator()
-    mut locals = try map.new(usize, mut heap, function.value_code)
-    let children = edges[function.first_child..function.first_child + function.child_count]
-    if children.len <= function.value_code { unsupported(mut result, function.token_index); return }
-    for i in 0..children.len {
-        let item = nodes[children[i]]
-        let token = tokens[item.token_index]
-        let name = source[token.start..token.end]
-        if i < function.value_code {
-            if item.kind != 3 or item.value_code != 0 or item.type_code != 1 {
-                unsupported(mut result, item.token_index)
-                return
-            }
-        } else {
-            let last = i + 1 == children.len
-            if (last and item.kind != 5) or (!last and item.kind != 4) or item.child_count != 1 or
-            item.value_code != 0 or item.type_code > 1 {
-                unsupported(mut result, item.token_index)
-                return
-            }
-            // Resolve the initializer before introducing the new name.
-            try operand(source, tokens, nodes[edges[item.first_child]], functions, locals, mut result)
-            if result.error_code == 9 or last { return }
+fn decimal_i32(raw: []u8, at: usize, result: mut CheckResult) -> Checked {
+    mut value: i64 = 0
+    for byte in raw {
+        if byte < '0' or byte > '9' {
+            unsupported(mut result, at)
+            return dynamic_value(0)
         }
-        if type_word(name) or map.contains(locals, name) {
-            unsupported(mut result, item.token_index)
-            return
+        if value <= 2147483647 { value = value * 10 + (byte - '0') as i64 }
+    }
+    if value > 2147483647 { return constant_fault(103, at, mut result) }
+    return Checked { type_code: 1, constant: true, value, typed_code: 0, typed_token: 0 }
+}
+
+fn arithmetic(op: []u8, x: i64, y: i64, at: usize, result: mut CheckResult) -> Checked {
+    mut value: i64 = 0
+    match op {
+        "+" { value = x + y }
+        "-" { value = x - y }
+        "*" { value = x * y }
+        _ {
+            if y == 0 { return constant_fault(182, at, mut result) }
+            if op == "/" { value = x / y }
+            else { value = x % y }
         }
-        try map.set(mut locals, name, item.token_index)
+    }
+    if value < -2147483648 or value > 2147483647 { return constant_fault(182, at, mut result) }
+    return Checked { type_code: 1, constant: true, value, typed_code: 0, typed_token: 0 }
+}
+
+fn arithmetic_operator(op: []u8) -> bool {
+    return op == "+" or op == "-" or op == "*" or op == "/" or op == "%"
+}
+
+fn binary(op: []u8, at: usize, left_token: usize, right_token: usize,
+    left: Checked, right: Checked, result: mut CheckResult) -> Checked {
+    let ordering = op == "<" or op == "<=" or op == ">" or op == ">="
+    let equality = op == "==" or op == "!="
+    let logical = op == "and" or op == "or"
+    if !ordering and !equality and !logical and !arithmetic_operator(op) {
+        unsupported(mut result, at)
+        return dynamic_value(0)
+    }
+    if left.type_code == 0 or right.type_code == 0 { return dynamic_value(0) }
+    // The reference checks operand agreement before operator eligibility.
+    if left.type_code != right.type_code {
+        diagnostic(mut result, 103, right_token)
+        return dynamic_value(0)
+    }
+    if equality { return dynamic_value(9) }
+    if logical {
+        if left.type_code != 9 { diagnostic(mut result, 103, left_token) }
+        return dynamic_value(9)
+    }
+    if left.type_code != 1 {
+        diagnostic(mut result, 103, at)
+        return dynamic_value(0)
+    }
+    if ordering { return dynamic_value(9) }
+    if left.constant and right.constant { return arithmetic(op, left.value, right.value, at, mut result) }
+    return dynamic_value(1)
+}
+
+// Look up a signature, never the callee's body. Recursive calls consume
+// the same expression depth as any other call with the same arguments.
+fn direct_call(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    node: Node, functions: ref map.Map(usize), scopes: []map.Map(Local),
+    result: mut CheckResult, depth: usize) -> CheckError!Checked {
+    let callee = nodes[edges[node.first_child]]
+    let token = tokens[callee.token_index]
+    let name = source[token.start..token.end]
+    if callee.kind != 8 or !ordinary_function(name) {
+        unsupported(mut result, callee.token_index)
+        return dynamic_value(0)
+    }
+    let at = node.token_index
+    let args = edges[node.first_child + 1..node.first_child + node.child_count]
+    mut known = map.contains(functions, name)
+    for scope in scopes {
+        if map.contains(scope, name) { known = false; break }
+    }
+    mut target = nodes.len
+    if !known { diagnostic(mut result, 101, at) }
+    else {
+        target = try map.get(functions, name)
+        if args.len != nodes[target].value_code { diagnostic(mut result, 108, at) }
+    }
+    // Even after a signature mismatch, an unsupported argument still puts
+    // the whole input outside the checker. Never index a missing parameter.
+    for i in 0..args.len {
+        let arg = nodes[args[i]]
+        mut expected: u8 = 0
+        if known and i < nodes[target].value_code {
+            expected = nodes[edges[nodes[target].first_child + i]].type_code
+        }
+        let actual = try expression(source, tokens, nodes, edges, arg, functions, scopes, mut result,
+            depth + 1, expected == 1)
+        if result.error_code == 9 { return dynamic_value(0) }
+        if actual.type_code != expected { diagnostic(mut result, 103, arg.token_index) }
+    }
+    if result.error_code != 0 { return dynamic_value(0) }
+    // Nested calls have already published their own arguments. Successful
+    // arguments match the parameter types, so emit one contiguous range
+    // from the original edges without a temporary list per call.
+    let function = nodes[target]
+    let start = owned_list.len(Argument, result.arguments)
+    for i in 0..args.len {
+        let param = nodes[edges[function.first_child + i]]
+        try owned_list.push(Argument, mut result.arguments,
+            Argument { token_index: nodes[args[i]].token_index, type_code: param.type_code })
+    }
+    try owned_list.push(Call, mut result.calls, Call { token_index: at, callee_token: callee.token_index,
+            declaration_token: function.aux_token_index, argument_start: start, argument_count: args.len,
+            type_code: function.type_code })
+    return dynamic_value(function.type_code)
+}
+
+fn expression(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    node: Node, functions: ref map.Map(usize), scopes: []map.Map(Local),
+    result: mut CheckResult, depth: usize, typed: bool) -> CheckError!Checked {
+    let at = node.token_index
+    if depth >= 24 { unsupported(mut result, at); return dynamic_value(0) }
+    let token = tokens[at]
+    let name = source[token.start..token.end]
+    if node.kind == 9 {
+        return try direct_call(source, tokens, nodes, edges, node, functions, scopes, mut result, depth)
+    }
+    if node.kind == 8 {
+        // The frontend resolves these before looking in lexical scopes.
+        // Unused declarations with the same spelling are still legal.
+        if name == "context" { diagnostic(mut result, 140, at); return dynamic_value(0) }
+        if name == "IO" { diagnostic(mut result, 130, at); return dynamic_value(0) }
+        if type_word(name) { unsupported(mut result, at); return dynamic_value(0) }
+        mut remaining = scopes.len
+        while remaining != 0 {
+            remaining -= 1
+            if !map.contains(scopes[remaining], name) { continue }
+            let item = try map.get(scopes[remaining], name)
+            try owned_list.push(Use, mut result.uses,
+                Use { use_token: at, declaration_token: item.declaration, type_code: item.type_code })
+            return dynamic_value(item.type_code)
+        }
+        if map.contains(functions, name) { unsupported(mut result, at) }
+        else { diagnostic(mut result, 101, at) }
+        return dynamic_value(0)
+    }
+    mut left_token = at
+    mut right_token = at
+    mut value = dynamic_value(9)
+    if node.kind == 6 { value = decimal_i32(name, at, mut result) }
+    else if node.kind == 11 {
+        let a = nodes[edges[node.first_child]]
+        let b = nodes[edges[node.first_child + 1]]
+        left_token = a.token_index
+        right_token = b.token_index
+        let peer_context = name != "and" and name != "or"
+        let clean = result.error_code == 0
+        let left = try expression(source, tokens, nodes, edges, a, functions, scopes,
+            mut result, depth + 1, false)
+        if result.error_code == 9 { return dynamic_value(0) }
+        // Literal arithmetic may need the right operand's type. Keep the
+        // facts in postorder but defer its error while checking the peer.
+        let pending = clean and left.constant and result.error_code != 0 and
+        (a.kind == 6 or peer_context)
+        let saved_code = result.error_code
+        let saved_token = result.error_token
+        if pending { result.error_code = 0 }
+        let right = try expression(source, tokens, nodes, edges, b, functions, scopes,
+            mut result, depth + 1, peer_context and !left.constant and left.type_code == 1)
+        if result.error_code == 9 { return dynamic_value(0) }
+        if pending {
+            if a.kind == 6 and right.type_code == 9 {
+                diagnostic(mut result, 103, right_token)
+            } else if result.error_code == 0 and peer_context and !right.constant and right.type_code == 1 {
+                diagnostic(mut result, left.typed_code, left.typed_token)
+            } else if result.error_code == 0 or (right.constant and (a.kind != 6 or b.kind == 6)) {
+                result.error_code = saved_code
+                result.error_token = saved_token
+            }
+        }
+        value = binary(name, at, left_token, right_token, left, right, mut result)
+        if left.constant and right.constant and arithmetic_operator(name) {
+            if left.typed_code != 0 { value = left }
+            else if right.typed_code != 0 { value = right }
+            if clean and typed and value.typed_code != 0 {
+                result.error_code = value.typed_code
+                result.error_token = value.typed_token
+            }
+        }
+    } else if node.kind != 7 { unsupported(mut result, at); return dynamic_value(0) }
+    if result.error_code == 0 {
+        try owned_list.push(Expression, mut result.expressions,
+            Expression { token_index: at, left_token, right_token, type_code: value.type_code })
+    }
+    return value
+}
+
+fn declare(source: []u8, tokens: []Token, locals: mut map.Map(Local), item: Node,
+    code: u8, result: mut CheckResult) -> CheckError!void {
+    let token = tokens[item.token_index]
+    let name = source[token.start..token.end]
+    if type_word(name) { unsupported(mut result, item.token_index); return }
+    if map.contains(locals, name) { diagnostic(mut result, 104, item.token_index); return }
+    try map.set(mut locals, name, Local { declaration: item.token_index, type_code: code })
+}
+
+fn check_site(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    item: Node, expected: u8, functions: ref map.Map(usize), scopes: []map.Map(Local),
+    result: mut CheckResult) -> CheckError!u8 {
+    if item.child_count == 0 {
+        diagnostic(mut result, 103, item.token_index)
+        return 0
+    }
+    let initial = nodes[edges[item.first_child]]
+    let actual = try expression(source, tokens, nodes, edges, initial, functions, scopes, mut result, 0, expected == 1)
+    if expected != 0 and expected != actual.type_code { diagnostic(mut result, 103, initial.token_index) }
+    if result.error_code == 0 and item.kind != 4 {
+        try owned_list.push(Flow, mut result.flow, Flow { token_index: item.token_index,
+                expression_token: initial.token_index, type_code: actual.type_code, condition: item.kind == 17 })
+    }
+    return actual.type_code
+}
+
+// Each branch sees its enclosing scopes, never the declarations of a
+// sibling. Walk the parser's nested else-if tail without another stack frame.
+fn check_conditional(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    first: Node, expected: u8, functions: ref map.Map(usize), scopes: mut Buffer(map.Map(Local)),
+    result: mut CheckResult) -> CheckError!bool {
+    mut arm = first
+    mut complete = true
+    while true {
+        try check_site(source, tokens, nodes, edges, arm, 9, functions, view(scopes), mut result)
+        if result.error_code == 9 { return false }
+        let start = arm.first_child + 1
+        let split = start + arm.value_code
+        let yes = try check_block(source, tokens, nodes, edges, edges[start..split], expected, functions, mut scopes, mut result)
+        if result.error_code == 9 { return false }
+        complete = complete and yes
+        let other = edges[split..arm.first_child + arm.child_count]
+        if other.len == 1 and nodes[other[0]].kind == 17 {
+            arm = nodes[other[0]]
+            continue
+        }
+        let no = try check_block(source, tokens, nodes, edges, other, expected, functions, mut scopes, mut result)
+        return complete and no
     }
 }
 
+fn check_block(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    body: []usize, expected: u8, functions: ref map.Map(usize), scopes: mut Buffer(map.Map(Local)),
+    result: mut CheckResult) -> CheckError!bool {
+    if body.len == 0 { return false }
+    let here = scopes.len
+    if here > 24 { unsupported(mut result, nodes[body[0]].token_index); return false }
+    mut heap = system_allocator()
+    try buffer.push(mut scopes, try map.new(Local, mut heap, 0))
+    mut complete = false
+    for index in body {
+        let item = nodes[index]
+        match item.kind {
+            4 {
+                if item.value_code != 0 or (item.type_code != 0 and !scalar(item.type_code)) {
+                    unsupported(mut result, item.token_index)
+                    break
+                }
+                // A shadowing initializer still sees the outer binding.
+                let code = try check_site(source, tokens, nodes, edges, item, item.type_code,
+                    functions, view(scopes), mut result)
+                if result.error_code == 9 { break }
+                try declare(source, tokens, mut scopes[here], item, code, mut result)
+            }
+            5 {
+                try check_site(source, tokens, nodes, edges, item, expected, functions, view(scopes), mut result)
+                complete = true
+            }
+            17 {
+                let paired = try check_conditional(source, tokens, nodes, edges, item, expected, functions, mut scopes, mut result)
+                complete = complete or paired
+            }
+            _ { unsupported(mut result, item.token_index) }
+        }
+        // Even statements following a return are checked by the frontend.
+        if result.error_code == 9 { break }
+    }
+    let closed = buffer.swap_remove(mut scopes, here)
+    return complete
+}
+
+fn check_function(source: []u8, tokens: []Token, nodes: []Node, edges: []usize,
+    function: Node, functions: ref map.Map(usize), result: mut CheckResult) -> CheckError!void {
+    mut heap = system_allocator()
+    mut parameters = try map.new(Local, mut heap, function.value_code)
+    let children = edges[function.first_child..function.first_child + function.child_count]
+    for index in children[0..function.value_code] {
+        let item = nodes[index]
+        try declare(source, tokens, mut parameters, item, item.type_code, mut result)
+        if result.error_code == 9 { return }
+    }
+    mut scopes = try buffer.reserve(map.Map(Local), mut heap, 2)
+    try buffer.push(mut scopes, move parameters)
+    let complete = try check_block(source, tokens, nodes, edges, children[function.value_code..],
+        function.type_code, functions, mut scopes, mut result)
+    if !complete { diagnostic(mut result, 105, function.token_index) }
+}
+
 // Use the successful parse and the lossless tokens for the same source.
-// Only plain functions with i32 parameters, immutable i32 locals and one
-// final i32 return participate. Unsupported input takes precedence over
-// a missing name so partial coverage never looks like a complete check.
+// Plain functions accept i32 and bool parameters, immutable bindings and
+// conditional returns. Unsupported input takes precedence over diagnostics
+// so partial coverage never looks like a complete check.
 pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError!CheckResult {
     mut heap = system_allocator()
-    mut result = CheckResult { error_code: 0, error_token: 0, uses: try owned_list.with_capacity(Use, mut heap, 0) }
+    mut result = CheckResult { error_code: 0, error_token: 0,
+        uses: try owned_list.with_capacity(Use, mut heap, 0),
+        expressions: try owned_list.with_capacity(Expression, mut heap, 0),
+        flow: try owned_list.with_capacity(Flow, mut heap, 0),
+        calls: try owned_list.with_capacity(Call, mut heap, 0),
+        arguments: try owned_list.with_capacity(Argument, mut heap, 0) }
     if !tree.ok { unsupported(mut result, 0); return move result }
     let nodes = owned_list.as_slice(Node, tree.nodes)
     let edges = owned_list.as_slice(usize, tree.edges)
     let program = nodes[tree.root]
+    if program.child_count == 0 { unsupported(mut result, program.token_index); return move result }
     let roots = edges[program.first_child..program.first_child + program.child_count]
-    mut functions = try map.new(bool, mut heap, roots.len)
+    // Index every supported signature before checking the first body.
+    mut functions = try map.new(usize, mut heap, roots.len)
     for root in roots {
         let item = nodes[root]
-        if item.kind != 2 or item.type_code != 1 {
+        if item.kind != 2 or !scalar(item.type_code) {
             unsupported(mut result, item.token_index)
             return move result
         }
@@ -143,7 +456,14 @@ pub fn check(source: []u8, tokens: []Token, tree: ref ParseResult) -> CheckError
             unsupported(mut result, item.aux_token_index)
             return move result
         }
-        try map.set(mut functions, name, true)
+        for child in edges[item.first_child..item.first_child + item.value_code] {
+            let param = nodes[child]
+            if param.kind != 3 or param.value_code != 0 or !scalar(param.type_code) {
+                unsupported(mut result, param.token_index)
+                return move result
+            }
+        }
+        try map.set(mut functions, name, root)
     }
     for root in roots {
         try check_function(source, tokens, nodes, edges, nodes[root], functions, mut result)

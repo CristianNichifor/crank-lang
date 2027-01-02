@@ -1,0 +1,6 @@
+// température
+fn below(value: i32, limit: i32, enabled: bool) -> bool {
+    let total: i32 = value + 1
+    let ready = total < limit
+    return enabled and ready
+}

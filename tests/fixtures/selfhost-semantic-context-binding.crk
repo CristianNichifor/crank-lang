@@ -1,0 +1,4 @@
+fn f() -> i32 {
+    let context = 1
+    return context
+}

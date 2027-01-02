@@ -1,13 +1,48 @@
 module selfhost.checker_driver
 
-import checker.{Use, check, CheckError}
-import parser.{ParsedSource, parse_with_tokens, ParserError}
+import checker.{Use, Expression, Flow, Call, Argument, check, CheckError}
+import parser.{Node, ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
 import "core:host" as core_host
 import "core:io"
 
 error Error { include ParserError, include CheckError, include io.Error }
+
+fn scalar(code: u8) -> str {
+    if code == 1 { return "i32" }
+    assert_equal(code, 9)
+    return "bool"
+}
+
+// A successful check guarantees one plain signature per root. Parameter
+// entries precede the body and remain in declaration order.
+fn signatures(stream: []Token, nodes: []Node, edges: []usize, roots: []usize) {
+    for index in roots {
+        let function = nodes[index]
+        let name = stream[function.aux_token_index]
+        print(name.start, name.end, scalar(function.type_code), function.value_code)
+        for child in edges[function.first_child..function.first_child + function.value_code] {
+            let parameter = nodes[child]
+            let at = stream[parameter.token_index]
+            print(at.start, at.end, scalar(parameter.type_code))
+        }
+    }
+}
+
+fn calls(stream: []Token, sites: []Call, arguments: []Argument) {
+    for site in sites {
+        let open = stream[site.token_index]
+        let callee = stream[site.callee_token]
+        let declaration = stream[site.declaration_token]
+        print(open.start, open.end, callee.start, callee.end, declaration.start, declaration.end,
+            scalar(site.type_code), site.argument_count)
+        for argument in arguments[site.argument_start..site.argument_start + site.argument_count] {
+            let at = stream[argument.token_index]
+            print(at.start, at.end, scalar(argument.type_code))
+        }
+    }
+}
 
 fn drive() -> Error!void using IO {
     mut heap = system_allocator()
@@ -28,16 +63,53 @@ fn drive() -> Error!void using IO {
     let result = try check(view(source), stream, ref tree)
     if result.error_code != 0 {
         let at = stream[result.error_token]
-        if result.error_code == 101 { print("ERR", "E101", at.start, at.end) }
-        else { print("UNSUPPORTED", at.start, at.end) }
+        match result.error_code {
+            101 { print("ERR", "E101", at.start, at.end) }
+            103 { print("ERR", "E103", at.start, at.end) }
+            104 { print("ERR", "E104", at.start, at.end) }
+            105 { print("ERR", "E105", at.start, at.end) }
+            108 { print("ERR", "E108", at.start, at.end) }
+            130 { print("ERR", "E130", at.start, at.end) }
+            140 { print("ERR", "E140", at.start, at.end) }
+            182 { print("ERR", "E382", at.start, at.end) }
+            _ { print("UNSUPPORTED", at.start, at.end) }
+        }
         return
     }
-    print("OK", owned_list.len(Use, result.uses))
+    let nodes = owned_list.as_slice(Node, tree.nodes)
+    let edges = owned_list.as_slice(usize, tree.edges)
+    let program = nodes[tree.root]
+    let roots = edges[program.first_child..program.first_child + program.child_count]
+    print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions),
+        owned_list.len(Flow, result.flow), roots.len, owned_list.len(Call, result.calls))
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
-        print(use_at.start, use_at.end, declaration.start, declaration.end, "i32")
+        print(use_at.start, use_at.end, declaration.start, declaration.end, scalar(site.type_code))
     }
+    // Postorder retains operand identity even for adjacent or nested
+    // occurrences of the same operator. Literals carry no child spans.
+    for item in owned_list.as_slice(Expression, result.expressions) {
+        let at = stream[item.token_index]
+        if item.left_token == item.token_index {
+            assert_equal(item.right_token, item.token_index)
+            print(at.start, at.end, scalar(item.type_code))
+        } else {
+            let left = stream[item.left_token]
+            let right = stream[item.right_token]
+            print(at.start, at.end, left.start, left.end, right.start, right.end, scalar(item.type_code))
+        }
+    }
+    // Conditions precede their arms, including the nested if in an else if.
+    for site in owned_list.as_slice(Flow, result.flow) {
+        let keyword = stream[site.token_index]
+        let root = stream[site.expression_token]
+        mut kind: str = "return"
+        if site.condition { kind = "if" }
+        print(kind, keyword.start, keyword.end, root.start, root.end, scalar(site.type_code))
+    }
+    signatures(stream, nodes, edges, roots)
+    calls(stream, owned_list.as_slice(Call, result.calls), owned_list.as_slice(Argument, result.arguments))
     return
 }
 

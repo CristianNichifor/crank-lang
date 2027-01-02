@@ -1,0 +1,4 @@
+fn mismatch() -> bool {
+    let flag: bool = 1
+    return flag
+}
