@@ -35,6 +35,18 @@ class SearchInputs(unittest.TestCase):
                 zip(matches, [0] + [m.end() for m in matches[:-1]], strict=True)]
         self.assertEqual(gaps, [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 0])
 
+    def test_dense_blocks_cover_both_halves_and_each_common_tail(self):
+        for smoke, rows in ((True, 64), (False, 8192)):
+            data, stdout, coverage = inputs.cases(smoke)["dense_blocks"]
+            gaps = data.split(b"needle\n")
+            self.assertEqual(gaps.pop(), b"")
+            self.assertEqual(list(map(len, gaps)), list(range(64, 96)) * (rows // 32))
+            self.assertEqual([gap.index(b"\n") for gap in gaps], list(range(64)) * (rows // 64))
+            self.assertEqual(stdout, b"".join(f"corpus.txt:{3 * i}:1: needle\n".encode()
+                                              for i in range(1, rows + 1)))
+            self.assertEqual(coverage, dict(calls=rows, eligible_32=rows, eligible_64=rows,
+                                            bytes_counted=sum(map(len, gaps))))
+
     def test_timed_cases_cover_both_fallback_and_bulk_scans(self):
         for smoke in (True, False):
             cases = inputs.cases(smoke)

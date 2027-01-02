@@ -44,6 +44,16 @@ def _records(rows: int, skip: int) -> bytes:
     return b"".join(gaps[(i * i + i // 7) % 8] + f"event {i} needle\n".encode() for i in range(rows))
 
 
+def _dense_blocks() -> bytes:
+    # Each call counts two LFs. Rotate the first through lanes in both
+    # halves, keeping one 64-byte block and the same tail for all counters.
+    rows = []
+    for i in range(64):
+        gap = 64 + i % 32
+        rows.append(b"x" * i + b"\n" + b"y" * (gap - i - 2) + b"\nneedle\n")
+    return b"".join(rows)
+
+
 def cases(smoke: bool = False) -> dict[str, tuple[bytes, bytes, dict[str, int]]]:
     inputs = {
         "empty": b"",
@@ -52,6 +62,7 @@ def cases(smoke: bool = False) -> dict[str, tuple[bytes, bytes, dict[str, int]]]
         "boundaries": _boundaries(),
         "short": b"first\nneedle\nneedle again\nlast",
         "dense": b"x\nneedle\nneedle twice needle\n" * (16 if smoke else 4096),
+        "dense_blocks": _dense_blocks() * (1 if smoke else 128),
         "mixed": _records(32 if smoke else 2048, 0),
         "sparse": _records(8 if smoke else 512, 48),
         "streaming": _records(4 if smoke else 128, 1024),

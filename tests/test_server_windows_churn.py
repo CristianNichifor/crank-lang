@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from tools.bench import server_windows_churn as churn
+from tools.bench import server_windows_profiles as profiles
 
 
 def client():
@@ -437,3 +438,74 @@ class WindowsChurn(unittest.TestCase):
         with patch.object(churn.sys, "platform", "linux"), self.assertRaisesRegex(RuntimeError, "native Windows"):
             churn.run(None)
         self.connect.assert_not_called()
+
+
+class MatchedProfiles(unittest.TestCase):
+    @staticmethod
+    def report(arrivals):
+        baseline = dict(handles=68, private_committed_bytes=4096, working_set_bytes=8192)
+        windows = [
+            dict(window=n, connections=512, replies=1024, work_overrun_ms=0,
+                 boundary_elapsed_ms=n * 28000, boundary_lag_ms=0, idle_ms=3000,
+                 max_connect_lag_ms=250, max_lifetime_error_ms=250,
+                 full=dict(baseline, handles=580), drained=baseline.copy(),
+                 boundary=dict(baseline, private_committed_bytes=4096 + n * 100))
+            for n in range(1, 49)
+        ]
+        tail = [dict(baseline, seconds=seconds, lag_ms=0, private_committed_bytes=5000 + arrivals)
+                for seconds in (15, 30, 45, 60)]
+        return dict(revision="1" * 40, host="Windows-2025Server", slots=512, arrivals=arrivals,
+                    round_seconds=28, requested_windows=48, ramp_seconds=12, target_lifetime_seconds=13,
+                    passed=True, profile_allocations=True, exit_code=0, connections=24576,
+                    replies=49152, reused_slots=24064, before_traffic=baseline, idle_tail=tail,
+                    windows=windows, boundary_six_round_medians=churn.stability_summary(windows),
+                    crank_allocations=dict(allocations=512, frees=512, bytes_allocated=4096,
+                                           peak_live_bytes=800 + arrivals * 10, live_bytes_at_exit=0))
+
+    def test_compare_within_trial_growth_and_peak(self):
+        pair = profiles.compare(self.report(1), self.report(32))
+        self.assertEqual(pair["serial"]["boundary_private_medians_bytes"][0], 4446)
+        self.assertTrue(pair["serial"]["growth_exceeds_peak_live_bytes"])
+        self.assertFalse(pair["burst"]["growth_exceeds_peak_live_bytes"])
+        self.assertEqual(pair["burst_minus_serial"], {"private_growth_bytes": 31, "peak_live_bytes": 310})
+        burst = self.report(32)
+        burst["before_traffic"]["private_committed_bytes"] = 6000
+        self.assertEqual(profiles.compare(self.report(1), burst)["burst"]["private_growth_bytes"], -968)
+
+    def test_reject_incomparable_or_partial_trials(self):
+        for field, value in (("arrivals", 1), ("revision", "2" * 40), ("host", "Windows-other"),
+                             ("profile_allocations", False), ("passed", False), ("exit_code", 1),
+                             ("round_seconds", 15), ("slots", 256), ("target_lifetime_seconds", 9),
+                             ("replies", 49151), ("windows", []), ("idle_tail", []),
+                             ("boundary_six_round_medians", [])):
+            with self.subTest(field=field), self.assertRaises((ValueError, RuntimeError)):
+                burst = self.report(32)
+                burst[field] = value
+                profiles.compare(self.report(1), burst)
+
+    def test_recheck_each_window_and_idle_tail(self):
+        for field, value in (("window", 2), ("replies", 1023), ("max_connect_lag_ms", 251),
+                             ("max_lifetime_error_ms", float("nan")), ("idle_ms", 3251),
+                             ("work_overrun_ms", 1), ("boundary_elapsed_ms", 0)):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                serial = self.report(1)
+                serial["windows"][0][field] = value
+                profiles.compare(serial, self.report(32))
+        for phase in ("full", "drained", "boundary", "idle_tail"):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "handle count"):
+                serial = self.report(1)
+                sample = serial["idle_tail"][0] if phase == "idle_tail" else serial["windows"][0][phase]
+                sample["handles"] += 1
+                profiles.compare(serial, self.report(32))
+        burst = self.report(32)
+        burst["idle_tail"][1]["lag_ms"] = 251
+        with self.assertRaisesRegex(RuntimeError, "idle schedule"):
+            profiles.compare(self.report(1), burst)
+
+    def test_recheck_counters_even_when_marked_passed(self):
+        for key, value in (("live_bytes_at_exit", 1), ("frees", 511), ("peak_live_bytes", 4097),
+                           ("peak_live_bytes", 0), ("peak_live_bytes", True), ("bytes_allocated", -1)):
+            with self.subTest(key=key, value=value), self.assertRaises(RuntimeError):
+                burst = self.report(32)
+                burst["crank_allocations"][key] = value
+                profiles.compare(self.report(1), burst)

@@ -491,7 +491,7 @@ must reach the counter. This distinguishes a fast kernel from its effect on
 the total application time.
 
 Read `search/search.json` in the same artifact as the other trials.
-Each case has 24 balanced passes over the ten executables and two repeats
+Each of the five cases in `cases` has 24 balanced passes over the ten executables and two repeats
 of the frozen scalar loop. Wall and child CPU samples are separate from three
 peak RSS probes per label. Each `paired_speedup` divides baseline time by
 candidate time within a pass before taking the median.
@@ -516,6 +516,25 @@ divided by scalar wall p95. A ratio above one means a slower tail. This
 uses the 114th sorted sample per arm. The paired median speedup is reported
 separately. Compare the repeat's p95 with scalar to gauge tail variation.
 Smoke mode uses only four extra passes and cannot qualify latency.
+
+New v2 reports also include `block_tail` for `dense_blocks`. This trial
+keeps 8,192 reports while ensuring that every LF count enters the vector
+loop. Gaps cycle from 64 to 95 bytes. Each has two newlines, the first
+rotating across all 64 lanes and the last ending the gap. Production
+processes two 32-byte blocks. Both `grouped256` and the private `logical64`
+record process the same bytes in one iteration. All three have identical
+scalar tails of 0 to 31 bytes. The driver checks the gap lengths and call
+count before timing, then checks every output byte on every run.
+
+The 120 balanced passes include `repeat256`, a second run of production.
+Under `vs_production`, `paired_speedup` is the median production time
+divided by arm time within each pass. `p95_over_production` divides the
+arm's wall p95 by production's wall p95. `paired_ratio_p95` takes the
+p95 of arm time divided by production time within each pass. Both tail
+ratios rise above one for a slowdown. Check the repeat for noise and the
+grouped counter for gains from loop stride alone. Smoke mode has only
+64 reports and four passes. This trial uses portable 256-bit loads and
+cannot establish native 512-bit throughput.
 
 Inspect `search/<arm>.asm` for the actual linked loop and compare executable
 sizes in `builds`. A full application gain over the existing loop warrants

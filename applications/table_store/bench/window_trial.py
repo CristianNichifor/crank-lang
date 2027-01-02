@@ -6,6 +6,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -16,7 +17,8 @@ from tools.bench import task_scaling  # noqa: E402
 MEMORY_LIMIT = 8 << 20
 ROWS = 96
 FANOUT = 128
-WIDTHS = (1, 4)
+# None runs an ordinary scan without reserving any frames for a window.
+READERS = {None: "cache", 1: "window_1", 4: "window_4"}
 LAYOUTS = ("sequential", "sparse")
 
 
@@ -66,57 +68,98 @@ def check_pages(stats, leaves, layout, width):
     return {**stats, "wasted_bytes": stats["wasted"] * oracle.PAGE}
 
 
+def scan_command(program, fixture, width):
+    flags = [] if width is None else ["--scan-window", str(width)]
+    return [program, *flags, fixture.name, "scan", "items"]
+
+
+def timed_order(index):
+    # Reverse every adjacent pair for equal precedence in any even run count.
+    # Rotate the cache position so six rounds cover all permutations.
+    order = [1, 4]
+    order.insert(index // 2 % 3, None)
+    return order if index % 2 == 0 else order[::-1]
+
+
 def check_corrupt_neighbor(program, folder):
     fixture = folder / "damaged.db"
     data, rows = fixture_bytes(8, "sequential")
     fixture.write_bytes(data[:2 * oracle.PAGE] + bytes(oracle.PAGE) + data[3 * oracle.PAGE:])
     original = measure_scan.sha256(fixture)
-    for width in WIDTHS:
-        command = [program, "--scan-window", str(width), fixture.name, "scan", "items"]
+    for width in READERS:
+        command = scan_command(program, fixture, width)
         limited = subprocess.run([*command, "--limit", "1"], cwd=folder, capture_output=True, check=True)
-        stats = measure_scan.parse_window(limited.stderr, width)
-        if limited.stdout != rows.split(b"\n", 1)[0] + b"\n" or stats != dict(
+        if limited.stdout != rows.split(b"\n", 1)[0] + b"\n":
+            raise RuntimeError(f"{READERS[width]} failed to skip an unrequested damaged leaf")
+        if width is None:
+            if limited.stderr:
+                raise RuntimeError(f"unexpected cache diagnostics: {limited.stderr!r}")
+        elif measure_scan.parse_window(limited.stderr, width) != dict(
                 fills=1, fetched=width, used=1, wasted=width - 1, retries=0):
-            raise RuntimeError(f"window {width} failed to skip an unrequested damaged leaf")
+            raise RuntimeError(f"window {width} miscounted the limited scan")
+        if measure_scan.sha256(fixture) != original:
+            raise RuntimeError("limited scan modified damaged fixture")
         requested = subprocess.run(command, cwd=folder, capture_output=True)
         if (requested.returncode, requested.stdout, requested.stderr) != (
                 2, b"", b"table_store: page 2 is damaged: its checksum is wrong\n"):
-            raise RuntimeError(f"window {width} failed to diagnose the requested damaged leaf")
+            raise RuntimeError(f"{READERS[width]} failed to diagnose the requested damaged leaf")
         if measure_scan.sha256(fixture) != original:
             raise RuntimeError("scan modified damaged fixture")
 
 
-def measure_layout(program, folder, leaves, layout, runs):
-    fixture = folder / f"{layout}.db"
+def measure_layout(program, folder, leaves, layout, runs, fixture_dir=None):
+    fixture = (fixture_dir or folder) / f"{layout}.db"
     expected = folder / f"{layout}.out"
     data, rows = fixture_bytes(leaves, layout)
     fixture.write_bytes(data)
     expected.write_bytes(rows)
     digest = measure_scan.sha256(fixture)
     samples = []
-    for index in range(runs + 1):
-        order = WIDTHS if index == 0 or index % 2 else WIDTHS[::-1]
-        pair = []
+    for index in range(-1, runs):
+        group = []
+        order = READERS if index == -1 else timed_order(index)
         for width in order:
             stats = {}
-            command = [program, "--scan-window", str(width), fixture.name, "scan", "items"]
-            elapsed = measure_scan.run_scan(command, folder, expected, fixture, digest, window=stats)
-            counts = check_pages(stats, leaves, layout, width)
-            pair.append({"width": width, "wall_ns": elapsed, **counts})
-        samples.append(pair)
+            command = scan_command(program, fixture, width)
+            elapsed = measure_scan.run_scan(command, fixture.parent, expected, fixture, digest,
+                                            window=stats, output_dir=folder)
+            counts = {} if width is None else check_pages(stats, leaves, layout, width)
+            group.append({"reader": READERS[width], "width": width, "wall_ns": elapsed, **counts})
+        samples.append(group)
     warmup, *passes = samples
+    times = [{sample["reader"]: sample["wall_ns"] for sample in group} for group in passes]
     summaries = {}
-    for width in WIDTHS:
-        times = [sample["wall_ns"] for pair in passes for sample in pair if sample["width"] == width]
-        summaries[f"window_{width}"] = {"median_ns": statistics.median(times),
-                                        "stdev_ns": statistics.stdev(times)}
-    ratios = []
-    for pair in passes:
-        times = {sample["width"]: sample["wall_ns"] for sample in pair}
-        ratios.append(times[1] / times[4])
+    for reader in READERS.values():
+        values = [row[reader] for row in times]
+        summaries[reader] = {"median_ns": statistics.median(values), "stdev_ns": statistics.stdev(values)}
+    comparisons = {}
+    for control, candidate in (("cache", "window_1"), ("cache", "window_4"), ("window_1", "window_4")):
+        ratios = [row[control] / row[candidate] for row in times]
+        comparisons[f"{control}_over_{candidate}"] = {
+            "paired_speedups": ratios, "median_paired_speedup": statistics.median(ratios),
+            "candidate_wins": sum(row[candidate] < row[control] for row in times),
+        }
     return {"fixture_sha256": digest, "fixture_bytes": len(data), "stdout_sha256": measure_scan.sha256(expected),
             "stdout_bytes": len(rows), "warmup": warmup, "passes": passes, "summary": summaries,
-            "paired_speedups": ratios, "median_paired_speedup": statistics.median(ratios)}
+            "comparisons": comparisons}
+
+
+def filesystem(folder):
+    return subprocess.check_output(["stat", "-f", "-c", "%T", folder], text=True).strip()
+
+
+def measure_filesystem(program, folder, leaves, runs, fixture_dir):
+    cases = {layout: measure_layout(program, folder, leaves, layout, runs, fixture_dir) for layout in LAYOUTS}
+    if len({(case["stdout_sha256"], case["fixture_bytes"]) for case in cases.values()}) != 1:
+        raise RuntimeError("layouts differ in expected output or file size")
+    return {"filesystem": filesystem(fixture_dir), "cases": cases}
+
+
+def check_matched_inputs(first, second):
+    for layout in LAYOUTS:
+        for field in ("fixture_sha256", "stdout_sha256"):
+            if first["cases"][layout][field] != second["cases"][layout][field]:
+                raise RuntimeError(f"{layout} {field} changed between filesystems")
 
 
 def main():
@@ -124,6 +167,7 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--leaves", type=int, default=2048)
     parser.add_argument("--runs", type=int, default=10)
+    parser.add_argument("--also-tmpfs", action="store_true", help="repeat with input files in /dev/shm")
     args = parser.parse_args()
     if not 8 <= args.leaves <= 8192 or args.leaves % 4:
         parser.error("--leaves must be a multiple of four between 8 and 8192")
@@ -137,15 +181,19 @@ def main():
                     *flags, "-o", target], cwd=ROOT, check=True, stdout=sys.stderr)
     program = target / "program"
     check_corrupt_neighbor(program, folder)
-    cases = {layout: measure_layout(program, folder, args.leaves, layout, args.runs) for layout in LAYOUTS}
-    if len({(case["stdout_sha256"], case["fixture_bytes"]) for case in cases.values()}) != 1:
-        raise RuntimeError("layouts differ in expected output or file size")
-    report = {"schema": "crank.table-store.window.v1", "host": task_scaling.runner(),
+    inputs = {"workspace": measure_filesystem(program, folder, args.leaves, args.runs, folder)}
+    if args.also_tmpfs:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
+            if filesystem(tmp) != "tmpfs" or Path(tmp).stat().st_dev == folder.stat().st_dev:
+                raise RuntimeError("expected a separate tmpfs in /dev/shm")
+            inputs["tmpfs"] = measure_filesystem(program, folder, args.leaves, args.runs, Path(tmp))
+            check_matched_inputs(inputs["workspace"], inputs["tmpfs"])
+    report = {"schema": "crank.table-store.window.v2", "host": task_scaling.runner(),
               "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
               "clang": subprocess.check_output(["clang", "--version"], text=True).splitlines()[0],
               "flags": flags, "program_sha256": measure_scan.sha256(program), "corrupt_neighbor_checked": True,
               "leaves": args.leaves, "rows_per_leaf": ROWS, "page_bytes": oracle.PAGE,
-              "memory_limit_bytes": MEMORY_LIMIT, "runs": args.runs, "cases": cases}
+              "memory_limit_bytes": MEMORY_LIMIT, "runs": args.runs, "inputs": inputs}
     print(json.dumps(report, indent=2))
 
 

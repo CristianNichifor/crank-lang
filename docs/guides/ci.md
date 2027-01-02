@@ -928,6 +928,15 @@ four-second count and report final ticks separately by time remaining
 at their scheduled send. No tick was lost to an outstanding exchange.
 These loopback trials leave the service's sustained capacity unknown.
 
+A [third Linux trial on the same revision](https://github.com/CristianNichifor/crank-lang/actions/runs/53278166986)
+on an EPYC 9V74 passed all 12 windows, drain and recovery. Of 430,080
+scheduled sends, 13 missed the final tick when the timer resumed at or
+after cutoff. All 13 were due within the last 782 µs. The drivers verified
+430,059 replies inside the four-second windows and eight more afterward.
+At 1,024 readers the one, two, two and one driver windows missed 0, 0,
+3 and 1 sends respectively. The first pair tied, so the earlier advantage
+for one driver did not repeat in every pair.
+
 ##### Reader results at 100,000 connections
 
 [The #507 sweep](https://github.com/CristianNichifor/crank-lang/actions/runs/52895767876)
