@@ -5,48 +5,62 @@ saves checked interfaces, declaration headers and resolved occurrences
 for an unchanged project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
 installs the adapter. Ordinary `crank lsp` sessions do not read or write it.
 
-## First hosted restart results
+## Corrected hosted restart results
 
-[Run #580](https://github.com/CristianNichifor/crank-lang/actions/runs/53216404420)
-used Python 3.14.0 on AMD EPYC 9V74 and ARM Neoverse-N2 hosts. Values
-are medians in milliseconds over three rounds per project and host in
-`editor-restart.json`. Opening includes full diagnostics for both files.
-Write is the synchronous adapter cost inside the empty-cache opening.
-Read includes record validation and reconstruction inside the restart
-opening. Through navigation includes opening, the first edit and both
-lookups on that same server. Undo measures diagnostics after undo.
+[PR #580, run 53218714490](https://github.com/CristianNichifor/crank-lang/actions/runs/53218714490)
+tested `8be668814` with Python 3.14.0 on AMD EPYC 9V74 and ARM Neoverse-N2.
+It supersedes [run 53216404420](https://github.com/CristianNichifor/crank-lang/actions/runs/53216404420),
+where an arm overwrote the seed with its statistics and caused 12 control
+misses. Each process now writes separate statistics and the replay verifies
+that the seed bytes remain unchanged.
 
-| Host | Project | Ordinary open | Empty open | Write | Restart open | Read | Navigation | Through navigation | Undo |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| x64 | Formatter | 1623.6 | 1707.6 | 109.3 | 203.8 | 145.8 | 105.4 | 333.8 | 21.0 |
-| x64 | Build tool | 1211.0 | 1341.5 | 95.6 | 208.3 | 124.3 | 168.3 | 438.7 | 57.9 |
-| x64 | KV | 707.4 | 793.3 | 71.0 | 160.1 | 95.4 | 114.6 | 312.9 | 29.4 |
-| ARM64 | Formatter | 1649.2 | 1753.0 | 120.0 | 212.7 | 153.8 | 111.5 | 348.5 | 23.5 |
-| ARM64 | Build tool | 1256.2 | 1389.5 | 104.4 | 217.7 | 130.8 | 180.7 | 465.0 | 62.7 |
-| ARM64 | KV | 743.0 | 842.1 | 78.6 | 164.7 | 100.2 | 121.8 | 328.0 | 32.8 |
+All 36 readers hit, matched fresh answers and rechecked zero modules on
+opening. Each cell below is the median of three sessions in milliseconds.
+Opening starts after initialization and includes full diagnostics for both
+files. Empty includes synchronous publication. Read is part of restart open.
+Through navigation includes opening, the first edit and both lookups.
 
-All 18 restart-arm sessions passed parity with zero opening module
-rechecks. Their maxima were 218.4 ms opening, 184.7 ms navigation and
-64.8 ms undo. Navigation medians increased by 22–30 ms over ordinary
-sessions, leaving the ARM64 build tool closest to the 200 ms goal.
-Formatter median peak RSS increased by 6.25 MiB on x64 and 6.52 MiB on
-ARM64. Neither other project showed a median RSS increase.
+| Host | Project | Ordinary open | Empty open | Restart open | Control open | Read | Restart through navigation | Restart undo |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Formatter | 1633.2 | 1730.6 | 198.0 | 199.6 | 138.8 | 331.4 | 21.8 |
+| x64 | Build tool | 1220.1 | 1361.4 | 203.3 | 205.6 | 117.7 | 437.0 | 58.4 |
+| x64 | KV | 736.2 | 817.5 | 157.2 | 157.6 | 91.3 | 317.0 | 30.4 |
+| ARM64 | Formatter | 1882.5 | 1976.8 | 219.0 | 218.2 | 154.4 | 373.0 | 26.3 |
+| ARM64 | Build tool | 1415.4 | 1565.1 | 229.9 | 231.5 | 131.5 | 513.2 | 71.2 |
+| ARM64 | KV | 838.2 | 929.5 | 175.2 | 173.9 | 101.1 | 363.8 | 36.8 |
 
-**Control limitation.** The restart arm wrote its statistics over
-`restart.json` after closing the server. In the 12 rounds where the
-control ran later it fell back to an ordinary check. The six controls
-that ran first all hit. Exclude these control medians from repeatability
-claims. The next replay writes separate statistics files and checks that
-each process leaves the original record unchanged.
+The slowest reader opened in 231.8 ms and the slowest undo took 71.9 ms.
+Formatter, Build tool and KV records measured 2.98, 1.86 and 1.30 MiB.
+Reading and decoding took 31–50 ms, the largest measured read component.
+Formatter median peak RSS increased by about 4 MiB on each host after
+restart. Build tool and KV both had lower medians than ordinary sessions.
 
-The v1 records measured 4.19 MiB for formatter, 2.96 MiB for build tool
-and 2.07 MiB for KV. The next trial uses checked file slots for tokens,
-navigation targets and closure sites, and releases decoded tables after
-each module. Compare the same hosts again before attributing a speedup.
-The trial now separates packing and JSON serialization on writes, and
-reading plus decoding, module reconstruction, live validation and
-navigation attachment on hits. Recheck the first navigation cost and
-peak memory alongside opening latency.
+### Why request order matters
+
+Four reader sessions missed 200 ms for the navigation pair. All four
+opened Build tool on ARM64 and requested definition first. The table gives
+ordinary / restart / control pair times in milliseconds. Definition first
+has two observations per arm, references first only one. Compare like
+orders and repeat before drawing conclusions about small differences.
+
+| Host | Project | Definition first | References first |
+| --- | --- | ---: | ---: |
+| x64 | Formatter | 81.9 / 108.4 / 110.0 | 53.4 / 52.1 / 52.1 |
+| x64 | Build tool | 141.1 / 172.6 / 172.9 | 70.7 / 75.1 / 76.5 |
+| x64 | KV | 93.1 / 120.4 / 117.6 | 50.9 / 52.4 / 52.6 |
+| ARM64 | Formatter | 103.7 / 126.3 / 126.3 | 63.1 / 62.1 / 60.9 |
+| ARM64 | Build tool | 169.1 / 206.3 / 205.0 | 81.8 / 88.1 / 90.0 |
+| ARM64 | KV | 109.2 / 140.3 / 138.3 | 58.2 / 60.7 / 62.3 |
+
+The next hosted replay uses six rounds and reports `by_first_request`.
+With `--profile-navigation`, four additional fresh processes per project
+trace the ordinary and restart paths in both orders after the timed rounds.
+The readers use the final round's immutable seed. In `profiles`, each
+`trial.lookups` row records handler duration, store parse-cache hits and
+misses, and the module and time of every `IndexStore._recheck` invocation.
+Those times are included in handler time. A successful opening can still
+require an index recheck after an edit. Instrumented sessions run the same
+parity checks and contribute no samples to the timed comparisons.
 
 ## Why keep the navigation data?
 
@@ -129,7 +143,7 @@ server defers indexing until navigation. They cannot predict restart time.
 ## Trial and stopping criteria
 
 On a hosted runner, run
-`python tools/bench/profile_lsp_restart.py --samples 3 --output outputs/editor-restart.json`.
+`python tools/bench/profile_lsp_restart.py --samples 6 --profile-navigation --output outputs/editor-restart.json`.
 Use a positive multiple of three rounds. Six rounds cover both navigation
 orders equally and every ordering of the comparison arms. Each round
 starts a fresh server with an empty directory to measure the initial

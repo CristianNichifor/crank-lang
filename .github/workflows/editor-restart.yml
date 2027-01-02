@@ -53,7 +53,7 @@ jobs:
             uname -a
             lscpu
           } > "$RUNNER_TEMP/host.txt"
-          python tools/bench/profile_lsp_restart.py --samples 3 --output "$RUNNER_TEMP/editor-restart.json"
+          python tools/bench/profile_lsp_restart.py --samples 6 --profile-navigation --output "$RUNNER_TEMP/editor-restart.json"
       - name: Verify the replay and report all outcomes including misses
         run: |
           python - "$RUNNER_TEMP/editor-restart.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
@@ -62,18 +62,18 @@ jobs:
           from tools.bench import profile_lsp_restart as trial
 
           report = json.loads(Path(sys.argv[1]).read_text())
-          if report["format"] != "crank.editor-restart-trial.v1" or report["samples"] != 3:
+          if report["format"] != "crank.editor-restart-trial.v1" or report["samples"] != 6:
               raise ValueError("unexpected restart report")
           if set(report["projects"]) != set(trial.bench.PROJECTS):
               raise ValueError("incomplete project coverage")
           print("### Editor restart medians in milliseconds")
-          print("Three rounds. Misses remain in the timings. Restart and control read the same record.\n")
+          print("Six rounds. Misses remain in the timings. Restart and control read the same record.\n")
           print("| Project | Arm | Writes | Hits | Misses | Open | Edit | Navigation | Through navigation | Undo |")
           print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
           stages = ("open_ms", "edit_ms", "navigation_ms", "through_navigation_ms", "undo_edit_ms")
           for name, project in report["projects"].items():
               rounds = project["rounds"]
-              for group, order in zip(rounds, trial.editor_pairs.orders(3), strict=True):
+              for group, order in zip(rounds, trial.editor_pairs.orders(6), strict=True):
                   if list(group) != ["empty", *(trial.ARMS[key] for key in order)]:
                       raise ValueError(f"{name} has missing or out-of-order arms")
               if project["summary"] != trial.summarize(rounds):
@@ -81,6 +81,30 @@ jobs:
               for arm, row in project["summary"].items():
                   values = " | ".join(f"{row['timings'][stage]['median']:.2f}" for stage in stages)
                   print(f"| {name} | {arm} | {row['writes']} | {row['hits']} | {row['misses']} | {values} |")
+              if project["by_first_request"] != trial.split_navigation(rounds):
+                  raise ValueError(f"{name} has mismatched navigation orders")
+          print("\n### First navigation by request order")
+          print("Each median covers three timed pairs. Each trace uses a separate fresh server.")
+          print("Slash-separated trace values follow the request order. Times are milliseconds.\n")
+          print("| Project | First | Arm | Hits | Median | Slowest | Trace | Handler | Recheck calls | Recheck ms | Store misses |")
+          print("| --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |")
+          for name, project in report["projects"].items():
+              for first in trial.bench.NAVIGATION:
+                  traces = project["profiles"][first]
+                  if set(traces) != {"ordinary", "restart"}:
+                      raise ValueError("missing navigation profile")
+                  trial.summarize([project["rounds"][-1] | traces])
+                  for arm, row in project["by_first_request"][first].items():
+                      if arm == "empty": continue
+                      values = row["timings"]["navigation_ms"]
+                      cells = ["—"] * 5
+                      if arm in traces:
+                          costs = trial.lookup_costs(traces[arm], first)
+                          cells = [traces[arm]["trial"]["status"]]
+                          for key in ("handler_ms", "calls", "ms", "misses"):
+                              cells.append("/".join(f"{r[key]:.2f}" if key.endswith("ms") else str(r[key]) for r in costs))
+                      print(f"| {name} | {first.split('/')[-1]} | {arm} | {row['hits']} | "
+                            f"{values['median']:.2f} | {values['maximum']:.2f} | " + " | ".join(cells) + " |")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
