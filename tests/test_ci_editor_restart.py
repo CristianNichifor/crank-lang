@@ -24,13 +24,13 @@ class RestartWorkflowTests(unittest.TestCase):
         for name in (WORKFLOW, "tools/bench/editor_restart.py", "tools/bench/profile_lsp_restart.py",
                      "tools/bench/editor_pairs.py", "tools/bench/benchmark_lsp.py",
                      "tests/test_ci_editor_restart.py", "tests/test_editor_restart.py",
-                     "tests/test_lsp_restart_profile.py"):
+                     "tests/test_lsp_restart_profile.py", "tests/test_lsp_restart_stdio.py"):
             self.assertIn("      - " + name, paths)
         self.assertIn("workflow_dispatch:", TEXT)
         self.assertIn("branches: [dev]", TEXT)
         self.assertIn("arch: [x64, arm64]", TEXT)
         self.assertIn("ubuntu-24.04-arm", TEXT)
-        self.assertLess(TEXT.index("python -m unittest test_editor_restart test_lsp_restart_profile"),
+        self.assertLess(TEXT.index("python -m unittest test_editor_restart test_lsp_restart_profile test_lsp_restart_stdio"),
                         TEXT.index('profile_lsp_restart.py --samples 6 --profile-navigation --output "$RUNNER_TEMP/editor-restart.json"'))
         files = TEXT.split("          path: |\n", 1)[1].split("          if-no-files-found:", 1)[0]
         self.assertEqual(textwrap.dedent(files).splitlines(),

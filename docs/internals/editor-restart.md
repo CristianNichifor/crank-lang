@@ -62,6 +62,23 @@ Those times are included in handler time. A successful opening can still
 require an index recheck after an edit. Instrumented sessions run the same
 parity checks and contribute no samples to the timed comparisons.
 
+### What the next replay tests
+
+After a private edit, the direct definition path can recheck the entry
+body even when the editor has retained all the inputs needed to relocate
+its declarations. The trial routes that case through the normal index
+join. The join can reuse the previous answer only after checking every
+affected declaration. The ordinary fallback remains available. Check
+both the time to the first definition and the combined navigation time,
+since the first lookup now constructs an index.
+
+In the corrected run, median publication times ranged from 73 to 126 ms
+across applications and hosts. Preparing the record took 52–83 ms and
+JSON serialization took 20–40 ms. The trial now compares type references
+using their child slots during preparation, avoiding a separate JSON
+encoding of each type. It keeps the same on-disk representation. Measure
+publication and preparation separately before crediting a speedup.
+
 ## Why keep the navigation data?
 
 The [#571 x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/53188983007)

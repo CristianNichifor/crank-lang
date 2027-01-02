@@ -20,6 +20,7 @@ on:
       - tests/test_ci_editor_restart.py
       - tests/test_editor_restart.py
       - tests/test_lsp_restart_profile.py
+      - tests/test_lsp_restart_stdio.py
 permissions: { contents: read }
 concurrency:
   group: editor-restart-${{ github.event.pull_request.number || github.ref }}
@@ -44,7 +45,7 @@ jobs:
         with:
           python-version: '3.14.0'
       - name: Check record rejection and navigation parity
-        run: PYTHONPATH=tests python -m unittest test_editor_restart test_lsp_restart_profile
+        run: PYTHONPATH=tests python -m unittest test_editor_restart test_lsp_restart_profile test_lsp_restart_stdio
       - name: Compare ordinary sessions, initial writes and two independent readers
         run: |
           {
