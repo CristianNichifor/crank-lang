@@ -211,13 +211,14 @@ of the same type. Integer locals also accept `+=`, `-=`, `*=`, `/=` and `%=`.
 The checker reports E103 for an incompatible value or a boolean compound
 assignment.
 
-A local array has a fixed decimal length and `i32` or `bool` elements.
+The checker accepts local arrays with a decimal length from 0 to 65,536
+and `i32` or `bool` elements, subject to the parser's existing limits.
 Both `let a = [2]i32 { 3, 5 }` and an explicitly annotated binding
 accept an enumerated initializer. Elements are checked against the
-declared element type. Indexing uses a named local array and an integer
-index. An indexed write requires a mutable array and a matching element
-type. The comparison checks the declared length even when the index is
-dynamic. Bounds are enforced at runtime. A well-typed read at `-1` or
+declared element type. Indexing uses a named local array and an `i32`
+expression. Wider standalone index literals return `UNSUPPORTED`. An
+indexed write requires a mutable array and a matching element type.
+The comparison checks the declared length even when the index is dynamic. Bounds are enforced at runtime. A well-typed read at `-1` or
 write at the array length can still trap with R004.
 
 Every path must return a value of the declared type or diverge. An `if`
