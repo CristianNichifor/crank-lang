@@ -77,6 +77,21 @@ class SnapshotRecordTests(unittest.TestCase):
         self.assertEqual(fresh.token.made_at.file, a)
         self.assertEqual(parent.token.file, b)
 
+    def test_each_relocated_file_loads_once_for_plain_tokens_and_isolated_hits(self):
+        names = ('left.crk', 'right.crk')
+        located = tuple((str(Path('original') / name), 'lib', name) for name in names)
+        roots = (('lib', 'original'),)
+        tokens = [Token('name', 'x', i, i + 1, 1, i + 1, located[i % 2][0]) for i in range(128)]
+        snapshot = _RelocatableSnapshot(tokens, SHARED, located, roots)
+        self.assertEqual(operations(snapshot).count('BINPERSID'), 2)
+        loaded = snapshot.thaw_at((('lib', 'new'),))
+        self.assertEqual([token.file for token in loaded],
+                         [str(Path('new') / names[i % 2]) for i in range(len(tokens))])
+        self.assertIs(loaded[0].file, loaded[2].file)
+        loaded[0].file = 'changed'
+        self.assertEqual(loaded[2].file, str(Path('new') / names[0]))
+        self.assertEqual(snapshot.thaw(), tokens)
+
     def test_dynamic_fields_shared_lists_and_reordered_state_survive(self):
         token = Token('name', 'v', 0, 1, 1, 1, 'source')
         node = Node('block', token)

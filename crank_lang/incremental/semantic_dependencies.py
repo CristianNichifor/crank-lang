@@ -204,9 +204,14 @@ class DependencyManifest:
         if not self.permissions: del data["permissions"]
         roots = _named_roots(self.collections)
         if roots:
+            # Shared providers can appear in many import edges and probes.
+            # Locate each distinct spelling once for this collection table.
+            placed = {}
             def place(path):
-                located = _locate(path, roots)
-                return path if located is None else f"{located[0]}:{located[1]}"
+                if path not in placed:
+                    located = _locate(path, roots)
+                    placed[path] = path if located is None else f"{located[0]}:{located[1]}"
+                return placed[path]
             for source in data["sources"]:
                 source["path"] = place(source["path"])
             for edge in data["imports"]:
@@ -374,6 +379,22 @@ def _import_paths(edges):
     return dict.fromkeys((edge.requested_path, edge.resolved_path) for edge in edges)
 
 
+def _probed_sources(probes):
+    """Reuse Path construction for positive probes within one observation.
+
+    Resolution and byte reads still happen separately. Never substitute a
+    probe for another spelling or carry it over to the next verification.
+    """
+    sources = {}
+    for probe in dict.fromkeys(probes):
+        candidate = Path(probe.path)
+        if candidate.is_file() != probe.is_file:
+            raise DependencyChanged(f"Import search changed during checking: {probe.path}")
+        if probe.is_file:
+            sources[probe.path] = candidate
+    return sources
+
+
 def manifest_still_holds(manifest, resolved_entry):
     """True when fresh discovery would observe exactly this manifest.
 
@@ -385,18 +406,16 @@ def manifest_still_holds(manifest, resolved_entry):
         if (manifest.resolved_entry != resolved_entry
                 or str(Path(manifest.entry_path).resolve()) != resolved_entry):
             return False
-        for probe in dict.fromkeys(manifest.resolution_probes):
-            if Path(probe.path).is_file() != probe.is_file:
-                return False
+        probes = _probed_sources(manifest.resolution_probes)
         if _permissions_identity(resolved_entry, invocation=manifest.entry_path,
                                  collections=manifest.collections) != manifest.permissions:
             return False
         for requested, resolved in _import_paths(manifest.imports):
-            if str(Path(requested).resolve()) != resolved:
+            if str((probes.get(requested) or Path(requested)).resolve()) != resolved:
                 return False
         plain = _plain_utf8_reader()
         for source in manifest.sources:
-            raw = Path(source.path).read_bytes()
+            raw = (probes.get(source.path) or Path(source.path)).read_bytes()
             if _digest(raw) != source.bytes_sha256:
                 return False
             if plain and b"\r" not in raw:
@@ -475,15 +494,13 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
     """Validate loader observations; an outer transaction may own compiler checks."""
     # A session keeps lowered programs, and its native build links nothing but them.
     if loader.c_inputs: raise ValueError(f"{loader.c_inputs[0].name} brings C inputs, which a compiler session does not link: use crank build")
-    for probe in dict.fromkeys(loader.resolution_probes):
-        if Path(probe.path).is_file() != probe.is_file:
-            raise DependencyChanged(f"Import search changed during checking: {probe.path}")
+    probes = _probed_sources(loader.resolution_probes)
     identities = []
     plain = _plain_utf8_reader()
     # The files for other targets are read too: the interface of one must equal the others' (E299).
     others = {str(path): text for files in loader.target_files.values() for path, text in files.items()}
     for path, source in {**loader.sources, **others}.items():
-        raw = Path(path).read_bytes()
+        raw = (probes.get(path) or Path(path)).read_bytes()
         # A session takes a manifest before and after checking. The file is read
         # each time; equal bytes and text have the identity already computed.
         held = loader._source_observations.pop(path, None)
@@ -499,7 +516,7 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
         raise DependencyChanged("Entry path changed during checking")
     # A module that many others import is one path to resolve.
     for requested, resolved in _import_paths(loader.import_edges):
-        if str(Path(requested).resolve()) != resolved:
+        if str((probes.get(requested) or Path(requested)).resolve()) != resolved:
             raise DependencyChanged(f"Import path changed during checking: {requested}")
     if (_check_compiler and
             _compiler_identity(verify_executable_hash=_verify_executable_hash) != compiler):

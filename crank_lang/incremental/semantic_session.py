@@ -73,7 +73,7 @@ class _Snapshot:
             pickler.persistent_id = shared_or_path_id if paths else shared_id
             if compact:
                 from crank_lang.incremental.record_pickle import record_reducers
-                pickler.dispatch_table = record_reducers()
+                pickler.dispatch_table = record_reducers(paths)
             pickler.dump(result)
             return stream.getvalue()
 
