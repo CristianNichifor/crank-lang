@@ -21,7 +21,7 @@ from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failu
 from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_LISTEN,
                       HOST_NETWORK_SERVE)
-from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
 from crank_lang.frontend.error_data import carries_data, word_type
@@ -2751,6 +2751,7 @@ class CBackend(NativeBoundsFacts):
     only_step = None
     repeated_indexes = frozenset()
     wrapping_add = 0
+    MAGNITUDE_BITS = {name: INTEGER_TYPES[name].bits for name in FIXED_WIDTH_INTEGERS}
     SUM_BITS = {row.name: row.bits for row in INTEGER_TYPES.values() if not row.signed}
     def wrapping_byte_sum(self, loop):
         """A single local wrapping reduction over an immutable slice of bytes."""
@@ -2844,8 +2845,9 @@ class CBackend(NativeBoundsFacts):
         if (source.kind != "slice" and self.ty(source).name != "slice") or not re.fullmatch(r"u_v_\d+", value): return None
         lhs, rhs = body[0].children
         ty = self.ty(lhs)
+        bits = self.MAGNITUDE_BITS.get(ty.name)
         if (lhs.kind != "name" or rhs.kind != "name" or rhs.value != loop.value or lhs.value == loop.value
-                or not (ty.name in {"i32", "u32"} or self._magnitude64 and ty.name in {"i64", "u64"})
+                or not (bits == 32 or self._magnitude64 and bits == 64)
                 or self.ty(rhs) != ty or self.ty(source).elem != ty
                 or not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))): return None
         return lhs.value, ty

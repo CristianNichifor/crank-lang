@@ -1,5 +1,5 @@
 """Replay the entry guard of each C slice reduction using concrete IR."""
-from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -12,8 +12,9 @@ def magnitude(function, loop, decision, allow64, unsigned, integer, maximum):
     name, ty = decision
     body = loop.attrs["body"]
     source = loop.children[0].attrs["resolved"]
-    types = {"u32", "i32", "u64", "i64"} if allow64 else {"u32", "i32"}
-    if (source.name != "slice" or source.elem != ty or ty.name not in types or loop.attrs["mutable"]
+    widths = (32, 64) if allow64 else (32,)
+    if (source.name != "slice" or source.elem != ty or ty.name not in FIXED_WIDTH_INTEGERS
+            or INTEGER_TYPES[ty.name].bits not in widths or loop.attrs["mutable"]
             or len(body) != 1 or body[0].kind != "assign" or body[0].value != "+="):
         _reject(function, loop, "invalid magnitude reduction")
     # Check the emitted first-pass types against the IR independently. Include

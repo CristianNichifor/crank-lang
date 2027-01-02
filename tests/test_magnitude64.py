@@ -16,7 +16,7 @@ from tools.checks.conformance import checked
 GUARD = "#if defined(__SIZEOF_INT128__) && !defined(__wasm__)"
 
 
-def program(body="sum += x"):
+def program(body="sum += x", types=("i64", "u64")):
     with TemporaryDirectory() as work:
         path = Path(work, "main.crk")
         path.write_text("".join(f"""
@@ -30,7 +30,7 @@ export extern "C" fn probe{ty}(seed: {ty}, a: {ty}, b: {ty}) -> {ty} {{
     let values = [16]{ty} {{ a, b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }}
     return reduce{ty}(values, seed)
 }}
-""" for ty in ("i64", "u64")))
+""" for ty in types))
         return checked(path)
 
 
@@ -66,6 +66,15 @@ class Magnitude64Tests(TestCase):
                 self.assertIn("<= 18446744073709551615ULL", first)
                 self.assertIn("uni_checked_u64_add(", replay)
         self.assertNotIn(GUARD, emit(program("sum += x sum += 1"), experimental_magnitude64=True))
+
+    def test_narrow_and_pointer_sized_sums_keep_checked_loops(self):
+        ir = program(types=("usize", "u16", "i16"))
+        with verification("native"):
+            self.assertEqual(emit(ir), emit(ir, experimental_magnitude64=True))
+            self.assertNotIn("u_summed_", emit(ir))
+            with patch.dict(CBackend.MAGNITUDE_BITS, usize=64):
+                with self.assertRaisesRegex(IRInvariantError, "invalid magnitude reduction"):
+                    emit(ir, experimental_magnitude64=True)
 
     def test_audit_rejects_wrong_target_width_or_guard(self):
         ir = program()
