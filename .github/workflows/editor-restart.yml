@@ -1,0 +1,92 @@
+name: editor restart evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/editor-restart.yml
+      - crank_lang/incremental/module_cache.py
+      - crank_lang/incremental/module_store.py
+      - crank_lang/incremental/module_unit.py
+      - crank_lang/tooling/lsp_index.py
+      - crank_lang/tooling/lsp_server.py
+      - crank_lang/tooling/lsp_store.py
+      - tools/bench/benchmark_lsp.py
+      - tools/bench/editor_pairs.py
+      - tools/bench/editor_restart.py
+      - tools/bench/profile_lsp_navigation.py
+      - tools/bench/profile_lsp_opener.py
+      - tools/bench/profile_lsp_restart.py
+      - tests/test_ci_editor_restart.py
+      - tests/test_editor_restart.py
+      - tests/test_lsp_restart_profile.py
+permissions: { contents: read }
+concurrency:
+  group: editor-restart-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    name: editor restart (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Check record rejection and navigation parity
+        run: PYTHONPATH=tests python -m unittest test_editor_restart test_lsp_restart_profile
+      - name: Compare ordinary sessions, initial writes and two independent readers
+        run: |
+          {
+            git rev-parse HEAD
+            python --version
+            uname -a
+            lscpu
+          } > "$RUNNER_TEMP/host.txt"
+          python tools/bench/profile_lsp_restart.py --samples 3 --output "$RUNNER_TEMP/editor-restart.json"
+      - name: Verify the replay and report all outcomes including misses
+        run: |
+          python - "$RUNNER_TEMP/editor-restart.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from tools.bench import profile_lsp_restart as trial
+
+          report = json.loads(Path(sys.argv[1]).read_text())
+          if report["format"] != "crank.editor-restart-trial.v1" or report["samples"] != 3:
+              raise ValueError("unexpected restart report")
+          if set(report["projects"]) != set(trial.bench.PROJECTS):
+              raise ValueError("incomplete project coverage")
+          print("### Editor restart medians in milliseconds")
+          print("Three rounds. Misses remain in the timings. Restart and control read the same record.\n")
+          print("| Project | Arm | Writes | Hits | Misses | Open | Edit | Navigation | Through navigation | Undo |")
+          print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+          stages = ("open_ms", "edit_ms", "navigation_ms", "through_navigation_ms", "undo_edit_ms")
+          for name, project in report["projects"].items():
+              rounds = project["rounds"]
+              for group, order in zip(rounds, trial.editor_pairs.orders(3), strict=True):
+                  if list(group) != ["empty", *(trial.ARMS[key] for key in order)]:
+                      raise ValueError(f"{name} has missing or out-of-order arms")
+              if project["summary"] != trial.summarize(rounds):
+                  raise ValueError(f"{name} has mismatched restart timings")
+              for arm, row in project["summary"].items():
+                  values = " | ".join(f"{row['timings'][stage]['median']:.2f}" for stage in stages)
+                  print(f"| {name} | {arm} | {row['writes']} | {row['hits']} | {row['misses']} | {values} |")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: editor-restart-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/host.txt
+            ${{ runner.temp }}/editor-restart.json
+          if-no-files-found: error
+          retention-days: 30

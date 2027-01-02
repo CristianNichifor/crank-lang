@@ -1,0 +1,112 @@
+"""Small protocol fixtures only. Application timings belong to hosted runners."""
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.bench import editor_restart as restart, profile_lsp_restart as profile
+
+
+class RestartProfileTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        home = patch.dict(os.environ, {"XDG_CACHE_HOME": str(root / "home")})
+        home.start()
+        self.addCleanup(home.stop)
+        self.folder = root / "trial"
+        project = root / "project"
+        project.mkdir()
+        (project / "crank.toml").write_text("")
+        self.entry = project / "main.crk"
+        self.worker = project / "worker.crk"
+        self.entry.write_text('import "core:bytes"\nimport "project:worker"\nfn main() { print(worker.value()) }\n', newline="")
+        self.worker.write_text("pub fn value() -> i32 { return 7 }\n", newline="")
+
+    def opening(self, publish=False):
+        server = profile.lsp_server.Server(io.BytesIO())
+        stats = {}
+        with restart.installed(server, self.folder, stats, publish=publish):
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": self.entry.as_uri(), "text": self.entry.read_text()}}})
+        if stats["status"] == "hit":
+            self.assertIn((self.entry, True), server.stores.facts)
+            self.assertIn((self.worker, False), server.stores.facts)
+        return stats
+
+    def test_stats_never_replace_the_seed_between_server_exits(self):
+        def run(server, inbox):
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": self.entry.as_uri(), "text": self.entry.read_text()}}})
+            return 0
+
+        def serve():
+            return profile.lsp_server.run(profile.lsp_server.Server(io.BytesIO()), None)
+
+        self.folder.mkdir()
+        with patch.object(profile.lsp_server, "serve", serve), patch.object(profile.lsp_server, "run", run):
+            for arm in ("empty", "restart", "control"):
+                self.assertEqual(profile.serve(self.folder, arm), 0)
+                status = json.loads(profile._stats_path(self.folder, arm).read_text())["status"]
+                self.assertEqual(status, "saved" if arm == "empty" else "hit")
+                record = self.folder / "restart.json"
+                if arm == "empty": seed = record.read_bytes()
+                self.assertEqual(record.read_bytes(), seed)
+
+    def test_seed_and_independent_readers_keep_the_same_record(self):
+        seed = self.opening(publish=True)
+        self.assertEqual(seed["status"], "saved")
+        self.assertGreaterEqual(seed["rechecked"], 3)
+        hit = self.opening()
+        self.assertEqual(hit["status"], "hit")
+        self.assertEqual(hit["rechecked"], 0)
+        self.assertEqual(hit["bytes"], seed["bytes"])
+        self.assertLessEqual(seed["pack_ms"] + seed["serialize_ms"], seed["write_ms"])
+        self.assertLessEqual(sum(hit[key] for key in ("decode_ms", "prepare_ms", "validate_ms", "attach_ms")),
+                             hit["read_ms"])
+        original = self.worker.read_bytes()
+        self.worker.write_bytes(b"// shifted\n" + original)
+        changed = self.opening()
+        self.assertEqual(changed["status"], "miss")
+        self.assertEqual(changed["rechecked"], seed["rechecked"])
+        self.worker.write_bytes(original)
+        self.assertEqual(self.opening()["status"], "hit")
+
+    def test_rejected_record_reports_encoded_size(self):
+        with patch.object(restart, "MAX_BYTES", 512):
+            trial = self.opening(publish=True)
+        self.assertEqual(trial["status"], "miss")
+        self.assertEqual(trial["write_failure"], "record byte limit")
+        self.assertGreater(trial["encoded_bytes"], 512)
+        self.assertFalse((self.folder / "restart.json").exists())
+
+    def test_superseded_writer_leaves_no_record(self):
+        with patch.object(restart, "_document", return_value={}):
+            with self.assertRaises(restart.Superseded):
+                restart.save(None, self.folder, stop=lambda: True)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_fallback_is_timed_and_never_credited_as_a_restore(self):
+        def row(status, elapsed):
+            return dict.fromkeys((*profile.editor_pairs.STAGES, "through_navigation_ms",
+                                  "definition_ms", "references_ms"), elapsed) | {
+                "open_entry_ms": elapsed / 2, "open_import_ms": elapsed / 2,
+                "trial": dict(status=status, rechecked=0, bytes=20, modules=2)}
+
+        rounds = [dict(ordinary=row("ordinary", 3), empty=row("saved", 4), restart=row("hit", 1),
+                       control=row("hit", 2)) for _ in range(3)]
+        rounds[1]["restart"] = row("miss", 7)
+        summary = profile.summarize(rounds)["restart"]
+        self.assertEqual((summary["hits"], summary["misses"]), (2, 1))
+        self.assertEqual(summary["timings"]["open_ms"]["maximum"], 7)
+        rounds[1]["empty"]["trial"]["bytes"] = 10
+        with self.assertRaises(ValueError):
+            profile.summarize(rounds)
+        rounds[1]["empty"]["trial"]["bytes"] = 20
+        rounds[0]["control"]["trial"]["rechecked"] = 1
+        with self.assertRaises(ValueError):
+            profile.summarize(rounds)
