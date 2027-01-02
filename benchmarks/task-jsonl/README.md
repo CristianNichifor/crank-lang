@@ -95,6 +95,58 @@ both hosts. With eight batches it still lost on x64, but won on ARM64.
 A warm processing win alone cannot establish a CLI speedup. Repeat on
 independent hosts and fresh inputs before generalizing these crossovers.
 
+### Replication on two four-CPU runners
+
+[Run 53243541476](https://github.com/CristianNichifor/crank-lang/actions/runs/53243541476)
+used `6d3ef4c2b` on a Xeon 6973P-C and an ARM64 runner reporting part
+0xd49. The x64 CPU changed since #530. Compare policies within each run.
+Checked LF search again won all 864 paired warm totals against the byte
+loop and 840 of 864 single totals (832 in #530). Warm median ratios were
+1.327–1.772×. The serial control ranged from 0.990× to 1.008×.
+
+With checked search on the prefix layout, cap 128 again beat adaptive
+in all 96 warm pairs at the two larger sizes. Each time below is in ms.
+The first two ratios compare warm totals including index preparation.
+The last two compare whole-process wall time per batch with serial using
+the same process lifetime.
+
+| Host | Rows | Cap 128 warm | Warm p95 | Warm vs adaptive #530 | Warm vs adaptive #589 | Single wall vs serial | Eight-batch wall vs serial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | 1,024 | 0.080 | 0.085 | 1.000× | 0.996× | 0.351× | 0.660× |
+| x64 | 16,384 | 0.895 | 0.922 | 1.221× | 1.171× | 0.981× | 1.965× |
+| x64 | 65,536 | 3.819 | 3.966 | 1.212× | 1.199× | 1.424× | 2.070× |
+| ARM64 | 1,024 | 0.069 | 0.073 | 1.003× | 0.991× | 0.864× | 1.267× |
+| ARM64 | 16,384 | 0.635 | 0.647 | 1.556× | 1.555× | 1.312× | 2.822× |
+| ARM64 | 65,536 | 2.477 | 2.500 | 1.598× | 1.577× | 1.854× | 3.086× |
+
+At 16,384 and 65,536 rows the uniform and spread ratios against adaptive
+ranged from 0.982× to 1.024×. Keep adaptive as the default. For a known
+heavy prefix, test cap 128 against the actual input and process lifetime.
+At 1,024 rows serial still won all six single-process wall comparisons by
+median. With eight batches it won on x64 and lost on ARM64.
+
+### Testing cluster placement
+
+Run `gh workflow run task-scaling.yml --ref dev -f jsonl_clusters=true`
+on its own. This separate experiment keeps the sustained trial unchanged.
+It uses the same long and short records at 16,384 and 65,536 rows.
+Only their placement changes. Each ID stays with its original message.
+
+- Prefix starts the long block in the first adaptive claim.
+- Midpoint starts it at the boundary between adaptive claims eight and nine.
+- Straddle centers it on that boundary, splitting it evenly across two claims.
+- Suffix ends it in the final adaptive claim.
+- Spread puts one long record in every 64 rows as a control.
+
+This separates a late expensive claim from a cluster split across claims.
+Each case repeats the offset, count, sum and cancellation recovery checks,
+then the 24 balanced rounds with both index builders and process lifetimes.
+The ten cases use 3,050 invocations per host. The summary compares checked
+search with cap 128 against adaptive. Inspect warm wins, p95 and wall time
+alongside the serial control. The artifact includes `claim_bytes` in row
+order per policy so the largest claim and its position can be verified.
+These are planned measurements.
+
 ## Inputs and policies
 
 In the original trial each layout has 16,384 LF-terminated JSON objects.

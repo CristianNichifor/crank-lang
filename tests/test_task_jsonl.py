@@ -209,6 +209,41 @@ class SustainedJsonlTests(unittest.TestCase):
         for selector in ("s?", "v8", "C9", "a!8"):
             self.assertNotEqual(program.run([selector], b"".join(lines))[0], 0)
 
+    def test_cluster_layouts_keep_records_and_isolate_claim_boundary(self):
+        prefix = trial.records("prefix", 4096)
+        positions = {"prefix": 0, "midpoint": 2048, "straddle": 2016, "suffix": 4032}
+        claims = {}
+        for layout, start in positions.items():
+            lines = trial.records(layout, 4096)
+            self.assertCountEqual(lines, prefix)
+            self.assertEqual(lines[start:start + 64], prefix[:64])
+            claims[layout] = max(trial.partition_sizes(lines, "adaptive"))
+        self.assertEqual(claims["prefix"], claims["midpoint"])
+        self.assertEqual(claims["prefix"], claims["suffix"])
+        self.assertLess(claims["straddle"], claims["prefix"])
+
+    def test_cluster_driver_uses_two_large_sizes_and_reuses_all_verified_modes(self):
+        effects = json.dumps({"tasks": [{"function": "run", "runs": "pool"}] * 4})
+        with (patch.object(trial.tasks, "runner", return_value={}),
+              patch.object(trial.tasks, "invoke", return_value=effects),
+              patch.object(trial, "records", return_value=[b"mock\n"]) as records,
+              patch.object(trial, "trial") as original,
+              patch.object(trial, "sustained_trial", side_effect=lambda *a, **k: {}) as repeated):
+            report = trial.collect(clusters=True)
+        self.assertEqual(report["trial"], "cluster-position")
+        self.assertEqual(set(report["sizes"]), {"16384", "65536"})
+        self.assertCountEqual([c.args for c in records.call_args_list],
+                              [(layout, rows) for layout in trial.CLUSTERS for rows in (16384, 65536)])
+        self.assertEqual(repeated.call_count, 10)
+        self.assertEqual(report["repeats"], 24)
+        self.assertEqual(report["sizes"]["16384"]["suffix"]["claim_bytes"]["adaptive"], [5])
+        original.assert_not_called()
+        for other in ("--smoke", "--sustained"):
+            with patch.object(trial.tasks, "hosted", return_value=True), redirect_stderr(io.StringIO()), \
+                    patch.object(trial, "collect") as collect, self.assertRaises(SystemExit):
+                trial.main(["--output", "ignored", "--summary", "ignored", "--clusters", other])
+            collect.assert_not_called()
+
     def test_rounds_balance_every_mode_and_policy(self):
         orders = list(trial.sustained_orders())
         self.assertEqual(len(orders), 24)
@@ -260,6 +295,9 @@ class SustainedJsonlTests(unittest.TestCase):
         report = {"runner": {"architecture": "test", "available_cpus": 4}, "repeats": 24,
                   "sizes": {"16": {"uniform": data}}}
         self.assertIn("1.471×", trial.summary(report))
+        report["trial"] = "cluster-position"
+        data["claim_bytes"] = {"adaptive": [42, 18], "cap-128": [20, 20, 20]}
+        self.assertIn("| 16 | uniform | 42/20 | 1.000× | 1.000× | 0 |", trial.summary(report))
 
     def test_rejects_missing_extra_reordered_and_impossibly_timed_batches(self):
         valid = b"42 72 2 1 4 8\n"
