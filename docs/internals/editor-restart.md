@@ -135,12 +135,19 @@ After the unchanged-project timings and profiles, `--profile-navigation`
 changes one private literal on disk and adds a leading newline to move
 the definition. A fresh whole-program oracle must agree with and without
 the dependency open, and must see the moved target. The `private_edit`
-artifact records three rotations of ordinary opening, exact-cache
-fallback and partial reuse. Each fresh process opens both files then
+artifact records four rotations of ordinary opening, exact-cache
+fallback, partial reuse and selective reuse. Each fresh process opens both files then
 requests definition and references before any in-session edit. An exact
-hit on stale data fails the replay. A partial result must report exactly
-the provider and `main.crk` rechecked, reuse at least one other module and
-match the module count and record size of the final unchanged seed.
+hit on stale data fails the replay. The `partial` comparison rechecks both
+the provider and `main.crk`. The `selective` comparison can recheck just
+the provider when it only supplies plain functions, the importer's saved
+declarations and diagnostics do not depend on edited tokens, and the
+ordinary module validation accepts the importer. Direct calls must still
+resolve to the same signatures. The adapter updates definition spans
+using the checked provider. Other changed-file spans invalidate reuse.
+Both comparisons require at least one reused module and the same module
+count and record size as the final unchanged seed. The report counts
+provider-only checks separately from two-module checks.
 Every fallback remains in the timings. The replay verifies seed bytes
 after each process and restores the copied dependency afterward.
 
