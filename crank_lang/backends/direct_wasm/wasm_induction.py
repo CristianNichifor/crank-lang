@@ -173,7 +173,7 @@ def reduce_products(code):
     return result
 
 
-def latch_rotation_loop(code):
+def latch_rotation_loop(code, stack_deltas):
     """Keep the entry test and feed a counted loop's next test from its increment.
 
     Only a straight body may move behind the test. In particular a branch to
@@ -205,13 +205,22 @@ def latch_rotation_loop(code):
             continue
         if uses is None:
             uses = Counter(slot for op, slot, _ in code if LOCAL_GET <= op <= LOCAL_TEE)
+        # br 0 discards surplus operands, whereas a false br_if falls
+        # through to the void loop's end. The straight body must leave
+        # exactly the entry height before the balanced increment sequence.
         counts = {}
+        height = 0
         for at in range(start + 5, stop - 4):
             op, slot, _ = code[at]
+            delta = stack_deltas.get(op)
+            if delta is None or height + delta < 0:
+                height = None
+                break
+            height += delta
             if (op == LOCAL_GET and slot in slots and uses[slot] == 2
                     and code[at + 1][0] in (0x77, 0x78, 0x89, 0x8a)):
                 counts[at] = slots[slot]
-        if len(counts) < 2:
+        if height != 0 or len(counts) < 2:
             continue
         remove = {pos for init in counts.values() for pos in (init, init + 1)}
         prefix = min(remove)

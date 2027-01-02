@@ -904,7 +904,7 @@ def tidy(code, params, results, locals_, arity):
         instructions = _bounded_accumulator(instructions)
     if b'\x42\x01\x7c\x21' in code and any(op in code for op in (0x77, 0x78, 0x89, 0x8a)):
         from crank_lang.backends.direct_wasm.wasm_induction import latch_rotation_loop
-        instructions = latch_rotation_loop(instructions)
+        instructions = latch_rotation_loop(instructions, _HEIGHT)
     return _compact_locals(instructions, params, locals_)
 
 
