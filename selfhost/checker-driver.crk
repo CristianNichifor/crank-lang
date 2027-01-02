@@ -1,6 +1,6 @@
 module selfhost.checker_driver
 
-import checker.{Use, Expression, Flow, Call, Argument, Mutable, Assignment, Jump, check, CheckError}
+import checker.{Use, Expression, Flow, Call, Argument, Mutable, Assignment, Jump, ArrayFact, IndexFact, check, CheckError}
 import parser.{Node, ParsedSource, parse_with_tokens, ParserError}
 import lexer.{Token}
 import "core:owned_list"
@@ -60,6 +60,31 @@ fn writes(stream: []Token, mutables: []Mutable, assignments: []Assignment) {
     }
 }
 
+fn arrays(stream: []Token, bindings: []ArrayFact, accesses: []IndexFact) {
+    for site in bindings {
+        let name = stream[site.token_index]
+        let initial = stream[site.initializer_token]
+        mut kind: str = "let"
+        if site.mutable { kind = "mut" }
+        print(kind, name.start, name.end, initial.start, initial.end, scalar(site.type_code), site.length)
+    }
+    for site in accesses {
+        let open = stream[site.token_index]
+        let name = stream[site.name_token]
+        let declaration = stream[site.declaration_token]
+        let index = stream[site.index_token]
+        if site.write {
+            let op = stream[site.assignment_token]
+            let value = stream[site.expression_token]
+            print("write", open.start, open.end, name.start, name.end, declaration.start, declaration.end,
+                index.start, index.end, scalar(site.type_code), site.length, op.start, op.end, value.start, value.end)
+        } else {
+            print("read", open.start, open.end, name.start, name.end, declaration.start, declaration.end,
+                index.start, index.end, scalar(site.type_code), site.length)
+        }
+    }
+}
+
 fn drive() -> Error!void using IO {
     mut heap = system_allocator()
     let source = try io.read_all(mut heap)
@@ -101,7 +126,7 @@ fn drive() -> Error!void using IO {
     print("OK", owned_list.len(Use, result.uses), owned_list.len(Expression, result.expressions),
         owned_list.len(Flow, result.flow), roots.len, owned_list.len(Call, result.calls),
         owned_list.len(Mutable, result.mutables), owned_list.len(Assignment, result.assignments),
-        owned_list.len(Jump, result.jumps))
+        owned_list.len(Jump, result.jumps), owned_list.len(ArrayFact, result.arrays), owned_list.len(IndexFact, result.indices))
     for site in owned_list.as_slice(Use, result.uses) {
         let use_at = stream[site.use_token]
         let declaration = stream[site.declaration_token]
@@ -144,6 +169,7 @@ fn drive() -> Error!void using IO {
         else { assert_equal(jump.kind, 44) }
         print(kind, keyword.start, keyword.end, target.start, target.end)
     }
+    arrays(stream, owned_list.as_slice(ArrayFact, result.arrays), owned_list.as_slice(IndexFact, result.indices))
     return
 }
 
