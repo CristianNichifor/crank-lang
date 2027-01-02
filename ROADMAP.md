@@ -316,9 +316,9 @@ and measure address churn before reconsidering the index.
 
 | Priority | Work | Evidence to advance |
 | --- | --- | --- |
-| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/application.md) and 256-bit counts in [search](applications/search/README.md). Check dense p95 and full output on independent files before further unrolling. |
+| 1 | [SIMD for slices](docs/design/wider-simd.md) | Keep word scans in [log-summary](benchmarks/simd-scan/application.md) and 256-bit counts in [search](applications/search/README.md). In the [#601 dense comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53296082138), private 64-byte blocks gave paired speedups of 1.000× on x64 and 1.013× on ARM64. Compare [literal filters](benchmarks/simd-scan/README.md#literal-search-filters) separately. |
 | 1 | [Transitive local collections](docs/design/collection-graph-proposal.md) | Projects can opt in to local resolution, lock checks and editor refresh. The [parcel workspace](applications/parcel_workspace/README.md) exercises migration, edits, pin repair and relocation. Use the [workspace scaling trial](docs/design/collection-graph-proposal.md#hosted-workspace-scaling-trial) to compare fresh and warm edits at three sizes. Keep direct mode for Git and registry changes. |
-| 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In #530 four pages won all ten sequential pairs and lost all ten sparse pairs per host, wasting 24 MiB per sparse scan. Keep one page by default. Compare against the ordinary cache path across file systems. |
+| 2 | [Table scan windows](applications/table_store/README.md#what-the-hosted-trial-found) | In [#601](https://github.com/CristianNichifor/crank-lang/actions/runs/53296082347) four pages beat the ordinary cache in 45 of 48 sequential pairs and lost all 48 sparse pairs. Compare the opt-in automatic window on both layouts and file systems. Keep the ordinary cache by default. |
 | 3 | [512-bit vectors](docs/design/wider-simd.md#batch-3-decide-on-512-bits) | Require a reproducible application gain over optimized 256-bit code and a compatibility decision for 64-lane masks. |
 
 The [checker ID trial](docs/design/distinct-types-design.md#checker-id-trial)
