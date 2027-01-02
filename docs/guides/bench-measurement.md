@@ -109,6 +109,23 @@ Clang modules for ten pairs. A Direct/Clang ratio below one favors
 Direct on that host. Check the separate base and candidate timings
 to see whether a backend change helped. Compare hosts separately.
 
+### Experimental 64-bit reductions
+
+Manually dispatch [paired application trials](../../.github/workflows/paired-optimization.yml)
+with `magnitude64` enabled to compare two uncached builds of the same revision
+on x64 and ARM64. This mode runs only the reduction probe. The checked build
+uses ordinary slice addition. The experimental build first bounds the sum
+of magnitudes in 128 bits and replays checked addition when needed.
+
+Both builds must agree with a per-prefix integer oracle and produce identical
+overflow diagnostics, including the source location. The probe checks signed
+cancellation, signed minimum and unsigned maximum before timing. Each timed
+sample scans 4,194,304 words across repeated calls at a fixed slice length.
+The JSON artifact records input digests, eight balanced timing pairs per
+length, whole-process Cachegrind instructions and binary and text sizes.
+A paired speedup above one favors the experiment. Read each host separately.
+Timing excludes input and one warmup, while instruction counts include both.
+
 ### Paired KV command trials
 
 Changes to the KV commands, main program, store, record or checksum
