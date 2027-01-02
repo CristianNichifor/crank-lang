@@ -162,6 +162,26 @@ class DriverTrial(unittest.TestCase):
         self.assertEqual(data["pre_send_us"]["p95"], 1000)
         self.assertIsNone(data["entry_late_us"])
 
+    def test_prior_phase_overruns_do_not_drop_sends_or_change_counts(self):
+        # Phase 49 ms has a one millisecond budget in each 50 ms interval.
+        # The first decision meets the boundary exactly. The second beats
+        # it by one ns. Neither is a miss. The last wake reaches cutoff.
+        origin = 12345678
+        phase = 49 * MS
+        delays = [MS, MS - 1] + [100] * 77 + [MS]
+        dues = [origin + phase + i * readers.TICK_NS for i in range(len(delays))]
+        attempts = [(due, due - 100, due + delay - 1, due + delay)
+                    for due, delay in zip(dues, delays, strict=True)]
+        row = {"late_send_ticks": 0, "unsent_final_ticks": 1, "verified_replies": 79,
+               "unsent_final_late_us": 1000, readers.RAW_ATTEMPTS: attempts,
+               readers.RAW_START: [start - origin for *_, start in attempts[:-1]]}
+        timing = drivers.schedule([(0, None, None, phase)], [(row, [500] * 79)], origin)
+        self.assertEqual(timing["final_by_cutoff"]["after_resume"], 1)
+        self.assertEqual(row["edge"], dict(earlier_crossings=1, ticks_before_final=0, entry_ns=-100,
+                                           resumed_ns=MS - 1, decision_ns=MS))
+        self.assertEqual(drivers.edge_state(row, MS), "unsent_final_ticks")
+        self.assertEqual([timing[key] for key in drivers.MISS_COUNTS], [0, 0, 1])
+
     def test_early_reply_consumes_its_tick_and_cutoff_attribution_is_exclusive(self):
         loop = Mock(sock_sendall=AsyncMock(), sock_recv=AsyncMock(return_value=b"ok"))
         for last, reason in (([1000, 1001], "already_late"), ([50, 999, 1000], "after_resume")):

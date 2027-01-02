@@ -1,8 +1,8 @@
 """Offline accounting for saved HTTP driver reports. Run with report.json paths.
 
-The v1 report keeps counts, not a send trace. A cutoff skips a known
-suffix. Otherwise a late send or outstanding exchange may have cost the
-last tick or an earlier one. Keep that one tick unresolved per such peer.
+Older v1 reports keep counts only. Without a recorded final attempt, a
+late send or outstanding exchange may have cost the last tick or an earlier
+one. Keep that one tick unresolved per such peer.
 """
 import argparse
 from collections import Counter
@@ -34,7 +34,9 @@ def attribute(window):
         raise ValueError("incorrect HTTP phase order")
     totals = Counter(opportunities=n * TICKS, earlier_opportunities=n * (TICKS - 1), final_opportunities=n)
     groups = [Counter() for _ in window["generators"]]
+    cutoff_readers = 0
     final = []
+    timed = "edge" in clients[0]
     for i, row in enumerate(clients):
         sent = count(row["verified_replies"])
         seconds = row["replies_per_second"]
@@ -52,6 +54,7 @@ def attribute(window):
         # Driver assignments preserve the global phase even with two generators.
         budget = readers.TICK_NS - i * readers.TICK_NS // n
         if suffix:
+            cutoff_readers += 1
             # One wake can leave several sends unattempted. Only the last
             # belongs to the final opportunity for this peer.
             delay = row["unsent_final_late_us"]
@@ -60,15 +63,27 @@ def attribute(window):
         elif row["unsent_final_late_us"] is not None:
             raise ValueError("unexpected HTTP cutoff timing")
         missed = TICKS - sent
-        unresolved = int(bool(missed and not suffix))
+        state = "unsent_final_ticks" if suffix else "unresolved" if missed else "sent"
+        if timed:
+            state = drivers.edge_state(row, budget)
+            if suffix:
+                edge = row["edge"]
+                limit = budget + (suffix - 1) * readers.TICK_NS
+                cutoff = ("already_late" if edge["entry_ns"] >= limit
+                          else "timer" if edge["resumed_ns"] >= limit else "after_resume")
+                group[cutoff] += suffix
+        unresolved = int(state == "unresolved")
+        loss = int(state in drivers.MISS_COUNTS)
         totals.update(verified_replies=sent, in_window_replies=sent - late, late_replies=late,
-                      skipped_ticks=missed, final_skipped_min=int(bool(suffix)),
-                      earlier_skipped_min=missed - int(bool(suffix)) - unresolved,
-                      unresolved_skips=unresolved, final_late_replies=late * (1 - unresolved),
+                      skipped_ticks=missed, final_skipped_min=loss,
+                      earlier_skipped_min=missed - loss - unresolved,
+                      unresolved_skips=unresolved, final_late_replies=late * (1 - unresolved - loss),
                       unresolved_late_replies=late * unresolved)
-        if suffix or unresolved or late:
-            state = "unsent" if suffix else "unresolved" if unresolved else "late_reply"
-            final.append({"peer": row["peer"], "remaining_ns": budget, "state": state,
+        if timed:
+            totals["earlier_late_replies"] += late * loss
+        if loss or unresolved or late:
+            label = "unsent" if suffix else "late_reply" if state == "sent" else state
+            final.append({"peer": row["peer"], "remaining_ns": budget, "state": label,
                           "late_reply": bool(late), "cutoff_ticks": suffix})
     for group, generator in zip(groups, window["generators"], strict=True):
         timing = generator["schedule"]
@@ -76,15 +91,21 @@ def attribute(window):
                 or any(group[k] != count(timing[k]) for k in drivers.MISS_COUNTS)):
             raise ValueError("HTTP driver and reader schedules disagree")
         for key in drivers.CUTOFFS:
-            totals["cutoff_" + key] += count(timing["final_by_cutoff"][key])
+            value = count(timing["final_by_cutoff"][key])
+            if timed and value != group[key]:
+                raise ValueError("HTTP edge and driver cutoffs disagree")
+            totals["cutoff_" + key] += value
         totals.update({k: group[k] for k in drivers.MISS_COUNTS})
     if (any(totals[key] != count(window[key]) for key in
             ("verified_replies", "in_window_replies", "late_replies", "skipped_ticks"))
             or totals["verified_replies"] != window["send_schedule"]["sends"]
-            or totals["final_skipped_min"] != window["send_schedule"]["readers_with_unsent_final_tick"]):
+            or cutoff_readers != window["send_schedule"]["readers_with_unsent_final_tick"]):
         raise ValueError("HTTP window and reader counts disagree")
-    return {"readers": n, "number": window["number"], "drivers": window["drivers"],
-            "counts": dict(totals), "final_exceptions": final}
+    result = {"readers": n, "number": window["number"], "drivers": window["drivers"],
+              "counts": dict(totals), "final_exceptions": final}
+    if timed:
+        result["boundaries"] = drivers.boundaries(window)
+    return result
 
 
 def analyze(report):
@@ -108,6 +129,8 @@ def analyze(report):
     if comparisons != stage["comparisons"]:
         raise ValueError("stored HTTP driver comparisons disagree")
     rows = [attribute(window) for window in windows]
+    if len({"boundaries" in row for row in rows}) != 1:
+        raise ValueError("incomplete HTTP edge comparison")
     totals = Counter()
     for row in rows:
         totals.update(row["counts"])
