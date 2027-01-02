@@ -7,14 +7,22 @@ def _reject(function, node, reason):
     failure("slice sum validation", function, node, reason)
 
 
-def magnitude(function, loop, decision):
+def magnitude(function, loop, decision, allow64, unsigned, integer, maximum):
     """The wide first pass may replace only a single same-width summation."""
     name, ty = decision
     body = loop.attrs["body"]
     source = loop.children[0].attrs["resolved"]
-    if (source.name != "slice" or source.elem != ty or ty.name not in {"u32", "i32"}
+    types = {"u32", "i32", "u64", "i64"} if allow64 else {"u32", "i32"}
+    if (source.name != "slice" or source.elem != ty or ty.name not in types or loop.attrs["mutable"]
             or len(body) != 1 or body[0].kind != "assign" or body[0].value != "+="):
         _reject(function, loop, "invalid magnitude reduction")
+    # Check the emitted first-pass types against the IR independently. Include
+    # the seed in the absolute bound, even when the seed is the signed minimum.
+    row = INTEGER_TYPES[source.elem.name]
+    bits = {("uni_u64", "uni_i64"): 64, ("unsigned __int128", "__int128"): 128}.get((unsigned, integer))
+    if (bits != row.bits * 2 or not 16 <= maximum <= 1 << 31
+            or (maximum + 1) * max(-row.low, row.high) >= 1 << (bits - int(row.signed))):
+        _reject(function, loop, "invalid magnitude accumulator or length guard")
     lhs, rhs = body[0].children
     if (lhs.kind != "name" or lhs.value != name or lhs.attrs["resolved"] != ty
             or lhs.attrs["binding"] == loop.attrs["binding"] or rhs.kind != "name"

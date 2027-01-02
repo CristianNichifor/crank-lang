@@ -595,7 +595,13 @@ class CBackend(NativeBoundsFacts):
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, borrowed_dispatch=None, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
-                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
+                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False,
+                 experimental_magnitude64=False):
+        if type(experimental_magnitude64) is not bool:
+            raise ValueError("experimental_magnitude64 must be a bool")
+        if experimental_magnitude64 and _function_emission_reuse is not None:
+            raise ValueError("experimental_magnitude64 requires uncached emission")
+        self._magnitude64 = experimental_magnitude64
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
@@ -2827,10 +2833,10 @@ class CBackend(NativeBoundsFacts):
         self.lines.extend(("#endif", "#endif"))
 
     def magnitude_sum(self, loop, value):
-        """The 32-bit local whose loop only does `sum += element`, else None.
+        """The same-width local whose loop only does `sum += element`, else None.
 
         No entry test on the length bounds such a sum, but a first pass can: the
-        magnitudes added in 64 bits bound every partial sum. The pass has no effect
+        magnitudes added in twice the width bound every partial sum. The pass has no effect
         besides its two totals, so a sum that may overflow still runs the checked loop
         and traps at the same element."""
         body, source = loop.attrs["body"], loop.children[0]
@@ -2839,7 +2845,8 @@ class CBackend(NativeBoundsFacts):
         lhs, rhs = body[0].children
         ty = self.ty(lhs)
         if (lhs.kind != "name" or rhs.kind != "name" or rhs.value != loop.value or lhs.value == loop.value
-                or ty.name not in {"i32", "u32"} or self.ty(rhs) != ty or self.ty(source).elem != ty
+                or not (ty.name in {"i32", "u32"} or self._magnitude64 and ty.name in {"i64", "u64"})
+                or self.ty(rhs) != ty or self.ty(source).elem != ty
                 or not re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))): return None
         return lhs.value, ty
     def bounded_accumulators(self, loop, value):
@@ -4769,24 +4776,32 @@ class CBackend(NativeBoundsFacts):
                 if summed is None:
                     loop()
                     return
+                name, sum_type = summed
+                row = INTEGER_TYPES[sum_type.name]
+                wide = row.bits == 64
+                unsigned, integer = ("unsigned __int128", "__int128") if wide else ("uni_u64", "uni_i64")
+                maximum = 1 << 31
                 if self.bounds_audit_function is not None:
                     from crank_lang.backends.c.sum_audit import magnitude
-                    magnitude(self.bounds_audit_function, n, summed)
-                name, sum_type = summed
-                total, signed = self.env[name], sum_type.name == "i32"
+                    magnitude(self.bounds_audit_function, n, summed, self._magnitude64, unsigned, integer, maximum)
+                total, signed = self.env[name], row.signed
                 length = self.temporary(Ty("usize"), length)
                 done, size, part, i = (self.fresh(text) for text in ("summed", "size", "part", "index"))
                 # Wasm has no vector instructions here, so a second pass would only cost.
-                self.line("#ifndef __wasm__")
+                self.line("#if defined(__SIZEOF_INT128__) && !defined(__wasm__)" if wide else "#ifndef __wasm__")
                 self.line(f"int {done} = 0;")
-                self.line(f"if ({length} >= 16 && {length} <= {1 << 31}ULL) {{"); self.indent += 1
-                self.line(f"uni_u64 {size} = 0;" + (f" uni_i64 {part} = 0;" if signed else ""))
+                self.line(f"if ({length} >= 16 && {length} <= {maximum}ULL) {{"); self.indent += 1
+                self.line(f"{unsigned} {size} = 0;" + (f" {integer} {part} = 0;" if signed else ""))
                 element = f"({value}).data[{i}]"
-                add = (f"{part} += {element}; {size} += (uni_u64)({element} < 0 ? -(uni_i64){element} : (uni_i64){element});"
-                       if signed else f"{size} += {element};")
+
+                def absolute(x):
+                    # Widen before negation, including the minimum signed seed.
+                    return f"({unsigned})({x} < 0 ? -({integer}){x} : ({integer}){x})"
+
+                add = (f"{part} += {element}; {size} += {absolute(element)};" if signed else f"{size} += {element};")
                 self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {{ {add} }}")
-                start = f"(uni_u64)({total} < 0 ? -(uni_i64){total} : (uni_i64){total})" if signed else f"(uni_u64){total}"
-                self.line(f"if ({size} + {start} <= {INTEGER_TYPES[sum_type.name].high}ULL) {{ "
+                start = absolute(total) if signed else f"({unsigned}){total}"
+                self.line(f"if ({size} + {start} <= {row.high}ULL) {{ "
                           f"{total} = ({self.ctype(sum_type)})({total} + {part if signed else size}); {done} = 1; }}")
                 self.indent -= 1; self.line("}")
                 self.line(f"if (!{done})")
