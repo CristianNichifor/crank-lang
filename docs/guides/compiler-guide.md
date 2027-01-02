@@ -190,7 +190,13 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
   that changed.
 - `--watch-compiler incremental` opts into keeping checked and lowered
   modules between saves on hosted Linux builds. Scalar builds can also reuse
-  emitted C function bodies. With `--check-items`, the compiler checks
+  emitted C function bodies. If you omit the file and change `entry` under
+  `[build]` in `crank.toml`, the watcher keeps separate compiler state for
+  up to two entries. Switching back revalidates the sources and imports.
+  Only the selected entry and its inputs trigger rebuilds. The two entries
+  can each retain their own copy of shared modules in memory. Selecting a
+  third evicts the least recently used entry. Stopping the watch releases
+  both. With `--check-items`, the compiler checks
   documentation in the selected project files on every successful lowering
   before publishing the build. The compiler falls back to a fresh build for
   source errors and for unsupported modules or options, such as task deadlines,
