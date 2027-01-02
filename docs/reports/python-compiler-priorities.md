@@ -990,6 +990,25 @@ and decode attempts fell 7.6% (881 to 814). Trap-report totals matched
 time and peak memory on both architectures. Include the cost of recording
 calls for the 103 plain definitions whose records pruning never used.
 
+### Avoid rewriting bodies the inliner has discarded
+
+In the [#542 compiler profiles](https://github.com/CristianNichifor/crank-lang/actions/runs/53056327477),
+each architecture recorded 170 plain bodies during local renumbering.
+Pruning reused 67 records. The remaining 103 may include removals
+decided after inlining, so that count is an upper bound for this sample.
+
+The [emitter](../../crank_lang/backends/direct_wasm/direct_wasm.py)
+now skips instruction rewrites only for functions the inliner has
+already marked unreachable. It defines the original bodies in order.
+Pruning still checks references and renumbers survivors. IR audits,
+line tables and DWARF keep the complete rewrite sequence.
+
+A [synthetic module](../../tests/test_wasm_rewrite_profile.py) with
+an export and a table entry sends two bodies through the rewrite
+pipeline instead of four and produces identical bytes. On the next hosted run,
+compare `forward_frame_cells.calls` and total rewrite input bytes for
+matching modules. Measure instructions and time separately.
+
 ## Cleanup and measurement rules
 
 - Keep shared manifest checks in `semantic_dependencies.py` and C fragment

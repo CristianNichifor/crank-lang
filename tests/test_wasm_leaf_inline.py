@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
@@ -247,6 +248,27 @@ class InlineLeavesModule(unittest.TestCase):
         self.assertEqual(backend.removed, {"space", "narrow"})
         self.assertNotIn("space", backend.functions)
         self.assertEqual(DirectWasmBackend(self.ir).generate(), (backend.module.encode(), backend.manifest))
+
+    def test_rewriting_removed_bodies_changes_no_module_or_manifest_bytes(self):
+        from crank_lang.backends.direct_wasm import direct_wasm
+
+        def emit(traps, lines):
+            backend = DirectWasmBackend(self.ir)
+            backend.trap_reports, backend.line_table = traps, lines
+            with patch.object(direct_wasm, "_rewritten", wraps=direct_wasm._rewritten) as rewrite:
+                output = backend.generate()
+            return output, rewrite.call_count, backend.removed
+
+        for traps, lines in ((False, False), (True, False), (True, True)):
+            with self.subTest(trap_reports=traps, lines=lines):
+                with patch.object(DirectWasmBackend, "_rewrite_targets",
+                                  lambda backend, emitted, dead: emitted.items()):
+                    control, before, removed = emit(traps, lines)
+                output, after, actual = emit(traps, lines)
+                self.assertEqual(output, control)
+                self.assertEqual(actual, removed)
+                self.assertTrue(removed)
+                self.assertEqual(before - after, 0 if lines else len(removed))
 
     def test_results_and_traps_match_calls(self):
         script = ("const m=new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));"

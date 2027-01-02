@@ -404,3 +404,23 @@ by eight remaining bytes prove both checks. Seven table addresses per
 iteration also widen a word to add a constant before immediately
 truncating to 32 bits. The low sum can be computed directly in i32.
 Keep wrapping address arithmetic separate from trapping memory offsets.
+
+## KV fixed steps and table indices on #584
+
+The [#584 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53229056091)
+compared `7f2d06f09` with `b7cccb777`. All seven inputs and Direct base
+modules matched the [#573 candidate](https://github.com/CristianNichifor/crank-lang/actions/runs/53199011494).
+Only Direct KV changed. The module shrank from 60,097 to 60,065 bytes.
+Executed instructions fell from 1,966,913,938 to 1,906,567,850. Removing
+5,220,680 guard executions saved 20,882,720 instructions, and
+narrower table indices removed 39,463,368 conversions. Both runs reported
+EPYC 9V74 processors. The median paired Direct / Clang guest-time ratio
+was 1.119 versus 1.286 in #573. These separate runs include file access
+and sync and do not isolate the effect on elapsed time.
+
+The busiest helper, `m26__of`, still executed 520,123,716 instructions.
+Four lookups in its eight-byte loop scale a shifted, masked field by
+four. Folding the scale into the mask, shift and row constant removes
+two instructions per lookup in the focused example. The address still
+wraps in i32 before the memory instruction applies its own offset.
+Confirm whole-workload counts and time in the next hosted profile.

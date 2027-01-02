@@ -23,6 +23,36 @@ def frame(trap_reports=False):
 
 
 class RewriteProfile(unittest.TestCase):
+    def test_pruned_inline_bodies_skip_rewrites_without_changing_module_bytes(self):
+        def emit(*, audit=False, lines=False, dwarf=None):
+            backend = direct_wasm.DirectWasmBackend.__new__(direct_wasm.DirectWasmBackend)
+            backend.audit_ir, backend.line_table, backend.dwarf_slots = audit, lines, dwarf
+            module = backend.module = Module()
+            functions = {}
+            for code in (const(7, 'i32') + SINK, call(0), call(1), call(0)):
+                index = module.declare_function((), None)
+                functions[index] = wasm_inline.Function((), None, (), code)
+            module.export_function('entry', 2)
+            module.table_slot(3)
+            _, dead = wasm_inline.inline_calls(functions, {2, *module.table_functions()})
+            self.assertEqual(dead, {0, 1})
+            for index, function in backend._rewrite_targets(functions, dead):
+                code, cells = direct_wasm._rewritten(function.code, len(function.locals), module.function_arity)
+                module.define_function(index, tuple(function.locals) + cells, code)
+            self.assertEqual(list(module._bodies), [0, 1, 2, 3])
+            module.remove_functions(dead)
+            self.assertEqual(module.table_functions(), (1,))
+            return module.encode()
+
+        ordinary = observe(emit)
+        self.assertEqual(ordinary['passes']['forward_frame_cells']['calls'], 2)
+        for settings in ({'audit': True}, {'lines': True}, {'dwarf': {}}):
+            with self.subTest(settings=settings):
+                full = observe(lambda: emit(**settings))
+                self.assertEqual(full['passes']['forward_frame_cells']['calls'], 4)
+                self.assertEqual(full['sha256'], ordinary['sha256'])
+                self.assertGreater(full['totals']['input_bytes'], ordinary['totals']['input_bytes'])
+
     def test_exact_handoffs_per_pass_and_cache_isolation(self):
         cache = wasm_code._DECODED.copy()
         result = observe(frame)
