@@ -247,6 +247,24 @@ differences between modes (32 arrivals minus serial). The peak spans the
 whole run. It cannot tell how many bytes were live at either reading.
 Matching Windows versions do not imply identical machines.
 
+At `b0c288a1` the profiled [serial](https://github.com/CristianNichifor/crank-lang/actions/runs/53278161987)
+and [32-arrival](https://github.com/CristianNichifor/crank-lang/actions/runs/53278164592)
+runs each verified 49,152 replies over 48 matched rounds. Both passed
+offline replay. Handles rose from 68 to 580 at full occupancy and
+returned to 68 after every drain. Private commit stayed unchanged at
+all four idle samples in each run.
+
+| Arrivals | Before traffic (KiB) | After idle minute (KiB) | Growth (KiB) | Peak live Crank bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 964 | 2,028 | 1,064 | 116,800 |
+| 32 | 956 | 2,196 | 1,240 | 116,800 |
+
+Each process recorded five allocations totaling 116,800 bytes, five
+frees and zero live bytes at exit. Even the peak tracked payload was
+less than one ninth of the private commit increase in each run. These
+counters cannot explain the growth on their own. Measure Windows heap
+retention and socket costs separately before changing the slot limit.
+
 ## An echo server
 
 ```crk
