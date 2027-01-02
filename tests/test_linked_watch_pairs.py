@@ -129,6 +129,25 @@ class LinkedSaveTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         bench.shared_client_probe(Path("arm"), 47)
 
+    def test_replay_uses_the_producer_executable_on_either_host(self):
+        elf, coff = bench.native_build.ELF, bench.native_build.COFF
+        for producer, consumer in ((elf, coff), (coff, elf)):
+            with self.subTest(producer=producer), patch.object(bench, "host_target", return_value=producer):
+                report = self.report()
+                receipt = report["workers"]["candidate"]["cases"]["foreign_object"][0]["outputs"]["fresh"]
+                self.assertIn(producer.program_name, receipt)
+                with patch.object(bench, "host_target", return_value=consumer) as local:
+                    for version in (pairs.LINKED, pairs.LINKED_LEGACY):
+                        report["format"] = version
+                        self.assertIn("foreign_object / fresh", pairs.describe(report))
+                    local.assert_not_called()
+                    receipt[consumer.program_name] = receipt[producer.program_name]
+                    with self.assertRaisesRegex(ValueError, "one executable"):
+                        pairs.describe(report)
+                    del receipt[producer.program_name]
+                    with self.assertRaisesRegex(ValueError, "executable changed"):
+                        pairs.describe(report)
+
     def test_reject_stale_milestones_sources_or_provider(self):
         valid = self.report()
         for alter in (
@@ -138,7 +157,7 @@ class LinkedSaveTests(unittest.TestCase):
             lambda w: w["shared_client_probe"]["fresh"].update(call_ns=-1),
             lambda w: w["shared_client_probe"]["incremental"].update(answer=46),
             lambda w: w["cases"]["shared_body"][0]["outputs"]["fresh"].update({"module_ctypes.py": "f" * 64}),
-            lambda w: w["cases"]["foreign_object"][0]["outputs"]["incremental"].pop("program"),
+            lambda w: w["cases"]["foreign_object"][0]["outputs"]["incremental"].pop(bench.host_target().program_name),
             lambda w: w["cases"]["shared_comment"][0]["fresh"].update(objects_reused=5),
             lambda w: w["cases"].pop("shared_body"),
             lambda w: w["cases"]["foreign_object"].pop(),

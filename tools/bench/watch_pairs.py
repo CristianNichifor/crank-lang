@@ -152,6 +152,7 @@ def linked_identity(run, samples, bench, *, probe):
                     or any(type(sample[key]) is not int or sample[key] < 0 for key in PROBE_FIELDS)):
                 raise ValueError("invalid shared client probe")
     providers = []
+    executable = None
     for case in bench.LINKED_CASES:
         rows = run["cases"][case]
         if not isinstance(rows, list) or len(rows) != samples:
@@ -160,7 +161,7 @@ def linked_identity(run, samples, bench, *, probe):
         shared = case.startswith("shared")
         public = set(bench.ARTIFACTS)
         public.update(("module.hpp", "module_ctypes.py") if shared else ("module.imports.h",))
-        files = public | {"module.ir.json", "module.so" if shared else "program"}
+        files = public | {"module.ir.json"}
         for index, row in enumerate(rows, 1):
             body = bench.linked_body(case, index)
             expected = 41 if case == "shared_comment" else 41 + index
@@ -169,10 +170,21 @@ def linked_identity(run, samples, bench, *, probe):
                 raise ValueError(f"{case} linked save identity differs")
             for arm in ARMS:
                 outputs = row["outputs"][arm]
+                # The producer's target determines the executable name.
+                # All edits, lowerings and workers must agree on one name.
+                image = "module.so"
+                if not shared:
+                    matches = outputs.keys() & {"program", "program.exe"}
+                    if len(matches) != 1:
+                        raise ValueError(f"{case} expected one executable")
+                    image = matches.pop()
+                    if executable is not None and image != executable:
+                        raise ValueError(f"{case} executable changed during replay")
+                    executable = image
                 total, reused = row[arm]["objects"], row[arm]["objects_reused"]
                 if (type(total) is not int or type(reused) is not int or total < 1 or not 0 <= reused <= total
-                        or not files <= outputs.keys()
-                        or any(not re.fullmatch("[0-9a-f]{64}", outputs[key]) for key in files)):
+                        or not files <= outputs.keys() or image not in outputs
+                        or any(not re.fullmatch("[0-9a-f]{64}", outputs[key]) for key in (*files, image))):
                     raise ValueError(f"{case} invalid objects or output receipt")
             # IR includes lowering-specific metadata. Compare the public
             # artifacts that the live harness requires to match byte for byte.
@@ -188,7 +200,7 @@ def linked_identity(run, samples, bench, *, probe):
             distinct = len({row["foreign_object"] for row in rows})
             if distinct != (samples if case == "foreign_object" else 1):
                 raise ValueError(f"{case} unexpected provider changes")
-    return providers
+    return executable, providers
 
 
 def validate(report):
@@ -213,7 +225,7 @@ def validate(report):
             if report["format"] in (LINKED, LINKED_LEGACY):
                 identity = linked_identity(run, samples, bench, probe=report["format"] == LINKED)
                 if reference is not None and reference != identity:
-                    raise ValueError(f"{name} linked provider differs")
+                    raise ValueError(f"{name} linked executable or provider differs")
                 reference = identity
                 continue
             identity = bench.validate_saves(run)
