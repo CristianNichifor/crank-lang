@@ -757,3 +757,58 @@ resolutions on the first traversal. The tests also exercise generic binder
 changes and repeat diagnostics after a capability lookup. These counts
 establish less work on the fixture. The effect on opening times still
 needs a hosted comparison.
+
+### Warm reopening and collection overlap in #585
+
+[Hosted x64 run 53230752583](https://github.com/CristianNichifor/crank-lang/actions/runs/53230752583)
+compared `fdbce8625` with `12d85fe38` on a single runner. These are
+ordinary-client medians in milliseconds across six rounds. Cold opening
+ends after both full publications. Warm reopening repeats only the import
+with the entry still active. Ratios divide candidate by base within each
+round before taking the median. Control repeats the candidate.
+
+| Project | Cold base → candidate | Cold control | Warm base → candidate | Warm control | Warm ratio | Control/candidate range | Navigation after reopen, base → candidate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 1732.84 → 1701.23 | 1727.89 | 175.79 → 17.37 | 17.66 | 0.100 | 0.950–1.048 | 17.00 → 15.90 |
+| Build tool | 1341.47 → 1328.50 | 1318.73 | 35.22 → 34.55 | 34.60 | 0.980 | 0.987–1.018 | 100.76 → 100.39 |
+| KV | 769.88 → 760.50 | 762.44 | 44.90 → 18.36 | 18.23 | 0.411 | 0.906–1.001 | 11.41 → 11.46 |
+
+The preview-enabled sessions also showed large reductions for Formatter
+(176.69 → 17.48 ms) and KV (44.98 → 18.30 ms). Build tool reopened in
+35.45 → 34.57 ms. Cold opening still exceeds 500 ms in all three projects.
+
+Separate instrumented ordinary sessions measured the intersection of idle
+garbage collection with each client wait. Each cell gives base → candidate
+milliseconds. These are single traces and cannot be subtracted from the
+medians above.
+
+| Project | Reopen | Following references | Following definition | Shutdown |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 173.36 → 0 | 0 → 0 | 0 → 0 | 177.32 → 169.21 |
+| Build tool | 0 → 0 | 47.79 → 49.09 | 0 → 0 | 0 → 0 |
+| KV | 30.39 → 0 | 0 → 0 | 0 → 0 | 31.40 → 35.35 |
+
+Formatter and KV removed the overlap at reopen without introducing one
+during the next two lookups. Collection still overlaps shutdown in both.
+Build tool already had no overlap at reopen. Its first references request
+still waited for collection.
+
+### Separating declaration checks from lowering
+
+In #585's ordinary candidate profiles, checking and lowering consumed
+675/632 ms for Formatter, 714/573 ms for Build tool and 421/262 ms for KV.
+To locate repeated work, subsequent `--profile-open` runs add an ordinary
+server per revision and project for the [cold module profile](../../tools/bench/profile_lsp_modules.py).
+Only the first entry opening installs these hooks. The session still
+checks edits, undo, closing, reopening and navigation against fresh answers.
+
+`cold_modules` groups rows by consuming module. Each method records calls
+and exclusive `ms` after removing traced descendants. `inclusive_ms` keeps
+nested calls and can count recursive work more than once. `other_ms` holds
+the unassigned module time. Type validity, capability, buffer element and
+generic data queries inside a function block stay with that block.
+`lower/` distinguishes checker work nested in lowering. Specialization,
+function copying, origins and arena provenance also break down calls and
+exclusive time by source location. Multiple instances can share a location.
+Compare counts and time across revisions within this separate replay.
+High-frequency timers add overhead and never run in latency samples.
