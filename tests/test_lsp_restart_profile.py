@@ -76,6 +76,45 @@ class RestartProfileTests(unittest.TestCase):
         self.worker.write_bytes(original)
         self.assertEqual(self.opening()["status"], "hit")
 
+    def test_definition_first_reuses_private_edit_after_restore(self):
+        bench = profile.bench
+        original = 'import "core:bytes"\n' + self.worker.read_text()
+        self.worker.write_text(original, newline="")
+        initialize, entry, worker, query = bench.project_inputs(self.entry.parent, "worker.crk", "worker.value(")
+        self.assertEqual(self.opening(publish=True)["status"], "saved")
+        for changed in (original.replace("7", "8"), "// moved\n" + original):
+            server = profile.lsp_server.Server(io.BytesIO())
+            stats = {}
+            uri = self.worker.as_uri()
+            expected = bench.fresh_answers(initialize, (entry, bench.open_document(uri, changed)), query)[1]
+            with self.subTest(changed=changed), restart.installed(server, self.folder, stats, publish=False):
+                server.handle({"method": "initialize", "params": initialize})
+                for document in (entry, worker):
+                    server.handle({"method": "textDocument/didOpen", "params": document})
+                server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": changed}]}})
+                self.assertEqual(stats["status"], "hit")
+                store = server.stores.held[str(self.entry)][0]
+                self.assertIsNotNone(store.prior_entry)
+                with patch.object(restart.IndexStore, "_recheck", autospec=True,
+                                  side_effect=restart.IndexStore._recheck) as recheck:
+                    for method in bench.NAVIGATION:
+                        self.assertEqual(server.handle({"method": method, "params": query}), expected[method])
+                    self.assertNotIn(self.entry, [call.args[2] for call in recheck.call_args_list])
+                self.assertFalse(server.analyses.unfinished(str(self.entry)).whole)
+
+    def test_type_table_interns_by_child_slots_without_reencoding_types(self):
+        Ty = restart.cache.Ty
+        a, b = Ty("i32"), Ty("u8")
+        types = [Ty("fn", a, args=(a, b)), Ty("fn", Ty("i32"), args=(Ty("i32"), Ty("u8"))),
+                 Ty("fn", b, args=(a, b)), Ty("fn", a, args=(b, a)), Ty("array", b, 5), Ty("array", b, 6)]
+        reference = restart.cache._Writer()
+        expected = reference.value(types)
+        writer = restart._Writer({})
+        with patch.object(json, "dumps", side_effect=AssertionError("per-type JSON encoding")):
+            self.assertEqual(writer.value(types), expected)
+        self.assertEqual(writer.types, reference.types)
+
     def test_rejected_record_reports_encoded_size(self):
         with patch.object(restart, "MAX_BYTES", 512):
             trial = self.opening(publish=True)

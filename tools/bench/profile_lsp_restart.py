@@ -1,5 +1,6 @@
 """Opt-in fresh-process editor summary trial. No server setting or permanent cache."""
 import argparse
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import json
 from math import isclose, isfinite
@@ -9,6 +10,7 @@ import shutil
 from statistics import median
 import sys
 import tempfile
+from time import perf_counter_ns
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -26,7 +28,47 @@ def _stats_path(folder, arm):
     return folder / f"stats-{arm}.json"
 
 
-def serve(folder, arm):
+@contextmanager
+def trace_navigation(stats):
+    """Observe the first two lookups after the edit, in a separate process."""
+    from crank_lang.tooling.lsp_index import IndexStore
+
+    rows = stats["lookups"] = []
+    handle, check = lsp_server.Server.handle, IndexStore._recheck
+    active = None
+
+    def request(server, message):
+        nonlocal active
+        method = message.get("method")
+        if method not in bench.NAVIGATION or len(rows) == 2:
+            return handle(server, message)
+        cache = server.parse_cache
+        hits, misses = cache.store_hits, cache.store_misses
+        active = {"method": method, "rechecks": []}
+        rows.append(active)
+        start = perf_counter_ns()
+        try:
+            return handle(server, message)
+        finally:
+            active.update(handler_ms=(perf_counter_ns() - start) / 1e6,
+                          store_hits=cache.store_hits - hits, store_misses=cache.store_misses - misses)
+            active = None
+
+    def recheck(index, store, path, *args, **kwargs):
+        if active is None:
+            return check(index, store, path, *args, **kwargs)
+        start = perf_counter_ns()
+        try:
+            return check(index, store, path, *args, **kwargs)
+        finally:
+            elapsed = (perf_counter_ns() - start) / 1e6
+            active["rechecks"].append({"module": str(path), "ms": elapsed})
+
+    with patch.object(lsp_server.Server, "handle", request), patch.object(IndexStore, "_recheck", recheck):
+        yield
+
+
+def serve(folder, arm, *, profile=False):
     if arm not in STATUSES: raise ValueError(f"unknown arm {arm}")
     # Both readers share the seed's private key and immutable summary.
     os.environ["XDG_CACHE_HOME"] = str(folder / "user")
@@ -38,15 +80,16 @@ def serve(folder, arm):
         with editor_restart.installed(server, folder, stats, publish=arm == "empty"):
             return run(server, inbox)
 
-    with patch.object(lsp_server, "run", trial):
+    with patch.object(lsp_server, "run", trial), trace_navigation(stats) if profile else nullcontext():
         status = lsp_server.serve()
     stats["peak_rss_kib"] = peak_rss_kib()
     _stats_path(folder, arm).write_text(json.dumps(stats))
     return status
 
 
-def session(inputs, folder, arm, references_first):
-    command = [sys.executable, str(Path(__file__).resolve()), "--serve", str(folder), arm]
+def session(inputs, folder, arm, references_first, *, profile=False):
+    mode = "--trace" if profile else "--serve"
+    command = [sys.executable, str(Path(__file__).resolve()), mode, str(folder), arm]
     factory = partial(bench.Client, cwd=bench.ROOT, command=command)
     row = bench.edit_before_navigation(*inputs, timeout=60, client_factory=factory,
                                        references_first=references_first, undo=True, opening_detail=True)
@@ -92,7 +135,41 @@ def summarize(rounds):
     return result
 
 
-def compare(samples):
+def split_navigation(rounds):
+    """Separate the two protocol orders before aggregating, retaining misses."""
+    result = {}
+    for i, group in enumerate(rounds):
+        order = bench.NAVIGATION[::-1] if i % 2 else bench.NAVIGATION
+        for arm, row in group.items():
+            bench._cold_timings(arm, row, "navigation order", split=True, order=order)
+    for i, method in enumerate(bench.NAVIGATION):
+        selected = rounds[i::2]
+        if not selected:
+            raise ValueError("both navigation orders are required")
+        result[method] = summarize(selected)
+    return result
+
+
+def lookup_costs(row, first):
+    order = bench.NAVIGATION if first == bench.NAVIGATION[0] else bench.NAVIGATION[::-1]
+    bench._cold_timings("profile", row, "lookup", split=True, order=order)
+    lookups = row["trial"]["lookups"]
+    if [lookup["method"] for lookup in lookups] != list(order):
+        raise ValueError("trace does not match navigation order")
+    result = []
+    for lookup in lookups:
+        rechecks = lookup["rechecks"]
+        if any(type(lookup[key]) is not int or lookup[key] < 0 for key in ("store_hits", "store_misses")):
+            raise ValueError("invalid store counters")
+        times = [lookup["handler_ms"], *(item["ms"] for item in rechecks)]
+        if any(type(t) not in (int, float) or not isfinite(t) or t < 0 for t in times):
+            raise ValueError("invalid lookup time")
+        result.append(dict(calls=len(rechecks), ms=sum(times[1:]), handler_ms=times[0],
+                           hits=lookup["store_hits"], misses=lookup["store_misses"]))
+    return result
+
+
+def compare(samples, *, profile_navigation=False):
     schedule = editor_pairs.orders(samples)
     projects = {}
     with tempfile.TemporaryDirectory() as directory:
@@ -115,7 +192,19 @@ def compare(samples):
                     elif (record.read_bytes() if record.exists() else None) != seed:
                         raise ValueError(f"{name}: {arm} changed the shared record")
                 rounds.append(group)
-            projects[name] = dict(rounds=rounds, summary=summarize(rounds))
+            project = projects[name] = dict(rounds=rounds, summary=summarize(rounds),
+                                            by_first_request=split_navigation(rounds))
+            if profile_navigation:
+                # Replay the last immutable record separately from all timing samples.
+                traces = project["profiles"] = {}
+                for first in bench.NAVIGATION:
+                    traces[first] = {}
+                    for arm in ("ordinary", "restart"):
+                        row = session(inputs, folder, arm, first == bench.NAVIGATION[1], profile=True)
+                        if (record.read_bytes() if record.exists() else None) != seed:
+                            raise ValueError(f"{name}: {arm} trace changed the shared record")
+                        lookup_costs(row, first)
+                        traces[first][arm] = row
     return dict(format="crank.editor-restart-trial.v1", samples=samples, projects=projects,
                 targets_ms=editor_pairs.TARGETS, compiler=editor_restart._compiler(),
                 limits=dict(bytes=editor_restart.MAX_BYTES, modules=editor_restart.MAX_MODULES,
@@ -126,8 +215,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile-navigation", action="store_true",
+                        help="separately trace both request orders after the timed rounds")
     args = parser.parse_args()
-    data = compare(args.samples)
+    data = compare(args.samples, profile_navigation=args.profile_navigation)
     args.output.parent.mkdir(exist_ok=True, parents=True)
     args.output.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     for name, project in data["projects"].items():
@@ -137,6 +228,6 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--serve":
-        raise SystemExit(serve(Path(sys.argv[2]), sys.argv[3]))
+    if len(sys.argv) == 4 and sys.argv[1] in ("--serve", "--trace"):
+        raise SystemExit(serve(Path(sys.argv[2]), sys.argv[3], profile=sys.argv[1] == "--trace"))
     main()
