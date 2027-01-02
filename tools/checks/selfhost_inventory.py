@@ -39,7 +39,8 @@ FIXTURES = ("tests/fixtures/selfhost-parser-input.crk",
             "tests/fixtures/selfhost-parser-arrays.crk",
             "tests/fixtures/selfhost-parser-variants.crk")
 PROTOTYPES = ("selfhost/driver.crk", "selfhost/parser-driver.crk", "selfhost/checker-driver.crk",
-              "selfhost/lexer.crk", "selfhost/parser.crk", "selfhost/checker.crk")
+              "selfhost/lexer.crk", "selfhost/parser.crk", "selfhost/checker.crk",
+              "selfhost/project-driver.crk", "selfhost/project.crk", "selfhost/project_file.crk")
 # Pin both tiers so removing a dependency never silently reduces syntax coverage.
 DIRECT_IMPORTS = ("core/mem.crk", "core/owned_list.crk", "core/io.crk", "core/json.crk",
                   "core/host.crk", "core/map.crk", "core/utf8.crk")

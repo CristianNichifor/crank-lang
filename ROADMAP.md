@@ -527,14 +527,14 @@ with zero errors.
 The [#567 hosted inventory](https://github.com/CristianNichifor/crank-lang/actions/runs/53174633260)
 matched Python on **150 of 150 complete files** for both lexer and parser.
 
-The [inventory](docs/internals/selfhost-inventory.md) now requires **174
+The [inventory](docs/internals/selfhost-inventory.md) now requires **177
 complete file matches** at each stage. It covers typed handlers in
 [error context](examples/error-context.crk), traits in [number](core/number.crk),
 concrete implementations in [IO sources](core/io_source.crk) and
 [aliases with constant lengths](tests/pass/const-alias.crk). The
 comparison preserves alias spellings and initializers before substitution.
 
-The inventory includes all explicit native imports of the six prototype
+The inventory includes all explicit native imports of the nine prototype
 and driver files. Seven direct imports include [host](core/host.crk)
 and [map](core/map.crk). The lexer now imports [UTF-8](core/utf8.crk)
 directly and accepts the original comments in that module. Eleven
@@ -643,14 +643,16 @@ pins 178 outcomes, covering 71 valid programs, 89 first diagnostics and
 18 explicit refusals. The [stock audit](tests/fixtures/selfhost-semantic-stock-audit.crk)
 checks that changes to a copy leave the original intact across 960 transfers.
 
-The [four-file import test](tests/test_selfhost_modules.py) checks six
-call targets and five diagnostic cases against Python. The Crank parser
-accepts all four files. The checker still declines each module boundary.
-Next, compare the defining file and declaration of each imported call
-against Python before counting cross-file matches. Keep borrowed array parameters, nested arrays, labelled jumps and `for` loops
-separate from matches until their checks cover the full comparison.
+The [Crank project driver](selfhost/project-driver.crk) now resolves
+selected imports in a bounded set of files. The [four-file test](tests/test_selfhost_modules.py)
+compares six call targets with Python, including two private declarations
+at identical offsets in different files. It also checks eight diagnostic
+cases and ten refusals. The single-file checker still declines imports.
+Next, compare more signatures and local bindings before combining these
+paths. Borrowed array parameters, nested arrays, labelled jumps and
+`for` loops remain outside the semantic comparison.
 
-Python still builds all three drivers and remains authoritative for
+Python builds the prototype drivers and remains authoritative for
 name resolution, type checking, lowering and code generation.
 
 Check the current sources before reusing work from

@@ -10,13 +10,13 @@ class LoopTests(unittest.TestCase):
     assert_matches_frontend = parser.SelfhostParserTests.assert_matches_frontend
 
     def test_driver_bodies_through_their_reporting_loops(self):
-        for file in ('driver.crk', 'parser-driver.crk'):
+        for file in ('driver.crk', 'parser-driver.crk', 'project-driver.crk'):
             with self.subTest(file=file):
                 source = (parser.ROOT / 'selfhost' / file).read_text()
                 prefix, boundary, _ = source.partition('fn main(')
                 self.assertTrue(boundary)
                 self.assertIn('for ', prefix)
-                self.assert_matches_frontend(prefix, steps=2000000)
+                self.assert_matches_frontend(prefix, steps=2000000, timeout=60)
 
     def test_collections_ranges_and_loop_transfers(self):
         for body in (

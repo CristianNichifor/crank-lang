@@ -113,6 +113,37 @@ class OpenProvenanceTests(unittest.TestCase):
             self.assertEqual([d["code"] for d in server.published[str(self.path)][str(self.path)]],
                              ["E172"] if text == invalid else [])
 
+    def test_open_evaluates_direct_loans_once_when_summary_needs_no_arguments(self):
+        def opening(text, skip):
+            visits = []
+
+            class Observed(arena.ArenaProvenance):
+                skip_unused_places = skip
+
+                def address(self, node, *args):
+                    if self.function_node.value == "main":
+                        visits.append(node.kind)
+                    return super().address(node, *args)
+
+            with patch.object(arena, 'ArenaProvenance', Observed):
+                server = self.open(text)
+            return server, visits
+
+        helpers = ("fn count_bytes(input: []u8) -> usize { return input.len }\n"
+                   "fn count_buffer(input: ref Buffer(u8)) -> usize { return input.len }\n")
+        calls = "    let part = view(data)\n" + "    print(count_bytes(part), count_buffer(ref data))\n" * 8
+        text = self.text.replace("fn main", helpers + "fn main").replace("    print(data.len)\n", calls)
+        for invalid in (False, True):
+            with self.subTest(invalid=invalid):
+                source = text.replace("    return", "    print(data.len)\n    return") if invalid else text
+                before, eager = opening(source, False)
+                server, current = opening(source, True)
+                self.assertEqual(server.published, before.published)
+                self.assertEqual([d["code"] for d in server.published[str(self.path)][str(self.path)]],
+                                 ["E172"] if invalid else [])
+                self.assertGreaterEqual(len(eager) - len(current), 16)
+                self.assertGreaterEqual(current.count("name"), 8)  # ref still reads its backing
+
     def test_recursive_summary_growth_reenables_argument_collection(self):
         from dataclasses import fields
         # Every new summary field must explicitly be classified as an

@@ -113,7 +113,9 @@ class EditorPairs(unittest.TestCase):
               patch.object(pairs.subprocess, "check_output", side_effect=["old", "new", "new"]),
               patch.object(pairs, "session", side_effect=session) as sessions,
               patch.object(pairs, "module_costs", return_value={
-                  "main.crk": {"Checker.valid_type": {"calls": 2, "ms": 1.5}}}) as measured,
+                  "main.crk": {"Checker.valid_type": {"calls": 2, "ms": 1.5},
+                               "Checker.block": {"calls": 1, "ms": 2},
+                               "body/Checker.expr": {"calls": 2, "ms": 5}}}) as measured,
               patch.object(pairs, "profile", return_value=trace) as traced):
             result = pairs.compare(base, target, 6, profile_open=True)
         oracle.assert_called_once()
@@ -133,6 +135,7 @@ class EditorPairs(unittest.TestCase):
             pairs.report(result)
         self.assertEqual([call.args[0] for call in measured.call_args_list], [base, target])
         self.assertIn("Checker.valid_type | 2 | 2 | 1.50 | 1.50", output.getvalue())
+        self.assertIn("candidate | main.crk | 7.00 | 2.00 | 5.00", output.getvalue())
         self.assertIn("≤500 ms · 6/6/6", output.getvalue())
         self.assertIn("candidate | ordinary | reopen | 0.00 | 0/4 |", output.getvalue())
 
@@ -254,6 +257,46 @@ class ModuleCosts(unittest.TestCase):
         self.assertEqual(result["matching"], dict(paths=["a", "b"], ms=dict(x=6, y=6)))
         self.assertEqual(result["stable_slots"], dict(paths=[], ms=dict(x=0, y=0)))
 
+    def test_body_costs_follow_nested_expressions_modules_and_lowering(self):
+        root = Path.cwd() / "project"
+        fn = SimpleNamespace(token=SimpleNamespace(file=str(root / "source.crk"), line=4, col=3))
+        checker = SimpleNamespace(current=fn)
+
+        def check(store, path):
+            if path.name == "main.crk":
+                Checker.block(checker, True)
+                costs.Lowerer._lower(None)
+            else:
+                Checker.valid_type(checker)
+
+        def block(owner, outer):
+            if outer:
+                Checker.block(owner, False)
+            else:
+                Checker.check_as(owner)
+
+        def call(owner):
+            costs.BufferStore._check(None, root / "lib.crk")
+            Checker.valid_type(owner)
+
+        with (patch.object(costs, "perf_counter_ns", side_effect=count(0, 1000000)),
+              patch.object(costs.BufferStore, "_check", check),
+              patch.object(Checker, "block", block),
+              patch.object(Checker, "check_as", lambda owner: Checker.expr(owner)),
+              patch.object(Checker, "expr", lambda owner: Checker.call(owner)),
+              patch.object(Checker, "call", call), patch.object(Checker, "valid_type"),
+              patch.object(costs.Lowerer, "_lower", lambda owner: Checker.block(checker, False)),
+              costs.trace_modules(root) as modules):
+            costs.BufferStore._check(None, root / "main.crk")
+        main = modules["main.crk"]
+        for prefix in ("", "lower/"):
+            self.assertEqual(main[prefix + "Checker.block"]["calls"], 1)
+            for name, ms in (("expr", 2), ("call", 3), ("check_as", 2), ("valid_type", 1)):
+                row = main[prefix + "body/Checker." + name]
+                self.assertEqual(row["functions"], {"source.crk:4:3": {"calls": 1, "ms": ms}})
+        self.assertEqual(modules["lib.crk"]["Checker.valid_type"]["calls"], 2)
+        self.assertEqual(pairs.body_costs(modules), [("main.crk", 10, 2, 2, 3, 2, 1)])
+
     def test_exclusive_header_queries_and_function_attribution_by_consumer(self):
         root = Path.cwd() / "project"
         token = SimpleNamespace(file=str(root / "lib.crk"), line=7, col=2)
@@ -290,7 +333,10 @@ class ModuleCosts(unittest.TestCase):
             self.assertIs(costs.Checker.valid_type, valid)
         main = modules["main.crk"]
         self.assertEqual(main["Checker.valid_type"], {"calls": 1, "ms": 2, "inclusive_ms": 3})
-        self.assertEqual(main["Checker.block"]["ms"], 1)
+        self.assertEqual(main["Checker.block"]["ms"], 2)
+        self.assertEqual(main["body/Checker.valid_type"]["ms"], 2)
+        self.assertEqual(main["body/Checker.capability_type"]["ms"], 1)
+        self.assertEqual(pairs.body_costs(modules), [("main.crk", 5, 2, 0, 0, 0, 3)])
         self.assertEqual(main["Checker._unit_variants"]["calls"], 1)
         self.assertNotIn("Checker.valid_type", modules["lib.crk"])
         for module in modules.values():

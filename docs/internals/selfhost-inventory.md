@@ -98,7 +98,7 @@ renaming or removing a source in either directory.
 
 ### Explicit imports
 
-The six prototype and driver files import seven bundled modules directly.
+The nine prototype and driver files import seven bundled modules directly.
 Their imports reach eleven additional modules. The baseline pins each file
 once, even when several modules import it. The lexer and parser compare each file
 independently against Python.
@@ -447,3 +447,22 @@ Record the compiler revision separately. Counts are per file and per stage.
 
 Run `python3 -m unittest tests.test_selfhost_inventory` for focused checks
 of the report and protocol handling without invoking either executable.
+
+
+## Cross-file call resolution
+
+The [project driver](../../selfhost/project-driver.crk) reads the entry
+first, followed by its dependencies in any order. Each frame has a module
+stem, one space, a decimal byte length, LF and exactly that many source
+bytes. No filesystem lookup is involved. The driver accepts selected
+imports and a subset of unary i32 functions with direct calls.
+A call and its declaration each carry their own file number and half-open
+byte range. Two files can declare the same private name at the same offset.
+
+The [comparison](../../tests/test_selfhost_modules.py) checks six calls
+against Python before and after renaming and reordering modules. Eight
+diagnostic cases check both file and span. Incomplete frames, missing or
+unreachable modules, cycles and unsupported signatures must produce no
+partial call list. These results are separate from the single-file checker
+totals. The project driver does not implement general module discovery
+or lowering.

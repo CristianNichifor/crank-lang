@@ -30,11 +30,15 @@ def trace_modules(workload):
     modules = {}
     current = None
     children = []
-    in_block = lowering = False
+    body = None
+    lowering = False
     check = BufferStore._check
 
     def checked(store, path):
-        nonlocal current
+        nonlocal current, body, lowering
+        # A dependency may open while checking a body or lowering its caller.
+        previous_body, previous_lowering = body, lowering
+        body, lowering = None, False
         key = _module_name(Path(path), workload)
         previous, current = current, modules.setdefault(key, {})
         children.append(0)
@@ -46,44 +50,58 @@ def trace_modules(workload):
             current["other_ms"] = current.get("other_ms", 0) + (elapsed - children.pop()) / 1e6
             if children:
                 children[-1] += elapsed
-            current = previous
+            current, body, lowering = previous, previous_body, previous_lowering
 
-    def timed(owner, name, *, by_function=False):
+    def location(fn):
+        token = getattr(fn, "token", None)
+        if token is None:
+            return "<unknown>"
+        source = _module_name(Path(token.file), workload) if token.file else "<generated>"
+        return f"{source}:{token.line}:{token.col}"
+
+    def timed(owner, name, *, by_function=False, body_only=False):
         original = getattr(owner, name)
         label = f"{owner.__name__}.{name}"
 
         def measure(instance, *args, **kwargs):
-            nonlocal in_block, lowering
-            if current is None or in_block:
+            nonlocal body, lowering
+            if current is None or (body_only and body is None):
                 return original(instance, *args, **kwargs)
-            # Calls in a function body already belong to the body profile.
-            # Keep declaration checks separate, including return annotations.
-            previous_lowering = lowering
+            previous_body, previous_lowering = body, lowering
+            if name == "block":
+                fn = getattr(instance, "current", None)
+                if body is not None and fn is body[0]:
+                    # Control-flow blocks belong to the same function.
+                    return original(instance, *args, **kwargs)
+                body = fn, location(fn)
             lowering = lowering or name == "_lower"
-            in_block = name == "block"
             children.append(0)
             start = perf_counter_ns()
             try:
                 return original(instance, *args, **kwargs)
             finally:
                 elapsed = perf_counter_ns() - start
-                in_block = False
-                lowering = previous_lowering
+                active = body
+                body, lowering = previous_body, previous_lowering
                 own = (elapsed - children.pop()) / 1e6
                 children[-1] += elapsed
-                key = "lower/" + label if lowering and owner in (Checker, GenericData) else label
+                key = "body/" + label if active and owner is Checker and name != "block" else label
+                if lowering and owner in (Checker, GenericData):
+                    key = "lower/" + key
                 row = current.setdefault(key, {"calls": 0, "ms": 0.0})
                 row["calls"] += 1
                 row["ms"] += own
                 row["inclusive_ms"] = row.get("inclusive_ms", 0) + elapsed / 1e6
-                if by_function:
+                source = None
+                if active and owner is Checker:
+                    source = active[1]
+                elif by_function:
                     fn = args[0] if args else kwargs.get("original", kwargs.get("function"))
                     if name == "specialize":
                         fn = instance.checker.functions[args[0] if args else kwargs["name"]]
-                    token = fn.token
-                    source = _module_name(Path(token.file), workload) if token.file else "<generated>"
-                    location = f"{source}:{token.line}:{token.col}"
-                    item = row.setdefault("functions", {}).setdefault(location, {"calls": 0, "ms": 0.0})
+                    source = location(fn)
+                if source is not None:
+                    item = row.setdefault("functions", {}).setdefault(source, {"calls": 0, "ms": 0.0})
                     item["calls"] += 1
                     item["ms"] += own
 
@@ -100,6 +118,9 @@ def trace_modules(workload):
             for name in names:
                 if hasattr(owner, name):
                     stack.enter_context(timed(owner, name))
+        for name in ("expr", "call", "check_as"):
+            if hasattr(Checker, name):
+                stack.enter_context(timed(Checker, name, body_only=True))
         for owner, name in ((Lowerer, "specialize"), (Lowerer, "_copy_function"),
                             (Origins, "read_function"), (ArenaProvenance, "function")):
             if hasattr(owner, name):

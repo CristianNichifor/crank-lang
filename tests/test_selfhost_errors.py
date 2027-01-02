@@ -1,7 +1,7 @@
 """Error declaration parity for the source-backed Crank parser."""
 import unittest
 
-from crank_lang.frontend.frontend import lex
+from crank_lang.frontend.frontend import Parser, lex
 from tests import test_selfhost_parser as parser
 from tools.checks.selfhost_trees import _flat_tree, _python_tree
 
@@ -13,9 +13,20 @@ class ErrorDeclarationTests(unittest.TestCase):
     def test_actual_prototype_headers(self):
         for path in sorted((parser.ROOT / 'selfhost').glob('*.crk')):
             with self.subTest(path=path):
-                source = path.read_text()
-                start = source.index('error ')
-                self.assert_matches_frontend(source[:source.index('}', start) + 1])
+                source = path.read_text(encoding="utf-8")
+                # The resolver reuses ExtractError and opens with a record.
+                # Use declaration boundaries so comments, quoted braces and
+                # nested payloads do not change where the header ends.
+                frontend = Parser(source)
+                items = dict(declarations=[], constants={}, aliases={})
+                frontend.program(item_docs=items)
+                self.assertFalse(frontend.diagnostics)
+                starts = [token.start for token, kind, _ in items["declarations"]
+                          if kind not in ("module", "import")]
+                self.assertTrue(starts)
+                end = starts[1] if len(starts) > 1 else len(source)
+                self.assertRegex(source[starts[0]:end], r"^(?:pub\s+)?(?:error|type)\s")
+                self.assert_matches_frontend(source[:end])
 
     def test_error_variants_and_includes(self):
         for source in (

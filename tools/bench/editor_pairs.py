@@ -270,6 +270,21 @@ def bundled_overlap(projects, arm):
             for key, paths in (("matching", matching), ("stable_slots", stable))}
 
 
+def body_costs(modules):
+    """Exclusive first-entry checks by consumer, excluding lowering and headers."""
+    rows = []
+    for path, module in modules.items():
+        phases = {key: value["ms"] for key, value in module.items()
+                  if key == "Checker.block" or key.startswith("body/Checker.")}
+        if not phases:
+            continue
+        total = sum(phases.values())
+        block, expr, call, contextual = (phases.pop(key, 0) for key in
+            ("Checker.block", "body/Checker.expr", "body/Checker.call", "body/Checker.check_as"))
+        rows.append((path, total, block, expr, call, contextual, sum(phases.values())))
+    return sorted(rows, key=lambda row: (-row[1], row[0]))
+
+
 def report(result):
     print("### Interleaved editor sessions")
     print(f"Each arm uses {result['samples']} fresh servers per project per mode. The control repeats the candidate.")
@@ -342,7 +357,7 @@ def report(result):
 
         print()
         print("### Cold module work on separate ordinary servers")
-        print("Exclusive times in ms. Type queries inside function blocks stay with their enclosing block.")
+        print("Exclusive times in ms. Body queries are separate from headers. Lowering has its own prefix.")
         print()
         print("| Project | Method | Base calls | Candidate calls | Base ms | Candidate ms |")
         print("| --- | --- | ---: | ---: | ---: | ---: |")
@@ -358,6 +373,16 @@ def report(result):
                         totals.append(format(sum(values), ".2f" if metric == "ms" else "d") if values else "—")
                 print(f"| {project} | {method} | " + " | ".join(totals) + " |")
 
+        print()
+        print("### First entry diagnostics by source function checking cost")
+        print("Three busiest consuming modules per arm, excluding lowering. Times include instrumentation overhead.")
+        print("Each phase excludes nested phases. The JSON groups calls and exclusive ms by declaration location.")
+        print("| Project | Arm | Consumer | Total ms | Block | Expression | Call | Contextual check | Type queries |")
+        print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for project, data in result["projects"].items():
+            for arm, modules in data["cold_modules"].items():
+                for path, *values in body_costs(modules)[:3]:
+                    print(f"| {project} | {arm} | {path} | " + " | ".join(f"{v:.2f}" for v in values) + " |")
         print()
         print("### Common bundled work in separate cold profiles")
         print("Exclusive ms in each matching closure. These are costs before any reuse.")
