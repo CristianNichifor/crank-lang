@@ -40,15 +40,15 @@
    "program": "packets/small",
    "input_sha256": "3940001d25f07a25c845033c5da8e805ff657e8d05f004271de09e1d049acd4f",
    "static": {
-    "module_bytes": 3024,
-    "code_bytes": 2524,
+    "module_bytes": 3015,
+    "code_bytes": 2515,
     "data_bytes": 293,
     "functions": 11,
-    "instructions": 1154
+    "instructions": 1150
    },
    "dynamic": {
-    "cost": 67002.0,
-    "instructions": 50230,
+    "cost": 66954.0,
+    "instructions": 50182,
     "op_weight": 16742,
     "calls": 37,
     "loads": 1584,
@@ -103,18 +103,18 @@
    "program": "word-count/small",
    "input_sha256": "d29dbb85d9308a73b46164d0ddca46a6c7a2fd88643c9fde815ce1833fce7fc4",
    "static": {
-    "module_bytes": 9703,
-    "code_bytes": 9069,
+    "module_bytes": 9528,
+    "code_bytes": 8895,
     "data_bytes": 323,
-    "functions": 24,
-    "instructions": 4210
+    "functions": 23,
+    "instructions": 4120
    },
    "dynamic": {
-    "cost": 627013.875,
-    "instructions": 618615,
+    "cost": 595119.875,
+    "instructions": 586721,
     "op_weight": 4788,
-    "calls": 3550,
-    "loads": 41790,
+    "calls": 3151,
+    "loads": 38790,
     "stores": 9762,
     "copy_bytes": 12311,
     "fill_bytes": 16576
@@ -229,19 +229,19 @@
    "program": "group-by/small",
    "input_sha256": "1c36fbef0a1285c3a4e455e0aa9fd84ee06279a91193aaf73a07005b9a2e29d6",
    "static": {
-    "module_bytes": 10202,
-    "code_bytes": 9568,
+    "module_bytes": 9990,
+    "code_bytes": 9357,
     "data_bytes": 332,
-    "functions": 22,
-    "instructions": 4427
+    "functions": 21,
+    "instructions": 4327
    },
    "dynamic": {
-    "cost": 1131881.125,
-    "instructions": 1117789,
+    "cost": 1050259.125,
+    "instructions": 1036167,
     "op_weight": 4260,
-    "calls": 2617,
-    "loads": 71781,
-    "stores": 17843,
+    "calls": 2184,
+    "loads": 65781,
+    "stores": 15843,
     "copy_bytes": 43665,
     "fill_bytes": 34992
    }
@@ -250,15 +250,15 @@
    "program": "fmt-ints/small",
    "input_sha256": "1e85696b65d80e18ed01b430d0f3260058ed2a24df1672e783d5446eaf62bb92",
    "static": {
-    "module_bytes": 3101,
-    "code_bytes": 2622,
+    "module_bytes": 3084,
+    "code_bytes": 2605,
     "data_bytes": 244,
     "functions": 12,
-    "instructions": 1219
+    "instructions": 1209
    },
    "dynamic": {
-    "cost": 1385855.0,
-    "instructions": 886566,
+    "cost": 1380846.0,
+    "instructions": 881557,
     "op_weight": 498769,
     "calls": 1014,
     "loads": 18048,
@@ -271,15 +271,15 @@
    "program": "fmt-mixed/small",
    "input_sha256": "1e85696b65d80e18ed01b430d0f3260058ed2a24df1672e783d5446eaf62bb92",
    "static": {
-    "module_bytes": 7526,
-    "code_bytes": 6938,
+    "module_bytes": 7448,
+    "code_bytes": 6860,
     "data_bytes": 321,
     "functions": 16,
-    "instructions": 3241
+    "instructions": 3198
    },
    "dynamic": {
-    "cost": 6122136.625,
-    "instructions": 4217302,
+    "cost": 6103122.625,
+    "instructions": 4198288,
     "op_weight": 1904294,
     "calls": 7017,
     "loads": 163696,
@@ -292,40 +292,40 @@
    "program": "log-summary/small",
    "input_sha256": "8a53d21d3d52d50260f281acb9e6c5745459dc31d4a0dcbe7350ca2abf4a9711",
    "static": {
-    "module_bytes": 37019,
-    "code_bytes": 34867,
+    "module_bytes": 36689,
+    "code_bytes": 34539,
     "data_bytes": 1653,
-    "functions": 65,
-    "instructions": 15803
+    "functions": 63,
+    "instructions": 15647
    },
    "dynamic": {
-    "cost": 894769.25,
-    "instructions": 878139,
+    "cost": 830237.25,
+    "instructions": 817607,
     "op_weight": 3747,
-    "calls": 4079,
-    "loads": 55329,
-    "stores": 26694,
-    "copy_bytes": 19322,
-    "fill_bytes": 83744
+    "calls": 3089,
+    "loads": 50787,
+    "stores": 21624,
+    "copy_bytes": 3322,
+    "fill_bytes": 67744
    }
   },
   "config-check/small": {
    "program": "config-check/small",
    "input_sha256": "e576cd79496cc8feb084cd09a1d56e29da41ea197bc64c44276b7a1f4cc5526e",
    "static": {
-    "module_bytes": 47903,
-    "code_bytes": 43978,
+    "module_bytes": 47439,
+    "code_bytes": 43514,
     "data_bytes": 3408,
     "functions": 74,
-    "instructions": 19729
+    "instructions": 19485
    },
    "dynamic": {
-    "cost": 31676.75,
-    "instructions": 21716,
+    "cost": 31355.75,
+    "instructions": 21395,
     "op_weight": 118,
     "calls": 184,
     "loads": 1882,
-    "stores": 843,
+    "stores": 831,
     "copy_bytes": 10326,
     "fill_bytes": 68416
    }
@@ -334,19 +334,19 @@
    "program": "kv/small",
    "input_sha256": "0e18c91e93d1b5c262efa2c65a0bbf5594f687a29ad66592a815a5e4adc7514d",
    "static": {
-    "module_bytes": 60062,
-    "code_bytes": 57410,
+    "module_bytes": 60028,
+    "code_bytes": 57367,
     "data_bytes": 1909,
     "functions": 102,
-    "instructions": 25989
+    "instructions": 25975
    },
    "dynamic": {
-    "cost": 4408200.75,
-    "instructions": 4343950,
+    "cost": 3990670.75,
+    "instructions": 3926420,
     "op_weight": 685,
     "calls": 29746,
-    "loads": 332545,
-    "stores": 123451,
+    "loads": 318834,
+    "stores": 120403,
     "copy_bytes": 436187,
     "fill_bytes": 72339
    }
