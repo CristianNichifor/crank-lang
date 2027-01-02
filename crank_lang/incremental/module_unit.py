@@ -413,7 +413,13 @@ class ModuleUnit(ModuleLoader):
         self.trait_table = {}
         try: self.visit(path)
         finally: self.release_closures()
-        self.adapt_entry()
+        # Only the entry can mint a Host. Finalize the spelling filter
+        # after all explicit and implicit imports have been adopted.
+        if not self.number: self.adapt_entry()
+        words = self.store.held[self.path][3]
+        if self.adopted:
+            words = words.union(*(self.store.held[file][3] for file in self.adopted))
+        self._source_words = words
         own = self.units
         direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]
         self.named.update(direct)
@@ -477,6 +483,12 @@ class ModuleUnit(ModuleLoader):
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
         self.tasks = tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
+        if not self.adopted:
+            # There is no imported declaration to select. _declare still
+            # reads exported bodies to close over this file's private names.
+            self.full_mentions.clear()
+            self.providers = set()
+            return set()
         roots = self._own_names(own)
         previous = self.previous_selection
         if previous is not None and previous.matches(self, roots):
@@ -560,7 +572,7 @@ class ModuleUnit(ModuleLoader):
 
     def _spells(self, words):
         """Whether this module or a dependency could contain one of these spellings."""
-        return any(not self.store.held[path][3].isdisjoint(words) for path in (self.path, *self.adopted))
+        return not self._source_words.isdisjoint(words)
 
     @contextmanager
     def own_passes(self, program):

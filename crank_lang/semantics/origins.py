@@ -957,7 +957,14 @@ class Origins:
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
             # An operand that carries a view is read again by the operator, after the right one ran.
-            keep = left if left and not (left_type.elem is None and left_type.name in self.scalar_names) and (
+            # A scalar cannot lend to its sibling or need a deferred Cleanup.
+            # Both expressions must still run their own checks. The right
+            # operand can project from a temporary with a Cleanup.
+            if left_type.elem is None and left_type.name in self.scalar_names and node.value != "catch":
+                right = self.expression(node.children[1], borrowed, exclusive)
+                if self.ir_drops: self.keep_temporary(node.children[1], right)
+                return set()
+            keep = left if left and (
                 left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
                 or self.view_result(left_type) or self.owns(left_type)) else set()
             outer_waiting = self.waiting
@@ -1063,6 +1070,7 @@ class Origins:
         # not in the storage its views borrow. So does a payload matched in place.
         if node.kind not in {"member", "enum_borrow"}: return False
         base, ty = node.children[0].attrs.get("resolved"), node.attrs.get("resolved")
+        if ty is not None and ty.elem is None and ty.name in self.scalar_names: return False
         return (base is not None and ty is not None and self.view_value(base)
                 and (ty.name in {"array", "buffer"} or self.owns(ty)
                      or ty.name in self.ir.records and not self.view_value(ty)))
@@ -1637,7 +1645,12 @@ class Origins:
                 self.active.add(node.attrs["binding"])
             elif node.kind == "bind":
                 roots = self.expression(node.children[0])
-                if self.ir_drops and not node.attrs.get("borrow_alias") and self.drops_view(node.attrs["resolved"]): self.guards.add(node.attrs["binding"])
+                ty = node.attrs["resolved"]
+                if (ty.elem is None and ty.name in self.scalar_names and not node.attrs.get("borrow_alias")
+                        and "dyn_trait" not in node.attrs and not node.children[0].attrs.get("task_holds")):
+                    self.active.add(node.attrs["binding"])
+                    continue
+                if self.ir_drops and not node.attrs.get("borrow_alias") and self.drops_view(ty): self.guards.add(node.attrs["binding"])
                 if node.attrs.get("borrow_alias"):
                     self.bind_alias(node, roots)
                 elif node.attrs["mutable"] and node.attrs["resolved"].name == "slice":
@@ -1755,6 +1768,10 @@ class Origins:
             elif node.kind == "return":
                 roots = self.expression(node.children[0]) if node.children else set()
                 result = self.function.attrs["return"]
+                if result.elem is None and result.name in self.scalar_names:
+                    self.check_defers(0)
+                    falls_through = False
+                    break
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     if self.points_into(result):
@@ -1789,7 +1806,12 @@ class Origins:
                 rebound_yes, self.rebound_task_loans = self.rebound_task_loans, rebound_before
                 if lenders_before is not None:
                     lenders_yes, self.lent_by = self.lent_by, lenders_before
-                no = self.redirects if self.block(node.attrs["else"], live_out=node.attrs["live_after"]) else None
+                # An absent else has no bindings to end. Preserve scope
+                # exit for redirects and task loans that can expire there.
+                if node.attrs["else"] or self.redirects or self.rebound_task_loans:
+                    no = self.redirects if self.block(node.attrs["else"], live_out=node.attrs["live_after"]) else None
+                else:
+                    no = self.redirects
                 if no is None: self.rebound_task_loans = rebound_yes
                 elif yes is not None: self.rebound_task_loans |= rebound_yes
                 if lenders_before is not None and yes is not None:

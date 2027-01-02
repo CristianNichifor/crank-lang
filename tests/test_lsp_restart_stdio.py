@@ -35,7 +35,7 @@ class RestartStdio(unittest.TestCase):
                            "context": {"includeDeclaration": True}}
 
     @contextmanager
-    def session(self, arm, status, *, errors=()):
+    def session(self, arm, status, *, errors=(), rechecked=None):
         command = [sys.executable, "-B", profile.__file__, "--serve", str(self.folder), arm]
         client = bench.Client(timeout=30, cwd=bench.ROOT, command=command)
         try:
@@ -53,7 +53,12 @@ class RestartStdio(unittest.TestCase):
         if status == "hit":
             self.assertEqual(stats["rechecked"], 0)
         elif status == "partial":
-            self.assertEqual(stats["rechecked"], 1 if arm == "selective" else 2)
+            if rechecked is None:
+                self.assertEqual(stats["rechecked"], 1 if arm == "selective" else 2)
+            else:
+                self.assertCountEqual(stats["checked_files"], rechecked)
+                self.assertEqual(stats["rechecked"], len(rechecked))
+                self.assertEqual(set(stats["module_check_ms"]), set(rechecked))
             self.assertGreater(stats["modules"], 2)
         elif not errors:  # Failing checks fall back to whole analysis without module counters.
             self.assertGreater(stats["rechecked"], 0)
@@ -101,6 +106,50 @@ class RestartStdio(unittest.TestCase):
         with self.session("control", "miss") as client:
             self.parity(client, 1)
         self.assertEqual(record.read_bytes(), seed)
+
+    def test_two_independent_providers_relocate_equal_names_and_offsets(self):
+        peer = self.worker.with_name("second.crk")
+        peer.write_text(WORKER, newline="")
+        entry = self.worker.with_name("main.crk")
+        source = MAIN.replace("fn main", 'import "project:second"\nfn main').replace(
+            "worker.value()", "worker.value(), second.value()")
+        entry.write_text(source, newline="")
+        self.entry = bench.open_document(entry.as_uri(), source)
+        line = source.splitlines()[-1]
+        queries = [{**self.navigation, "position": {"line": 3, "character": at}}
+                   for at in (line.index("value"), line.rindex("value"))]
+
+        def parity(client, lines):
+            for query, file, target_line in zip(queries, (self.worker, peer), lines, strict=True):
+                expected = bench.fresh_answers(self.initialize, [self.entry], query)
+                self.assertEqual(expected[0], {})
+                target, = expected[1]["textDocument/definition"]
+                self.assertEqual(target["uri"], file.as_uri())
+                self.assertEqual(target["range"]["start"]["line"], target_line)
+                bench.require_parity(client, query, expected, file.name, references_first=file == peer)
+
+        with self.session("empty", "saved") as client:
+            parity(client, (0, 0))
+        seed = (self.folder / "restart.json").read_bytes()
+        for arm in ("partial", "selective"):
+            self.worker.write_text("\n" + WORKER.replace("7", "8"), newline="")
+            peer.write_text("\n\n" + WORKER.replace("7", "9"), newline="")
+            checks = ["worker.crk", "second.crk"]
+            if arm == "partial": checks.append("main.crk")
+            with self.session(arm, "partial", rechecked=checks) as client:
+                parity(client, (1, 2))
+                self.worker.write_text(WORKER, newline="")
+                parity(client, (0, 2))
+                peer.write_text(WORKER, newline="")
+                parity(client, (0, 0))
+
+        # One incompatible provider invalidates the entire restore even
+        # when both new functions can still be passed to print.
+        self.worker.write_text("\n" + WORKER, newline="")
+        peer.write_text("\n\n" + WORKER.replace("i32", "bool").replace("7", "true"), newline="")
+        with self.session("selective", "miss") as client:
+            parity(client, (1, 2))
+        self.assertEqual((self.folder / "restart.json").read_bytes(), seed)
 
     def test_partial_restart_rechecks_private_edit_and_rejects_changed_contract(self):
         original = "fn helper() -> i32 { return 7 }\n" + WORKER.replace("7", "helper()")

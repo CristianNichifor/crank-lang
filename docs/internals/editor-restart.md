@@ -128,8 +128,19 @@ the provider and entry from source and uses their new navigation
 captures. All retained spans must belong to unchanged sources. The
 provider must still offer the same declarations, and the graph, file
 slots, remaining digests, permissions and pins must still match. Any
-ambiguity, another change or a failed check discards the candidate.
-The ordinary and exact-cache arms keep their existing behavior.
+ambiguity or a failed check discards the candidate. The ordinary and
+exact-cache arms keep their existing behavior.
+
+The [separate parity check](../../tests/test_lsp_restart_stdio.py) changes
+two independent providers with identically named functions at matching
+offsets. Each target moves to a different line. It compares definitions,
+references and diagnostics with fresh analysis, then undoes the two edits
+one at a time. Every changed provider must be a direct sibling imported
+only by the entry. They may share unchanged dependencies. Editing a shared
+dependency, changing any provider's interface or linking edited providers
+to each other forces a fresh opening. Selective reuse requires every
+changed provider to qualify. Otherwise the trial rechecks the entry as
+well or falls back. The timed replay below still changes only one file.
 
 After the unchanged-project timings and profiles, `--profile-navigation`
 changes one private literal on disk and adds a leading newline to move

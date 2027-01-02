@@ -393,7 +393,7 @@ def _call_targets(store, previous):
 
 
 def _partial_check(store, data, stats, selective, relocated, entry_files):
-    """Check one changed dependency and validate or recheck its sole importer."""
+    """Check independent changed dependencies and validate or recheck their sole importer."""
     start, check = store._start, store._check
     fresh, times = {}, {}
 
@@ -401,23 +401,26 @@ def _partial_check(store, data, stats, selective, relocated, entry_files):
         start()
         changed = [Path(file) for file, digest in store.digests.items() if data["digests"][file] != digest]
         if not changed: return
-        _require(len(changed) == 1 and len(store.modules) > 2)
-        path = changed[0]
+        _require(len(store.modules) > 2)
         entry = store.modules[store.entry]
-        previous = store.modules[path]
-        _require(path.parent == store.entry.parent and path in entry.direct)
-        _require(any(name.startswith("project:") and file == path for name, file in entry.targets.items()))
-        _require(all(path not in module.reach for module in store.modules.values() if module is not entry))
-        _require(previous.source != store.texts[path] and previous.targets == store.targets[path][1])
-        _require([s[0] for s in previous.spellings] == [s[0] for s in store.targets[path][0]])
-        # The selective arm keeps the importer only for a provider of
-        # plain functions. Its own saved declarations and diagnostics must
-        # contain no tokens from the edited file. ModuleStore._current_below
-        # still compares the traits, inferred facts and every used declaration.
-        reuse = (selective and store.numbers[path] not in entry_files
-                 and entry.items.get(path) and all(f.kind == "fn" and not f.children
-                                                   for f in previous.forms.values()))
-        for item in ((path,) if reuse else (path, store.entry)):
+        providers = set(changed)
+        # Only the entry may depend on a changed file. This also excludes
+        # changes where one edited provider imports another, even indirectly.
+        _require(providers <= set(entry.direct))
+        _require(providers <= {file for name, file in entry.targets.items() if name.startswith("project:")})
+        _require(all(providers.isdisjoint(module.reach) for module in store.modules.values() if module is not entry))
+        reuse = selective
+        for path in changed:
+            previous = store.modules[path]
+            _require(path.parent == store.entry.parent)
+            _require(previous.source != store.texts[path] and previous.targets == store.targets[path][1])
+            _require([s[0] for s in previous.spellings] == [s[0] for s in store.targets[path][0]])
+            # Every provider must qualify before the entry can be retained.
+            # ModuleStore._current_below still compares all inferred facts and
+            # used declarations. Never retain tokens from any changed source.
+            reuse = (reuse and store.numbers[path] not in entry_files and bool(entry.items.get(path))
+                     and all(f.kind == "fn" and not f.children for f in previous.forms.values()))
+        for item in (changed if reuse else [*changed, store.entry]):
             fresh[item] = store.modules.pop(item)
             if item not in store.parsed: store.parsed_helpers.pop(item, None)
 
@@ -438,14 +441,19 @@ def _partial_check(store, data, stats, selective, relocated, entry_files):
     finally: del store._start, store._check
     _require(set(store.opening_parts) == fresh.keys() and set(result.modules) == set(map(str, fresh)))
     if fresh:
-        provider, = fresh.keys() - {store.entry}
-        _require(fresh[provider].declares_the_same(store.modules[provider]))
+        _require(len(fresh) < len(store.modules))
+        providers = fresh.keys() - {store.entry}
+        for path in providers:
+            _require(fresh[path].declares_the_same(store.modules[path]))
         if store.entry in fresh:
             old, current = fresh[store.entry], store.modules[store.entry]
             _require(old.targets == current.targets and old.direct == current.direct and old.reach == current.reach)
         else:
             _require(selective)
-            relocated.update(_call_targets(store, fresh[provider]))
+            for path in providers:
+                # The file is part of each key. Same-spelled declarations
+                # at identical byte positions in siblings must stay distinct.
+                relocated.update(_call_targets(store, fresh[path]))
         if stats is not None:
             stats["module_check_ms"] = {name: ns / 1e6 for name, ns in times.items()}
     return result

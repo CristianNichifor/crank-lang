@@ -35,6 +35,7 @@ class PlaceWalkTests(unittest.TestCase):
     def setUp(self):
         analysis = self.analysis = Origins.__new__(Origins)
         analysis.ir = SimpleNamespace(records={})
+        analysis.scalar_names = frozenset({"usize"})
         analysis.task_loans = ()
         analysis.redirects, analysis.views = {}, {}
         analysis.place_nodes, analysis.access_paths = {}, {}

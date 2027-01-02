@@ -129,10 +129,12 @@ interface with borrowed slices and bounded buffers.
    | Build tool | 7.2 | 1,085 | 31.4 |
    | KV | 5.5 | 649 | 16.7 |
 
-   The [#600 comparison](docs/reports/python-compiler-priorities.md#editor-opening-after-600)
-   found that ordinary first opens still need reductions of about 61%,
-   53% and 21% respectively. Measure source checking and IR lowering
-   separately and confirm gains on uninstrumented opens. Verify fresh answers
+   The [#603 profile](https://github.com/CristianNichifor/crank-lang/actions/runs/53309313022)
+   reduced traced formatter brand checking from 111 to 4.5 ms. Neither
+   that trial nor the [#607 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53319269268)
+   established a consistent improvement in full opening. All 36 #607
+   sessions matched fresh answers but missed 500 ms. Measure source calls,
+   generic substitution and bundled modules separately. Check results
    after private edits, close and undo. The [#580 restart experiment](docs/internals/editor-restart.md)
    uses an offline adapter. In the [#586 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53233254330)
    fresh processes reading validated summaries opened unchanged projects
@@ -167,6 +169,9 @@ interface with borrowed slices and bounded buffers.
    Both runs retained 18.91 MB. Different CPUs prevent a speedup claim against the
    [#590 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53243729011).
 
+   In the [#607 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/53319269081)
+   all 102 KV store edits and reversals met 200 ms. Only 43 met 150 ms.
+   Changes on both controlled hosts were within timing variation.
    Repeat on the same hosts with independent controls. Keep the 1% cold
    overhead target open on both architectures. The first store edit
    walked 60 prior declarations. Repeated edits skipped that walk but
@@ -206,18 +211,21 @@ interface with borrowed slices and bounded buffers.
    renumbering [in #537](docs/reports/python-compiler-priorities.md#plain-call-records-on-537)
    removed 36.4% of fresh instruction decodes in the plain trial.
    Include the cost of unused records when measuring wall time.
-4. Repeat [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
-   on fresh inputs and independent hosts. In the [#593 placement trial](benchmarks/task-jsonl/README.md#cluster-placement-results)
-   splitting a cluster across two claims at 16,384 rows reversed the
-   result on x64. Vary cluster sizes and positions. Compare single-batch
-   process costs with sustained workloads before choosing a cap.
-   Repeat the [HTTP comparison](docs/guides/ci.md#more-active-readers-at-fixed-http-occupancy)
-   on another host. At 1,024 readers a single driver sent every request.
-   Two drivers missed final sends despite more CPU headroom. Keep one
-   driver as the baseline and measure scheduling delay before attributing
-   a throughput limit to the server.
+4. Compare [JSONL scheduling](benchmarks/task-jsonl/README.md#what-the-sustained-trial-found)
+   on longer streams. In [#604](https://github.com/CristianNichifor/crank-lang/actions/runs/53313532034)
+   cap 128 beat adaptive in all 144 warm pairs with midpoint clusters of
+   256–1,024 long messages. Serial beat cap 128 in every fresh process
+   case on x64. Keep the default and measure actual application batches.
+   The [HTTP trial](https://github.com/CristianNichifor/crank-lang/actions/runs/53313529386)
+   attributed all 25 missed sends out of 430,080 to the final timer cutoff.
+   Two drivers improved overall scheduling but missed more earlier
+   boundaries within 1 ms of the cutoff phase. Keep one driver as the
+   baseline. This trial does not measure a server throughput limit.
    Keep shared-port scaling behind the [S4 trial](docs/design/large-servers-design.md#s4-shared-port-trial).
-5. Separate linked save costs from client startup. In the
+5. Measure the interval between C generation and publication. In the
+   [#605 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53316784221)
+   this cost 114–123 ms for body edits. Python clients ran faster in
+   34 of 48 pairs without a clear end-to-end gain. In the
    [#590 linked replay](https://github.com/CristianNichifor/crank-lang/actions/runs/53246022207),
    [shared Python clients](docs/reports/linked-saves.md) spent 73–74% less
    time from launch through verified exit by paired median. All 96 client
@@ -236,15 +244,14 @@ interface with borrowed slices and bounded buffers.
    with consent. The [dispatch exercise](tests/fixtures/dispatch_exercise/README.md)
    separates correct behavior from an explanation of ownership. Record
    first attempts, hints and time to repair before judging readability.
-7. Compare Windows private commit with and without connection turnover.
-   The [profiled churn runs](docs/reference/server.md#windows-trial)
-   each reached 116,800 live Crank bytes at peak and zero at shutdown.
-   Private commit grew by 1,064 KiB with serial arrivals and 1,240 KiB
-   with 32 arrivals. The counters exclude Winsock and heap retention.
-   Run the [turnover control](docs/reference/server.md#turnover-control)
-   to compare 49,152 verified echoes on 512 persistent connections with
-   the same work on 24,576 connections. Keep the 512-slot opt-in limit
-   and measure latency separately without instrumentation.
+7. Isolate heap and Winsock retention in the [turnover control](docs/reference/server.md#turnover-control).
+   For the same 49,152 echoes, private commit grew by 280 KiB with
+   [persistent peers](https://github.com/CristianNichifor/crank-lang/actions/runs/53313526688)
+   and 1,320 KiB with [serial refills](https://github.com/CristianNichifor/crank-lang/actions/runs/53313523567).
+   Reversing the trial order gave [260 KiB](https://github.com/CristianNichifor/crank-lang/actions/runs/53322300579)
+   and [1,100 KiB](https://github.com/CristianNichifor/crank-lang/actions/runs/53322303323).
+   All tracked Crank allocations were released at exit. Keep the
+   512-slot opt-in limit and measure latency without instrumentation.
 
 The owner asked on 2026-12-25 for faster progress on both the language and its
 performance. Phase A as a phase of its own is still paused (owner, 2026-12-24).

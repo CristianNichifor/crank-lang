@@ -137,6 +137,7 @@ class EditorPairs(unittest.TestCase):
             pairs.report(result)
         self.assertEqual([call.args[0] for call in measured.call_args_list], [base, target])
         self.assertIn("candidate | main.crk | 7.00 | 4.00 | ownership 3.00", output.getvalue())
+        self.assertIn("candidate | other | 1 | 7.00 | 0 | 0.00 | 0 | 0.00", output.getvalue())
         self.assertIn("Checker.valid_type | 2 | 2 | 1.50 | 1.50", output.getvalue())
         self.assertIn("candidate | main.crk | 7.00 | 2.00 | 5.00", output.getvalue())
         self.assertIn("≤500 ms · 6/6/6", output.getvalue())
@@ -259,6 +260,62 @@ class ModuleCosts(unittest.TestCase):
         result = pairs.bundled_overlap(projects, "candidate")
         self.assertEqual(result["matching"], dict(paths=["a", "b"], ms=dict(x=6, y=6)))
         self.assertEqual(result["stable_slots"], dict(paths=[], ms=dict(x=0, y=0)))
+
+    def test_specialization_excludes_nested_work_and_substitution_outside_the_pass(self):
+        root = Path.cwd() / "project"
+        original = costs.Lowerer.node
+
+        def check(store, path):
+            if path.name == "main.crk":
+                costs.Lowerer._lower(None)
+            else:
+                costs.Lowerer.subst(None, False)
+
+        def lower(owner):
+            with costs.compiler_profile.phase("specialization"):
+                costs.Lowerer.node(owner, True)
+            costs.Lowerer.subst(owner, False)
+
+        def visit(owner, outer):
+            if outer:
+                costs.Lowerer.node(owner, False)
+                costs.BufferStore._check(None, root / "lib.crk")
+            else:
+                costs.Lowerer.subst(owner, True)
+
+        def subst(owner, outer):
+            if outer:
+                costs.Lowerer.subst(owner, False)
+
+        with (patch.object(costs, "perf_counter_ns", side_effect=count(0, 1000000)),
+              patch.object(costs.BufferStore, "_check", check), patch.object(costs.Lowerer, "_lower", lower),
+              patch.object(costs.Lowerer, "node", visit), patch.object(costs.Lowerer, "subst", subst)):
+            with costs.trace_modules(root) as modules:
+                costs.BufferStore._check(None, root / "main.crk")
+            self.assertIs(costs.Lowerer.node, visit)
+            self.assertIs(costs.Lowerer.subst, subst)
+        self.assertIs(costs.Lowerer.node, original)
+        main = modules["main.crk"]
+        self.assertEqual(main["lower/pass/specialization"], dict(ms=2, inclusive_ms=11, calls=1))
+        self.assertEqual(main["Lowerer.node"], dict(ms=5, inclusive_ms=14, calls=2))
+        self.assertEqual(main["Lowerer.subst"], dict(ms=3, inclusive_ms=4, calls=2))
+        self.assertEqual(modules["lib.crk"], {"other_ms": 1})
+
+    def test_consumer_costs_partition_work_by_bundle_evidence(self):
+        def work(ms):
+            return dict(calls=1, ms=ms, inclusive_ms=1000)
+
+        modules = {"main.crk": {"body/Checker.expr": work(1), "Lowerer.node": work(2)},
+                   "dep.crk": {"bundle": {"slot": 1}, "Checker.block": work(5),
+                               "lower/Checker.block": work(20), "Lowerer.specialize": work(2),
+                               "Lowerer._copy_function": work(3), "Lowerer.subst": work(4),
+                               "Lowerer._can_transfer_owned_function": work(6),
+                               "Lowerer._attach_function_instance_id": work(7),
+                               "lower/pass/specialization": work(8)},
+                   "<compiler>/core/other.crk": {"Lowerer.node": work(3)}}
+        self.assertEqual(list(pairs.consumer_costs(modules)), [
+            ("bundled", 1, 5, 0, 0, 1, 4, 2, 3, 13, 8),
+            ("other", 2, 1, 2, 5, 0, 0, 0, 0, 0, 0)])
 
     def test_lowering_passes_exclude_nested_calls_and_dependency_work(self):
         from crank_lang.ir import enum_lowering
@@ -430,6 +487,8 @@ class OpeningStages(unittest.TestCase):
                 server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {
                     "uri": main.as_uri(), "version": 1, "text": source}}})
             self.assertFalse(any(server.published[str(main)].values()))
+            for name in ("Lowerer.node", "Lowerer.subst", "Lowerer._attach_function_instance_id"):
+                self.assertGreater(modules["main.crk"][name]["calls"], 0)
             for name in ("ownership", "liveness", "origins", "allocators", "matches", "captured bases", "key effects"):
                 self.assertEqual(modules["main.crk"]["lower/pass/" + name]["calls"], 1)
 

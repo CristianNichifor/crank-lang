@@ -285,6 +285,21 @@ def body_costs(modules):
     return sorted(rows, key=lambda row: (-row[1], row[0]))
 
 
+def consumer_costs(modules):
+    """Exclusive method work by module under check, regardless of the declaration's source."""
+    for group, bundled in (("bundled", True), ("other", False)):
+        consumers = {path: module for path, module in modules.items() if ("bundle" in module) == bundled}
+        def metric(name, field="ms"):
+            return sum(module[name][field] for module in consumers.values() if name in module)
+
+        yield (group, len(consumers), sum(row[1] for row in body_costs(consumers)),
+               metric("Lowerer.node", "calls"), metric("Lowerer.node"),
+               metric("Lowerer.subst", "calls"), metric("Lowerer.subst"),
+               metric("Lowerer.specialize"), metric("Lowerer._copy_function"),
+               metric("Lowerer._can_transfer_owned_function") + metric("Lowerer._attach_function_instance_id"),
+               metric("lower/pass/specialization"))
+
+
 def lowering_costs(modules):
     """Split the previously unassigned Lowerer._lower time for each consumer."""
     rows = []
@@ -387,6 +402,20 @@ def report(result):
                         totals.append(format(sum(values), ".2f" if metric == "ms" else "d") if values else "—")
                 print(f"| {project} | {method} | " + " | ".join(totals) + " |")
 
+        print()
+        print("### First entry checking and specialization by consumer")
+        print("Bundled rows count modules marked as candidate inputs by the opening store. Other rows include")
+        print("application modules and any unmarked dependencies. These are separate traced runs, not cache savings.")
+        print("Exclusive ms exclude nested hooks. Node and substitution counts include recursive calls inside")
+        print("the specialization pass. The last column is the time left in that pass outside all hooks.")
+        print("| Project | Arm | Consumer | Files | Source bodies | Nodes | Node ms | Substitutions | Subst ms | "
+              "Specialize | Copy | Transfer and ID | Remaining |")
+        print("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for project, data in result["projects"].items():
+            for arm, modules in data["cold_modules"].items():
+                for group, files, bodies, nodes, node_ms, substs, subst_ms, *times in consumer_costs(modules):
+                    print(f"| {project} | {arm} | {group} | {files} | {bodies:.2f} | {nodes} | {node_ms:.2f} | "
+                          f"{substs} | {subst_ms:.2f} | " + " | ".join(f"{ms:.2f}" for ms in times) + " |")
         print()
         print("### First entry lowering by consuming module")
         print("Exclusive pass times and remaining Lowerer._lower time on separate instrumented servers.")

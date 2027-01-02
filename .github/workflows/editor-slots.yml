@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/editor-slots.yml
       - tools/bench/editor_slots.py
+      - tools/bench/editor_rotation.py
       - tools/bench/profile_lsp_slots.py
       - tests/test_lsp_editor_slots.py
       - tests/test_lsp_slot_measurement.py
@@ -21,7 +22,7 @@ jobs:
         arch: [x64, arm64]
     name: live projects (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 18
+    timeout-minutes: 40
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUNBUFFERED: '1'
@@ -43,7 +44,7 @@ jobs:
             uname -a
             lscpu
           } > "$RUNNER_TEMP/host.txt"
-          python tools/bench/profile_lsp_slots.py --samples 3 --output "$RUNNER_TEMP/editor-slots.json" \
+          python tools/bench/profile_lsp_slots.py --samples 3 --sustained --output "$RUNNER_TEMP/editor-slots.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

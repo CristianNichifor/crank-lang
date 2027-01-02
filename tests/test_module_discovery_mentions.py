@@ -62,6 +62,34 @@ class DiscoveryMentions(unittest.TestCase):
         self.assertEqual(checked.forms["m1__map"].children[0].value, "m1__inner")
         self.assertIn("m2__key", checked.mentions["m1__inner"])
 
+    def test_leaf_skips_import_walk_but_preserves_private_generic_dependencies(self):
+        generic = function("m1__map", "m1__inner")
+        private = function("m1__inner", "m1__self")
+        with patch.object(module_unit, "names_in", side_effect=AssertionError("no imports to select")):
+            self.assertEqual(self.unit._reached([generic, private]), set())
+        checked = self.declare([generic, private])
+        self.assertEqual(set(checked.forms), {"m1__map", "m1__inner"})
+        self.assertIn("m1__inner", checked.mentions["m1__map"])
+
+    def test_each_source_spelling_set_is_read_only_once_per_discovery(self):
+        class Held(dict):
+            def __getitem__(self, path):
+                counts.append(path)
+                return super().__getitem__(path)
+
+        counts = []
+        self.unit.store.held = Held({self.path: (None, None, None, frozenset({"own"})),
+                                     "base": (None, None, None, frozenset({"below"}))})
+        self.unit.adopted["base"] = CheckedModule("base", "", (), {})
+        self.unit.program = Node("program", None)
+        self.unit.store.imports = []
+        with patch.object(self.unit, "visit"), patch.object(self.unit, "adapt_entry") as adapt:
+            self.unit.discover(self.path)
+        adapt.assert_not_called()
+        for word in ("own", "below", "absent"):
+            self.assertEqual(self.unit._spells((word,)), word != "absent")
+        self.assertEqual(counts, [self.path, "base"])
+
     def test_header_only_and_removed_metadata_stay_out_of_mentions(self):
         for generic in (False, True):
             with self.subTest(generic=generic):

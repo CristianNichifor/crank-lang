@@ -291,6 +291,22 @@ spend different amounts of time at capacity. Repeat the pair before
 attributing any difference to turnover. Neither trial separates heap
 retention from Winsock allocations.
 
+Persistent peers reduced private commit growth after the idle minute
+in both run orders. Each process verified 49,152 echoes. Growth is the
+final idle measurement minus the pre-traffic measurement, in KiB.
+
+| Revision | First run | Second run | Growth with refills | Growth with persistent peers |
+| --- | --- | --- | ---: | ---: |
+| #604 | [Refills](https://github.com/CristianNichifor/crank-lang/actions/runs/53313523567) | [Persistent](https://github.com/CristianNichifor/crank-lang/actions/runs/53313526688) | 1,320 | 280 |
+| #607 | [Persistent](https://github.com/CristianNichifor/crank-lang/actions/runs/53322300579) | [Refills](https://github.com/CristianNichifor/crank-lang/actions/runs/53322303323) | 1,100 | 260 |
+
+All four processes returned from 580 handles to 68 and freed all five
+tracked allocations (116,800 bytes). On #607 the full-table median stayed
+at 1,256 KiB across all eight blocks with persistent peers. With refills
+it rose from 1,740 to 2,108 KiB. Separate machines and different connection
+lifetimes limit attribution. Keep the 512-slot limit and compare partial
+refills at the same echo count before changing the runtime.
+
 ## An echo server
 
 ```crk

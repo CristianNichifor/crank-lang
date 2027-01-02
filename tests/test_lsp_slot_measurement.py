@@ -54,8 +54,8 @@ class SlotTrial(unittest.TestCase):
         with (patch.object(slots.shutil, "copytree"), patch.object(slots, "inputs", side_effect=lambda *a: a),
               patch.object(slots, "session", observe)):
             result = slots.compare(3)
-        self.assertEqual(len(result["projects"]), 3)
-        self.assertEqual(len(set(path for _, _, path in calls)), 27)
+        self.assertEqual(len(result["projects"]), 6)
+        self.assertEqual(len(set(path for _, _, path in calls)), 54)
         for index, (donor, recipient) in enumerate(slots.PAIRS):
             subset = calls[9 * index:9 * index + 9]
             self.assertEqual([arm for arm, _, _ in subset], [a for order in slots.editor_pairs.orders(3) for a in order])
@@ -69,6 +69,41 @@ class SlotTrial(unittest.TestCase):
         with redirect_stdout(StringIO()) as older:
             slots.report(result)
         self.assertNotIn("kv → formatter | move_navigation_ms", older.getvalue())
+
+    def test_rotation_checks_every_live_project_after_every_open_and_close(self):
+        rotation = slots.editor_rotation
+        client = Mock()
+        client.request.return_value = {"result": {}}
+        apps = {name: (None, slots.bench.open_document(f"file:///{name}", ""), None, name)
+                for name in rotation.PROJECTS}
+        expected = {live: {name: (live, name) for name in live} for _, _, live in rotation.schedule()}
+        with (patch.object(rotation, "perf_counter", return_value=0),
+              patch.object(slots.bench, "_open_clean", return_value=(0, .1)),
+              patch.object(slots.bench, "require_parity", return_value=.05) as parity):
+            bundled = Mock()
+            result = rotation.replay(client, ({}, apps, expected), bundled)
+        self.assertEqual([call.args[2] for call in parity.call_args_list],
+                         [(live, active) for _, _, live in rotation.schedule() for active in reversed(live)])
+        self.assertEqual(bundled.call_count, parity.call_count)
+        self.assertEqual([item["project"] for item in result["opens"]],
+                         ["kv", "formatter", "build_tool"] * 3 + ["kv"])
+        self.assertTrue(all(item["through_navigation_ms"] == 150 for item in result["opens"]))
+        self.assertEqual(sum(call.args[0].endswith("didClose") for call in client.notify.call_args_list), 10)
+
+    def test_rotation_reports_pressure_separately_from_sustained_reopens(self):
+        rotation = slots.editor_rotation
+        opens = [dict(open_ms=n, through_navigation_ms=n + 2) for n in range(1, 11)]
+        row = dict(opens=opens, events=[], peak_rss_kib=100)
+        rounds = [dict.fromkeys(order, row) for order in slots.editor_pairs.orders(3)]
+        with patch.object(rotation, "validate") as validate:
+            summary = rotation.summarize(rounds, Path.cwd(), slots.check_event)
+        self.assertEqual(validate.call_count, 9)
+        self.assertEqual(summary["initial_open_ms"][0]["base"], 2)
+        self.assertEqual(summary["reopened_open_ms"][1]["control"], 6.5)
+        self.assertEqual(summary["full_through_navigation_ms"][2]["candidate"], 12)
+        with redirect_stdout(StringIO()) as table:
+            rotation.report(summary)
+        self.assertIn("peak_rss_kib | 100.00", table.getvalue())
 
     def test_replay_checks_every_edit_and_original_donor(self):
         client = Mock()

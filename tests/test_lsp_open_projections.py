@@ -45,7 +45,8 @@ class OpenProjections(unittest.TestCase):
         fields = [Node("field", self.token, f"v{i}", attrs={"type": Ty("i32")}) for i in range(128)]
         self.program.children = [Node("type", self.token, "Row", fields)]
         self.sink.declared(self.program)
-        forms = self.sink.forms(self.program, False)
+        with patch("crank_lang.tooling.lsp_index._outside", side_effect=AssertionError("reprojected row")):
+            forms = self.sink.forms(self.program, False)
 
         def identities(headers):
             return {id(n) for form in headers for h in form for n in (h, *h.children)}
@@ -108,6 +109,25 @@ class OpenProjections(unittest.TestCase):
             self.assertEqual(index.call_count, 1)
         for included in held.part.included:
             self.assertEqual(included["dep"][0][-1], ("dep", 0, 1))
+
+    def test_unchanged_parameters_skip_projection_but_new_metadata_rebuilds(self):
+        self.fn.attrs["using"] = None
+        self.sink.declared(self.program)
+        self.param.attrs["binding"] = 1  # Not displayed in any header.
+        with patch("crank_lang.tooling.lsp_index._member", side_effect=AssertionError("copied member")):
+            unchanged = self.sink.forms(self.program, False)
+        self.assertIs(unchanged[FAULTY], unchanged[PLAIN])
+        del self.fn.attrs["using"]
+        self.assertNotIn("using", self.sink.forms(self.program, False)[PLAIN][0].attrs)
+        self.fn.attrs["using"] = None
+        self.param.attrs["readonly"] = True
+        changed = self.sink.forms(self.program, False)
+        self.assertTrue(changed[PLAIN][0].attrs["params"][0].attrs["readonly"])
+        self.assertNotIn("readonly", changed[FAULTY][0].attrs["params"][0].attrs)
+        self.fn.attrs["params"] = []
+        self.assertEqual(self.sink.forms(self.program, False)[PLAIN][0].attrs["params"], [])
+        del self.fn.attrs["params"]
+        self.assertNotIn("params", self.sink.forms(self.program, False)[PLAIN][0].attrs)
 
     def test_member_change_after_declaration_only_affects_checked_forms(self):
         field = Node("field", self.token, "f", attrs={"private": False})

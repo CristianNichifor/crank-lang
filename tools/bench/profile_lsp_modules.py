@@ -33,14 +33,14 @@ def trace_modules(workload):
     current = None
     children = []
     body = None
-    lowering = False
+    lowering = specializing = False
     check = BufferStore._check
 
     def checked(store, path):
-        nonlocal current, body, lowering
+        nonlocal current, body, lowering, specializing
         # A dependency may open while checking a body or lowering its caller.
-        previous_body, previous_lowering = body, lowering
-        body, lowering = None, False
+        previous_body, previous_lowering, previous_specializing = body, lowering, specializing
+        body, lowering, specializing = None, False, False
         key = _module_name(Path(path), workload)
         previous, current = current, modules.setdefault(key, {})
         children.append(0)
@@ -52,10 +52,13 @@ def trace_modules(workload):
             current["other_ms"] = current.get("other_ms", 0) + (elapsed - children.pop()) / 1e6
             if children:
                 children[-1] += elapsed
-            current, body, lowering = previous, previous_body, previous_lowering
+            current, body, lowering, specializing = previous, previous_body, previous_lowering, previous_specializing
 
     @contextmanager
     def lower_part(name, mark=nullcontext()):
+        nonlocal specializing
+        previous = specializing
+        specializing = previous or name == "specialization"
         # Share the method stack so nested checks, dependency opens and
         # specialized function copies are never charged to a pass twice.
         children.append(0)
@@ -65,6 +68,7 @@ def trace_modules(workload):
                 yield
         finally:
             elapsed = perf_counter_ns() - start
+            specializing = previous
             own = elapsed - children.pop()
             children[-1] += elapsed
             row = current.setdefault("lower/pass/" + name, {"calls": 0, "ms": 0.0, "inclusive_ms": 0.0})
@@ -93,13 +97,13 @@ def trace_modules(workload):
         source = _module_name(Path(token.file), workload) if token.file else "<generated>"
         return f"{source}:{token.line}:{token.col}"
 
-    def timed(owner, name, *, by_function=False, body_only=False):
+    def timed(owner, name, *, by_function=False, body_only=False, specialization_only=False):
         original = getattr(owner, name)
         label = f"{owner.__name__}.{name}"
 
         def measure(instance, *args, **kwargs):
             nonlocal body, lowering
-            if current is None or (body_only and body is None):
+            if current is None or (body_only and body is None) or (specialization_only and not specializing):
                 return original(instance, *args, **kwargs)
             previous_body, previous_lowering = body, lowering
             if name == "block":
@@ -167,6 +171,11 @@ def trace_modules(workload):
             for name in names:
                 if hasattr(owner, name):
                     stack.enter_context(timed(owner, name))
+        # subst also runs outside the pending-function walk (e.g. raw pointer
+        # erasure). Keep those calls out of specialization attribution.
+        for name in ("node", "subst", "_attach_function_instance_id", "_can_transfer_owned_function"):
+            if hasattr(Lowerer, name):
+                stack.enter_context(timed(Lowerer, name, specialization_only=True))
         for name in ("expr", "call", "check_as"):
             if hasattr(Checker, name):
                 stack.enter_context(timed(Checker, name, body_only=True))
