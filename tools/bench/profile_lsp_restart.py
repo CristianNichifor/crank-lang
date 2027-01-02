@@ -19,7 +19,7 @@ from tools.bench import benchmark_lsp as bench, editor_pairs, editor_restart
 from tools.bench.profile_lsp_opener import peak_rss_kib
 
 ARMS = {"base": "ordinary", "candidate": "restart", "control": "control"}
-STATUSES = {"empty": ("saved", "miss"), "ordinary": ("ordinary",),
+STATUSES = {"partial": ("hit", "partial", "miss"), "empty": ("saved", "miss"), "ordinary": ("ordinary",),
             "restart": ("hit", "miss"), "control": ("hit", "miss")}
 
 
@@ -77,7 +77,7 @@ def serve(folder, arm, *, profile=False):
     def trial(server, inbox):
         if arm == "ordinary":
             return run(server, inbox)
-        with editor_restart.installed(server, folder, stats, publish=arm == "empty"):
+        with editor_restart.installed(server, folder, stats, publish=arm == "empty", partial=arm == "partial"):
             return run(server, inbox)
 
     with patch.object(lsp_server, "run", trial), trace_navigation(stats) if profile else nullcontext():
@@ -169,6 +169,80 @@ def lookup_costs(row, first):
     return result
 
 
+PRIVATE_ARMS = ("ordinary", "restart", "partial")
+
+
+def _private_session(folder, arm, initialize, entry, imported, query, expected):
+    command = [sys.executable, str(Path(__file__).resolve()), "--serve", str(folder), arm]
+    client = bench.Client(cwd=bench.ROOT, timeout=60, command=command)
+    try:
+        started = bench.start_project(client, initialize, entry, imported, preview=True)
+        nav = bench.require_parity(client, query, expected, "changed dependency")
+        if client.close(): raise AssertionError("private restart server failed")
+    finally:
+        client.stop()
+    return dict(started, navigation_ms=nav * 1000, parity="passed",
+                trial=json.loads(_stats_path(folder, arm).read_text()))
+
+
+def private_summary(name, rounds):
+    """Treat every fallback as a measured result. A stale exact hit is a fault."""
+    dependency = bench.PROJECTS[name][0]
+    if len(rounds) != 3: raise ValueError("incomplete private restart rounds")
+    for n, group in enumerate(rounds):
+        if tuple(group) != PRIVATE_ARMS[n:] + PRIVATE_ARMS[:n]:
+            raise ValueError("invalid private restart rotation")
+        for arm, row in group.items():
+            trial = row["trial"]
+            status = trial["status"]
+            if (row["parity"] != "passed" or status not in STATUSES[arm] or status == "hit"
+                    or any(not isfinite(row[key]) or row[key] <= 0 for key in ("open_ms", "navigation_ms"))):
+                raise ValueError(f"{name}: invalid private restart result")
+            if status == "partial" and (trial["rechecked"] != 2 or trial["modules"] <= 2 or
+                                        trial["checked_files"] != [dependency, "main.crk"] or trial["bytes"] <= 0):
+                raise ValueError(f"{name}: unexpected private recheck set")
+    result = {}
+    for arm in PRIVATE_ARMS:
+        rows = [group[arm] for group in rounds]
+        elapsed = [row["open_ms"] + row["navigation_ms"] for row in rows]
+        result[arm] = dict(partial=sum(row["trial"]["status"] == "partial" for row in rows),
+                           misses=sum(row["trial"]["status"] == "miss" for row in rows),
+                           open_ms=median(row["open_ms"] for row in rows),
+                           navigation_ms=median(row["navigation_ms"] for row in rows),
+                           through_navigation_ms=median(elapsed), maximum_ms=max(elapsed))
+    return result
+
+
+def private_replay(root, folder, inputs, seed):
+    """Move the target on disk between processes and build a separate whole-analysis oracle."""
+    initialize, entry, imported, edit, query, previous = inputs
+    path = root / bench.PROJECTS[root.name][0]
+    original = path.read_bytes()
+    record = folder / "restart.json"
+    changed = bench.open_document(imported["textDocument"]["uri"], "\n" + edit)
+    rounds = []
+    try:
+        path.write_text(changed["textDocument"]["text"], encoding="utf-8", newline="")
+        expected = bench.fresh_answers(initialize, (entry, changed), query)
+        definition, references = bench.NAVIGATION
+        targets = expected[1][definition]
+        if (expected[0] or not targets or targets == previous[1][definition]
+                or targets[0]["uri"] != changed["textDocument"]["uri"]
+                or targets[0] not in expected[1][references]
+                or expected != bench.fresh_answers(initialize, (entry,), query)):
+            raise AssertionError(f"{root.name}: stale or inconsistent private edit oracle")
+        for n in range(3):
+            group = {}
+            for arm in PRIVATE_ARMS[n:] + PRIVATE_ARMS[:n]:
+                group[arm] = _private_session(folder, arm, initialize, entry, changed, query, expected)
+                if (record.read_bytes() if record.exists() else None) != seed:
+                    raise ValueError("private restart changed the original record")
+            rounds.append(group)
+    finally:
+        path.write_bytes(original)
+    return dict(rounds=rounds, summary=private_summary(root.name, rounds))
+
+
 def compare(samples, *, profile_navigation=False):
     schedule = editor_pairs.orders(samples)
     projects = {}
@@ -205,6 +279,7 @@ def compare(samples, *, profile_navigation=False):
                             raise ValueError(f"{name}: {arm} trace changed the shared record")
                         lookup_costs(row, first)
                         traces[first][arm] = row
+                project["private_edit"] = private_replay(root, folder, inputs, seed)
     return dict(format="crank.editor-restart-trial.v1", samples=samples, projects=projects,
                 targets_ms=editor_pairs.TARGETS, compiler=editor_restart._compiler(),
                 limits=dict(bytes=editor_restart.MAX_BYTES, modules=editor_restart.MAX_MODULES,
@@ -216,7 +291,7 @@ def main():
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile-navigation", action="store_true",
-                        help="separately trace both request orders after the timed rounds")
+                        help="trace both orders and replay a private disk edit after the timed rounds")
     args = parser.parse_args()
     data = compare(args.samples, profile_navigation=args.profile_navigation)
     args.output.parent.mkdir(exist_ok=True, parents=True)

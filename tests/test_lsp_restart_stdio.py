@@ -35,14 +35,15 @@ class RestartStdio(unittest.TestCase):
                            "context": {"includeDeclaration": True}}
 
     @contextmanager
-    def session(self, arm, status):
+    def session(self, arm, status, *, errors=()):
         command = [sys.executable, "-B", profile.__file__, "--serve", str(self.folder), arm]
         client = bench.Client(timeout=30, cwd=bench.ROOT, command=command)
         try:
             self.assertNotIn("error", client.request("initialize", self.initialize))
             client.notify("initialized", {})
             client.notify("textDocument/didOpen", self.entry)
-            self.assertEqual(client.diagnostics_for(self.entry["textDocument"]["uri"]), [])
+            initial = client.diagnostics_for(self.entry["textDocument"]["uri"])
+            self.assertEqual([item["code"] for item in initial], list(errors))
             yield client
             self.assertEqual(client.close(), 0)
         finally:
@@ -51,7 +52,10 @@ class RestartStdio(unittest.TestCase):
         self.assertEqual(stats["status"], status, stats)
         if status == "hit":
             self.assertEqual(stats["rechecked"], 0)
-        else:
+        elif status == "partial":
+            self.assertEqual(stats["rechecked"], 2)
+            self.assertGreater(stats["modules"], 2)
+        elif not errors:  # Failing checks fall back to whole analysis without module counters.
             self.assertGreater(stats["rechecked"], 0)
 
     def parity(self, client, line, overlay=None, *, references_first=False):
@@ -95,5 +99,41 @@ class RestartStdio(unittest.TestCase):
             self.parity(client, 1)
 
         with self.session("control", "miss") as client:
+            self.parity(client, 1)
+        self.assertEqual(record.read_bytes(), seed)
+
+    def test_partial_restart_rechecks_private_edit_and_rejects_changed_contract(self):
+        original = "fn helper() -> i32 { return 7 }\n" + WORKER.replace("7", "helper()")
+        self.worker.write_text(original, newline="")
+        with self.session("empty", "saved") as client:
+            self.parity(client, 1)
+        record = self.folder / "restart.json"
+        seed = record.read_bytes()
+
+        # Only the private body changes. All public locations move by one
+        # line, including the target captured in the unchanged importer's index.
+        changed = original.replace("return 7", "\n    return 8")
+        self.worker.write_text(changed, newline="")
+        with self.session("partial", "partial") as client:
+            self.parity(client, 2, references_first=True)
+            self.worker.write_text(original, newline="")
+            self.parity(client, 1)
+
+        # A different public return type still compiles at this call site.
+        # Reject it even though there is no diagnostic to force a fallback.
+        signature = changed.replace("value() -> i32 { return helper()", "value() -> bool { return helper() > 0")
+        self.worker.write_text(signature, newline="")
+        with self.session("partial", "miss") as client:
+            self.parity(client, 2)
+
+        arity = changed.replace("value()", "value(n: i32)").replace("return helper()", "return n + helper()")
+        for text, code in ((arity, "E108"), (changed.replace("value()", "other()"), "E204")):
+            with self.subTest(code=code):
+                self.worker.write_text(text, newline="")
+                expected = bench.fresh_answers(self.initialize, [self.entry], self.navigation)
+                with self.session("partial", "miss", errors=(code,)) as client:
+                    bench.require_parity(client, self.navigation, expected, code)
+        self.worker.write_text(original, newline="")
+        with self.session("partial", "hit") as client:
             self.parity(client, 1)
         self.assertEqual(record.read_bytes(), seed)

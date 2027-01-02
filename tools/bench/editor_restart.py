@@ -185,11 +185,19 @@ def _encode(store, path, generation, slots):
     return record
 
 
+def _remaining_spans(parts):
+    """Charge all captures already resident, including new checks in a partial restore."""
+    remaining = MAX_SPANS
+    for _, (sink, _, _, _) in parts.values():
+        remaining -= len(sink.closures) + sum(map(len, sink.occurrences.values()))
+        _require(remaining >= 0)
+    return remaining
+
+
 def _document(store):
     _complete(store)
     _require(store.opening_parts is not None and store.opening_parts.keys() == store.modules.keys())
-    _require(sum(len(record[1][0].closures) + sum(map(len, record[1][0].occurrences.values()))
-                 for record in store.opening_parts.values()) <= MAX_SPANS)
+    _remaining_spans(store.opening_parts)
     files = list(map(str, store.files))
     slots = {name: index for index, name in enumerate(files)}
     generation = _generation(files, store.digests)
@@ -303,17 +311,21 @@ def _prepare(store, data):
     return captures
 
 
-def _attach(store, captures):
+def _attach(store, captures, original):
     files = list(map(str, store.files))
-    generation = _generation(files, store.digests)
-    lengths = {str(path): len(text) for path, text in store.sources.items()}
-    remaining = MAX_SPANS
+    generation = _generation(files, original)
+    # No restored span may touch either newly checked source. Only fresh
+    # captures can refer to a declaration whose position might have moved.
+    lengths = {str(path): len(text) for path, text in store.sources.items() if path not in store.opening_parts}
+    remaining = _remaining_spans(store.opening_parts)
 
     def valid(file, start, end):
         _require(type(start) is int and type(end) is int and 0 <= start < end <= lengths[file])
 
-    parts = {}
+    parts = dict(store.opening_parts)
     for path, (record, headers, missing) in zip(store.files, captures, strict=True):
+        _require(record["navigation_digest"] == _navigation_digest(path, generation, record))
+        if path in parts: continue
         module = store.modules[path]
         indexes, generic = record["indexes"], record["generic"]
         _require(type(generic) is bool and len(indexes) == (2 if generic else 3))
@@ -344,7 +356,6 @@ def _attach(store, captures):
             site = _file(files, site[0]), site[1], site[2]
             valid(*site)
             sink.closures[site] = signature
-        _require(record["navigation_digest"] == _navigation_digest(path, generation, record))
         parts[path] = module.graph_version, (sink, forms, generic, module.reach)
     store.opening_parts = parts
 
@@ -353,7 +364,47 @@ def _miss(*args, **kwargs):
     raise cache.Miss
 
 
-def _restore(entry, buffers, folder, stop=None, stats=None):
+def _partial_check(store, data):
+    """Allow one changed direct project dependency and recheck its sole importer."""
+    start, check = store._start, store._check
+    fresh = {}
+
+    def discover():
+        start()
+        changed = [Path(file) for file, digest in store.digests.items() if data["digests"][file] != digest]
+        if not changed: return
+        _require(len(changed) == 1 and len(store.modules) > 2)
+        path = changed[0]
+        entry = store.modules[store.entry]
+        previous = store.modules[path]
+        _require(path.parent == store.entry.parent and path in entry.direct)
+        _require(any(name.startswith("project:") and file == path for name, file in entry.targets.items()))
+        _require(all(path not in module.reach for module in store.modules.values() if module is not entry))
+        _require(previous.source != store.texts[path] and previous.targets == store.targets[path][1])
+        _require([s[0] for s in previous.spellings] == [s[0] for s in store.targets[path][0]])
+        # Remove both interfaces before the checker can select either. Never
+        # validate the old entry spans through interface equivalence alone.
+        for item in (path, store.entry):
+            fresh[item] = store.modules.pop(item)
+            if item not in store.parsed: store.parsed_helpers.pop(item, None)
+
+    def recheck(path):
+        _require(path in fresh)
+        check(path)
+
+    store._start, store._check = discover, recheck
+    try: result = store.check_resident()
+    finally: del store._start, store._check
+    _require(set(store.opening_parts) == fresh.keys() and set(result.modules) == set(map(str, fresh)))
+    if fresh:
+        provider, = fresh.keys() - {store.entry}
+        _require(fresh[provider].declares_the_same(store.modules[provider]))
+        old, current = fresh[store.entry], store.modules[store.entry]
+        _require(old.targets == current.targets and old.direct == current.direct and old.reach == current.reach)
+    return result
+
+
+def _restore(entry, buffers, folder, stop=None, stats=None, *, partial=False):
     store = OpeningStore(entry, buffers)
     # Keep the normal shared text facts private until discovery succeeds.
     store.ownership, store.stop, store.facts = False, stop, {}
@@ -365,15 +416,20 @@ def _restore(entry, buffers, folder, stop=None, stats=None):
     prepared = perf_counter_ns()
     # Discovery resolves current targets, policy, permissions and pins.
     # An edit must not use a previous interface to validate old spans.
-    store._check = store._parse = _miss
-    try: result = store.check_resident()
-    finally: del store._check, store._parse
+    if partial:
+        result = _partial_check(store, data)
+    else:
+        store._check = store._parse = _miss
+        try: result = store.check_resident()
+        finally: del store._check, store._parse
+        _require(not result.modules)
     _complete(store)
-    _require(not result.diagnostics and not result.modules)
-    _require(list(store.names()) == data["names"] and store.digests == data["digests"])
+    _require(not result.diagnostics and list(store.names()) == data["names"])
+    changed = {file for file, digest in store.digests.items() if data["digests"][file] != digest}
+    _require(changed == set(result.modules) - {str(store.entry)})
     _require(_config(store) == data["config"])
     validated = perf_counter_ns()
-    _attach(store, captures)
+    _attach(store, captures, data["digests"])
     if stats is not None:
         stats.update(decode_ms=(decoded - start) / 1e6, prepare_ms=(prepared - decoded) / 1e6,
                      validate_ms=(validated - prepared) / 1e6, attach_ms=(perf_counter_ns() - validated) / 1e6)
@@ -401,7 +457,7 @@ class _RestartIndex(IndexStore):
 
 
 @contextmanager
-def installed(server, folder, stats, *, publish=True):
+def installed(server, folder, stats, *, publish=True, partial=False):
     """Offer restart on one eligible open in an isolated profiling process."""
     stores, original = server.stores, server.stores.check
     restored = None
@@ -424,7 +480,7 @@ def installed(server, folder, stats, *, publish=True):
             return normal()
         start = perf_counter_ns()
         try:
-            answer, store = _restore(entry, buffers, folder, stop, stats)
+            answer, store = _restore(entry, buffers, folder, stop, stats, partial=partial)
         except _ERRORS as error:
             stats["miss"] = type(error).__name__
         else:
@@ -433,7 +489,8 @@ def installed(server, folder, stats, *, publish=True):
             stores.facts.update(store.facts)
             store.facts = stores.facts
             stores.held[entry] = [store, stores.refresh]
-            stats.update(status="hit", modules=len(store.modules), rechecked=len(answer.modules))
+            stats.update(status="partial" if answer.modules else "hit", modules=len(store.modules),
+                         rechecked=len(answer.modules), checked_files=[Path(name).name for name in answer.modules])
             return answer, store
         finally:
             stats["read_ms"] = (perf_counter_ns() - start) / 1e6
@@ -449,6 +506,6 @@ def installed(server, folder, stats, *, publish=True):
     stats.update(status="miss", read_ms=0, write_ms=0, bytes=0)
     with patch.object(stores, "check", check):
         yield
-    if stats["status"] in ("saved", "hit"):
+    if stats["status"] in ("saved", "hit", "partial"):
         try: stats["bytes"] = (Path(folder) / "restart.json").stat().st_size
         except OSError: pass

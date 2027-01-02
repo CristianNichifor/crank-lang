@@ -1,0 +1,55 @@
+name: live editor slot evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/editor-slots.yml
+      - tools/bench/editor_slots.py
+      - tools/bench/profile_lsp_slots.py
+      - tests/test_lsp_editor_slots.py
+      - tests/test_lsp_slot_measurement.py
+permissions: { contents: read }
+concurrency:
+  group: editor-slots-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    name: live projects (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 18
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Check slot invariants and paired measurements
+        run: PYTHONPATH=tests python -m unittest test_lsp_editor_slots test_lsp_slot_measurement
+      - name: Compare ordinary and aligned bundled slots against fresh analysis
+        shell: bash
+        run: |
+          {
+            git rev-parse HEAD
+            python --version
+            uname -a
+            lscpu
+          } > "$RUNNER_TEMP/host.txt"
+          python tools/bench/profile_lsp_slots.py --samples 3 --output "$RUNNER_TEMP/editor-slots.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: editor-slots-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/host.txt
+            ${{ runner.temp }}/editor-slots.json
+          if-no-files-found: error
+          retention-days: 30
