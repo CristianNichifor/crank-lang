@@ -5,7 +5,48 @@ saves checked interfaces, declaration headers and resolved occurrences
 for a checked project. Only the [restart replay](../../tools/bench/profile_lsp_restart.py)
 installs the adapter. Ordinary `crank lsp` sessions do not read or write it.
 
-## Latest hosted restart results
+## Hosted partial restart results
+
+[PR #592, run 53252866451](https://github.com/CristianNichifor/crank-lang/actions/runs/53252866451)
+tested `770f654a5` with Python 3.14.0 on an Intel Xeon Platinum 8573C
+and ARM Neoverse-N2. Across both hosts, all 18 partial sessions matched
+the fresh oracle after a private literal changed and the target moved
+one line. Each rechecked only the provider and `main.crk`. Formatter and
+Build tool reused 44 of 46 modules and KV reused 29 of 31. All 18 strict
+cache attempts rejected the stale record and rechecked the full graph.
+
+These are medians in milliseconds over three rotations per project and
+host. Each server opened the entry and the changed file, then requested
+definition and references before any further edit. Validation includes
+the two fresh checks and is part of partial opening. The final column is
+the median of opening plus navigation within each process.
+
+| Host | Project | Ordinary open | Strict fallback open | Partial open | Validation | Partial navigation | Partial through navigation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 | Formatter | 1656.3 | 1704.2 | 276.9 | 154.8 | 67.4 | 344.3 |
+| x64 | Build tool | 1262.4 | 1359.2 | 440.1 | 309.8 | 92.9 | 532.9 |
+| x64 | KV | 739.5 | 800.7 | 286.0 | 194.3 | 66.5 | 352.5 |
+| ARM64 | Formatter | 1571.6 | 1613.3 | 290.4 | 156.4 | 73.3 | 363.7 |
+| ARM64 | Build tool | 1215.1 | 1317.8 | 445.4 | 304.0 | 95.2 | 539.5 |
+| ARM64 | KV | 734.7 | 809.2 | 288.8 | 190.3 | 69.4 | 359.0 |
+
+Partial opening medians improved by 2.54–5.98× over ordinary opening.
+The slowest partial opening took 449.0 ms and the slowest navigation
+pair took 97.6 ms. Build tool has the least room under the 500 ms opening
+target. Its median through navigation exceeded 530 ms on both hosts.
+The next trial records exclusive `module_check_ms` per file within
+validation, subtracting nested provider checks from the entry interval.
+This distinguishes time spent in the importer and provider from discovery
+and other validation before considering a narrower recheck.
+
+On unchanged projects in this run, all 72 timed readers hit with zero
+opening rechecks. Maxima were 212.6 ms opening, 89.2 ms navigation and
+62.0 ms undo. The unchanged-project protocol edits the import after
+opening, so its through-navigation total also includes that edit.
+Neither protocol establishes performance for a changed public interface,
+multiple edits or a shared provider.
+
+## Earlier exact restart results
 
 [PR #586, run 53233254330](https://github.com/CristianNichifor/crank-lang/actions/runs/53233254330)
 tested `2047b8a8b` with Python 3.14.0 on AMD EPYC 9V45 and ARM Neoverse-V3.
@@ -55,8 +96,7 @@ had none. The traces are excluded from the timed samples.
 
 ## Trial for one file changed while the editor was closed
 
-The preceding results cover unchanged projects at opening. The next
-hosted replay tests a single edited `project:` dependency beside the
+The private replay tests a single edited `project:` dependency beside the
 entry, used directly and exclusively by that importer. The separate
 `partial` arm runs live discovery, drops both stored interfaces, checks
 the provider and entry from source and uses their new navigation
@@ -74,7 +114,8 @@ artifact records three rotations of ordinary opening, exact-cache
 fallback and partial reuse. Each fresh process opens both files then
 requests definition and references before any in-session edit. An exact
 hit on stale data fails the replay. A partial result must report exactly
-the provider and `main.crk` rechecked, and reuse at least one other module.
+the provider and `main.crk` rechecked, reuse at least one other module and
+match the module count and record size of the final unchanged seed.
 Every fallback remains in the timings. The replay verifies seed bytes
 after each process and restores the copied dependency afterward.
 

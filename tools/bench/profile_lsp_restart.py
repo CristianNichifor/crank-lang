@@ -185,7 +185,7 @@ def _private_session(folder, arm, initialize, entry, imported, query, expected):
                 trial=json.loads(_stats_path(folder, arm).read_text()))
 
 
-def private_summary(name, rounds):
+def private_summary(name, rounds, seed):
     """Treat every fallback as a measured result. A stale exact hit is a fault."""
     dependency = bench.PROJECTS[name][0]
     if len(rounds) != 3: raise ValueError("incomplete private restart rounds")
@@ -198,9 +198,20 @@ def private_summary(name, rounds):
             if (row["parity"] != "passed" or status not in STATUSES[arm] or status == "hit"
                     or any(not isfinite(row[key]) or row[key] <= 0 for key in ("open_ms", "navigation_ms"))):
                 raise ValueError(f"{name}: invalid private restart result")
-            if status == "partial" and (trial["rechecked"] != 2 or trial["modules"] <= 2 or
-                                        trial["checked_files"] != [dependency, "main.crk"] or trial["bytes"] <= 0):
-                raise ValueError(f"{name}: unexpected private recheck set")
+            if status == "partial":
+                if (seed["status"] != "saved" or trial["bytes"] != seed["bytes"] or trial["bytes"] <= 0
+                        or trial["modules"] != seed["modules"] or trial["modules"] <= 2
+                        or trial["rechecked"] != 2 or trial["checked_files"] != [dependency, "main.crk"]):
+                    raise ValueError(f"{name}: private rechecks do not match seed")
+                # Older raw trials predate the per-module counters.
+                if "module_check_ms" not in trial: continue
+                times = trial["module_check_ms"]
+                if (set(times) != set(trial["checked_files"])
+                        or any(not isfinite(ms) or ms < 0 for ms in times.values())
+                        or not sum(times.values()) <= trial["validate_ms"] <= trial["read_ms"]):
+                    raise ValueError(f"{name}: invalid private check times")
+            elif status == "miss" and "modules" in trial and trial["modules"] != trial["rechecked"]:
+                raise ValueError(f"{name}: fallback did not recheck the full graph")
     result = {}
     for arm in PRIVATE_ARMS:
         rows = [group[arm] for group in rounds]
@@ -213,7 +224,7 @@ def private_summary(name, rounds):
     return result
 
 
-def private_replay(root, folder, inputs, seed):
+def private_replay(root, folder, inputs, seed, seed_stats):
     """Move the target on disk between processes and build a separate whole-analysis oracle."""
     initialize, entry, imported, edit, query, previous = inputs
     path = root / bench.PROJECTS[root.name][0]
@@ -240,7 +251,7 @@ def private_replay(root, folder, inputs, seed):
             rounds.append(group)
     finally:
         path.write_bytes(original)
-    return dict(rounds=rounds, summary=private_summary(root.name, rounds))
+    return dict(rounds=rounds, summary=private_summary(root.name, rounds, seed_stats))
 
 
 def compare(samples, *, profile_navigation=False):
@@ -279,7 +290,7 @@ def compare(samples, *, profile_navigation=False):
                             raise ValueError(f"{name}: {arm} trace changed the shared record")
                         lookup_costs(row, first)
                         traces[first][arm] = row
-                project["private_edit"] = private_replay(root, folder, inputs, seed)
+                project["private_edit"] = private_replay(root, folder, inputs, seed, rounds[-1]["empty"]["trial"])
     return dict(format="crank.editor-restart-trial.v1", samples=samples, projects=projects,
                 targets_ms=editor_pairs.TARGETS, compiler=editor_restart._compiler(),
                 limits=dict(bytes=editor_restart.MAX_BYTES, modules=editor_restart.MAX_MODULES,

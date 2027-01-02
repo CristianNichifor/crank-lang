@@ -100,6 +100,8 @@ class RestartProfileTests(unittest.TestCase):
         self.worker.write_text(changed, newline="")
         result = self.opening(partial=True)
         self.assertEqual(result["checked_files"], ["worker.crk", "main.crk"])
+        self.assertEqual(set(result["module_check_ms"]), set(result["checked_files"]))
+        self.assertLessEqual(sum(result["module_check_ms"].values()), result["validate_ms"])
         manifest.write_text('[permissions]\nproject = ["output", "args"]\n')
         self.assertEqual(self.opening(partial=True)["status"], "miss")
         manifest.write_text('[permissions]\nproject = ["output"]\n')
@@ -132,7 +134,7 @@ class RestartProfileTests(unittest.TestCase):
 
         with (patch.dict(bench.PROJECTS, {root.name: ("worker.crk", "worker.value(")}),
               patch.object(profile, "_private_session", side_effect=check)):
-            result = profile.private_replay(root, self.folder, inputs, None)
+            result = profile.private_replay(root, self.folder, inputs, None, {"status": "miss"})
         self.assertEqual(result["summary"]["partial"]["misses"], 3)
         self.assertEqual(self.worker.read_bytes(), original)
 

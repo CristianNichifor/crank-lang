@@ -112,8 +112,13 @@ jobs:
           print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
           for name, project in report["projects"].items():
               private = project["private_edit"]
-              if private["summary"] != trial.private_summary(name, private["rounds"]):
+              seed = project["rounds"][-1]["empty"]["trial"]
+              if private["summary"] != trial.private_summary(name, private["rounds"], seed):
                   raise ValueError(f"{name} has inconsistent private restart results")
+              for group in private["rounds"]:
+                  stats = group["partial"]["trial"]
+                  if stats["status"] == "partial" and "module_check_ms" not in stats:
+                      raise ValueError(f"{name} missing private module timings")
               for arm, row in private["summary"].items():
                   print(f"| {name} | {arm} | {row['partial']} | {row['misses']} | {row['open_ms']:.2f} | "
                         f"{row['navigation_ms']:.2f} | {row['through_navigation_ms']:.2f} | {row['maximum_ms']:.2f} |")

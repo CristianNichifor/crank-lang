@@ -364,10 +364,10 @@ def _miss(*args, **kwargs):
     raise cache.Miss
 
 
-def _partial_check(store, data):
+def _partial_check(store, data, stats):
     """Allow one changed direct project dependency and recheck its sole importer."""
     start, check = store._start, store._check
-    fresh = {}
+    fresh, times = {}, {}
 
     def discover():
         start()
@@ -390,7 +390,12 @@ def _partial_check(store, data):
 
     def recheck(path):
         _require(path in fresh)
+        # Discovering dependencies can recurse from the entry into the
+        # provider. Charge that nested interval only to the provider.
+        before = sum(times.values())
+        started = perf_counter_ns()
         check(path)
+        times[path.name] = perf_counter_ns() - started - (sum(times.values()) - before)
 
     store._start, store._check = discover, recheck
     try: result = store.check_resident()
@@ -401,6 +406,8 @@ def _partial_check(store, data):
         _require(fresh[provider].declares_the_same(store.modules[provider]))
         old, current = fresh[store.entry], store.modules[store.entry]
         _require(old.targets == current.targets and old.direct == current.direct and old.reach == current.reach)
+        if stats is not None:
+            stats["module_check_ms"] = {name: ns / 1e6 for name, ns in times.items()}
     return result
 
 
@@ -417,7 +424,7 @@ def _restore(entry, buffers, folder, stop=None, stats=None, *, partial=False):
     # Discovery resolves current targets, policy, permissions and pins.
     # An edit must not use a previous interface to validate old spans.
     if partial:
-        result = _partial_check(store, data)
+        result = _partial_check(store, data, stats)
     else:
         store._check = store._parse = _miss
         try: result = store.check_resident()
